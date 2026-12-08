@@ -1,10 +1,12 @@
 #!/bin/sh
 # Every check of x, for a person and for CI (x-spec, chapter "Testy, CI i wydania"), in the
-# order of the levels: rules (fmt, clippy, cargo-deny, the wasm32 build of the framework and the
-# routers), native tests, then the scenarios as WASM.
+# order of the levels: rules (fmt, clippy natively and for wasm32, cargo-deny, the wasm32 build
+# of the framework, the routers and the browser's crates), native tests, the scenarios as WASM,
+# then the browser's ports in headless Chrome.
 #
 # Usage: bin/check-all.sh
-# Needs the pinned toolchain (rust-toolchain.toml), cargo-deny, wasm-pack and Node.
+# Needs the pinned toolchain (rust-toolchain.toml), cargo-deny, wasm-pack, Node and Google
+# Chrome.
 set -eu
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
@@ -23,13 +25,15 @@ cargo fmt --all -- --check
 echo "== clippy"
 cargo clippy --workspace --all-targets -- -D warnings
 cargo clippy -p x-host-terminal --all-targets --features localnet-keys -- -D warnings
+# The browser's crates have code and tests for wasm32 only.
+cargo clippy --target wasm32-unknown-unknown -p x-ports-browser --all-targets -- -D warnings
 
 echo "== cargo-deny"
 cargo deny check
 
-echo "== the framework and the routers for wasm32-unknown-unknown"
+echo "== the framework, the routers and the browser's crates for wasm32-unknown-unknown"
 # shellcheck disable=SC2046
-cargo build --target wasm32-unknown-unknown $(packages_of framework/*/Cargo.toml routers/*/Cargo.toml)
+cargo build --target wasm32-unknown-unknown $(packages_of framework/*/Cargo.toml routers/*/Cargo.toml) -p x-ports-browser
 
 echo "== tests natively"
 cargo test --workspace
@@ -42,5 +46,8 @@ bin/test-scenarios.sh framework/x-engine protocol
 for ROUTER in routers/*/; do
   bin/test-scenarios.sh "${ROUTER%/}"
 done
+
+echo "== the browser's ports in headless Chrome"
+bin/test-browser-conformance.sh
 
 echo "== every check passed"

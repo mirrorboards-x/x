@@ -1,0 +1,87 @@
+//! The browser's ports under the conformance suites (decision X-18), shared by the test in a
+//! window and the test in a worker. The network's suite talks to the test server of
+//! `x-ports-conformance`, which `bin/test-browser-conformance.sh` starts as a program before
+//! the browser and whose address it gives this build in `X_PORTS_TEST_SERVER`.
+
+use std::rc::Rc;
+use std::sync::Arc;
+use std::time::Duration;
+
+use async_trait::async_trait;
+use x_ports::clock::Clock;
+use x_ports::network::Network;
+use x_ports_browser::{BrowserClock, BrowserNetwork, BrowserNetworkOptions};
+use x_ports_conformance::clock::{ClockUnderTest, check_clock};
+use x_ports_conformance::network::{NetworkUnderTest, ReceivedCall, TestEndpoint, check_network};
+use x_ports_conformance::test_server_control::TestServerControl;
+
+/// The test server's address, given at build time by `bin/test-browser-conformance.sh`.
+const TEST_SERVER: Option<&str> = option_env!("X_PORTS_TEST_SERVER");
+
+struct BrowserClockUnderTest;
+
+impl ClockUnderTest for BrowserClockUnderTest {
+    fn clock(&mut self) -> Arc<dyn Clock> {
+        Arc::new(BrowserClock::new())
+    }
+
+    /// A browser cannot sleep, so the test waits busily, by clocks of its own: the wall clock
+    /// and `performance.now` of a stopwatch.
+    fn advance(&mut self, _clock: &dyn Clock, duration: Duration) {
+        let stopwatch = BrowserClock::new();
+        let start = js_sys::Date::now();
+        let wall_milliseconds = duration.as_secs_f64() * 1_000.0 + 1.0;
+
+        while js_sys::Date::now() - start < wall_milliseconds || stopwatch.monotonic() < duration {}
+    }
+}
+
+pub fn the_browser_clock_conforms() {
+    check_clock(&mut BrowserClockUnderTest).unwrap();
+}
+
+struct BrowserNetworkUnderTest {
+    control: TestServerControl,
+    stopwatch: BrowserClock,
+}
+
+#[async_trait(?Send)]
+impl NetworkUnderTest for BrowserNetworkUnderTest {
+    fn network(&mut self) -> Rc<dyn Network> {
+        let options = BrowserNetworkOptions {
+            request_timeout: Duration::from_secs(2),
+            answer_limit_bytes: 64 * 1024,
+        };
+
+        Rc::new(BrowserNetwork::new(options))
+    }
+
+    async fn endpoint(&mut self, endpoint: TestEndpoint) -> String {
+        self.control.endpoint(&endpoint).await
+    }
+
+    async fn unreachable_address(&mut self) -> String {
+        self.control.unreachable_address().await
+    }
+
+    async fn received(&mut self, address: &str) -> Vec<ReceivedCall> {
+        self.control.received(address).await
+    }
+
+    fn monotonic(&self) -> Duration {
+        self.stopwatch.monotonic()
+    }
+}
+
+pub async fn the_browser_network_conforms() {
+    let server = TEST_SERVER
+        .expect("X_PORTS_TEST_SERVER names the test server; run bin/test-browser-conformance.sh");
+    // The control goes through a port of its own, not the one under test.
+    let control_network = Rc::new(BrowserNetwork::new(BrowserNetworkOptions::default()));
+    let mut under_test = BrowserNetworkUnderTest {
+        control: TestServerControl::new(server, control_network),
+        stopwatch: BrowserClock::new(),
+    };
+
+    check_network(&mut under_test).await.unwrap();
+}

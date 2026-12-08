@@ -1,0 +1,47 @@
+# The simple ports of a browser (x-spec, chapter "Porty"): the network over `fetch` and the
+# clock over `Date.now` and `performance.now`, for wasm32-unknown-unknown. They reach the
+# browser through the global scope, so they run in a window, in a worker and under Node alike.
+# The browser has no signer yet: the vault comes later as one.
+[package]
+name = "x-ports-browser"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+async-trait = "0.1"
+futures = { version = "0.3", default-features = false, features = ["std"] }
+# `setTimeout` as a future: a pause, the pause before a read is tried again and the time limit
+# of a call. It binds the global `setTimeout`, which a window, a worker and Node all have.
+gloo-timers = { version = "0.3", features = ["futures"] }
+js-sys = "0.3"
+wasm-bindgen = "0.2"
+wasm-bindgen-futures = "0.4"
+web-sys = { version = "0.3", features = [
+    "AbortController",
+    "AbortSignal",
+    "Headers",
+    "Performance",
+    "ReadableStream",
+    "ReadableStreamDefaultReader",
+    "Request",
+    "RequestCache",
+    "RequestCredentials",
+    "RequestInit",
+    "RequestRedirect",
+    "Response",
+    "ResponseType",
+] }
+x-core = { path = "../../framework/x-core" }
+x-ports = { path = "../../framework/x-ports" }
+
+# The conformance suites in headless Chrome, in a window and in a worker (decision X-18, T-4):
+# `bin/test-browser-conformance.sh`. Natively the test targets are empty.
+[target.'cfg(target_arch = "wasm32")'.dev-dependencies]
+async-trait = "0.1"
+wasm-bindgen-test = "0.3"
+x-ports-conformance = { path = "../../framework/x-ports-conformance" }

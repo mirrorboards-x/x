@@ -1,0 +1,319 @@
+//! The network port over the browser's `fetch`. The host sets the time limit and the largest
+//! answer here, in one place ([`BrowserNetworkOptions`]); a call that runs past the limit, or
+//! whose future is dropped (a cancelled call), is aborted through its `AbortController`.
+//!
+//! A reading call that failed before an answer came is tried again, at most [`READ_ATTEMPTS`]
+//! times, as the system's port does; a changing call is sent once. A browser reports every
+//! failed `fetch` as the same `TypeError`, so it cannot tell a server that was never reached
+//! from a connection that broke after the call went out: such a failure is `connection_failed`,
+//! and a command that ends with it reports its effect without a status, because it may have
+//! reached the server.
+//!
+//! The browser decides more than a native client: a server answers a page only if it allows
+//! the page's origin (CORS; the chain node's RPC allows every origin), a call carries no cookie
+//! of the page, nothing is cached, and a redirect is not followed.
+
+use std::future::Future;
+use std::pin::pin;
+use std::time::Duration;
+
+use async_trait::async_trait;
+use futures::future::{Either, select};
+use gloo_timers::future::TimeoutFuture;
+use wasm_bindgen::prelude::*;
+use wasm_bindgen_futures::JsFuture;
+use web_sys::{
+    AbortController, Headers, ReadableStreamDefaultReader, Request, RequestCache,
+    RequestCredentials, RequestInit, RequestRedirect, Response, ResponseType,
+};
+use x_core::{CallContext, Failure};
+use x_ports::network::effects::report_command_sent;
+use x_ports::network::failures::{
+    ADDRESS_INVALID, ANSWER_TOO_LARGE, CONNECTION_FAILED, HTTP_CLIENT_UNAVAILABLE, REQUEST_FAILED,
+    REQUEST_TIMED_OUT,
+};
+use x_ports::network::{HttpAnswer, HttpCommand, HttpMethod, HttpRead, Network, NetworkRead};
+
+#[wasm_bindgen]
+extern "C" {
+    /// The global `fetch` of the window, the worker or Node this code runs in.
+    #[wasm_bindgen(js_name = fetch)]
+    fn fetch_with_request(request: &Request) -> js_sys::Promise;
+}
+
+/// How many times a reading call is tried before its failure is given back.
+pub const READ_ATTEMPTS: usize = 3;
+
+/// The pause before a reading call is tried again.
+const RETRY_PAUSE: Duration = Duration::from_millis(200);
+
+/// The limits of the network port, set by the host.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct BrowserNetworkOptions {
+    /// How long a whole call may take, its answer read to the end.
+    pub request_timeout: Duration,
+    /// The largest answer taken, in bytes.
+    pub answer_limit_bytes: usize,
+}
+
+impl Default for BrowserNetworkOptions {
+    /// The limits of the system's port.
+    fn default() -> Self {
+        Self {
+            request_timeout: Duration::from_secs(30),
+            answer_limit_bytes: 16 * 1024 * 1024,
+        }
+    }
+}
+
+/// The network port of a browser.
+pub struct BrowserNetwork {
+    options: BrowserNetworkOptions,
+}
+
+/// One call, read or command, as `fetch` sends it.
+struct Call<'a> {
+    method: &'static str,
+    address: &'a str,
+    content_type: &'a str,
+    headers: &'a [(String, String)],
+    body: &'a [u8],
+}
+
+impl BrowserNetwork {
+    pub fn new(options: BrowserNetworkOptions) -> Self {
+        Self { options }
+    }
+
+    /// One attempt of `call`, within the host's time limit.
+    async fn send(&self, call: &Call<'_>) -> Result<HttpAnswer, Failure> {
+        let is_http = call.address.starts_with("http://") || call.address.starts_with("https://");
+        if !is_http {
+            return Err(ADDRESS_INVALID.failure(format!(
+                "{:?} is no http:// or https:// address",
+                call.address
+            )));
+        }
+
+        let abort = AbortOnDrop(AbortController::new().map_err(|error| {
+            HTTP_CLIENT_UNAVAILABLE.failure(format!("no AbortController: {}", text_of(&error)))
+        })?);
+        let request = request_of(call, &abort.0)?;
+
+        within(
+            self.options.request_timeout,
+            call.address,
+            self.answer_of(call.address, request, abort),
+        )
+        .await
+    }
+
+    /// The answer to `request`, its body read to the end. Dropping the future aborts the call.
+    async fn answer_of(
+        &self,
+        address: &str,
+        request: Request,
+        abort: AbortOnDrop,
+    ) -> Result<HttpAnswer, Failure> {
+        let response: Response = JsFuture::from(fetch_with_request(&request))
+            .await
+            .map_err(|error| {
+                CONNECTION_FAILED.failure(format!(
+                    "{address} cannot be reached, or the connection broke before its answer: {}",
+                    text_of(&error)
+                ))
+            })?
+            .unchecked_into();
+
+        if response.type_() == ResponseType::Opaqueredirect {
+            return Err(REQUEST_FAILED.failure(format!(
+                "{address} answered with a redirect, which x does not follow"
+            )));
+        }
+
+        let status = response.status();
+        let body = self.body_of(address, &response).await?;
+        drop(abort);
+
+        Ok(HttpAnswer { status, body })
+    }
+
+    /// The answer's body, read piece by piece and refused as soon as it passes the limit.
+    async fn body_of(&self, address: &str, response: &Response) -> Result<Vec<u8>, Failure> {
+        let Some(stream) = response.body() else {
+            return Ok(Vec::new());
+        };
+        let reader: ReadableStreamDefaultReader = stream.get_reader().unchecked_into();
+        let broke = |error: JsValue| {
+            REQUEST_FAILED.failure(format!(
+                "the answer of {address} broke off: {}",
+                text_of(&error)
+            ))
+        };
+
+        let mut body = Vec::new();
+        loop {
+            let piece = JsFuture::from(reader.read()).await.map_err(broke)?;
+
+            let is_done = js_sys::Reflect::get(&piece, &JsValue::from_str("done"))
+                .map_err(broke)?
+                .is_truthy();
+            if is_done {
+                return Ok(body);
+            }
+
+            let bytes: js_sys::Uint8Array =
+                js_sys::Reflect::get(&piece, &JsValue::from_str("value"))
+                    .map_err(broke)?
+                    .unchecked_into();
+            if body.len() + bytes.length() as usize > self.options.answer_limit_bytes {
+                return Err(ANSWER_TOO_LARGE.failure(format!(
+                    "the answer of {address} is larger than {} bytes",
+                    self.options.answer_limit_bytes
+                )));
+            }
+            body.extend_from_slice(&bytes.to_vec());
+        }
+    }
+}
+
+/// The `Request` of `call`: no cookie of the page, nothing cached, no redirect followed, and
+/// aborted by `abort`.
+fn request_of(call: &Call<'_>, abort: &AbortController) -> Result<Request, Failure> {
+    let refused = |error: JsValue| {
+        ADDRESS_INVALID.failure(format!(
+            "the browser refuses the call to {}: {}",
+            call.address,
+            text_of(&error)
+        ))
+    };
+
+    let headers = Headers::new().map_err(refused)?;
+    for (name, value) in call.headers {
+        headers.set(name, value).map_err(refused)?;
+    }
+
+    let init = RequestInit::new();
+    init.set_method(call.method);
+    init.set_redirect(RequestRedirect::Manual);
+    init.set_credentials(RequestCredentials::Omit);
+    init.set_cache(RequestCache::NoStore);
+    init.set_signal(Some(&abort.signal()));
+    if !call.body.is_empty() {
+        headers
+            .set("content-type", call.content_type)
+            .map_err(refused)?;
+        init.set_body(&js_sys::Uint8Array::from(call.body));
+    }
+    init.set_headers(&headers);
+
+    Request::new_with_str_and_init(call.address, &init).map_err(refused)
+}
+
+/// Waits for `answering` until `limit`; then drops it, which aborts its call.
+async fn within(
+    limit: Duration,
+    address: &str,
+    answering: impl Future<Output = Result<HttpAnswer, Failure>>,
+) -> Result<HttpAnswer, Failure> {
+    let answering = pin!(answering);
+    let deadline = TimeoutFuture::new(milliseconds(limit));
+
+    match select(answering, deadline).await {
+        Either::Left((answer, _deadline)) => answer,
+        Either::Right(((), _answering)) => {
+            Err(REQUEST_TIMED_OUT.failure(format!("{address} did not answer in time")))
+        }
+    }
+}
+
+/// An `AbortController` that aborts its call when dropped before the answer was read whole: at
+/// the time limit, or when the caller cancelled and the call's future went away.
+struct AbortOnDrop(AbortController);
+
+impl Drop for AbortOnDrop {
+    fn drop(&mut self) {
+        // Aborting a call whose answer was read changes nothing.
+        self.0.abort();
+    }
+}
+
+/// A failure after which a reading call is tried again.
+fn is_transient(failure: &Failure) -> bool {
+    failure.code == CONNECTION_FAILED.code || failure.code == REQUEST_FAILED.code
+}
+
+fn milliseconds(duration: Duration) -> u32 {
+    u32::try_from(duration.as_millis()).unwrap_or(u32::MAX)
+}
+
+/// What the browser said of a failure: an error's message, or the value as text.
+fn text_of(error: &JsValue) -> String {
+    error
+        .dyn_ref::<js_sys::Error>()
+        .map(|error| String::from(error.message()))
+        .or_else(|| error.as_string())
+        .unwrap_or_else(|| format!("{error:?}"))
+}
+
+#[async_trait(?Send)]
+impl NetworkRead for BrowserNetwork {
+    async fn read(&self, request: HttpRead) -> Result<HttpAnswer, Failure> {
+        let call = Call {
+            method: request.method.name(),
+            address: &request.address,
+            content_type: &request.content_type,
+            headers: &request.headers,
+            body: &request.body,
+        };
+
+        let mut attempt = 1;
+        loop {
+            match self.send(&call).await {
+                Err(failure) if is_transient(&failure) && attempt < READ_ATTEMPTS => {
+                    attempt += 1;
+                    self.pause(RETRY_PAUSE).await;
+                }
+                outcome => return outcome,
+            }
+        }
+    }
+
+    async fn pause(&self, duration: Duration) {
+        TimeoutFuture::new(milliseconds(duration)).await;
+    }
+}
+
+#[async_trait(?Send)]
+impl Network for BrowserNetwork {
+    async fn command(
+        &self,
+        context: &CallContext,
+        request: HttpCommand,
+    ) -> Result<HttpAnswer, Failure> {
+        let call = Call {
+            method: HttpMethod::Post.name(),
+            address: &request.address,
+            content_type: &request.content_type,
+            headers: &request.headers,
+            body: &request.body,
+        };
+
+        let outcome = self.send(&call).await;
+
+        // Every failure but one before `fetch` was called may come after the call reached the
+        // server.
+        match &outcome {
+            Ok(answer) => report_command_sent(context, &request.address, Some(answer.status)),
+            Err(failure)
+                if failure.code != ADDRESS_INVALID.code
+                    && failure.code != HTTP_CLIENT_UNAVAILABLE.code =>
+            {
+                report_command_sent(context, &request.address, None);
+            }
+            Err(_) => {}
+        }
+
+        outcome
+    }
+}

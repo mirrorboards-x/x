@@ -1,0 +1,19 @@
+//! The browser's ports pass the conformance suites in a page's window, in headless Chrome
+//! (decision X-18, T-4): `bin/test-browser-conformance.sh`.
+#![cfg(target_arch = "wasm32")]
+
+mod conformance;
+
+use wasm_bindgen_test::{wasm_bindgen_test, wasm_bindgen_test_configure};
+
+wasm_bindgen_test_configure!(run_in_browser);
+
+#[wasm_bindgen_test]
+fn the_browser_clock_conforms_in_a_window() {
+    conformance::the_browser_clock_conforms();
+}
+
+#[wasm_bindgen_test]
+async fn the_browser_network_conforms_in_a_window() {
+    conformance::the_browser_network_conforms().await;
+}
