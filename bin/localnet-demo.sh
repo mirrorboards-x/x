@@ -3,21 +3,25 @@
 # `aura-local-1`, built as a release with the cargo feature `localnet-keys`. It stops nothing
 # and creates an identity and a service whose names carry a random suffix.
 #
-# The new identity's active key is the acting key, and the chain lets a key be the active key of
-# one identity only: a key runs the demo once. The plan refuses a key that acts for an identity
-# already (`active_key_in_use`), and the demo stops there, before anything is signed.
+# Every run acts with a fresh key: the chain lets a key be the active key of one identity only,
+# and the new identity's active key is the acting key. The demo writes a random secp256k1 key
+# into the localnet keys, funds its account from the validator's `tenant` through the node's own
+# CLI in the validator container (a transfer is not x's: decision A-29), and removes the key file
+# when it ends. The identity and the service stay on the localnet.
 #
 # Usage: bin/localnet-demo.sh
-#   KEY names the funded key of the validator's `test` keyring to act with (default: tenant); it
-#   must be the active key of no identity.
+#   AX_VALIDATOR names another validator container (default: ax-aura-local-1-validator-0).
 set -eu
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 cd "$ROOT"
 
-KEY="${KEY:-tenant}"
+CONTAINER="${AX_VALIDATOR:-ax-aura-local-1-validator-0}"
 SUFFIX="$(LC_ALL=C tr -dc 'a-z0-9' </dev/urandom | head -c 6)"
 NAME="demo-$SUFFIX"
+KEY="demo-$SUFFIX"
+KEYS="${XDG_DATA_HOME:-$HOME/.local/share}/x/localnet-keys"
+KEY_FILE="$KEYS/$KEY.key"
 
 echo "== building x (release, localnet-keys)" >&2
 cargo build --release --quiet -p x-host-terminal --features localnet-keys
@@ -33,8 +37,11 @@ step version
 step network list
 step chain status --network localnet
 
-printf '\n$ bin/localnet-key.sh %s\n' "$KEY"
-bin/localnet-key.sh "$KEY"
+printf '\n# a fresh key %s in %s\n' "$KEY" "$KEYS"
+umask 077
+mkdir -p "$KEYS"
+openssl rand -hex 32 > "$KEY_FILE"
+trap 'rm -f "$KEY_FILE"' EXIT
 
 step key list
 ADDRESS="$("$X" key list -o csv | awk -F, -v key="$KEY" '$1 == key { print $3 }')"
@@ -43,13 +50,21 @@ if [ -z "$ADDRESS" ]; then
   exit 1
 fi
 
+printf '\n# fund %s from tenant in %s\n' "$ADDRESS" "$CONTAINER"
+docker exec "$CONTAINER" aura tx bank send tenant "$ADDRESS" 20000000uakt \
+  --keyring-backend test --home /home/aura --chain-id aura-local-1 \
+  --gas auto --gas-adjustment 1.5 --gas-prices 0.025uakt --yes --output json >/dev/null
+TRIES=0
+until "$X" account show "$ADDRESS" --network localnet >/dev/null 2>&1; do
+  TRIES=$((TRIES + 1))
+  if [ "$TRIES" -ge 30 ]; then
+    echo "the account $ADDRESS has no funds after 30 s" >&2
+    exit 1
+  fi
+  sleep 1
+done
+
 step account show "$ADDRESS" --network localnet
-if ! "$X" identity create "$NAME" --key "$KEY" --network localnet --preview -o json >/dev/null 2>&1; then
-  step identity create "$NAME" --key "$KEY" --network localnet --preview || true
-  echo "the key $KEY cannot create the identity; with active_key_in_use, run the demo with" \
-    "KEY set to a funded key that acts for no identity" >&2
-  exit 1
-fi
 step identity create "$NAME" --key "$KEY" --network localnet --preview
 step identity create "$NAME" --key "$KEY" --network localnet --yes
 step identity show "$NAME" --network localnet -o json
