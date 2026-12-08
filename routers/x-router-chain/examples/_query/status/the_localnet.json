@@ -1,0 +1,9 @@
+{
+  "request": {},
+  "response": {
+    "chain_id": "aura-local-1",
+    "height": 1200,
+    "block_time": "2026-12-08T12:00:00.000000000Z",
+    "node_version": "0.38.26"
+  }
+}

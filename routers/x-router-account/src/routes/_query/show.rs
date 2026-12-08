@@ -1,0 +1,99 @@
+use aura_chain_sdk::cosmos::bank::v1beta1::{QueryAllBalancesRequest, QueryAllBalancesResponse};
+use korea_core::neutral::{OperationError, OperationRequest, Refused, operation};
+use serde::{Deserialize, Serialize};
+use utoipa::ToSchema;
+use x_core::{Address, CallContext, Coin, DecimalString, Failure};
+use x_ports::chain::QueryMethod;
+use x_ports::chain::failures::NODE_ANSWER_UNREADABLE;
+
+use crate::ports::AccountPortsRead;
+
+/// The balances of an account.
+pub const ALL_BALANCES: QueryMethod<QueryAllBalancesRequest, QueryAllBalancesResponse> =
+    QueryMethod::new("/cosmos.bank.v1beta1.Query/AllBalances");
+
+/// `account show <ADDRESS>`.
+#[derive(Debug, Deserialize, ToSchema, OperationRequest)]
+#[schema(as = AccountShowRequest)]
+#[serde(deny_unknown_fields)]
+pub struct Request {
+    /// The account's address, `aura1…`.
+    #[word]
+    pub address: String,
+}
+
+/// An account of the chain.
+#[derive(Debug, Serialize, ToSchema)]
+#[schema(as = AccountShowResponse)]
+pub struct Response {
+    /// The account's address, `aura1…`.
+    pub address: String,
+    /// The account's number, which its signatures name.
+    pub account_number: DecimalString,
+    /// The number of transactions the account signed so far.
+    pub sequence: DecimalString,
+    /// What the account holds, one coin per denomination.
+    pub balances: Vec<Coin>,
+}
+
+#[derive(Debug, OperationError)]
+pub enum Error {
+    /// The address is no account address of Aura.
+    #[refusal(bad_request, code = "address_invalid", message = "{reason}")]
+    AddressInvalid { reason: String },
+
+    /// The chain has no account of this address: it never received anything.
+    #[refusal(not_found, code = "account_not_found", message = "the chain has no account {address}")]
+    AccountNotFound { address: String },
+}
+
+/// The account's number and sequence from the auth module and its balances from the bank.
+#[operation(
+    summary = "Show an account: its number, sequence and balances",
+    identity = "none",
+    presentation(list = "balances", name = "denom")
+)]
+pub async fn handler(
+    context: &CallContext,
+    ports: &AccountPortsRead,
+    request: Request,
+) -> Result<Response, Refused<Error>> {
+    let address =
+        Address::parse(&request.address).map_err(|reason| Error::AddressInvalid { reason })?;
+
+    let Some(account) = ports.chain.account(context, &address).await? else {
+        return Err(Error::AccountNotFound {
+            address: address.to_string(),
+        }
+        .into());
+    };
+
+    let balances_request = QueryAllBalancesRequest {
+        address: address.to_string(),
+        ..Default::default()
+    };
+    let balances = ports
+        .chain
+        .query(context, ALL_BALANCES, &balances_request)
+        .await
+        .map_err(Failure::from)?
+        .balances
+        .into_iter()
+        .map(|coin| {
+            let amount = DecimalString::parse(&coin.amount)
+                .map_err(|problem| NODE_ANSWER_UNREADABLE.failure(problem))?;
+
+            Ok(Coin {
+                denom: coin.denom,
+                amount,
+            })
+        })
+        .collect::<Result<Vec<_>, Failure>>()?;
+
+    Ok(Response {
+        address: address.to_string(),
+        account_number: DecimalString::from(account.account_number),
+        sequence: DecimalString::from(account.sequence),
+        balances,
+    })
+}

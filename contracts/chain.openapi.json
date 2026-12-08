@@ -1,0 +1,163 @@
+{
+  "components": {
+    "schemas": {
+      "ChainStatusError": {
+        "description": "An error of `chain.query.status`.",
+        "properties": {
+          "error_type": {
+            "$ref": "#/components/schemas/KoreaErrorKind"
+          },
+          "code": {
+            "description": "A code of the framework or of a port, e.g. `invalid_request` or `unavailable`.",
+            "type": "string"
+          },
+          "message": {
+            "type": "string"
+          },
+          "effects": {
+            "description": "What happened before the operation failed.",
+            "items": {},
+            "type": "array"
+          }
+        },
+        "required": [
+          "error_type",
+          "code",
+          "message",
+          "effects"
+        ],
+        "type": "object"
+      },
+      "ChainStatusRequest": {
+        "additionalProperties": false,
+        "description": "`chain status` takes no field.",
+        "type": "object",
+        "x-korea-words": []
+      },
+      "ChainStatusResponse": {
+        "description": "The node of the call's network.",
+        "properties": {
+          "chain_id": {
+            "description": "The chain the node serves, e.g. `aura-local-1`.",
+            "type": "string"
+          },
+          "height": {
+            "$ref": "#/components/schemas/KoreaSafeInteger",
+            "description": "The height of the node's latest block."
+          },
+          "block_time": {
+            "description": "The time of the latest block, RFC 3339 as the node writes it.",
+            "type": "string"
+          },
+          "node_version": {
+            "description": "The version of the node's CometBFT.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "chain_id",
+          "height",
+          "block_time",
+          "node_version"
+        ],
+        "type": "object",
+        "x-korea-presentation": {}
+      },
+      "KoreaErrorKind": {
+        "description": "Rodzaj błędu: dziesięć rodzajów standardu Korea i przerwanie, jedyne bez statusu HTTP.",
+        "enum": [
+          "bad_request",
+          "unauthorized",
+          "forbidden",
+          "not_found",
+          "conflict",
+          "gone",
+          "payload_too_large",
+          "internal",
+          "bad_gateway",
+          "unavailable",
+          "cancelled"
+        ],
+        "type": "string"
+      },
+      "KoreaSafeInteger": {
+        "description": "A whole number within ±(2^53 − 1), which every host reads exactly.",
+        "maximum": 9007199254740991,
+        "minimum": -9007199254740991,
+        "type": "integer"
+      }
+    }
+  },
+  "info": {
+    "description": "Show the node of the network: the chain it serves, its height and version.",
+    "title": "chain",
+    "version": "0.1.0"
+  },
+  "openapi": "3.1.0",
+  "paths": {
+    "/query/status": {
+      "post": {
+        "description": "The node's own status, read with CometBFT's `status`.",
+        "operationId": "chain.query.status",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "examples": {
+                "the_localnet": {
+                  "value": {}
+                }
+              },
+              "schema": {
+                "$ref": "#/components/schemas/ChainStatusRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "examples": {
+                  "the_localnet": {
+                    "value": {
+                      "chain_id": "aura-local-1",
+                      "height": 1200,
+                      "block_time": "2026-12-08T12:00:00.000000000Z",
+                      "node_version": "0.38.26"
+                    }
+                  }
+                },
+                "schema": {
+                  "$ref": "#/components/schemas/ChainStatusResponse"
+                }
+              }
+            },
+            "description": "Successful response"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ChainStatusError"
+                }
+              }
+            },
+            "description": "Error response"
+          }
+        },
+        "summary": "Show the node of the network: chain, height and version",
+        "tags": [
+          "chain"
+        ],
+        "x-korea-audience": "person"
+      }
+    }
+  },
+  "tags": [
+    {
+      "description": "Show the node of the network: the chain it serves, its height and version.",
+      "name": "chain"
+    }
+  ]
+}

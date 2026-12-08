@@ -1,0 +1,221 @@
+{
+  "components": {
+    "schemas": {
+      "AccountShowError": {
+        "description": "An error of `account.query.show`.",
+        "properties": {
+          "error_type": {
+            "$ref": "#/components/schemas/KoreaErrorKind"
+          },
+          "code": {
+            "anyOf": [
+              {
+                "description": "`address_invalid` (bad_request): The address is no account address of Aura.\n`account_not_found` (not_found): The chain has no account of this address: it never received anything.",
+                "enum": [
+                  "address_invalid",
+                  "account_not_found"
+                ],
+                "type": "string"
+              },
+              {
+                "description": "A code of the framework or of a port, e.g. `invalid_request` or `unavailable`.",
+                "type": "string"
+              }
+            ],
+            "description": "The operation's own code, or a code from outside the operation."
+          },
+          "message": {
+            "type": "string"
+          },
+          "effects": {
+            "description": "What happened before the operation failed.",
+            "items": {},
+            "type": "array"
+          }
+        },
+        "required": [
+          "error_type",
+          "code",
+          "message",
+          "effects"
+        ],
+        "type": "object"
+      },
+      "AccountShowRequest": {
+        "additionalProperties": false,
+        "description": "`account show <ADDRESS>`.",
+        "properties": {
+          "address": {
+            "description": "The account's address, `aura1…`.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "address"
+        ],
+        "type": "object",
+        "x-korea-words": [
+          "address"
+        ]
+      },
+      "AccountShowResponse": {
+        "description": "An account of the chain.",
+        "properties": {
+          "address": {
+            "description": "The account's address, `aura1…`.",
+            "type": "string"
+          },
+          "account_number": {
+            "$ref": "#/components/schemas/KoreaDecimalString",
+            "description": "The account's number, which its signatures name."
+          },
+          "sequence": {
+            "$ref": "#/components/schemas/KoreaDecimalString",
+            "description": "The number of transactions the account signed so far."
+          },
+          "balances": {
+            "description": "What the account holds, one coin per denomination.",
+            "items": {
+              "$ref": "#/components/schemas/Coin"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "address",
+          "account_number",
+          "sequence",
+          "balances"
+        ],
+        "type": "object",
+        "x-korea-presentation": {
+          "list": "balances",
+          "name": "denom"
+        }
+      },
+      "Coin": {
+        "description": "An amount of one denomination.",
+        "properties": {
+          "denom": {
+            "description": "The denomination, e.g. `uakt`.",
+            "type": "string"
+          },
+          "amount": {
+            "$ref": "#/components/schemas/KoreaDecimalString",
+            "description": "The amount in the smallest unit, a decimal integer as text, e.g. `5000000`."
+          }
+        },
+        "required": [
+          "denom",
+          "amount"
+        ],
+        "type": "object"
+      },
+      "KoreaDecimalString": {
+        "description": "A whole number of any size in decimal digits, written as text so every host reads it exactly.",
+        "examples": [
+          "18446744073709551615"
+        ],
+        "format": "decimal_integer",
+        "pattern": "^(0|-?[1-9][0-9]*)$",
+        "type": "string"
+      },
+      "KoreaErrorKind": {
+        "description": "Rodzaj błędu: dziesięć rodzajów standardu Korea i przerwanie, jedyne bez statusu HTTP.",
+        "enum": [
+          "bad_request",
+          "unauthorized",
+          "forbidden",
+          "not_found",
+          "conflict",
+          "gone",
+          "payload_too_large",
+          "internal",
+          "bad_gateway",
+          "unavailable",
+          "cancelled"
+        ],
+        "type": "string"
+      }
+    }
+  },
+  "info": {
+    "description": "Show an account of the chain: its number, sequence and balances.",
+    "title": "account",
+    "version": "0.1.0"
+  },
+  "openapi": "3.1.0",
+  "paths": {
+    "/query/show": {
+      "post": {
+        "description": "The account's number and sequence from the auth module and its balances from the bank.",
+        "operationId": "account.query.show",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "examples": {
+                "the_account_of_alice": {
+                  "value": {
+                    "address": "aura1dp3qa77cvdc6rzytlu96aftw7exzp0ekrzz07u"
+                  }
+                }
+              },
+              "schema": {
+                "$ref": "#/components/schemas/AccountShowRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "examples": {
+                  "the_account_of_alice": {
+                    "value": {
+                      "address": "aura1dp3qa77cvdc6rzytlu96aftw7exzp0ekrzz07u",
+                      "account_number": "7",
+                      "sequence": "3",
+                      "balances": [
+                        {
+                          "denom": "uakt",
+                          "amount": "1000000000"
+                        }
+                      ]
+                    }
+                  }
+                },
+                "schema": {
+                  "$ref": "#/components/schemas/AccountShowResponse"
+                }
+              }
+            },
+            "description": "Successful response"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AccountShowError"
+                }
+              }
+            },
+            "description": "Error response"
+          }
+        },
+        "summary": "Show an account: its number, sequence and balances",
+        "tags": [
+          "account"
+        ],
+        "x-korea-audience": "person"
+      }
+    }
+  },
+  "tags": [
+    {
+      "description": "Show an account of the chain: its number, sequence and balances.",
+      "name": "account"
+    }
+  ]
+}

@@ -1,0 +1,32 @@
+{
+  "request": {
+    "address": "acme:agent",
+    "kind": "xagent",
+    "capabilities_hash": "2c26b46b68ffc68ff99b453c1d30413413422d706483bfa0f98a5e886266e7ae"
+  },
+  "response": {
+    "plan": {
+      "steps": [
+        "create the public service `acme:agent` of the kind xagent with the capabilities hash 2c26b46b68ffc68ff99b453c1d30413413422d706483bfa0f98a5e886266e7ae",
+        "sign with aura1dp3qa77cvdc6rzytlu96aftw7exzp0ekrzz07u, the active key of the identity",
+        "lock a deposit of 1000000 uakt",
+        "pay a fee of 3750 uakt for 150000 gas"
+      ],
+      "consent": "required",
+      "digest": "be5b4923d048a03d3296637e09dff25d00f487e46d54ec51952a8bace1f476e2"
+    },
+    "address": "acme:agent",
+    "kind": "xagent",
+    "capabilities_hash": "2c26b46b68ffc68ff99b453c1d30413413422d706483bfa0f98a5e886266e7ae",
+    "signer": "aura1dp3qa77cvdc6rzytlu96aftw7exzp0ekrzz07u",
+    "deposit": {
+      "denom": "uakt",
+      "amount": "1000000"
+    },
+    "gas": 150000,
+    "fee": {
+      "denom": "uakt",
+      "amount": "3750"
+    }
+  }
+}

@@ -462,6 +462,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "korea-build"
+version = "0.1.0"
+dependencies = [
+ "serde_json",
+]
+
+[[package]]
 name = "korea-core"
 version = "0.1.0"
 dependencies = [
@@ -1187,6 +1194,100 @@ dependencies = [
  "x-core",
  "x-ports",
  "x-ports-conformance",
+ "x-scenario",
+]
+
+[[package]]
+name = "x-router-account"
+version = "0.1.0"
+dependencies = [
+ "aura-chain-sdk",
+ "futures",
+ "korea-build",
+ "korea-core",
+ "serde",
+ "serde_json",
+ "utoipa",
+ "wasm-bindgen-test",
+ "x-core",
+ "x-flow",
+ "x-ports",
+ "x-ports-substitute",
+ "x-scenario",
+]
+
+[[package]]
+name = "x-router-chain"
+version = "0.1.0"
+dependencies = [
+ "futures",
+ "korea-build",
+ "korea-core",
+ "serde",
+ "serde_json",
+ "utoipa",
+ "wasm-bindgen-test",
+ "x-core",
+ "x-flow",
+ "x-ports",
+ "x-ports-substitute",
+ "x-scenario",
+]
+
+[[package]]
+name = "x-router-identity"
+version = "0.1.0"
+dependencies = [
+ "aura-chain-sdk",
+ "futures",
+ "korea-build",
+ "korea-core",
+ "serde",
+ "serde_json",
+ "utoipa",
+ "wasm-bindgen-test",
+ "x-core",
+ "x-flow",
+ "x-ports",
+ "x-ports-substitute",
+ "x-scenario",
+]
+
+[[package]]
+name = "x-router-key"
+version = "0.1.0"
+dependencies = [
+ "futures",
+ "korea-build",
+ "korea-core",
+ "serde",
+ "serde_json",
+ "utoipa",
+ "wasm-bindgen-test",
+ "x-core",
+ "x-flow",
+ "x-ports",
+ "x-ports-substitute",
+ "x-scenario",
+]
+
+[[package]]
+name = "x-router-service"
+version = "0.1.0"
+dependencies = [
+ "aura-chain-sdk",
+ "futures",
+ "hex",
+ "korea-build",
+ "korea-core",
+ "serde",
+ "serde_json",
+ "utoipa",
+ "wasm-bindgen-test",
+ "x-core",
+ "x-flow",
+ "x-ports",
+ "x-ports-substitute",
  "x-scenario",
 ]
 

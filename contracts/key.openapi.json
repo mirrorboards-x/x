@@ -1,0 +1,179 @@
+{
+  "components": {
+    "schemas": {
+      "Key": {
+        "description": "One key of the signer.",
+        "properties": {
+          "label": {
+            "description": "The label a person points at the key with, e.g. `tenant`.",
+            "type": "string"
+          },
+          "public_key": {
+            "description": "The compressed secp256k1 public key, hex: what identifies the key.",
+            "type": "string"
+          },
+          "address": {
+            "description": "The account address of the key, `aura1…`.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "label",
+          "public_key",
+          "address"
+        ],
+        "type": "object"
+      },
+      "KeyListError": {
+        "description": "An error of `key.query.list`.",
+        "properties": {
+          "error_type": {
+            "$ref": "#/components/schemas/KoreaErrorKind"
+          },
+          "code": {
+            "description": "A code of the framework or of a port, e.g. `invalid_request` or `unavailable`.",
+            "type": "string"
+          },
+          "message": {
+            "type": "string"
+          },
+          "effects": {
+            "description": "What happened before the operation failed.",
+            "items": {},
+            "type": "array"
+          }
+        },
+        "required": [
+          "error_type",
+          "code",
+          "message",
+          "effects"
+        ],
+        "type": "object"
+      },
+      "KeyListRequest": {
+        "additionalProperties": false,
+        "description": "`key list` takes no field.",
+        "type": "object",
+        "x-korea-words": []
+      },
+      "KeyListResponse": {
+        "description": "The keys of the signer, in the order of their labels.",
+        "properties": {
+          "keys": {
+            "items": {
+              "$ref": "#/components/schemas/Key"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "keys"
+        ],
+        "type": "object",
+        "x-korea-presentation": {
+          "list": "keys",
+          "name": "label"
+        }
+      },
+      "KoreaErrorKind": {
+        "description": "Rodzaj błędu: dziesięć rodzajów standardu Korea i przerwanie, jedyne bez statusu HTTP.",
+        "enum": [
+          "bad_request",
+          "unauthorized",
+          "forbidden",
+          "not_found",
+          "conflict",
+          "gone",
+          "payload_too_large",
+          "internal",
+          "bad_gateway",
+          "unavailable",
+          "cancelled"
+        ],
+        "type": "string"
+      }
+    }
+  },
+  "info": {
+    "description": "List the keys this host signs with: their labels, public keys and addresses.",
+    "title": "key",
+    "version": "0.1.0"
+  },
+  "openapi": "3.1.0",
+  "paths": {
+    "/query/list": {
+      "post": {
+        "description": "The keys the host's signer port holds. The list never leaves this computer: it reaches no network.",
+        "operationId": "key.query.list",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "examples": {
+                "the_test_keys": {
+                  "value": {}
+                }
+              },
+              "schema": {
+                "$ref": "#/components/schemas/KeyListRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "examples": {
+                  "the_test_keys": {
+                    "value": {
+                      "keys": [
+                        {
+                          "label": "alice",
+                          "public_key": "031b7a4a14fc326bfd9d058e43153cf1327b069ba6fda3e8dca8958c567b320ba7",
+                          "address": "aura1dp3qa77cvdc6rzytlu96aftw7exzp0ekrzz07u"
+                        },
+                        {
+                          "label": "bob",
+                          "public_key": "0378ebb3fa90fdccade9e947d899a0eb38d884160ef473f6df74791063d258c109",
+                          "address": "aura1lm34hgxcg0pmxhvghyg65axhhqj4u3kxqczcd4"
+                        }
+                      ]
+                    }
+                  }
+                },
+                "schema": {
+                  "$ref": "#/components/schemas/KeyListResponse"
+                }
+              }
+            },
+            "description": "Successful response"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/KeyListError"
+                }
+              }
+            },
+            "description": "Error response"
+          }
+        },
+        "summary": "List the keys this host signs with",
+        "tags": [
+          "key"
+        ],
+        "x-korea-audience": "person",
+        "x-korea-network": "none"
+      }
+    }
+  },
+  "tags": [
+    {
+      "description": "List the keys this host signs with: their labels, public keys and addresses.",
+      "name": "key"
+    }
+  ]
+}

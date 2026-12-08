@@ -1,0 +1,33 @@
+{
+  "request": {
+    "name": "beta-team"
+  },
+  "response": {
+    "plan": {
+      "steps": [
+        "create the identity `beta-team` controlled by aura1dp3qa77cvdc6rzytlu96aftw7exzp0ekrzz07u",
+        "make aura1dp3qa77cvdc6rzytlu96aftw7exzp0ekrzz07u its active key at once",
+        "pay 5000000 uakt for the name and lock a deposit of 5000000 uakt",
+        "pay a fee of 3750 uakt for 150000 gas"
+      ],
+      "consent": "required",
+      "digest": "df49e5eb654e7319734d718c16b70a388e9c6ac443571061ba56aff24abad374"
+    },
+    "name": "beta-team",
+    "control_key": "aura1dp3qa77cvdc6rzytlu96aftw7exzp0ekrzz07u",
+    "active_key": "aura1dp3qa77cvdc6rzytlu96aftw7exzp0ekrzz07u",
+    "name_price": {
+      "denom": "uakt",
+      "amount": "5000000"
+    },
+    "deposit": {
+      "denom": "uakt",
+      "amount": "5000000"
+    },
+    "gas": 150000,
+    "fee": {
+      "denom": "uakt",
+      "amount": "3750"
+    }
+  }
+}

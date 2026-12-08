@@ -1,0 +1,840 @@
+{
+  "components": {
+    "schemas": {
+      "Coin": {
+        "description": "An amount of one denomination.",
+        "properties": {
+          "denom": {
+            "description": "The denomination, e.g. `uakt`.",
+            "type": "string"
+          },
+          "amount": {
+            "$ref": "#/components/schemas/KoreaDecimalString",
+            "description": "The amount in the smallest unit, a decimal integer as text, e.g. `5000000`."
+          }
+        },
+        "required": [
+          "denom",
+          "amount"
+        ],
+        "type": "object"
+      },
+      "KoreaDecimalString": {
+        "description": "A whole number of any size in decimal digits, written as text so every host reads it exactly.",
+        "examples": [
+          "18446744073709551615"
+        ],
+        "format": "decimal_integer",
+        "pattern": "^(0|-?[1-9][0-9]*)$",
+        "type": "string"
+      },
+      "KoreaErrorKind": {
+        "description": "Rodzaj błędu: dziesięć rodzajów standardu Korea i przerwanie, jedyne bez statusu HTTP.",
+        "enum": [
+          "bad_request",
+          "unauthorized",
+          "forbidden",
+          "not_found",
+          "conflict",
+          "gone",
+          "payload_too_large",
+          "internal",
+          "bad_gateway",
+          "unavailable",
+          "cancelled"
+        ],
+        "type": "string"
+      },
+      "KoreaPlanDigest": {
+        "description": "The digest of a plan: 64 lowercase hex digits. The host fills it after the person consented to the plan; a person never types it.",
+        "format": "plan_digest",
+        "type": "string"
+      },
+      "KoreaPlanWithConsent": {
+        "description": "The fixed part of a plan: its steps, whether running it needs a person's consent, and its digest, which the command takes back as `plan_digest`.",
+        "properties": {
+          "steps": {
+            "description": "What the command changes, in order: one English sentence per step.",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "consent": {
+            "description": "`required`: the host shows the plan and asks the person before the command runs.",
+            "enum": [
+              "required"
+            ],
+            "type": "string"
+          },
+          "digest": {
+            "$ref": "#/components/schemas/KoreaPlanDigest"
+          }
+        },
+        "required": [
+          "steps",
+          "consent",
+          "digest"
+        ],
+        "type": "object"
+      },
+      "KoreaSafeInteger": {
+        "description": "A whole number within ±(2^53 − 1), which every host reads exactly.",
+        "maximum": 9007199254740991,
+        "minimum": -9007199254740991,
+        "type": "integer"
+      },
+      "Service": {
+        "description": "A service of the registry.",
+        "properties": {
+          "id": {
+            "$ref": "#/components/schemas/KoreaDecimalString",
+            "description": "The service's number on the chain."
+          },
+          "address": {
+            "description": "`<identity>:<name>`, e.g. `acme:public`.",
+            "type": "string"
+          },
+          "identity": {
+            "description": "The identity the service belongs to.",
+            "type": "string"
+          },
+          "name": {
+            "type": "string"
+          },
+          "kind": {
+            "description": "`xagent`, `xmcp`, `xserver` or `xautomation`; `null` for a sealed service.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "capabilities_hash": {
+            "description": "The hash of the service's off-chain description, hex; `null` for a sealed service.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "sealed": {
+            "type": "boolean"
+          },
+          "deposit": {
+            "$ref": "#/components/schemas/Coin",
+            "description": "What the service locked."
+          }
+        },
+        "required": [
+          "id",
+          "address",
+          "identity",
+          "name",
+          "kind",
+          "capabilities_hash",
+          "sealed",
+          "deposit"
+        ],
+        "type": "object"
+      },
+      "ServiceCreateError": {
+        "description": "An error of `service.command.create`.",
+        "properties": {
+          "error_type": {
+            "$ref": "#/components/schemas/KoreaErrorKind"
+          },
+          "code": {
+            "anyOf": [
+              {
+                "description": "`service_address_invalid` (bad_request): The address is not `<identity>:<name>`.\n`capabilities_hash_invalid` (bad_request): The capabilities hash is not 64 hex digits.\n`kind_invalid` (bad_request): The chain takes no public service of this kind.\n`identity_not_found` (not_found): No identity has the name of the address.\n`not_active_key` (forbidden): The acting key is not the identity's active key, which signs for its services.\n`service_name_taken` (conflict): The identity has a service of this name.",
+                "enum": [
+                  "service_address_invalid",
+                  "capabilities_hash_invalid",
+                  "kind_invalid",
+                  "identity_not_found",
+                  "not_active_key",
+                  "service_name_taken"
+                ],
+                "type": "string"
+              },
+              {
+                "description": "A code of the framework or of a port, e.g. `invalid_request` or `unavailable`.",
+                "type": "string"
+              }
+            ],
+            "description": "The operation's own code, or a code from outside the operation."
+          },
+          "message": {
+            "type": "string"
+          },
+          "effects": {
+            "description": "What happened before the operation failed.",
+            "items": {},
+            "type": "array"
+          }
+        },
+        "required": [
+          "error_type",
+          "code",
+          "message",
+          "effects"
+        ],
+        "type": "object"
+      },
+      "ServiceCreatePlan": {
+        "description": "What creating the service does and costs.",
+        "properties": {
+          "plan": {
+            "$ref": "#/components/schemas/KoreaPlanWithConsent",
+            "description": "Creating a service locks coins, so it asks the person first."
+          },
+          "address": {
+            "type": "string"
+          },
+          "kind": {
+            "type": "string"
+          },
+          "capabilities_hash": {
+            "type": "string"
+          },
+          "signer": {
+            "description": "The active key of the identity, the acting key, which signs.",
+            "type": "string"
+          },
+          "deposit": {
+            "$ref": "#/components/schemas/Coin",
+            "description": "What the service locks while it exists."
+          },
+          "gas": {
+            "$ref": "#/components/schemas/KoreaSafeInteger",
+            "description": "The gas the transaction asks for."
+          },
+          "fee": {
+            "$ref": "#/components/schemas/Coin"
+          }
+        },
+        "required": [
+          "plan",
+          "address",
+          "kind",
+          "capabilities_hash",
+          "signer",
+          "deposit",
+          "gas",
+          "fee"
+        ],
+        "type": "object",
+        "x-korea-presentation": {}
+      },
+      "ServiceCreatePlanError": {
+        "description": "An error of `service.query.create`.",
+        "properties": {
+          "error_type": {
+            "$ref": "#/components/schemas/KoreaErrorKind"
+          },
+          "code": {
+            "anyOf": [
+              {
+                "description": "`service_address_invalid` (bad_request): The address is not `<identity>:<name>`.\n`capabilities_hash_invalid` (bad_request): The capabilities hash is not 64 hex digits.\n`kind_invalid` (bad_request): The chain takes no public service of this kind.\n`identity_not_found` (not_found): No identity has the name of the address.\n`not_active_key` (forbidden): The acting key is not the identity's active key, which signs for its services.\n`service_name_taken` (conflict): The identity has a service of this name.",
+                "enum": [
+                  "service_address_invalid",
+                  "capabilities_hash_invalid",
+                  "kind_invalid",
+                  "identity_not_found",
+                  "not_active_key",
+                  "service_name_taken"
+                ],
+                "type": "string"
+              },
+              {
+                "description": "A code of the framework or of a port, e.g. `invalid_request` or `unavailable`.",
+                "type": "string"
+              }
+            ],
+            "description": "The operation's own code, or a code from outside the operation."
+          },
+          "message": {
+            "type": "string"
+          },
+          "effects": {
+            "description": "What happened before the operation failed.",
+            "items": {},
+            "type": "array"
+          }
+        },
+        "required": [
+          "error_type",
+          "code",
+          "message",
+          "effects"
+        ],
+        "type": "object"
+      },
+      "ServiceCreateRequest": {
+        "additionalProperties": false,
+        "description": "The command and its plan take this request.",
+        "properties": {
+          "address": {
+            "description": "The new service's address, `<identity>:<name>`, e.g. `acme:public`.",
+            "type": "string"
+          },
+          "kind": {
+            "description": "The kind of the public service: `xagent`, `xmcp`, `xserver` or `xautomation`; the chain\ndecides which kinds are valid.",
+            "type": "string"
+          },
+          "capabilities_hash": {
+            "description": "The SHA-256 of the service's off-chain description, 64 hex digits.",
+            "type": "string"
+          },
+          "plan_digest": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/KoreaPlanDigest",
+                "description": "The digest of the plan the person saw; the host fills it."
+              }
+            ]
+          }
+        },
+        "required": [
+          "address",
+          "kind",
+          "capabilities_hash"
+        ],
+        "type": "object",
+        "x-korea-words": [
+          "address"
+        ]
+      },
+      "ServiceCreateResponse": {
+        "description": "The service created.",
+        "properties": {
+          "id": {
+            "$ref": "#/components/schemas/KoreaDecimalString",
+            "description": "The new service's number on the chain."
+          },
+          "address": {
+            "type": "string"
+          },
+          "transaction": {
+            "$ref": "#/components/schemas/Transaction",
+            "description": "The transaction that created it."
+          }
+        },
+        "required": [
+          "id",
+          "address",
+          "transaction"
+        ],
+        "type": "object",
+        "x-korea-presentation": {}
+      },
+      "ServiceListError": {
+        "description": "An error of `service.query.list`.",
+        "properties": {
+          "error_type": {
+            "$ref": "#/components/schemas/KoreaErrorKind"
+          },
+          "code": {
+            "anyOf": [
+              {
+                "description": "`identity_not_found` (not_found): No identity has this name.",
+                "enum": [
+                  "identity_not_found"
+                ],
+                "type": "string"
+              },
+              {
+                "description": "A code of the framework or of a port, e.g. `invalid_request` or `unavailable`.",
+                "type": "string"
+              }
+            ],
+            "description": "The operation's own code, or a code from outside the operation."
+          },
+          "message": {
+            "type": "string"
+          },
+          "effects": {
+            "description": "What happened before the operation failed.",
+            "items": {},
+            "type": "array"
+          }
+        },
+        "required": [
+          "error_type",
+          "code",
+          "message",
+          "effects"
+        ],
+        "type": "object"
+      },
+      "ServiceListRequest": {
+        "additionalProperties": false,
+        "description": "`service list <IDENTITY>`.",
+        "properties": {
+          "identity": {
+            "description": "The identity whose services are listed, e.g. `acme`.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "identity"
+        ],
+        "type": "object",
+        "x-korea-words": [
+          "identity"
+        ]
+      },
+      "ServiceListResponse": {
+        "description": "The services of the identity.",
+        "properties": {
+          "services": {
+            "items": {
+              "$ref": "#/components/schemas/Service"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "services"
+        ],
+        "type": "object",
+        "x-korea-presentation": {
+          "list": "services",
+          "name": "address"
+        }
+      },
+      "ServiceShowError": {
+        "description": "An error of `service.query.show`.",
+        "properties": {
+          "error_type": {
+            "$ref": "#/components/schemas/KoreaErrorKind"
+          },
+          "code": {
+            "anyOf": [
+              {
+                "description": "`service_address_invalid` (bad_request): The address is not `<identity>:<name>`.\n`service_not_found` (not_found): No service has this address.",
+                "enum": [
+                  "service_address_invalid",
+                  "service_not_found"
+                ],
+                "type": "string"
+              },
+              {
+                "description": "A code of the framework or of a port, e.g. `invalid_request` or `unavailable`.",
+                "type": "string"
+              }
+            ],
+            "description": "The operation's own code, or a code from outside the operation."
+          },
+          "message": {
+            "type": "string"
+          },
+          "effects": {
+            "description": "What happened before the operation failed.",
+            "items": {},
+            "type": "array"
+          }
+        },
+        "required": [
+          "error_type",
+          "code",
+          "message",
+          "effects"
+        ],
+        "type": "object"
+      },
+      "ServiceShowRequest": {
+        "additionalProperties": false,
+        "description": "`service show <ADDRESS>`.",
+        "properties": {
+          "address": {
+            "description": "The service's address, `<identity>:<name>`, e.g. `acme:public`.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "address"
+        ],
+        "type": "object",
+        "x-korea-words": [
+          "address"
+        ]
+      },
+      "ServiceShowResponse": {
+        "description": "The service of the address.",
+        "properties": {
+          "service": {
+            "$ref": "#/components/schemas/Service"
+          }
+        },
+        "required": [
+          "service"
+        ],
+        "type": "object",
+        "x-korea-presentation": {}
+      },
+      "Transaction": {
+        "description": "A transaction a block took.",
+        "properties": {
+          "hash": {
+            "description": "The transaction's hash, upper-case hex, as the node names it.",
+            "type": "string"
+          },
+          "height": {
+            "$ref": "#/components/schemas/KoreaSafeInteger",
+            "description": "The height of the block that took it."
+          },
+          "gas_wanted": {
+            "$ref": "#/components/schemas/KoreaSafeInteger",
+            "description": "The gas the transaction asked for."
+          },
+          "gas_used": {
+            "$ref": "#/components/schemas/KoreaSafeInteger",
+            "description": "The gas it used."
+          },
+          "fee": {
+            "$ref": "#/components/schemas/Coin",
+            "description": "The fee it paid."
+          }
+        },
+        "required": [
+          "hash",
+          "height",
+          "gas_wanted",
+          "gas_used",
+          "fee"
+        ],
+        "type": "object"
+      }
+    }
+  },
+  "info": {
+    "description": "Show, list and create the services of Aura's registry.",
+    "title": "service",
+    "version": "0.1.0"
+  },
+  "openapi": "3.1.0",
+  "paths": {
+    "/command/create": {
+      "post": {
+        "description": "Creates a public service of an identity: its active key, the acting key, signs `MsgCreateService` and pays the deposit and the fee.",
+        "operationId": "service.command.create",
+        "parameters": [
+          {
+            "description": "Request proof of the acting identity",
+            "in": "header",
+            "name": "x-xkeys-proof",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "examples": {
+                "an_agent_of_acme": {
+                  "value": {
+                    "address": "acme:agent",
+                    "kind": "xagent",
+                    "capabilities_hash": "2c26b46b68ffc68ff99b453c1d30413413422d706483bfa0f98a5e886266e7ae"
+                  }
+                }
+              },
+              "schema": {
+                "$ref": "#/components/schemas/ServiceCreateRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "examples": {
+                  "an_agent_of_acme": {
+                    "value": {
+                      "id": "2",
+                      "address": "acme:agent",
+                      "transaction": {
+                        "hash": "D0329C10A3A36727DAF995C653E32A3599F6E4B16BF7CA042D6E35DECDD31842",
+                        "height": 1201,
+                        "gas_wanted": 150000,
+                        "gas_used": 100000,
+                        "fee": {
+                          "denom": "uakt",
+                          "amount": "3750"
+                        }
+                      }
+                    }
+                  }
+                },
+                "schema": {
+                  "$ref": "#/components/schemas/ServiceCreateResponse"
+                }
+              }
+            },
+            "description": "Successful response"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ServiceCreateError"
+                }
+              }
+            },
+            "description": "Error response"
+          }
+        },
+        "summary": "Create a public service of an identity",
+        "tags": [
+          "service"
+        ],
+        "x-korea-audience": "person"
+      }
+    },
+    "/query/create": {
+      "post": {
+        "description": "The plan of `service create`: the identity's active key is the acting key, the address is free, the deposit, and the fee of a simulated transaction.",
+        "operationId": "service.query.create",
+        "parameters": [
+          {
+            "description": "Request proof of the acting identity",
+            "in": "header",
+            "name": "x-xkeys-proof",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "examples": {
+                "an_agent_of_acme": {
+                  "value": {
+                    "address": "acme:agent",
+                    "kind": "xagent",
+                    "capabilities_hash": "2c26b46b68ffc68ff99b453c1d30413413422d706483bfa0f98a5e886266e7ae"
+                  }
+                }
+              },
+              "schema": {
+                "$ref": "#/components/schemas/ServiceCreateRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "examples": {
+                  "an_agent_of_acme": {
+                    "value": {
+                      "plan": {
+                        "steps": [
+                          "create the public service `acme:agent` of the kind xagent with the capabilities hash 2c26b46b68ffc68ff99b453c1d30413413422d706483bfa0f98a5e886266e7ae",
+                          "sign with aura1dp3qa77cvdc6rzytlu96aftw7exzp0ekrzz07u, the active key of the identity",
+                          "lock a deposit of 1000000 uakt",
+                          "pay a fee of 3750 uakt for 150000 gas"
+                        ],
+                        "consent": "required",
+                        "digest": "be5b4923d048a03d3296637e09dff25d00f487e46d54ec51952a8bace1f476e2"
+                      },
+                      "address": "acme:agent",
+                      "kind": "xagent",
+                      "capabilities_hash": "2c26b46b68ffc68ff99b453c1d30413413422d706483bfa0f98a5e886266e7ae",
+                      "signer": "aura1dp3qa77cvdc6rzytlu96aftw7exzp0ekrzz07u",
+                      "deposit": {
+                        "denom": "uakt",
+                        "amount": "1000000"
+                      },
+                      "gas": 150000,
+                      "fee": {
+                        "denom": "uakt",
+                        "amount": "3750"
+                      }
+                    }
+                  }
+                },
+                "schema": {
+                  "$ref": "#/components/schemas/ServiceCreatePlan"
+                }
+              }
+            },
+            "description": "Successful response"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ServiceCreatePlanError"
+                }
+              }
+            },
+            "description": "Error response"
+          }
+        },
+        "summary": "Plan the creation of a service",
+        "tags": [
+          "service"
+        ],
+        "x-korea-audience": "person"
+      }
+    },
+    "/query/list": {
+      "post": {
+        "description": "The services of an identity, in the order of the chain.",
+        "operationId": "service.query.list",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "examples": {
+                "the_services_of_acme": {
+                  "value": {
+                    "identity": "acme"
+                  }
+                }
+              },
+              "schema": {
+                "$ref": "#/components/schemas/ServiceListRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "examples": {
+                  "the_services_of_acme": {
+                    "value": {
+                      "services": [
+                        {
+                          "id": "1",
+                          "address": "acme:public",
+                          "identity": "acme",
+                          "name": "public",
+                          "kind": "xmcp",
+                          "capabilities_hash": "9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08",
+                          "sealed": false,
+                          "deposit": {
+                            "denom": "uakt",
+                            "amount": "1000000"
+                          }
+                        }
+                      ]
+                    }
+                  }
+                },
+                "schema": {
+                  "$ref": "#/components/schemas/ServiceListResponse"
+                }
+              }
+            },
+            "description": "Successful response"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ServiceListError"
+                }
+              }
+            },
+            "description": "Error response"
+          }
+        },
+        "summary": "List the services of an identity",
+        "tags": [
+          "service"
+        ],
+        "x-korea-audience": "person"
+      }
+    },
+    "/query/show": {
+      "post": {
+        "description": "The service of an address, as the registry holds it.",
+        "operationId": "service.query.show",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "examples": {
+                "the_public_service_of_acme": {
+                  "value": {
+                    "address": "acme:public"
+                  }
+                }
+              },
+              "schema": {
+                "$ref": "#/components/schemas/ServiceShowRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "examples": {
+                  "the_public_service_of_acme": {
+                    "value": {
+                      "service": {
+                        "id": "1",
+                        "address": "acme:public",
+                        "identity": "acme",
+                        "name": "public",
+                        "kind": "xmcp",
+                        "capabilities_hash": "9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08",
+                        "sealed": false,
+                        "deposit": {
+                          "denom": "uakt",
+                          "amount": "1000000"
+                        }
+                      }
+                    }
+                  }
+                },
+                "schema": {
+                  "$ref": "#/components/schemas/ServiceShowResponse"
+                }
+              }
+            },
+            "description": "Successful response"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ServiceShowError"
+                }
+              }
+            },
+            "description": "Error response"
+          }
+        },
+        "summary": "Show the service of an address",
+        "tags": [
+          "service"
+        ],
+        "x-korea-audience": "person"
+      }
+    }
+  },
+  "tags": [
+    {
+      "description": "Show, list and create the services of Aura's registry.",
+      "name": "service"
+    }
+  ]
+}

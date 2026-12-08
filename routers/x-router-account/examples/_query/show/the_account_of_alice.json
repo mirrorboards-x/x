@@ -1,0 +1,16 @@
+{
+  "request": {
+    "address": "aura1dp3qa77cvdc6rzytlu96aftw7exzp0ekrzz07u"
+  },
+  "response": {
+    "address": "aura1dp3qa77cvdc6rzytlu96aftw7exzp0ekrzz07u",
+    "account_number": "7",
+    "sequence": "3",
+    "balances": [
+      {
+        "denom": "uakt",
+        "amount": "1000000000"
+      }
+    ]
+  }
+}

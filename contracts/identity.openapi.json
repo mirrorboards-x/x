@@ -1,0 +1,823 @@
+{
+  "components": {
+    "schemas": {
+      "Coin": {
+        "description": "An amount of one denomination.",
+        "properties": {
+          "denom": {
+            "description": "The denomination, e.g. `uakt`.",
+            "type": "string"
+          },
+          "amount": {
+            "$ref": "#/components/schemas/KoreaDecimalString",
+            "description": "The amount in the smallest unit, a decimal integer as text, e.g. `5000000`."
+          }
+        },
+        "required": [
+          "denom",
+          "amount"
+        ],
+        "type": "object"
+      },
+      "Identity": {
+        "description": "An identity of the registry.",
+        "properties": {
+          "id": {
+            "$ref": "#/components/schemas/KoreaDecimalString",
+            "description": "The identity's number on the chain."
+          },
+          "name": {
+            "description": "The identity's name, e.g. `acme` or `acme/agent`.",
+            "type": "string"
+          },
+          "status": {
+            "description": "`enabled`, `disabled` or `deleted`.",
+            "type": "string"
+          },
+          "control_key": {
+            "description": "The key that controls the identity, `aura1…`.",
+            "type": "string"
+          },
+          "active_key": {
+            "description": "The key that acts for the identity, `aura1…`; `null` until one is accepted.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "pending_active_key": {
+            "description": "An active key offered and not yet accepted.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "deposit": {
+            "$ref": "#/components/schemas/Coin",
+            "description": "What the identity locked."
+          }
+        },
+        "required": [
+          "id",
+          "name",
+          "status",
+          "control_key",
+          "active_key",
+          "pending_active_key",
+          "deposit"
+        ],
+        "type": "object"
+      },
+      "IdentityCreateError": {
+        "description": "An error of `identity.command.create`.",
+        "properties": {
+          "error_type": {
+            "$ref": "#/components/schemas/KoreaErrorKind"
+          },
+          "code": {
+            "anyOf": [
+              {
+                "description": "`address_invalid` (bad_request): The active key is no account address of Aura.\n`name_invalid` (bad_request): The chain takes no identity of this name.\n`name_taken` (conflict): Another identity has the name.",
+                "enum": [
+                  "address_invalid",
+                  "name_invalid",
+                  "name_taken"
+                ],
+                "type": "string"
+              },
+              {
+                "description": "A code of the framework or of a port, e.g. `invalid_request` or `unavailable`.",
+                "type": "string"
+              }
+            ],
+            "description": "The operation's own code, or a code from outside the operation."
+          },
+          "message": {
+            "type": "string"
+          },
+          "effects": {
+            "description": "What happened before the operation failed.",
+            "items": {},
+            "type": "array"
+          }
+        },
+        "required": [
+          "error_type",
+          "code",
+          "message",
+          "effects"
+        ],
+        "type": "object"
+      },
+      "IdentityCreatePlan": {
+        "description": "What creating the identity does and costs.",
+        "properties": {
+          "plan": {
+            "$ref": "#/components/schemas/KoreaPlanWithConsent",
+            "description": "Creating an identity pays and locks coins, so it asks the person first."
+          },
+          "name": {
+            "type": "string"
+          },
+          "control_key": {
+            "description": "The control key, the acting key's address.",
+            "type": "string"
+          },
+          "active_key": {
+            "type": "string"
+          },
+          "name_price": {
+            "$ref": "#/components/schemas/Coin",
+            "description": "What the name costs; the chain keeps it."
+          },
+          "deposit": {
+            "$ref": "#/components/schemas/Coin",
+            "description": "What the identity locks while it exists."
+          },
+          "gas": {
+            "$ref": "#/components/schemas/KoreaSafeInteger",
+            "description": "The gas the transaction asks for."
+          },
+          "fee": {
+            "$ref": "#/components/schemas/Coin"
+          }
+        },
+        "required": [
+          "plan",
+          "name",
+          "control_key",
+          "active_key",
+          "name_price",
+          "deposit",
+          "gas",
+          "fee"
+        ],
+        "type": "object",
+        "x-korea-presentation": {}
+      },
+      "IdentityCreatePlanError": {
+        "description": "An error of `identity.query.create`.",
+        "properties": {
+          "error_type": {
+            "$ref": "#/components/schemas/KoreaErrorKind"
+          },
+          "code": {
+            "anyOf": [
+              {
+                "description": "`address_invalid` (bad_request): The active key is no account address of Aura.\n`name_invalid` (bad_request): The chain takes no identity of this name.\n`name_taken` (conflict): Another identity has the name.",
+                "enum": [
+                  "address_invalid",
+                  "name_invalid",
+                  "name_taken"
+                ],
+                "type": "string"
+              },
+              {
+                "description": "A code of the framework or of a port, e.g. `invalid_request` or `unavailable`.",
+                "type": "string"
+              }
+            ],
+            "description": "The operation's own code, or a code from outside the operation."
+          },
+          "message": {
+            "type": "string"
+          },
+          "effects": {
+            "description": "What happened before the operation failed.",
+            "items": {},
+            "type": "array"
+          }
+        },
+        "required": [
+          "error_type",
+          "code",
+          "message",
+          "effects"
+        ],
+        "type": "object"
+      },
+      "IdentityCreateRequest": {
+        "additionalProperties": false,
+        "description": "The command and its plan take this request.",
+        "properties": {
+          "name": {
+            "description": "The new identity's name, e.g. `acme`; the chain decides which names are valid.",
+            "type": "string"
+          },
+          "active_key": {
+            "description": "The identity's active key, `aura1…`; without it, the acting key's own address, which\nthe chain accepts at once (ID-47).",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "plan_digest": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/KoreaPlanDigest",
+                "description": "The digest of the plan the person saw; the host fills it."
+              }
+            ]
+          }
+        },
+        "required": [
+          "name"
+        ],
+        "type": "object",
+        "x-korea-words": [
+          "name"
+        ]
+      },
+      "IdentityCreateResponse": {
+        "description": "The identity created.",
+        "properties": {
+          "id": {
+            "$ref": "#/components/schemas/KoreaDecimalString",
+            "description": "The new identity's number on the chain."
+          },
+          "name": {
+            "type": "string"
+          },
+          "transaction": {
+            "$ref": "#/components/schemas/Transaction",
+            "description": "The transaction that created it."
+          }
+        },
+        "required": [
+          "id",
+          "name",
+          "transaction"
+        ],
+        "type": "object",
+        "x-korea-presentation": {}
+      },
+      "IdentityListError": {
+        "description": "An error of `identity.query.list`.",
+        "properties": {
+          "error_type": {
+            "$ref": "#/components/schemas/KoreaErrorKind"
+          },
+          "code": {
+            "anyOf": [
+              {
+                "description": "`address_invalid` (bad_request): The control key is no account address of Aura.",
+                "enum": [
+                  "address_invalid"
+                ],
+                "type": "string"
+              },
+              {
+                "description": "A code of the framework or of a port, e.g. `invalid_request` or `unavailable`.",
+                "type": "string"
+              }
+            ],
+            "description": "The operation's own code, or a code from outside the operation."
+          },
+          "message": {
+            "type": "string"
+          },
+          "effects": {
+            "description": "What happened before the operation failed.",
+            "items": {},
+            "type": "array"
+          }
+        },
+        "required": [
+          "error_type",
+          "code",
+          "message",
+          "effects"
+        ],
+        "type": "object"
+      },
+      "IdentityListRequest": {
+        "additionalProperties": false,
+        "description": "`identity list --control-key <ADDRESS>`.",
+        "properties": {
+          "control_key": {
+            "description": "The control key whose identities are listed, `aura1…`.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "control_key"
+        ],
+        "type": "object",
+        "x-korea-words": []
+      },
+      "IdentityListResponse": {
+        "description": "The identities of the control key.",
+        "properties": {
+          "identities": {
+            "items": {
+              "$ref": "#/components/schemas/Identity"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "identities"
+        ],
+        "type": "object",
+        "x-korea-presentation": {
+          "list": "identities",
+          "name": "name"
+        }
+      },
+      "IdentityShowError": {
+        "description": "An error of `identity.query.show`.",
+        "properties": {
+          "error_type": {
+            "$ref": "#/components/schemas/KoreaErrorKind"
+          },
+          "code": {
+            "anyOf": [
+              {
+                "description": "`identity_not_found` (not_found): No identity has this name.",
+                "enum": [
+                  "identity_not_found"
+                ],
+                "type": "string"
+              },
+              {
+                "description": "A code of the framework or of a port, e.g. `invalid_request` or `unavailable`.",
+                "type": "string"
+              }
+            ],
+            "description": "The operation's own code, or a code from outside the operation."
+          },
+          "message": {
+            "type": "string"
+          },
+          "effects": {
+            "description": "What happened before the operation failed.",
+            "items": {},
+            "type": "array"
+          }
+        },
+        "required": [
+          "error_type",
+          "code",
+          "message",
+          "effects"
+        ],
+        "type": "object"
+      },
+      "IdentityShowRequest": {
+        "additionalProperties": false,
+        "description": "`identity show <NAME>`.",
+        "properties": {
+          "name": {
+            "description": "The identity's name, e.g. `acme` or `acme/agent`.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "name"
+        ],
+        "type": "object",
+        "x-korea-words": [
+          "name"
+        ]
+      },
+      "IdentityShowResponse": {
+        "description": "The identity of the name.",
+        "properties": {
+          "identity": {
+            "$ref": "#/components/schemas/Identity"
+          }
+        },
+        "required": [
+          "identity"
+        ],
+        "type": "object",
+        "x-korea-presentation": {}
+      },
+      "KoreaDecimalString": {
+        "description": "A whole number of any size in decimal digits, written as text so every host reads it exactly.",
+        "examples": [
+          "18446744073709551615"
+        ],
+        "format": "decimal_integer",
+        "pattern": "^(0|-?[1-9][0-9]*)$",
+        "type": "string"
+      },
+      "KoreaErrorKind": {
+        "description": "Rodzaj błędu: dziesięć rodzajów standardu Korea i przerwanie, jedyne bez statusu HTTP.",
+        "enum": [
+          "bad_request",
+          "unauthorized",
+          "forbidden",
+          "not_found",
+          "conflict",
+          "gone",
+          "payload_too_large",
+          "internal",
+          "bad_gateway",
+          "unavailable",
+          "cancelled"
+        ],
+        "type": "string"
+      },
+      "KoreaPlanDigest": {
+        "description": "The digest of a plan: 64 lowercase hex digits. The host fills it after the person consented to the plan; a person never types it.",
+        "format": "plan_digest",
+        "type": "string"
+      },
+      "KoreaPlanWithConsent": {
+        "description": "The fixed part of a plan: its steps, whether running it needs a person's consent, and its digest, which the command takes back as `plan_digest`.",
+        "properties": {
+          "steps": {
+            "description": "What the command changes, in order: one English sentence per step.",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "consent": {
+            "description": "`required`: the host shows the plan and asks the person before the command runs.",
+            "enum": [
+              "required"
+            ],
+            "type": "string"
+          },
+          "digest": {
+            "$ref": "#/components/schemas/KoreaPlanDigest"
+          }
+        },
+        "required": [
+          "steps",
+          "consent",
+          "digest"
+        ],
+        "type": "object"
+      },
+      "KoreaSafeInteger": {
+        "description": "A whole number within ±(2^53 − 1), which every host reads exactly.",
+        "maximum": 9007199254740991,
+        "minimum": -9007199254740991,
+        "type": "integer"
+      },
+      "Transaction": {
+        "description": "A transaction a block took.",
+        "properties": {
+          "hash": {
+            "description": "The transaction's hash, upper-case hex, as the node names it.",
+            "type": "string"
+          },
+          "height": {
+            "$ref": "#/components/schemas/KoreaSafeInteger",
+            "description": "The height of the block that took it."
+          },
+          "gas_wanted": {
+            "$ref": "#/components/schemas/KoreaSafeInteger",
+            "description": "The gas the transaction asked for."
+          },
+          "gas_used": {
+            "$ref": "#/components/schemas/KoreaSafeInteger",
+            "description": "The gas it used."
+          },
+          "fee": {
+            "$ref": "#/components/schemas/Coin",
+            "description": "The fee it paid."
+          }
+        },
+        "required": [
+          "hash",
+          "height",
+          "gas_wanted",
+          "gas_used",
+          "fee"
+        ],
+        "type": "object"
+      }
+    }
+  },
+  "info": {
+    "description": "Show, list and create the identities of Aura's registry.",
+    "title": "identity",
+    "version": "0.1.0"
+  },
+  "openapi": "3.1.0",
+  "paths": {
+    "/command/create": {
+      "post": {
+        "description": "Creates a top-level identity: the acting key signs `MsgCreateIdentity` as its control key and pays the name's price, the deposit and the fee. With an active key of its own address the identity can act at once; another active key waits for its owner to accept it.",
+        "operationId": "identity.command.create",
+        "parameters": [
+          {
+            "description": "Request proof of the acting identity",
+            "in": "header",
+            "name": "x-xkeys-proof",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "examples": {
+                "a_team_of_alice": {
+                  "value": {
+                    "name": "beta-team"
+                  }
+                }
+              },
+              "schema": {
+                "$ref": "#/components/schemas/IdentityCreateRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "examples": {
+                  "a_team_of_alice": {
+                    "value": {
+                      "id": "2",
+                      "name": "beta-team",
+                      "transaction": {
+                        "hash": "80CAFAFB891BF8D66CE9DADEAE7B3F6557ECF91ECDA8AF17E82B7141ED130DC9",
+                        "height": 1201,
+                        "gas_wanted": 150000,
+                        "gas_used": 100000,
+                        "fee": {
+                          "denom": "uakt",
+                          "amount": "3750"
+                        }
+                      }
+                    }
+                  }
+                },
+                "schema": {
+                  "$ref": "#/components/schemas/IdentityCreateResponse"
+                }
+              }
+            },
+            "description": "Successful response"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/IdentityCreateError"
+                }
+              }
+            },
+            "description": "Error response"
+          }
+        },
+        "summary": "Create an identity controlled by the acting key",
+        "tags": [
+          "identity"
+        ],
+        "x-korea-audience": "person"
+      }
+    },
+    "/query/create": {
+      "post": {
+        "description": "The plan of `identity create`: the name is free, its price and deposit, and the fee of a simulated transaction.",
+        "operationId": "identity.query.create",
+        "parameters": [
+          {
+            "description": "Request proof of the acting identity",
+            "in": "header",
+            "name": "x-xkeys-proof",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "examples": {
+                "a_team_of_alice": {
+                  "value": {
+                    "name": "beta-team"
+                  }
+                }
+              },
+              "schema": {
+                "$ref": "#/components/schemas/IdentityCreateRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "examples": {
+                  "a_team_of_alice": {
+                    "value": {
+                      "plan": {
+                        "steps": [
+                          "create the identity `beta-team` controlled by aura1dp3qa77cvdc6rzytlu96aftw7exzp0ekrzz07u",
+                          "make aura1dp3qa77cvdc6rzytlu96aftw7exzp0ekrzz07u its active key at once",
+                          "pay 5000000 uakt for the name and lock a deposit of 5000000 uakt",
+                          "pay a fee of 3750 uakt for 150000 gas"
+                        ],
+                        "consent": "required",
+                        "digest": "df49e5eb654e7319734d718c16b70a388e9c6ac443571061ba56aff24abad374"
+                      },
+                      "name": "beta-team",
+                      "control_key": "aura1dp3qa77cvdc6rzytlu96aftw7exzp0ekrzz07u",
+                      "active_key": "aura1dp3qa77cvdc6rzytlu96aftw7exzp0ekrzz07u",
+                      "name_price": {
+                        "denom": "uakt",
+                        "amount": "5000000"
+                      },
+                      "deposit": {
+                        "denom": "uakt",
+                        "amount": "5000000"
+                      },
+                      "gas": 150000,
+                      "fee": {
+                        "denom": "uakt",
+                        "amount": "3750"
+                      }
+                    }
+                  }
+                },
+                "schema": {
+                  "$ref": "#/components/schemas/IdentityCreatePlan"
+                }
+              }
+            },
+            "description": "Successful response"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/IdentityCreatePlanError"
+                }
+              }
+            },
+            "description": "Error response"
+          }
+        },
+        "summary": "Plan the creation of an identity",
+        "tags": [
+          "identity"
+        ],
+        "x-korea-audience": "person"
+      }
+    },
+    "/query/list": {
+      "post": {
+        "description": "The identities a key controls, in the order of the chain.",
+        "operationId": "identity.query.list",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "examples": {
+                "the_identities_of_alice": {
+                  "value": {
+                    "control_key": "aura1dp3qa77cvdc6rzytlu96aftw7exzp0ekrzz07u"
+                  }
+                }
+              },
+              "schema": {
+                "$ref": "#/components/schemas/IdentityListRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "examples": {
+                  "the_identities_of_alice": {
+                    "value": {
+                      "identities": [
+                        {
+                          "id": "1",
+                          "name": "acme",
+                          "status": "enabled",
+                          "control_key": "aura1dp3qa77cvdc6rzytlu96aftw7exzp0ekrzz07u",
+                          "active_key": "aura1dp3qa77cvdc6rzytlu96aftw7exzp0ekrzz07u",
+                          "pending_active_key": null,
+                          "deposit": {
+                            "denom": "uakt",
+                            "amount": "5000000"
+                          }
+                        }
+                      ]
+                    }
+                  }
+                },
+                "schema": {
+                  "$ref": "#/components/schemas/IdentityListResponse"
+                }
+              }
+            },
+            "description": "Successful response"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/IdentityListError"
+                }
+              }
+            },
+            "description": "Error response"
+          }
+        },
+        "summary": "List the identities of a control key",
+        "tags": [
+          "identity"
+        ],
+        "x-korea-audience": "person"
+      }
+    },
+    "/query/show": {
+      "post": {
+        "description": "The identity of a name, as the registry holds it.",
+        "operationId": "identity.query.show",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "examples": {
+                "the_identity_acme": {
+                  "value": {
+                    "name": "acme"
+                  }
+                }
+              },
+              "schema": {
+                "$ref": "#/components/schemas/IdentityShowRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "examples": {
+                  "the_identity_acme": {
+                    "value": {
+                      "identity": {
+                        "id": "1",
+                        "name": "acme",
+                        "status": "enabled",
+                        "control_key": "aura1dp3qa77cvdc6rzytlu96aftw7exzp0ekrzz07u",
+                        "active_key": "aura1dp3qa77cvdc6rzytlu96aftw7exzp0ekrzz07u",
+                        "pending_active_key": null,
+                        "deposit": {
+                          "denom": "uakt",
+                          "amount": "5000000"
+                        }
+                      }
+                    }
+                  }
+                },
+                "schema": {
+                  "$ref": "#/components/schemas/IdentityShowResponse"
+                }
+              }
+            },
+            "description": "Successful response"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/IdentityShowError"
+                }
+              }
+            },
+            "description": "Error response"
+          }
+        },
+        "summary": "Show the identity of a name",
+        "tags": [
+          "identity"
+        ],
+        "x-korea-audience": "person"
+      }
+    }
+  },
+  "tags": [
+    {
+      "description": "Show, list and create the identities of Aura's registry.",
+      "name": "identity"
+    }
+  ]
+}

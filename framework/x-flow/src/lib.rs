@@ -26,12 +26,14 @@
 
 #![forbid(unsafe_code)]
 
+mod examples;
 pub mod failures;
 mod flow;
 mod mounted;
 mod person;
 mod who_acts;
 
+pub use examples::{ExampleCall, example_calls};
 pub use flow::{CallFlow, CallOptions};
 pub use mounted::{CommandPlan, MountedOperation, RouterContract};
 pub use person::{
