@@ -363,19 +363,16 @@ pub async fn handler(
         .transaction()
         .map_err(|failure| after.exists(failure))?;
 
-    let sent_to_active_key = planned.plan.sent_to_active_key;
-    let acceptance = match (&planned.acceptance, &sent_to_active_key) {
-        (Some(second), Some(sent)) => {
-            Some(accept(context, &ports.chain, &after, second, sent).await?)
-        }
-        _ => None,
+    let acceptance = match &planned.acceptance {
+        Some(second) => Some(accept(context, &ports.chain, &after, second).await?),
+        None => None,
     };
 
     Ok(Response {
         id: DecimalString::from(created.identity_id),
         name: request.name,
         transaction,
-        sent_to_active_key,
+        sent_to_active_key: planned.acceptance.map(|second| second.sent),
         acceptance,
     })
 }
@@ -391,7 +388,6 @@ async fn accept(
     chain: &Chain,
     after: &AfterCreation<'_>,
     second: &PlannedAcceptance,
-    sent: &Coin,
 ) -> Result<Transaction, Refused<Error>> {
     let label = &second.key.label;
     let not_accepted = |failure: Failure| -> Refused<Error> {
@@ -422,7 +418,7 @@ async fn accept(
             label: label.to_string(),
             gas: simulated.gas_used,
             expected: ACCEPTANCE_GAS_EXPECTED,
-            sent: format!("{} {}", sent.amount, sent.denom),
+            sent: format!("{} {}", second.sent.amount, second.sent.denom),
         }
         .into());
     }

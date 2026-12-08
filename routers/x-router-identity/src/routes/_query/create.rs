@@ -58,12 +58,13 @@ pub struct Acceptance {
     pub fee: Coin,
 }
 
-/// The second transaction a command signs: the key, its message, and the gas and fee the plan
-/// shows.
+/// The second transaction a command signs: the key, its message, the gas and fee the plan
+/// shows, and what the first transaction sends the key.
 pub(crate) struct PlannedAcceptance {
     pub key: NamedKey,
     pub message: MsgAcceptKey,
     pub estimate: Estimate,
+    pub sent: Coin,
 }
 
 /// The plan of a request and what its command signs: the messages of the first transaction and
@@ -74,13 +75,6 @@ pub(crate) struct Planned {
     pub messages: Vec<TxMessage>,
     pub estimate: Estimate,
     pub acceptance: Option<PlannedAcceptance>,
-}
-
-/// The second transaction while the plan is computed, and what the first sends its key.
-struct Second {
-    key: NamedKey,
-    estimate: Estimate,
-    sent: Coin,
 }
 
 /// The plan of a request, the one function of the plan query and of its command.
@@ -131,8 +125,9 @@ pub(crate) async fn planned(
                 }],
             }));
 
-            Some(Second {
+            Some(PlannedAcceptance {
                 key: key.clone(),
+                message: acceptance_of(&message),
                 estimate,
                 sent: Coin {
                     denom: network.fee_denom.clone(),
@@ -211,11 +206,7 @@ pub(crate) async fn planned(
     };
 
     Ok(Planned {
-        acceptance: second.map(|second| PlannedAcceptance {
-            key: second.key,
-            message: acceptance_of(&message),
-            estimate: second.estimate,
-        }),
+        acceptance: second,
         plan,
         message,
         messages,
