@@ -56,7 +56,7 @@ pub(crate) async fn planned(
     let deposit = coin_of(params.service_deposit)?;
 
     let estimate = chain
-        .estimate(context, &context.required_actor()?.public_key, &[TxMessage::of(&message)])
+        .estimate(context, &context.required_actor()?.label, &[TxMessage::of(&message)])
         .await
         .map_err(|error| refusal_of(error, request, &message))?;
     let gas = SafeInteger::try_from(estimate.gas_wanted)?;

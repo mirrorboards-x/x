@@ -4,13 +4,14 @@
 
 use std::marker::PhantomData;
 
+use korea_core::SchemaRef;
 use korea_core::neutral::contract::{self, ContractError};
 use korea_core::neutral::{
     CallError, CallFuture, Example, NeutralRouter, OperationDescription, PlanConsent,
     RouterOperation, Value, plan_consent, plan_of,
 };
 use korea_core::routing::Transport;
-use x_core::CallContext;
+use x_core::{CallContext, KeyLabel};
 use x_ports::port_set::{FromPortSet, FromPortSetRead, PortSet};
 
 /// An operation of a mounted router, as a host sees it: what the contract says, never its
@@ -26,6 +27,9 @@ pub struct MountedOperation {
     pub validate_request: fn(Value) -> Result<(), CallError>,
     /// For a command: its plan and whether running it needs consent, as the plan's type says.
     pub plan: Option<CommandPlan>,
+    /// The fields of the request that name a key of the signer: those of the type `KeyLabel`
+    /// or `Option<KeyLabel>`, as the request's schema says (decision X-11).
+    pub key_fields: Vec<String>,
 }
 
 /// The plan of a command: the query of the same name.
@@ -160,14 +164,55 @@ fn mounted_operations<R: NeutralRouter>() -> Vec<MountedOperation> {
                 Transport::Query | Transport::Stream => None,
             };
 
+            let operation_id = operation.operation_id(R::NAMESPACE);
+            let key_fields = key_fields_of(&operation_id, &operation.description.request);
+
             MountedOperation {
-                operation_id: operation.operation_id(R::NAMESPACE),
+                operation_id,
                 kind: operation.kind,
                 description: operation.description.clone(),
                 examples: operation.examples,
                 validate_request: operation.validate_request,
                 plan,
+                key_fields,
             }
+        })
+        .collect()
+}
+
+/// The fields of a request whose schema is the key label's, alone or with `null`: the fields of
+/// the types `KeyLabel` and `Option<KeyLabel>`, which name a key of the signer. They follow
+/// from the request's types, so no router lists them. A field that holds labels in any other
+/// shape, e.g. a list, is a mistake of the router the flow cannot resolve, so mounting it
+/// panics.
+fn key_fields_of(operation_id: &str, request: &SchemaRef) -> Vec<String> {
+    let reference = format!("#/components/schemas/{}", KeyLabel::SCHEMA_NAME);
+    let is_label = |schema: &Value| schema.get("$ref").and_then(Value::as_str) == Some(&reference);
+    let is_null = |schema: &Value| schema.get("type").and_then(Value::as_str) == Some("null");
+
+    request
+        .object_properties()
+        .into_iter()
+        .filter_map(|(name, schema)| {
+            let alternatives = schema.get("oneOf").and_then(Value::as_array);
+            let names_a_key = is_label(&schema)
+                || matches!(
+                    alternatives.map(Vec::as_slice),
+                    Some([first, second])
+                        if (is_null(first) && is_label(second))
+                            || (is_label(first) && is_null(second))
+                );
+            if names_a_key {
+                return Some(name);
+            }
+
+            assert!(
+                !schema.to_string().contains(&reference),
+                "the field `{name}` of the request of {operation_id} holds key labels in a shape \
+                 the call flow does not resolve; a field that names a key is `KeyLabel` or \
+                 `Option<KeyLabel>` (decision X-11)"
+            );
+            None
         })
         .collect()
 }

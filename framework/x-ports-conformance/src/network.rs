@@ -156,6 +156,7 @@ fn context() -> CallContext {
     CallContext::new(CallContextOptions {
         network: None,
         actor: None,
+        named_keys: Vec::new(),
         cancellation: Cancellation::new(),
     })
 }

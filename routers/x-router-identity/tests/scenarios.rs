@@ -44,7 +44,7 @@ use x_flow::{
 };
 use x_ports::network::HttpAnswer;
 use x_ports::port_set::SimplePorts;
-use x_ports::signer::{Approval, Approved, KeyInfo, Signer, SignerRead};
+use x_ports::signer::{Approval, Approved, KeyInfo, Signer, SignerRead, SignsFor};
 use x_ports_substitute::chain_node::NodeAccount;
 use x_ports_substitute::network::{ReceivedCall, ServerAnswer, SubstituteServer};
 use x_ports_substitute::signer::substitute_public_key;
@@ -580,6 +580,51 @@ async fn another_active_key_is_funded_and_accepts_its_offer_in_a_second_transact
     let shown = flow.call(show("beta-team")).await.unwrap();
     assert_eq!(shown["identity"]["active_key"], json!(dave.to_string()));
     assert_eq!(shown["identity"]["pending_active_key"], Value::Null);
+}
+
+/// The flow resolves every key the call names before the operation runs: an active key the
+/// signer does not hold is `key_not_found`, and one that signs only for another chain
+/// `key_for_another_chain`, before anything is sent.
+#[scenario]
+async fn an_active_key_nobody_holds_or_for_another_chain_sends_nothing() {
+    let world = ExampleWorld::new();
+    let simple = SimplePorts {
+        signer: Rc::new(
+            SubstituteSigner::with_keys(&["alice"])
+                .signing_for("bob", SignsFor::Chain("aura-other-1".to_owned())),
+        ),
+        ..world.simple_ports()
+    };
+    let flow = CallFlow::new(simple, world.networks()).mount::<XIdentityRouter>();
+
+    let unknown = flow
+        .call(create_with(
+            "beta-team",
+            "alice",
+            json!({"active_key": "carol"}),
+            Consent::GivenInAdvance,
+        ))
+        .await
+        .unwrap_err();
+    let elsewhere = flow
+        .call(create_with(
+            "beta-team",
+            "alice",
+            json!({"active_key": "bob"}),
+            Consent::GivenInAdvance,
+        ))
+        .await
+        .unwrap_err();
+    let acting_elsewhere = flow
+        .call(create("beta-team", Some("bob"), Consent::GivenInAdvance))
+        .await
+        .unwrap_err();
+
+    assert_eq!(unknown.code, "key_not_found");
+    assert_eq!(elsewhere.code, "key_for_another_chain");
+    assert!(elsewhere.message.contains("aura-other-1"), "{elsewhere:?}");
+    assert_eq!(acting_elsewhere.code, "key_for_another_chain");
+    assert!(world.network.calls().is_empty());
 }
 
 /// A signer that holds the world's keys and refuses every approval by `bob`, as a person who

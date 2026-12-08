@@ -16,6 +16,7 @@ pub mod router_dependencies;
 pub mod router_list;
 pub mod router_state;
 pub mod rule_list;
+pub mod signer_port;
 pub mod system_randomness;
 pub mod terminal_commands;
 pub mod test_list;

@@ -202,7 +202,7 @@ pub async fn handler(
         .chain
         .submit(
             context,
-            &context.required_actor()?.public_key,
+            &context.required_actor()?.label,
             vec![TxMessage::of(&planned.message)],
             &planned.estimate,
         )

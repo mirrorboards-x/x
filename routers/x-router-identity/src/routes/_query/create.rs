@@ -4,10 +4,9 @@ use aura_chain_sdk::cosmos::base::v1beta1::Coin as ChainCoin;
 use korea_core::neutral::{PlanWithConsent, Refused, operation};
 use serde::Serialize;
 use utoipa::ToSchema;
-use x_core::{CallContext, Coin, DecimalString, SafeInteger};
+use x_core::{CallContext, Coin, DecimalString, NamedKey, SafeInteger};
 use x_ports::chain::failures::FEE_NOT_COMPUTABLE;
 use x_ports::chain::{ChainRead, Estimate, TxMessage};
-use x_ports::signer::{KeyInfo, SignerRead};
 
 use crate::identity::coin_of;
 use crate::ports::IdentityPortsRead;
@@ -60,7 +59,7 @@ pub struct Acceptance {
 /// The second transaction a command signs: the key, its message, and the gas and fee the plan
 /// shows.
 pub(crate) struct PlannedAcceptance {
-    pub key: KeyInfo,
+    pub key: NamedKey,
     pub message: MsgAcceptKey,
     pub estimate: Estimate,
 }
@@ -79,14 +78,13 @@ pub(crate) struct Planned {
 pub(crate) async fn planned(
     context: &CallContext,
     chain: &ChainRead,
-    signer: &dyn SignerRead,
     request: &Request,
 ) -> Result<Planned, Refused<Error>> {
     let network = context.required_network()?;
     let acting = context.required_actor()?;
-    let other_key = other_active_key(context, signer, request).await?;
-    let funds = active_key_funds_of(request, other_key.as_ref())?;
-    let message = message_of(context, request, other_key.as_ref())?;
+    let other_key = other_active_key(context, request)?;
+    let funds = active_key_funds_of(request, other_key)?;
+    let message = message_of(context, request, other_key)?;
     refuse_what_is_taken(context, chain, &message).await?;
 
     let price_query = QueryNamePriceRequest {
@@ -120,13 +118,13 @@ pub(crate) async fn planned(
                 }],
             }));
 
-            Some((key, estimate, sent))
+            Some((key.clone(), estimate, sent))
         }
         None => None,
     };
 
     let estimate = chain
-        .estimate(context, &acting.public_key, &messages)
+        .estimate(context, &acting.label, &messages)
         .await
         .map_err(|error| refusal_of(error, &message))?;
     let gas = SafeInteger::try_from(estimate.gas_wanted)?;
@@ -216,7 +214,5 @@ pub async fn handler(
     ports: &IdentityPortsRead,
     request: Request,
 ) -> Result<Response, Refused<Error>> {
-    Ok(planned(context, &ports.chain, ports.signer.as_ref(), &request)
-        .await?
-        .plan)
+    Ok(planned(context, &ports.chain, &request).await?.plan)
 }

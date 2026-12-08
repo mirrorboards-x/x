@@ -8,10 +8,11 @@ use korea_core::neutral::{CallAttachments, WithCallAttachments};
 use serde_json::Value;
 
 use crate::Failure;
-use crate::actor::Actor;
 use crate::cancellation::Cancellation;
 use crate::effect::Effect;
-use crate::failures::{KEY_REQUIRED, NETWORK_REQUIRED};
+use crate::failures::{KEY_NOT_NAMED, KEY_REQUIRED, NETWORK_REQUIRED};
+use crate::key::KeyLabel;
+use crate::named_key::NamedKey;
 use crate::network::Network;
 
 /// What the call flow gives a call.
@@ -19,15 +20,20 @@ pub struct CallContextOptions {
     /// The network the call talks to; `None` for an operation that never reaches one.
     pub network: Option<Network>,
     /// The acting key; `None` for an operation that acts with no key.
-    pub actor: Option<Actor>,
+    pub actor: Option<NamedKey>,
+    /// Every other key the call names: one for each field of the request of the type
+    /// `KeyLabel` that holds a label (decision X-11).
+    pub named_keys: Vec<NamedKey>,
     pub cancellation: Cancellation,
 }
 
-/// Where the call talks, who acts, the call's signal and the effects reported so far. One
-/// context serves one call on one thread: an operation runs on one thread on every host.
+/// Where the call talks, who acts and with which other keys, the call's signal and the effects
+/// reported so far. One context serves one call on one thread: an operation runs on one thread
+/// on every host.
 pub struct CallContext {
     network: Option<Network>,
-    actor: Option<Actor>,
+    actor: Option<NamedKey>,
+    named_keys: Vec<NamedKey>,
     cancellation: Cancellation,
     effects: RefCell<Vec<Effect>>,
     /// Korea's registry decodes the request through it; `x` brings no files or secrets yet.
@@ -39,6 +45,7 @@ impl CallContext {
         Self {
             network: options.network,
             actor: options.actor,
+            named_keys: options.named_keys,
             cancellation: options.cancellation,
             effects: RefCell::new(Vec::new()),
             attachments: CallAttachments::default(),
@@ -57,16 +64,32 @@ impl CallContext {
         })
     }
 
-    pub fn actor(&self) -> Option<&Actor> {
+    pub fn actor(&self) -> Option<&NamedKey> {
         self.actor.as_ref()
     }
 
     /// The acting key, for a port call that signs. The flow refuses an operation that needs a
     /// key before calling it; this refusal guards a port called without one anyway.
-    pub fn required_actor(&self) -> Result<&Actor, Failure> {
+    pub fn required_actor(&self) -> Result<&NamedKey, Failure> {
         self.actor
             .as_ref()
             .ok_or_else(|| KEY_REQUIRED.failure("this call acts with a key, and none was named"))
+    }
+
+    /// The key of `label` the call names: the acting key or a key a field of the request
+    /// names. `key_not_named` for any other label, so nothing signs with a key the call did not
+    /// name (decision X-11).
+    pub fn named_key(&self, label: &KeyLabel) -> Result<&NamedKey, Failure> {
+        self.actor
+            .iter()
+            .chain(&self.named_keys)
+            .find(|key| key.label == *label)
+            .ok_or_else(|| {
+                KEY_NOT_NAMED.failure(format!(
+                    "the call names no key `{label}`: neither --key nor a field of its request \
+                     points at it, so nothing signs with it"
+                ))
+            })
     }
 
     pub fn cancellation(&self) -> &Cancellation {

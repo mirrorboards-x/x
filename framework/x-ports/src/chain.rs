@@ -4,9 +4,11 @@
 //! [`Chain`] extends it with [`Chain::submit`], which signs through the signer port, broadcasts
 //! and waits for the block.
 //!
-//! The key that signs is an argument of [`ChainRead::estimate`] and [`Chain::submit`], never
-//! taken from the call: an operation passes the acting key, or another key of the signer it
-//! named, e.g. the active key that accepts its offer in `identity create`.
+//! The key that signs is an argument of [`ChainRead::estimate`] and [`Chain::submit`]: the label
+//! of a key the call names, which the port finds in the context ([`CallContext::named_key`]):
+//! the acting key, or a key a field of the request points at, e.g. the active key that accepts
+//! its offer in `identity create`. Any other label is `key_not_named` before anything is
+//! simulated or signed (decision X-11).
 //!
 //! | Call | Way to the node |
 //! |------|-----------------|
@@ -54,7 +56,7 @@ use pbjson_types::Any;
 use prost::{Message, Name};
 use serde_json::{Value, json};
 use x_core::{
-    Address, CallContext, Coin, DecimalString, Failure, Network, PublicKey, SafeInteger,
+    Address, CallContext, Coin, DecimalString, Failure, KeyLabel, Network, PublicKey, SafeInteger,
     Transaction,
 };
 
@@ -665,19 +667,21 @@ impl ChainRead {
         Ok(account)
     }
 
-    /// What a transaction of `messages` signed by `signing_key` uses: it is simulated with an
-    /// empty signature, and its gas and fee follow the network's adjustment and price. A
-    /// command's plan shows it, and the command signs it ([`Chain::submit`]).
+    /// What a transaction of `messages` signed by the key `signer` names uses: it is simulated
+    /// with an empty signature, and its gas and fee follow the network's adjustment and price.
+    /// A command's plan shows it, and the command signs it ([`Chain::submit`]). A key the call
+    /// does not name is `key_not_named`.
     pub async fn estimate(
         &self,
         context: &CallContext,
-        signing_key: &PublicKey,
+        signer: &KeyLabel,
         messages: &[TxMessage],
     ) -> Result<Estimate, ChainError> {
         let network = context.required_network()?;
-        let account = self.signing_account(context, signing_key).await?;
+        let signing_key = context.named_key(signer)?.public_key;
+        let account = self.signing_account(context, &signing_key).await?;
 
-        let unsigned = UnsignedTx::new(messages, signing_key, account.sequence, None);
+        let unsigned = UnsignedTx::new(messages, &signing_key, account.sequence, None);
         let request = SimulateRequest {
             tx_bytes: unsigned.with_empty_signature().into(),
             ..Default::default()
@@ -780,12 +784,14 @@ impl Chain {
         self.read.clone()
     }
 
-    /// Sends a transaction of `messages`, signed by `signing_key`, with the gas and fee of
-    /// `estimate`, the one its plan showed, and waits for its block. It never simulates again,
-    /// so the fee signed is the fee shown:
+    /// Sends a transaction of `messages`, signed by the key `signer` names, with the gas and fee
+    /// of `estimate`, the one its plan showed, and waits for its block. It never simulates
+    /// again, so the fee signed is the fee shown:
     ///
-    /// 1. checks the node's `chain_id` against the network's, `chain_id_mismatch` before
-    ///    anything is signed;
+    /// 1. finds the key in the context, `key_not_named` for a key the call does not name (the
+    ///    acting key or a key a field of the request points at, decision X-11), and checks the
+    ///    node's `chain_id` against the network's, `chain_id_mismatch`, before anything is
+    ///    signed;
     /// 2. reads the signing key's account, `account_not_found` without one and
     ///    `account_cannot_sign` for a module's;
     /// 3. asks the signer to approve the `SignDoc` (decision X-12);
@@ -796,18 +802,19 @@ impl Chain {
     pub async fn submit(
         &self,
         context: &CallContext,
-        signing_key: &PublicKey,
+        signer: &KeyLabel,
         messages: Vec<TxMessage>,
         estimate: &Estimate,
     ) -> Result<Submitted, ChainError> {
         let network = context.required_network()?.clone();
+        let signing_key = context.named_key(signer)?.public_key;
 
         self.read.check_chain_id(context).await?;
-        let account = self.read.signing_account(context, signing_key).await?;
+        let account = self.read.signing_account(context, &signing_key).await?;
 
         let unsigned = UnsignedTx::new(
             &messages,
-            signing_key,
+            &signing_key,
             account.sequence,
             Some((&estimate.fee, estimate.gas_wanted)),
         );
@@ -815,7 +822,7 @@ impl Chain {
         let approved = self
             .signer
             .approve(Approval::Transaction {
-                public_key: *signing_key,
+                public_key: signing_key,
                 sign_doc,
             })
             .await?;

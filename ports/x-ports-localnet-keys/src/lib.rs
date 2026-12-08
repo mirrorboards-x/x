@@ -17,7 +17,7 @@ use k256::ecdsa::signature::Signer as _;
 use k256::ecdsa::{Signature as EcdsaSignature, SigningKey};
 use x_core::{Failure, KeyLabel, PublicKey};
 use x_ports::signer::failures::{KEY_FOR_ANOTHER_CHAIN, KEY_NOT_FOUND, KEY_UNREADABLE};
-use x_ports::signer::{Approval, Approved, KeyInfo, Signature, Signer, SignerRead};
+use x_ports::signer::{Approval, Approved, KeyInfo, Signature, Signer, SignerRead, SignsFor};
 use zeroize::Zeroizing;
 
 /// The extension of a key's file.
@@ -125,6 +125,7 @@ impl SignerRead for LocalnetKeys {
                 key.as_ref().ok().map(|key| KeyInfo {
                     label: label.clone(),
                     public_key: public_key_of(key),
+                    signs_for: SignsFor::LocalNetworks,
                 })
             })
             .collect())
@@ -141,6 +142,7 @@ impl SignerRead for LocalnetKeys {
         Ok(KeyInfo {
             label: label.clone(),
             public_key: public_key_of(&read_key(&path)?),
+            signs_for: SignsFor::LocalNetworks,
         })
     }
 }

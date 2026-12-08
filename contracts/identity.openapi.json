@@ -112,9 +112,8 @@
           "code": {
             "anyOf": [
               {
-                "description": "`key_label_invalid` (bad_request): The active key is no key label.\n`active_key_funds_invalid` (bad_request): The funds of the active key are no amount, or there is no other active key to send them.\n`name_invalid` (bad_request): The chain takes no identity of this name.\n`name_taken` (conflict): Another identity has the name.\n`active_key_in_use` (conflict): The active key is the active key of another identity; a key acts for one identity.\n`acceptance_gas_over_limit` (conflict): The identity exists, and the simulation of the active key's acceptance asks for more gas than the fixed limit the plan showed; nothing was signed by the active key.\n`active_key_not_accepted` (conflict): The identity exists, and its active key did not accept its offer.",
+                "description": "`active_key_funds_invalid` (bad_request): The funds of the active key are no amount, or there is no other active key to send them.\n`name_invalid` (bad_request): The chain takes no identity of this name.\n`name_taken` (conflict): Another identity has the name.\n`active_key_in_use` (conflict): The active key is the active key of another identity; a key acts for one identity.\n`acceptance_gas_over_limit` (conflict): The identity exists, and the simulation of the active key's acceptance asks for more gas than the fixed limit the plan showed; nothing was signed by the active key.\n`active_key_not_accepted` (conflict): The identity exists, and its active key did not accept its offer.",
                 "enum": [
-                  "key_label_invalid",
                   "active_key_funds_invalid",
                   "name_invalid",
                   "name_taken",
@@ -215,9 +214,8 @@
           "code": {
             "anyOf": [
               {
-                "description": "`key_label_invalid` (bad_request): The active key is no key label.\n`active_key_funds_invalid` (bad_request): The funds of the active key are no amount, or there is no other active key to send them.\n`name_invalid` (bad_request): The chain takes no identity of this name.\n`name_taken` (conflict): Another identity has the name.\n`active_key_in_use` (conflict): The active key is the active key of another identity; a key acts for one identity.\n`acceptance_gas_over_limit` (conflict): The identity exists, and the simulation of the active key's acceptance asks for more gas than the fixed limit the plan showed; nothing was signed by the active key.\n`active_key_not_accepted` (conflict): The identity exists, and its active key did not accept its offer.",
+                "description": "`active_key_funds_invalid` (bad_request): The funds of the active key are no amount, or there is no other active key to send them.\n`name_invalid` (bad_request): The chain takes no identity of this name.\n`name_taken` (conflict): Another identity has the name.\n`active_key_in_use` (conflict): The active key is the active key of another identity; a key acts for one identity.\n`acceptance_gas_over_limit` (conflict): The identity exists, and the simulation of the active key's acceptance asks for more gas than the fixed limit the plan showed; nothing was signed by the active key.\n`active_key_not_accepted` (conflict): The identity exists, and its active key did not accept its offer.",
                 "enum": [
-                  "key_label_invalid",
                   "active_key_funds_invalid",
                   "name_invalid",
                   "name_taken",
@@ -260,10 +258,14 @@
             "type": "string"
           },
           "active_key": {
-            "description": "The label of the signer's key that becomes the identity's active key, e.g.\n`acme_active`. Without it, or with a label of the acting key itself, the active key is\nthe acting key, accepted at once (ID-47); another key accepts its offer in a second\ntransaction, signed by itself.",
-            "type": [
-              "string",
-              "null"
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/KeyLabel",
+                "description": "The label of the signer's key that becomes the identity's active key, e.g.\n`acme_active`. Without it, or with a label of the acting key itself, the active key is\nthe acting key, accepted at once (ID-47); another key accepts its offer in a second\ntransaction, signed by itself."
+              }
             ]
           },
           "active_key_funds": {
@@ -649,6 +651,14 @@
         ],
         "type": "object",
         "x-korea-presentation": {}
+      },
+      "KeyLabel": {
+        "description": "The label of a key the signer holds: lower-case letters, digits, `-` and `_`, starting with a letter. The call names the key, so x resolves it before the operation runs.",
+        "examples": [
+          "tenant"
+        ],
+        "pattern": "^[a-z][a-z0-9_-]{0,71}$",
+        "type": "string"
       },
       "KoreaDecimalString": {
         "description": "A whole number of any size in decimal digits, written as text so every host reads it exactly.",

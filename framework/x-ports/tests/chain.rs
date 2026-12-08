@@ -20,7 +20,7 @@ use prost::Message as _;
 use serde_json::{Value, json};
 use x_core::network::LOCALNET;
 use x_core::{
-    Actor, CallContext, CallContextOptions, Cancellation, Coin, DecimalString, KeyLabel, Network,
+    CallContext, CallContextOptions, Cancellation, Coin, DecimalString, KeyLabel, NamedKey, Network,
 };
 use x_ports::chain::{AccountType, ChainError, Estimate, QueryMethod, RegisteredError, TxMessage};
 use x_ports::network::HttpAnswer;
@@ -56,12 +56,25 @@ const IDENTITY_ERRORS: &[RegisteredError] = &[
     },
 ];
 
-/// The context of a call on the localnet. It names no acting key: the chain port takes the key
-/// that signs as an argument.
+fn label(text: &str) -> KeyLabel {
+    KeyLabel::parse(text).unwrap()
+}
+
+/// The test key `text` as a call names it.
+fn named(text: &str) -> NamedKey {
+    NamedKey {
+        label: label(text),
+        public_key: substitute_public_key(text),
+    }
+}
+
+/// The context of a call on the localnet that names the test keys `alice`, `bob` and `carol`
+/// beside no acting key: the chain port signs with the key whose label the operation passes.
 fn localnet_context() -> CallContext {
     CallContext::new(CallContextOptions {
         network: Network::built_in(LOCALNET),
         actor: None,
+        named_keys: vec![named("alice"), named("bob"), named("carol")],
         cancellation: Cancellation::new(),
     })
 }
@@ -341,7 +354,7 @@ async fn a_vesting_account_signs_with_the_number_and_sequence_of_its_base_accoun
         .chain
         .submit(
             &localnet_context(),
-            &substitute_public_key("bob"),
+            &label("bob"),
             vec![create("beta-team", "bob")],
             &shown_fee(),
         )
@@ -352,36 +365,71 @@ async fn a_vesting_account_signs_with_the_number_and_sequence_of_its_base_accoun
     assert_eq!(world.node.account(&bob).unwrap().sequence, 1);
 }
 
-/// The key that signs is the one the operation passes, not the call's acting key: a command
-/// may sign a second transaction with another key of the signer.
-#[scenario]
-async fn a_transaction_is_signed_by_the_key_passed_not_by_the_acting_key() {
-    let world = ExampleWorld::new();
-    let alice = substitute_public_key("alice");
-    let bob = substitute_public_key("bob");
-    let ports = PortSet::new(world.simple_ports());
-    let context = CallContext::new(CallContextOptions {
+/// The context of a call acting as `alice` that names `bob` in a field of its request.
+fn alice_naming_bob() -> CallContext {
+    CallContext::new(CallContextOptions {
         network: Network::built_in(LOCALNET),
-        actor: Some(Actor {
-            label: KeyLabel::parse("alice").unwrap(),
-            public_key: alice,
-        }),
+        actor: Some(named("alice")),
+        named_keys: vec![named("bob")],
         cancellation: Cancellation::new(),
-    });
+    })
+}
+
+/// The key that signs is the one whose label the operation passes, among the keys the call
+/// names: a command may sign a second transaction with a key a field of its request names.
+#[scenario]
+async fn a_transaction_is_signed_by_the_named_key_the_operation_passes() {
+    let world = ExampleWorld::new();
+    let alice = substitute_public_key("alice").address();
+    let bob = substitute_public_key("bob").address();
+    let ports = PortSet::new(world.simple_ports());
 
     ports
         .chain
         .submit(
-            &context,
-            &bob,
+            &alice_naming_bob(),
+            &label("bob"),
             vec![create("beta-team", "bob")],
             &shown_fee(),
         )
         .await
         .unwrap();
 
-    assert_eq!(world.node.account(&bob.address()).unwrap().sequence, 1);
-    assert_eq!(world.node.account(&alice.address()).unwrap().sequence, 3);
+    assert_eq!(world.node.account(&bob).unwrap().sequence, 1);
+    assert_eq!(world.node.account(&alice).unwrap().sequence, 3);
+}
+
+/// A key the signer holds but the call does not name is `key_not_named`: nothing is simulated,
+/// signed or sent with it (decision X-11).
+#[scenario]
+async fn a_key_the_call_does_not_name_signs_nothing() {
+    let world = ExampleWorld::new();
+    let ports = PortSet::new(world.simple_ports());
+    let context = alice_naming_bob();
+
+    let estimated = ports
+        .chain
+        .reading()
+        .estimate(&context, &label("carol"), &[create("beta-team", "carol")])
+        .await;
+    let submitted = ports
+        .chain
+        .submit(
+            &context,
+            &label("carol"),
+            vec![create("beta-team", "carol")],
+            &shown_fee(),
+        )
+        .await;
+
+    for refused in [estimated.map(|_| ()), submitted.map(|_| ())] {
+        let Err(ChainError::Failed(failure)) = refused else {
+            panic!("a key nobody named gave {refused:?}");
+        };
+        assert_eq!(failure.code, "key_not_named");
+    }
+    assert!(world.network.calls().is_empty());
+    assert!(context.effects().is_empty());
 }
 
 #[scenario]
@@ -404,7 +452,7 @@ async fn a_module_account_cannot_sign() {
         .chain
         .submit(
             &context,
-            &substitute_public_key("bob"),
+            &label("bob"),
             vec![create("beta-team", "bob")],
             &shown_fee(),
         )
@@ -480,7 +528,7 @@ async fn a_transaction_is_signed_with_the_fee_given_sent_and_taken_by_a_block() 
         .chain
         .submit(
             &context,
-            &substitute_public_key("bob"),
+            &label("bob"),
             vec![create("beta-team", "bob")],
             &shown_fee(),
         )
@@ -513,7 +561,7 @@ async fn a_node_of_another_chain_is_refused_before_anything_is_signed() {
         .chain
         .submit(
             &context,
-            &substitute_public_key("alice"),
+            &label("alice"),
             vec![create("beta-team", "alice")],
             &shown_fee(),
         )
@@ -535,7 +583,7 @@ async fn a_key_without_an_account_is_refused() {
         .chain
         .submit(
             &localnet_context(),
-            &substitute_public_key("carol"),
+            &label("carol"),
             vec![create("carol-team", "carol")],
             &shown_fee(),
         )
@@ -557,7 +605,7 @@ async fn a_refusal_in_the_block_comes_back_with_its_codespace() {
         .chain
         .submit(
             &context,
-            &substitute_public_key("alice"),
+            &label("alice"),
             vec![create("acme", "alice")],
             &shown_fee(),
         )
@@ -584,7 +632,7 @@ async fn a_simulation_refuses_as_the_chain_does() {
         .reading()
         .estimate(
             &localnet_context(),
-            &substitute_public_key("alice"),
+            &label("alice"),
             &[create("acme", "alice")],
         )
         .await;
@@ -622,7 +670,7 @@ async fn a_readable_refusal_of_check_tx_reports_no_broadcast() {
         .chain
         .submit(
             &context,
-            &substitute_public_key("bob"),
+            &label("bob"),
             vec![create("beta-team", "bob")],
             &shown_fee(),
         )
@@ -653,7 +701,7 @@ async fn a_fee_the_signer_cannot_pay_is_refused_at_check_tx() {
         .chain
         .submit(
             &context,
-            &substitute_public_key("bob"),
+            &label("bob"),
             vec![create("beta-team", "bob")],
             &shown_fee(),
         )
@@ -686,7 +734,7 @@ async fn a_block_takes_the_fee_and_what_the_messages_cost() {
         .chain
         .submit(
             &localnet_context(),
-            &substitute_public_key("bob"),
+            &label("bob"),
             vec![create("beta-team", "bob")],
             &shown_fee(),
         )
@@ -749,7 +797,7 @@ async fn every_other_outcome_of_the_broadcast_reports_its_hash() {
             .chain
             .submit(
                 &context,
-                &substitute_public_key("bob"),
+                &label("bob"),
                 vec![create("beta-team", "bob")],
                 &shown_fee(),
             )
@@ -791,7 +839,7 @@ async fn a_look_for_the_block_that_failed_is_tried_again() {
         .chain
         .submit(
             &localnet_context(),
-            &substitute_public_key("bob"),
+            &label("bob"),
             vec![create("beta-team", "bob")],
             &shown_fee(),
         )
@@ -813,7 +861,7 @@ async fn a_transaction_no_block_takes_ends_with_tx_not_included_and_its_effect()
         .chain
         .submit(
             &context,
-            &substitute_public_key("bob"),
+            &label("bob"),
             vec![create("beta-team", "bob")],
             &shown_fee(),
         )
@@ -839,7 +887,7 @@ async fn a_node_that_stops_answering_after_the_broadcast_ends_with_tx_not_includ
         .chain
         .submit(
             &context,
-            &substitute_public_key("bob"),
+            &label("bob"),
             vec![create("beta-team", "bob")],
             &shown_fee(),
         )

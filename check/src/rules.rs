@@ -14,7 +14,7 @@
 use crate::checks::{
     call_context, chain_types, clippy_lists, conformance, examples, layers, layout,
     port_interfaces, release, release_pins, request_fields, router_dependencies, router_list,
-    router_state, system_randomness, terminal_commands,
+    router_state, signer_port, system_randomness, terminal_commands,
 };
 use crate::context::Context;
 use crate::report::{Finding, ToolError};
@@ -241,7 +241,7 @@ pub const RULES: &[Rule] = &[
         sentence: "Kontekst wywołania buduje tylko `x-flow`, a host sięga do operacji tylko \
                    przez `x-flow` albo `x-engine`, nigdy przez rejestr Korei ani funkcję \
                    `handler`.",
-        decisions: &["X-14"],
+        decisions: &["X-14", "X-11"],
         fix: "hand the call to the call flow, x-flow, which builds the context and calls the \
               operation through Korea's registry (X-14)",
         check: Check::Tool(call_context::check),
@@ -296,6 +296,18 @@ pub const RULES: &[Rule] = &[
               with `mctl add --config release/mirror.toml --rev <commit>`, then all with \
               bin/pin-release.sh (X-25)",
         check: Check::Tool(release_pins::check),
+    },
+    Rule {
+        number: 23,
+        sentence: "Port podpisu bierze tylko router `key`: źródła innego routera nie nazywają \
+                   niczego z `x_ports::signer`, a żaden jego typ nie trzyma całego zbioru \
+                   portów (`PortSet`, `PortSetRead`), więc taki router podpisuje tylko przez \
+                   port łańcucha kluczem, który wskazało wywołanie.",
+        decisions: &["X-11"],
+        fix: "take the public keys and addresses of the keys the call names from the context \
+              (CallContext::named_key) and sign through the chain port; only the router key \
+              lists the signer's keys (X-11)",
+        check: Check::Tool(signer_port::check),
     },
 ];
 

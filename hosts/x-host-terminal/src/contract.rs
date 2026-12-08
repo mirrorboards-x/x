@@ -323,7 +323,7 @@ fn read_operation(
     )
     .ok_or_else(|| ContractError(format!("operation `{id}`: it has no response schema")))?;
 
-    let fields = read_fields(&id, request_schema)?;
+    let fields = read_fields(&id, request_schema, schemas)?;
     let presentation = response_schema.get("x-korea-presentation");
     let main_list = presentation
         .and_then(|hints| hints.get("list"))
@@ -412,7 +412,11 @@ fn schema_at<'a>(
     schemas.get(name)
 }
 
-fn read_fields(id: &str, schema: &Value) -> Result<Vec<RequestField>, ContractError> {
+fn read_fields(
+    id: &str,
+    schema: &Value,
+    schemas: &Map<String, Value>,
+) -> Result<Vec<RequestField>, ContractError> {
     let empty = Map::new();
     let properties = schema
         .get("properties")
@@ -438,7 +442,7 @@ fn read_fields(id: &str, schema: &Value) -> Result<Vec<RequestField>, ContractEr
         }
         let property = without_null(property);
 
-        let Some(value) = value_of(property) else {
+        let Some(value) = value_of(property, schemas) else {
             return refuse(
                 id,
                 format!("the field `{name}` has a type the terminal does not take"),
@@ -485,19 +489,21 @@ fn without_null(property: &Value) -> &Value {
     }
 }
 
-/// The value of a property: text, a whole number or a yes/no, optional or not.
-fn value_of(property: &Value) -> Option<FieldValue> {
-    let reference = property
-        .get("$ref")
-        .and_then(Value::as_str)
-        .unwrap_or_default();
-    if reference.ends_with("/KoreaSafeInteger") {
-        return Some(FieldValue::Integer);
+/// The value of a property: text, a whole number or a yes/no, optional or not. A property whose
+/// type is a schema of its own, e.g. `KoreaDecimalString` or `KeyLabel`, takes the value of
+/// that schema in `schemas`.
+fn value_of(property: &Value, schemas: &Map<String, Value>) -> Option<FieldValue> {
+    match property.get("$ref").and_then(Value::as_str) {
+        Some(reference) => reference
+            .strip_prefix("#/components/schemas/")
+            .and_then(|name| schemas.get(name))
+            .and_then(value_of_types),
+        None => value_of_types(property),
     }
-    if reference.ends_with("/KoreaDecimalString") {
-        return Some(FieldValue::Text);
-    }
+}
 
+/// The value of a schema's `type`: text, a whole number or a yes/no, optional or not.
+fn value_of_types(property: &Value) -> Option<FieldValue> {
     let types: Vec<&str> = match property.get("type") {
         Some(Value::String(one)) => vec![one.as_str()],
         Some(Value::Array(many)) => many.iter().filter_map(Value::as_str).collect(),
@@ -576,5 +582,60 @@ fn attach_plans(operations: &mut [Operation]) {
                 });
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use serde_json::json;
+
+    use super::*;
+
+    /// An optional field of a schema of its own is `oneOf` of `null` and that schema, in either
+    /// order; the schema, with its description, is what the field is.
+    #[test]
+    fn an_optional_field_of_a_schema_of_its_own_is_that_schema() {
+        let schema = json!({"$ref": "#/components/schemas/KeyLabel", "description": "A label."});
+        let nothing = json!({"type": "null"});
+
+        let first = json!({"oneOf": [nothing, schema]});
+        let second = json!({"oneOf": [schema, nothing]});
+
+        assert_eq!(without_null(&first), &schema);
+        assert_eq!(without_null(&second), &schema);
+    }
+
+    /// Anything else stays as it is: a plain type, `oneOf` without `null`, and `oneOf` of more
+    /// than two schemas.
+    #[test]
+    fn a_field_that_is_no_optional_schema_stays() {
+        let plain = json!({"type": ["string", "null"]});
+        let two_schemas = json!({"oneOf": [{"type": "string"}, {"type": "integer"}]});
+        let three = json!({"oneOf": [{"type": "null"}, {"type": "string"}, {"type": "integer"}]});
+
+        for property in [plain, two_schemas, three] {
+            assert_eq!(without_null(&property), &property);
+        }
+    }
+
+    /// A field of a schema of its own takes the value of that schema's type.
+    #[test]
+    fn a_field_of_a_schema_of_its_own_takes_its_value() {
+        let schemas = json!({
+            "KeyLabel": {"type": "string", "pattern": "^[a-z][a-z0-9_-]{0,71}$"},
+            "KoreaSafeInteger": {"type": "integer"},
+        });
+        let schemas = schemas.as_object().unwrap();
+        let reference = |name: &str| json!({"$ref": format!("#/components/schemas/{name}")});
+
+        assert_eq!(
+            value_of(&reference("KeyLabel"), schemas),
+            Some(FieldValue::Text)
+        );
+        assert_eq!(
+            value_of(&reference("KoreaSafeInteger"), schemas),
+            Some(FieldValue::Integer)
+        );
+        assert_eq!(value_of(&reference("Nowhere"), schemas), None);
     }
 }

@@ -10,8 +10,10 @@ use korea_core::neutral::{
 };
 use korea_core::routing::Transport;
 use x_core::failures::{KEY_REQUIRED, NETWORK_REQUIRED};
-use x_core::{Actor, CallContext, CallContextOptions, Cancellation, KeyLabel, Network};
+use x_core::{CallContext, CallContextOptions, Cancellation, KeyLabel, NamedKey, Network};
 use x_ports::port_set::{FromPortSet, FromPortSetRead, PortSet, SimplePorts};
+use x_ports::signer::KeyInfo;
+use x_ports::signer::failures::KEY_FOR_ANOTHER_CHAIN;
 
 use crate::failures::{
     COMMAND_WITHOUT_PLAN, CONSENT_REFUSED, CONSENT_REQUIRED, KEY_NOT_TAKEN, NETWORK_NOT_TAKEN,
@@ -114,8 +116,16 @@ impl CallFlow {
         // 2. The network.
         let network = self.network_for(operation, options.network.as_deref())?;
 
-        // 3. The key.
+        // 3. The keys: the acting key and every key a field of the request names.
         let actor = self.actor_for(operation, options.key.as_ref()).await?;
+        let named_keys = self.named_keys_for(operation, &options.request).await?;
+        if let Some(network) = &network {
+            for key in actor.iter().chain(&named_keys) {
+                refuse_a_key_for_another_chain(key, network)?;
+            }
+        }
+        let actor = actor.map(named_key_of);
+        let named_keys = named_keys.into_iter().map(named_key_of).collect();
 
         // 4. The context, and who acts shown once.
         let PersonAtHost {
@@ -133,6 +143,7 @@ impl CallFlow {
         let context = CallContext::new(CallContextOptions {
             network,
             actor,
+            named_keys,
             cancellation: options.cancellation,
         });
 
@@ -213,7 +224,7 @@ impl CallFlow {
         &self,
         operation: &MountedOperation,
         named: Option<&KeyLabel>,
-    ) -> Result<Option<Actor>, CallError> {
+    ) -> Result<Option<KeyInfo>, CallError> {
         let label = match (operation.description.identity, named) {
             (Identity::Required, None) => {
                 return Err(KEY_REQUIRED
@@ -235,12 +246,56 @@ impl CallFlow {
             (Identity::Required | Identity::Optional, Some(label)) => label,
         };
 
-        let key = self.ports.signer.key(label).await?;
+        Ok(Some(self.ports.signer.key(label).await?))
+    }
 
-        Ok(Some(Actor {
-            label: key.label,
-            public_key: key.public_key,
-        }))
+    /// The keys the fields of the request of the type `KeyLabel` name, through the signer:
+    /// `key_not_found` for a label it does not hold, before anything is sent. Step 1 checked the
+    /// request, so such a field holds a label or nothing.
+    async fn named_keys_for(
+        &self,
+        operation: &MountedOperation,
+        request: &Value,
+    ) -> Result<Vec<KeyInfo>, CallError> {
+        let mut keys = Vec::new();
+
+        for field in &operation.key_fields {
+            let label = request
+                .get(field)
+                .and_then(Value::as_str)
+                .and_then(|text| KeyLabel::parse(text).ok());
+            if let Some(label) = label {
+                keys.push(self.ports.signer.key(&label).await?);
+            }
+        }
+
+        Ok(keys)
+    }
+}
+
+/// `key_for_another_chain` for a key whose listing excludes the chain of the call's network, so
+/// a call whose later transaction that key would sign sends nothing at all.
+fn refuse_a_key_for_another_chain(key: &KeyInfo, network: &Network) -> Result<(), CallError> {
+    if key.signs_for.admits(network) {
+        return Ok(());
+    }
+
+    Err(KEY_FOR_ANOTHER_CHAIN
+        .failure(format!(
+            "the key `{}` signs for {}, and the network {} is the chain {}; nothing was sent",
+            key.label,
+            key.signs_for.describe(),
+            network.name,
+            network.chain_id
+        ))
+        .into())
+}
+
+/// The key as the context names it.
+fn named_key_of(key: KeyInfo) -> NamedKey {
+    NamedKey {
+        label: key.label,
+        public_key: key.public_key,
     }
 }
 

@@ -1,8 +1,9 @@
 //! The conformance suite of the signer port ([`x_ports::signer::Signer`], decision X-12): the
 //! signature verifies with the public key over the SHA-256 of the `SignDoc`, has a low `s`, is
-//! deterministic, an unknown key ends with `key_not_found`, and a `SignDoc` that does not name
+//! deterministic, an unknown key ends with `key_not_found`, a `SignDoc` that does not name
 //! the approving key as its one signer in `SIGN_MODE_DIRECT` is `approval_invalid`, signed by
-//! nobody. The suite's `SignDoc` is a real transaction, as a signer that decodes and shows what
+//! nobody, and an approval for a chain the key's listing excludes ([`SignsFor`]) is
+//! `key_for_another_chain`, so the listing and the approval agree. The suite's `SignDoc` is a real transaction, as a signer that decodes and shows what
 //! it signs expects: a `TxBody` with one `MsgSend` from the key's own address and an auth info
 //! with a fee.
 
@@ -20,13 +21,16 @@ use k256::ecdsa::{Signature as EcdsaSignature, VerifyingKey};
 use pbjson_types::Any;
 use prost::{Message as _, Name as _};
 use x_core::{KeyLabel, PublicKey};
-use x_ports::signer::failures::{APPROVAL_INVALID, KEY_NOT_FOUND};
-use x_ports::signer::{Approval, Signer};
+use x_ports::signer::failures::{APPROVAL_INVALID, KEY_FOR_ANOTHER_CHAIN, KEY_NOT_FOUND};
+use x_ports::signer::{Approval, Signer, SignsFor};
 
 use crate::promises::{Broken, PortNotConforming, Suite, expect, expect_equal};
 
 /// A public key no signer of a test holds: the secp256k1 generator point.
 const NOBODYS_KEY: &str = "0279be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798";
+
+/// A chain no network of a test has, local or not.
+const NOBODYS_CHAIN: &str = "x-conformance-nobodys-chain-1";
 
 /// What the suite needs of a signer implementation.
 #[async_trait(?Send)]
@@ -37,7 +41,7 @@ pub trait SignerUnderTest {
     /// The label of a key the signer holds.
     fn label(&self) -> KeyLabel;
 
-    /// A chain the signer approves transactions for.
+    /// A chain the signer approves transactions for, one the key's [`SignsFor`] admits.
     fn chain_id(&self) -> String;
 }
 
@@ -69,6 +73,10 @@ pub async fn check_signer(under_test: &mut dyn SignerUnderTest) -> Result<(), Po
         "a_sign_doc_that_does_not_name_the_key_alone_in_direct_mode_is_approval_invalid",
         a_sign_doc_that_does_not_name_the_key_alone_in_direct_mode_is_approval_invalid(under_test)
             .await,
+    );
+    suite.record(
+        "an_approval_for_a_chain_the_listing_excludes_is_key_for_another_chain",
+        an_approval_for_a_chain_the_listing_excludes_is_key_for_another_chain(under_test).await,
     );
 
     suite.end()
@@ -304,4 +312,31 @@ pub async fn a_sign_doc_that_does_not_name_the_key_alone_in_direct_mode_is_appro
     }
 
     Ok(())
+}
+
+/// The listing says where the key signs, and the approval agrees: a chain its [`SignsFor`]
+/// excludes is `key_for_another_chain`. A key that signs for every chain excludes none.
+pub async fn an_approval_for_a_chain_the_listing_excludes_is_key_for_another_chain(
+    under_test: &mut dyn SignerUnderTest,
+) -> Result<(), Broken> {
+    let signer = under_test.signer();
+    let key = signer.key(&under_test.label()).await?;
+
+    let excluded = match &key.signs_for {
+        SignsFor::EveryChain => return Ok(()),
+        SignsFor::LocalNetworks => NOBODYS_CHAIN.to_owned(),
+        SignsFor::Chain(chain_id) => format!("{chain_id}-another"),
+    };
+
+    match signer.approve(approval_of(key.public_key, &excluded)).await {
+        Ok(_) => Err(Broken::new(format!(
+            "a key listed as signing for {:?} approved for {excluded}",
+            key.signs_for
+        ))),
+        Err(failure) => expect_equal(
+            "the code",
+            failure.code.as_str(),
+            KEY_FOR_ANOTHER_CHAIN.code,
+        ),
+    }
 }

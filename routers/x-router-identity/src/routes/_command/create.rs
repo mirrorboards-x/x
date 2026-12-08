@@ -6,9 +6,8 @@ use korea_core::neutral::{OperationError, OperationRequest, PlanDigest, Refused,
 use serde::{Deserialize, Serialize};
 use utoipa::ToSchema;
 use x_core::plan::refuse_a_changed_plan;
-use x_core::{CallContext, DecimalString, Failure, KeyLabel, Transaction};
+use x_core::{CallContext, DecimalString, Failure, KeyLabel, NamedKey, Transaction};
 use x_ports::chain::{Chain, ChainError, ChainRead, TxMessage};
-use x_ports::signer::{KeyInfo, SignerRead};
 
 use crate::ports::IdentityPorts;
 use crate::queries::{
@@ -40,7 +39,7 @@ pub struct Request {
     /// `acme_active`. Without it, or with a label of the acting key itself, the active key is
     /// the acting key, accepted at once (ID-47); another key accepts its offer in a second
     /// transaction, signed by itself.
-    pub active_key: Option<String>,
+    pub active_key: Option<KeyLabel>,
     /// What the control key sends another active key for its own later transactions, in the
     /// network's fee denomination, e.g. `1000000`; beyond the fee of its acceptance, which is
     /// always sent. Without it, nothing more.
@@ -65,10 +64,6 @@ pub struct Response {
 
 #[derive(Debug, OperationError)]
 pub enum Error {
-    /// The active key is no key label.
-    #[refusal(bad_request, code = "key_label_invalid", message = "{reason}")]
-    KeyLabelInvalid { reason: String },
-
     /// The funds of the active key are no amount, or there is no other active key to send them.
     #[refusal(bad_request, code = "active_key_funds_invalid", message = "{reason}")]
     ActiveKeyFundsInvalid { reason: String },
@@ -116,19 +111,17 @@ pub enum Error {
     },
 }
 
-/// The other key a request names as the active key, through the signer: `None` without one and
-/// for a label of the acting key itself (the same public key).
-pub(crate) async fn other_active_key(
-    context: &CallContext,
-    signer: &dyn SignerRead,
+/// The other key a request names as the active key, which the call flow resolved into the
+/// context: `None` without one and for a label of the acting key's own public key.
+pub(crate) fn other_active_key<'context>(
+    context: &'context CallContext,
     request: &Request,
-) -> Result<Option<KeyInfo>, Refused<Error>> {
+) -> Result<Option<&'context NamedKey>, Refused<Error>> {
     let acting = context.required_actor()?;
     let Some(label) = &request.active_key else {
         return Ok(None);
     };
-    let label = KeyLabel::parse(label).map_err(|reason| Error::KeyLabelInvalid { reason })?;
-    let key = signer.key(&label).await?;
+    let key = context.named_key(label)?;
 
     Ok(Some(key).filter(|key| key.public_key != acting.public_key))
 }
@@ -138,7 +131,7 @@ pub(crate) async fn other_active_key(
 /// key.
 pub(crate) fn active_key_funds_of(
     request: &Request,
-    other_active_key: Option<&KeyInfo>,
+    other_active_key: Option<&NamedKey>,
 ) -> Result<u128, Refused<Error>> {
     let Some(funds) = &request.active_key_funds else {
         return Ok(0);
@@ -165,7 +158,7 @@ pub(crate) fn active_key_funds_of(
 pub(crate) fn message_of(
     context: &CallContext,
     request: &Request,
-    other_active_key: Option<&KeyInfo>,
+    other_active_key: Option<&NamedKey>,
 ) -> Result<MsgCreateIdentity, Refused<Error>> {
     let control_key = context.required_actor()?.address();
     let active_key = match other_active_key {
@@ -264,7 +257,7 @@ pub async fn handler(
     ports: &IdentityPorts,
     request: Request,
 ) -> Result<Response, Refused<Error>> {
-    let planned = planned(context, &ports.chain.reading(), ports.signer.as_ref(), &request).await?;
+    let planned = planned(context, &ports.chain.reading(), &request).await?;
     refuse_a_changed_plan(&planned.plan, request.plan_digest.as_ref())?;
     let acting = context.required_actor()?;
 
@@ -272,7 +265,7 @@ pub async fn handler(
         .chain
         .submit(
             context,
-            &acting.public_key,
+            &acting.label,
             planned.messages,
             &planned.estimate,
         )
@@ -316,7 +309,7 @@ async fn accept(
 
     let simulated = chain
         .reading()
-        .estimate(context, &acceptance.key.public_key, &messages)
+        .estimate(context, &acceptance.key.label, &messages)
         .await
         .map_err(|error| not_accepted(error.into()))?;
     if simulated.gas_wanted > acceptance.estimate.gas_wanted {
@@ -332,7 +325,7 @@ async fn accept(
     let submitted = chain
         .submit(
             context,
-            &acceptance.key.public_key,
+            &acceptance.key.label,
             messages,
             &acceptance.estimate,
         )

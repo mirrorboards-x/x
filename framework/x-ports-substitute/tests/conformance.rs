@@ -9,7 +9,7 @@ use async_trait::async_trait;
 use x_core::KeyLabel;
 use x_ports::clock::Clock;
 use x_ports::network::{HttpAnswer, Network};
-use x_ports::signer::Signer;
+use x_ports::signer::{Signer, SignsFor};
 use x_ports_conformance::clock::{ClockUnderTest, check_clock};
 use x_ports_conformance::network::{NetworkUnderTest, ReceivedCall, TestEndpoint, check_network};
 use x_ports_conformance::signer::{SignerUnderTest, check_signer};
@@ -120,12 +120,18 @@ async fn the_substitute_network_conforms() {
         .unwrap();
 }
 
-struct SubstituteSignerUnderTest;
+/// The substitute signer whose key `alice` signs for `signs_for`.
+struct SubstituteSignerUnderTest {
+    signs_for: SignsFor,
+}
 
 #[async_trait(?Send)]
 impl SignerUnderTest for SubstituteSignerUnderTest {
     fn signer(&mut self) -> Rc<dyn Signer> {
-        Rc::new(SubstituteSigner::with_keys(&["alice", "bob"]))
+        Rc::new(
+            SubstituteSigner::with_keys(&["alice", "bob"])
+                .signing_for("alice", self.signs_for.clone()),
+        )
     }
 
     fn label(&self) -> KeyLabel {
@@ -137,7 +143,17 @@ impl SignerUnderTest for SubstituteSignerUnderTest {
     }
 }
 
+/// The suite runs on a key of every binding: for every chain, for local networks only and for
+/// one chain only.
 #[scenario]
 async fn the_substitute_signer_conforms() {
-    check_signer(&mut SubstituteSignerUnderTest).await.unwrap();
+    for signs_for in [
+        SignsFor::EveryChain,
+        SignsFor::LocalNetworks,
+        SignsFor::Chain("aura-local-1".to_owned()),
+    ] {
+        check_signer(&mut SubstituteSignerUnderTest { signs_for })
+            .await
+            .unwrap();
+    }
 }

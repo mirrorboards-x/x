@@ -188,7 +188,7 @@ pub async fn handler(
         .chain
         .submit(
             context,
-            &acting.public_key,
+            &acting.label,
             planned.messages,
             &planned.estimate,
         )

@@ -3,8 +3,9 @@
 //!
 //! An operation gets three things: its context, its ports and its request. The context
 //! ([`CallContext`]) answers "where" and "who": the network the call talks to ([`Network`]) or
-//! none, the acting key ([`Actor`]) or none, the cancellation signal ([`Cancellation`]) and the
-//! list of effects the changing port calls reported ([`Effect`]). It gives no access to the
+//! none, the acting key ([`NamedKey`]) or none, every other key the request names by a field of
+//! the type [`KeyLabel`], the cancellation signal ([`Cancellation`]) and the list of effects the
+//! changing port calls reported ([`Effect`]). It gives no access to the
 //! surroundings; that is what the ports are for.
 //!
 //! Every failure is Korea's neutral [`Failure`] with a kind from [`ErrorKind`] (decision X-16);
@@ -15,7 +16,6 @@
 
 #![forbid(unsafe_code)]
 
-pub mod actor;
 pub mod cancellation;
 pub mod chain_types;
 pub mod context;
@@ -23,10 +23,10 @@ pub mod decimal;
 pub mod effect;
 pub mod failures;
 pub mod key;
+pub mod named_key;
 pub mod network;
 pub mod plan;
 
-pub use actor::Actor;
 pub use cancellation::Cancellation;
 pub use chain_types::{Coin, Transaction};
 pub use context::{CallContext, CallContextOptions};
@@ -39,4 +39,5 @@ pub use korea_core::neutral::{DecimalString, SafeInteger};
 pub use korea_core::neutral::{ErrorCode, ErrorKind, Failure};
 /// The plan of a command and its digest are Korea's neutral types.
 pub use korea_core::neutral::{PlanDigest, PlanWithConsent, PlanWithoutConsent};
+pub use named_key::NamedKey;
 pub use network::{Network, NetworkKind};

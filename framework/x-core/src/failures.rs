@@ -17,5 +17,13 @@ pub const KEY_REQUIRED: ErrorCode = ErrorCode {
     description: "The operation acts with a key, and none was named; name one with --key.",
 };
 
+/// An operation asked for a key the call does not name (decision X-11): neither the acting key
+/// nor a key a field of the request of the type `KeyLabel` points at.
+pub const KEY_NOT_NAMED: ErrorCode = ErrorCode {
+    code: "key_not_named",
+    kind: ErrorKind::Forbidden,
+    description: "The operation asked for a key the call does not name, neither with --key nor in a field of its request; nothing was signed with it.",
+};
+
 /// Every code above.
-pub const ALL: &[ErrorCode] = &[NETWORK_REQUIRED, KEY_REQUIRED];
+pub const ALL: &[ErrorCode] = &[NETWORK_REQUIRED, KEY_REQUIRED, KEY_NOT_NAMED];

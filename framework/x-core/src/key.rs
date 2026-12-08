@@ -1,6 +1,7 @@
 //! Keys as the framework names them (decision X-11): a label for people, a secp256k1 public key
 //! that identifies the key, and its address `aura1…`, which is a text of that key.
 
+use std::borrow::Cow;
 use std::fmt;
 
 use bech32::primitives::decode::{
@@ -10,6 +11,9 @@ use bech32::{Bech32, Bech32m, Hrp};
 use ripemd::Ripemd160;
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use sha2::{Digest, Sha256};
+use utoipa::openapi::RefOr;
+use utoipa::openapi::schema::{ObjectBuilder, Schema, Type};
+use utoipa::{PartialSchema, ToSchema};
 
 /// The prefix of every account address of Aura, one for all its networks (A-9).
 pub const ADDRESS_PREFIX: &str = "aura";
@@ -21,10 +25,17 @@ pub const LABEL_MOST_CHARACTERS: usize = 72;
 /// The label of a key: what a person types after `--key`. Lower-case letters, digits, `-` and
 /// `_`, starting with a letter, at most [`LABEL_MOST_CHARACTERS`] characters, so it is also a
 /// file name.
+///
+/// A field of a request of this type names a key of the signer: the call flow finds such a
+/// field by the label's schema in the contract ([`KeyLabel::SCHEMA_NAME`]) and resolves its key
+/// before the operation runs (decision X-11).
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct KeyLabel(String);
 
 impl KeyLabel {
+    /// The name of the label's schema in a contract.
+    pub const SCHEMA_NAME: &'static str = "KeyLabel";
+
     pub fn parse(text: &str) -> Result<Self, String> {
         let starts_with_a_letter = text
             .chars()
@@ -55,6 +66,46 @@ impl KeyLabel {
 impl fmt::Display for KeyLabel {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         formatter.write_str(&self.0)
+    }
+}
+
+impl Serialize for KeyLabel {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        serializer.serialize_str(&self.0)
+    }
+}
+
+impl<'de> Deserialize<'de> for KeyLabel {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let text = String::deserialize(deserializer)?;
+
+        Self::parse(&text).map_err(serde::de::Error::custom)
+    }
+}
+
+impl PartialSchema for KeyLabel {
+    fn schema() -> RefOr<Schema> {
+        let schema = ObjectBuilder::new()
+            .schema_type(Type::String)
+            .pattern(Some(format!(
+                "^[a-z][a-z0-9_-]{{0,{}}}$",
+                LABEL_MOST_CHARACTERS - 1
+            )))
+            .description(Some(
+                "The label of a key the signer holds: lower-case letters, digits, `-` and `_`, \
+                 starting with a letter. The call names the key, so x resolves it before the \
+                 operation runs.",
+            ))
+            .examples(["tenant"])
+            .build();
+
+        RefOr::T(Schema::Object(schema))
+    }
+}
+
+impl ToSchema for KeyLabel {
+    fn name() -> Cow<'static, str> {
+        Cow::Borrowed(Self::SCHEMA_NAME)
     }
 }
 

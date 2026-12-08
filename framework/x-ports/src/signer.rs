@@ -12,8 +12,10 @@
 //! ([`Approval::chain_id`]), so nothing outside the signed bytes decides what is signed.
 //!
 //! The port finds a key by its public key; a label only lets a person point at it. A signer may
-//! hold two labels, but never two keys with one public key. The port's failures are in
-//! [`failures`]; [`NoSigner`] is the signer of a host that holds no key.
+//! hold two labels, but never two keys with one public key. A key's listing says where it signs
+//! ([`SignsFor`]), and its approval refuses every other chain with `key_for_another_chain`, so
+//! the call flow refuses a key for another chain before anything is sent. The port's failures
+//! are in [`failures`]; [`NoSigner`] is the signer of a host that holds no key.
 
 pub mod failures;
 mod no_signer;
@@ -28,7 +30,7 @@ use aura_chain_sdk::cosmos::tx::signing::v1beta1::SignMode;
 use aura_chain_sdk::cosmos::tx::v1beta1::mode_info::{Single, Sum};
 use aura_chain_sdk::cosmos::tx::v1beta1::{AuthInfo, SignDoc};
 use prost::{Message as _, Name as _};
-use x_core::{Failure, KeyLabel, PublicKey};
+use x_core::{Failure, KeyLabel, Network, NetworkKind, PublicKey};
 
 use self::failures::APPROVAL_INVALID;
 
@@ -37,6 +39,39 @@ use self::failures::APPROVAL_INVALID;
 pub struct KeyInfo {
     pub label: KeyLabel,
     pub public_key: PublicKey,
+    /// Where the key signs; its approval for any other chain is `key_for_another_chain`.
+    pub signs_for: SignsFor,
+}
+
+/// Where a key signs, as the signer knows it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum SignsFor {
+    /// Every chain.
+    EveryChain,
+    /// Only the chains of networks of the kind `local`: the localnet keys (decision X-13).
+    LocalNetworks,
+    /// Only the chain of this id: a vault's key, bound to the chain it was made for (XV-20).
+    Chain(String),
+}
+
+impl SignsFor {
+    /// Whether the key signs for the chain of `network`.
+    pub fn admits(&self, network: &Network) -> bool {
+        match self {
+            Self::EveryChain => true,
+            Self::LocalNetworks => network.kind == NetworkKind::Local,
+            Self::Chain(chain_id) => *chain_id == network.chain_id,
+        }
+    }
+
+    /// The chains, as a refusal names them.
+    pub fn describe(&self) -> String {
+        match self {
+            Self::EveryChain => "every chain".to_owned(),
+            Self::LocalNetworks => "the chains of local networks only".to_owned(),
+            Self::Chain(chain_id) => format!("the chain {chain_id} only"),
+        }
+    }
 }
 
 /// What a signer may approve: the closed list. New approvals join by decision.

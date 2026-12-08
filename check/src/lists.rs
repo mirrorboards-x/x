@@ -184,6 +184,15 @@ pub const CHAIN_TYPE_CRATES: &[&str] = &["prost-build", "tonic", "cosmos-sdk-pro
 /// The one crate that builds a call context (decision X-14).
 pub const CALL_FLOW: &str = "x-flow";
 
+/// The one router that takes the signer port, to list its keys (decision X-11).
+pub const SIGNER_ROUTER: &str = "key";
+
+/// The module of the signer port.
+pub const SIGNER_MODULE: &str = "x_ports::signer";
+
+/// The port sets, which hold the signer port among the others.
+pub const PORT_SET_TYPES: &[&str] = &["PortSet", "PortSetRead"];
+
 /// The types whose value is a call context, built by a call or a struct literal.
 pub const CALL_CONTEXT_TYPES: &[&str] = &["CallContext", "CallContextOptions"];
 
