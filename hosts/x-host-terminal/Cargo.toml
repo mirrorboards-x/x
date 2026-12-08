@@ -22,8 +22,9 @@ path = "src/main.rs"
 
 [features]
 default = []
-# The localnet keys as the signer port, for the demo and tests on the localnet only (X-13). A
-# release never has it (R-14); without it this x holds no key.
+# The localnet keys beside the vault, as the terminal's two sources of keys, for the demo and
+# tests on the localnet only (X-13, X-27). A release never has it (R-14); without it this x
+# signs with the vault alone.
 localnet-keys = ["dep:x-ports-localnet-keys"]
 
 [dependencies]
@@ -48,6 +49,10 @@ x-flow = { path = "../../framework/x-flow" }
 x-ports = { path = "../../framework/x-ports" }
 x-ports-localnet-keys = { path = "../../ports/x-ports-localnet-keys", optional = true }
 x-ports-system = { path = "../../ports/x-ports-system" }
+# The signer: the vault's daemon through its client, whose default socket the environment gives
+# (X-26). macOS and Linux only, as the release.
+x-ports-xvault = { path = "../../ports/x-ports-xvault" }
+xvault-client = { path = "../../../../mirrorboards-xvault/xvault/clients/xvault-client" }
 # The routers this host mounts, one line each.
 x-router-account = { path = "../../routers/x-router-account" }
 x-router-chain = { path = "../../routers/x-router-chain" }

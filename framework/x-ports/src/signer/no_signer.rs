@@ -1,5 +1,5 @@
-//! The signer of a host that holds no key: the browser and Flutter until the vault comes, and
-//! the terminal without the localnet keys (cargo feature `localnet-keys`). It lists no key and
+//! The signer of a host that holds no key: the browser and Flutter until the vault reaches
+//! them, and the terminal's command line, built before any key is asked for. It lists no key and
 //! refuses every label and approval with `key_not_found`, so a query runs and a command that
 //! acts with a key ends before anything is signed.
 
@@ -21,7 +21,7 @@ impl SignerRead for NoSigner {
     async fn key(&self, label: &KeyLabel) -> Result<KeyInfo, Failure> {
         Err(KEY_NOT_FOUND.failure(format!(
             "this x holds no key, so it has no `{label}`; only the terminal signs yet, with the \
-             localnet keys of its cargo feature localnet-keys"
+             vault xvault"
         )))
     }
 }

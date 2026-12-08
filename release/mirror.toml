@@ -8,7 +8,7 @@
 [[repositories]]
 git = "git@github.com:mirrorboards-aura/workspace.git"
 path = "."
-rev = "20ccce0c1bd4b388b8810d9105d1b258413c5c94"
+rev = "62600c3e28b1cab4e2ad868cd59d92997203e82a"
 
 [[repositories]]
 git = "git@github.com:mirrorboards-korea/korea.git"
@@ -28,4 +28,9 @@ rev = "30dd785111a8bfa91328bec4d145bb113122b551"
 [[repositories]]
 git = "git@github.com:mirrorboards-aura/aura-chain-sdk.git"
 path = "mirrorboards/mirrorboards-aura/aura-chain-sdk"
-rev = "16ed9c5bfeac8d4a994827aadb67ec6269f9f209"
+rev = "856c3952a91ce63424743613ebd4fea48f9c70ef"
+
+[[repositories]]
+git = "git@github.com:mirrorboards-xvault/xvault.git"
+path = "mirrorboards/mirrorboards-xvault/xvault"
+rev = "5fe84897f6d3bdc598983881adc1a94bfce92d04"

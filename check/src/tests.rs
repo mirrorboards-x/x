@@ -291,6 +291,85 @@ pub const TESTS: &[ListedTest] = &[
             },
         ],
     },
+    ListedTest {
+        number: 12,
+        sentence: "Port skarbca przekazuje odmowy skarbca jego kodami: odmowa w oknie to \
+                   `window_refused`, zamknięty skarbiec `vault_locked`, brak demona \
+                   `daemon_not_running`, a kod spoza listy portu podpisu `answer_unreadable`; \
+                   porzucone zatwierdzenie anuluje wywołanie skarbca i zamyka jego okno.",
+        level: 2,
+        decisions: &["X-26"],
+        places: &[
+            Place::Test {
+                file: "ports/x-ports-xvault/tests/conformance.rs",
+                name: "a_refusal_in_the_window_is_window_refused",
+            },
+            Place::Test {
+                file: "ports/x-ports-xvault/tests/conformance.rs",
+                name: "a_dropped_approval_cancels_the_vault_s_call_and_closes_its_window",
+            },
+            Place::Test {
+                file: "ports/x-ports-xvault/tests/conformance.rs",
+                name: "a_locked_vault_is_vault_locked",
+            },
+            Place::Test {
+                file: "ports/x-ports-xvault/tests/conformance.rs",
+                name: "no_daemon_on_the_socket_is_daemon_not_running",
+            },
+            Place::Test {
+                file: "ports/x-ports-xvault/src/codes.rs",
+                name: "a_code_keys_and_approve_never_end_with_is_answer_unreadable",
+            },
+        ],
+    },
+    ListedTest {
+        number: 13,
+        sentence: "Odpowiedź skarbca z innym kluczem niż żądany albo z podpisem, który nie ma \
+                   niskiego `s` lub nie weryfikuje się nad SHA-256 `SignDoc`, kończy się kodem \
+                   `vault_signature_invalid`.",
+        level: 2,
+        decisions: &["X-26"],
+        places: &[
+            Place::Test {
+                file: "ports/x-ports-xvault/src/answer.rs",
+                name: "an_answer_with_another_key_is_vault_signature_invalid",
+            },
+            Place::Test {
+                file: "ports/x-ports-xvault/src/answer.rs",
+                name: "a_signature_with_a_high_s_is_vault_signature_invalid",
+            },
+            Place::Test {
+                file: "ports/x-ports-xvault/src/answer.rs",
+                name: "a_signature_over_other_bytes_or_no_signature_is_vault_signature_invalid",
+            },
+        ],
+    },
+    ListedTest {
+        number: 14,
+        sentence: "Dwa źródła kluczy terminala: etykieta obu to `key_label_ambiguous`, skarbiec \
+                   nieobecny albo bez demona nie daje kluczy, zamknięty kończy wywołanie, \
+                   a zatwierdzenie idzie do źródła, które ma jego klucz.",
+        level: 2,
+        decisions: &["X-27"],
+        places: &[
+            Place::Test {
+                file: "ports/x-ports-xvault/tests/two_sources.rs",
+                name: "a_label_both_sources_hold_is_key_label_ambiguous",
+            },
+            Place::Test {
+                file: "ports/x-ports-xvault/tests/two_sources.rs",
+                name: "an_absent_vault_or_no_daemon_gives_no_keys",
+            },
+            Place::Test {
+                file: "ports/x-ports-xvault/tests/two_sources.rs",
+                name: "a_locked_vault_ends_the_call",
+            },
+            Place::Test {
+                file: "ports/x-ports-xvault/tests/two_sources.rs",
+                name: "an_approval_goes_to_the_source_that_holds_its_key",
+            },
+        ],
+    },
 ];
 
 pub fn listed_test(number: u16) -> Option<&'static ListedTest> {

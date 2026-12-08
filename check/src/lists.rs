@@ -154,13 +154,15 @@ pub const PROGRAM_COMMANDS: &[&[&str]] = &[&["version"], &["completion"], &["net
 /// The feature of the terminal that brings the localnet keys (decision X-13).
 pub const LOCALNET_KEYS_FEATURE: &str = "localnet-keys";
 
-/// The crates of tests that a release never contains (decisions X-13 and X-24).
+/// The crates of tests that a release never contains (decisions X-13, X-24 and X-26): x's own,
+/// and the vault's test vault, which only the tests of the vault's signer take.
 pub const TEST_CRATES: &[&str] = &[
     "x-ports-substitute",
     "x-ports-conformance",
     "x-scenario",
     "x-ports-localnet-keys",
     "wasm-bindgen-test",
+    "xvault-host-test",
 ];
 
 /// The release workflow, which builds the terminal for a tag (decision X-24).

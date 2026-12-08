@@ -59,6 +59,8 @@ ports/
   x-ports-system/       network (reqwest, rustls) and clock of the operating system
   x-ports-browser/      network (fetch) and clock of a browser, in a window, a worker or Node
   x-ports-localnet-keys/  the localnet keys, for tests only (cargo feature localnet-keys)
+  x-ports-xvault/       the vault xvault over its daemon's socket, and the terminal's two
+                        sources of keys: the vault and the localnet keys
 hosts/
   x-host-terminal/      the program x
   x-host-browser/       the engine as a WASM module (wasm-bindgen): `new Engine(networks)`
@@ -78,14 +80,17 @@ with `<Scope>PortsRead` and `<Scope>Ports`, `tests/contract.rs` and `tests/scena
 ## Build and test
 
 `x` builds only in the layout of the mirror (`mirrorboards-aura/workspace`): it takes Korea from
-`mirrorboards-lib/mirrorboards-korea` and `aura-chain-sdk` from
-`mirrorboards/mirrorboards-aura/aura-chain-sdk/rs` by path. In the root of the mirror:
+`mirrorboards-lib/mirrorboards-korea`, `aura-chain-sdk` from
+`mirrorboards/mirrorboards-aura/aura-chain-sdk/rs` and the vault's client from
+`mirrorboards/mirrorboards-xvault/xvault/clients/xvault-client` by path. The tests of the vault's
+signer run the test vault, whose daemon links libfido2 (`brew install libfido2`, or
+`libfido2-dev`). In the root of the mirror:
 
 ```sh
 $MCTL sync --path mirrorboards/mirrorboards-x/x
 cd mirrorboards/mirrorboards-x/x
-cargo build -p x-host-terminal                          # target/debug/x, without keys
-cargo build -p x-host-terminal --features localnet-keys # with the localnet keys
+cargo build -p x-host-terminal                          # target/debug/x, signing with the vault
+cargo build -p x-host-terminal --features localnet-keys # the vault and the localnet keys
 bin/check-all.sh                                        # every check
 ```
 

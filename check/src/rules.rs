@@ -211,12 +211,13 @@ pub const RULES: &[Rule] = &[
     Rule {
         number: 14,
         sentence: "Wydanie nie ma portów zastępczych, kratek zgodności, scenariuszy ani testów, \
-                   ani cechy `localnet-keys`: zwykła budowa terminala bez cech ich nie zawiera, \
-                   cecha jest domyślnie wyłączona, a `release.yml` buduje bez `--features`.",
-        decisions: &["X-13", "X-24"],
-        fix: "keep the test crates in dev-dependencies and the localnet keys behind the feature \
-              localnet-keys, off by default, and build the release without features (X-13, \
-              X-24)",
+                   także skarbca testowego `xvault-host-test`, ani cechy `localnet-keys`: zwykła \
+                   budowa terminala bez cech ich nie zawiera, cecha jest domyślnie wyłączona, \
+                   a `release.yml` buduje bez `--features`.",
+        decisions: &["X-13", "X-24", "X-26"],
+        fix: "keep the test crates, the test vault xvault-host-test included, in \
+              dev-dependencies and the localnet keys behind the feature localnet-keys, off by \
+              default, and build the release without features (X-13, X-24, X-26)",
         check: Check::Tool(release::check),
     },
     Rule {
@@ -318,10 +319,11 @@ pub const EXCEPTIONS: &[Exception] = &[
         path: "framework/x-ports/src/signer/no_signer.rs",
         about: "`NoSigner`",
         decision: "X-18",
-        reason: "NoSigner is the framework's signer of a host that holds no key (the terminal \
-                 without localnet-keys, X-13; the browser and Flutter until the vault): it holds \
-                 no key and reaches no surroundings, so the signer's suite, whose promises are \
-                 about a key the signer holds, has nothing to run on",
+        reason: "NoSigner is the framework's signer of a host that holds no key (the terminal's \
+                 command line, built before any key is asked for; the browser and Flutter until \
+                 the vault reaches them): it holds no key and reaches no surroundings, so the \
+                 signer's suite, whose promises are about a key the signer holds, has nothing to \
+                 run on",
     },
     Exception {
         rule: 17,

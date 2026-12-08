@@ -13,6 +13,8 @@ use x_host_terminal::show::ExitStatus;
 use x_host_terminal::terminal::{Terminal, cancel_on_interrupt};
 use x_ports::signer::Signer;
 use x_ports_system::{SystemClock, SystemNetwork, SystemNetworkOptions};
+use x_ports_xvault::XvaultSigner;
+use xvault_client::Client;
 
 fn main() -> ExitCode {
     let terminal = Terminal::of_this_process();
@@ -59,35 +61,52 @@ fn main() -> ExitCode {
     status.into()
 }
 
-/// The networks of the built-in list and of `networks.toml`, and the signer on the data
-/// directory.
+/// The networks of the built-in list and of `networks.toml`, and the signer: the vault, whose
+/// daemon's socket the environment gives, and with the cargo feature `localnet-keys` the
+/// localnet keys on the data directory beside it.
 fn configuration() -> Result<Configuration, String> {
     let networks = known_networks(configuration_directory().as_deref())?;
     let data_directory = data_directory().ok_or(
         "neither XDG_DATA_HOME nor HOME is set, so x has no place for its data".to_owned(),
     )?;
-    let signer = signer_of(&data_directory, &networks);
+    let vault = Client::from_environment()
+        .map_err(|error| format!("x cannot find the vault's socket: {}", error.message))?;
+    let signer = signer_of(XvaultSigner::new(vault), &data_directory, &networks);
 
     Ok(Configuration { networks, signer })
 }
 
-/// The localnet keys in `<data>/localnet-keys`, for the chains of the local networks (X-13).
+/// The vault and the localnet keys in `<data>/localnet-keys`, for the chains of the local
+/// networks, as two sources of keys (X-13, X-27).
 #[cfg(feature = "localnet-keys")]
-fn signer_of(data_directory: &std::path::Path, networks: &[x_core::Network]) -> Rc<dyn Signer> {
+fn signer_of(
+    vault: XvaultSigner,
+    data_directory: &std::path::Path,
+    networks: &[x_core::Network],
+) -> Rc<dyn Signer> {
     let local_chain_ids = networks
         .iter()
         .filter(|network| network.kind == x_core::NetworkKind::Local)
         .map(|network| network.chain_id.clone())
         .collect();
-
-    Rc::new(x_ports_localnet_keys::LocalnetKeys::new(
+    let localnet_keys = x_ports_localnet_keys::LocalnetKeys::new(
         data_directory.join("localnet-keys"),
         local_chain_ids,
+    );
+
+    Rc::new(x_ports_xvault::TwoSources::new(
+        vault,
+        Rc::new(localnet_keys),
+        "the localnet keys",
     ))
 }
 
-/// Without the localnet keys this x holds no key.
+/// Without the localnet keys this x signs with the vault alone (X-26).
 #[cfg(not(feature = "localnet-keys"))]
-fn signer_of(_data_directory: &std::path::Path, _networks: &[x_core::Network]) -> Rc<dyn Signer> {
-    Rc::new(x_ports::signer::NoSigner)
+fn signer_of(
+    vault: XvaultSigner,
+    _data_directory: &std::path::Path,
+    _networks: &[x_core::Network],
+) -> Rc<dyn Signer> {
+    Rc::new(vault)
 }

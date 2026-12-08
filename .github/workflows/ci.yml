@@ -4,8 +4,9 @@ name: CI
 #
 # x builds only in the layout of the mirror, so the job lays it out: the root of the mirror
 # (mirrorboards-aura/workspace), the commit under test at mirrorboards/mirrorboards-x/x, the
-# rest of x's closure (Korea, aura-chain-sdk) at its main, cloned by `mctl hydrate`, and x-spec at
-# its main beside x, whose decisions and tables the rule checker x-check reads (decision X-20).
+# rest of x's closure (Korea, aura-chain-sdk, the vault xvault) at its main, cloned by
+# `mctl hydrate`, and x-spec at its main beside x, whose decisions and tables the rule checker
+# x-check reads (decision X-20).
 #
 # The SSH key of the mirror is needed only to lay the mirror out. It is written in the first
 # step, no checkout keeps it, and the step right after the layout removes it, before anything is
@@ -101,6 +102,12 @@ jobs:
         with:
           workspaces: ${{ env.X_DIR }}
           cache-on-failure: true
+
+      - name: Install libfido2
+        # The tests of the vault's signer run the test vault (xvault-host-test), whose daemon
+        # links the system's libfido2 through xvault-ports-ctap; no test needs a hardware key,
+        # and a release never takes the test vault (R-14).
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends libfido2-dev pkg-config
 
       - name: Install cargo-deny and wasm-pack
         uses: taiki-e/install-action@v2
