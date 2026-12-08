@@ -47,15 +47,15 @@ impl NetworkUnderTest for SystemNetworkUnderTest {
         Rc::new(SystemNetwork::new(options).unwrap())
     }
 
-    fn endpoint(&mut self, endpoint: TestEndpoint) -> String {
+    async fn endpoint(&mut self, endpoint: TestEndpoint) -> String {
         self.server.endpoint(endpoint)
     }
 
-    fn unreachable_address(&mut self) -> String {
+    async fn unreachable_address(&mut self) -> String {
         TestServer::unreachable_address()
     }
 
-    fn received(&mut self, address: &str) -> Vec<ReceivedCall> {
+    async fn received(&mut self, address: &str) -> Vec<ReceivedCall> {
         self.server.received(address)
     }
 

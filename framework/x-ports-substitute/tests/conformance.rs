@@ -56,7 +56,7 @@ impl NetworkUnderTest for SubstituteNetworkUnderTest {
         self.network.clone()
     }
 
-    fn endpoint(&mut self, endpoint: TestEndpoint) -> String {
+    async fn endpoint(&mut self, endpoint: TestEndpoint) -> String {
         self.endpoints += 1;
         let address = format!("http://substitute.test/endpoint-{}", self.endpoints);
 
@@ -75,11 +75,11 @@ impl NetworkUnderTest for SubstituteNetworkUnderTest {
         address
     }
 
-    fn unreachable_address(&mut self) -> String {
+    async fn unreachable_address(&mut self) -> String {
         "http://nobody.test/".to_owned()
     }
 
-    fn received(&mut self, address: &str) -> Vec<ReceivedCall> {
+    async fn received(&mut self, address: &str) -> Vec<ReceivedCall> {
         self.network
             .calls_to(address)
             .into_iter()

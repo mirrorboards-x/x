@@ -3,12 +3,15 @@
 //! The suite talks to a test server on the same computer, never to live services: the
 //! implementation's [`NetworkUnderTest`] gives addresses of endpoints that behave as a
 //! [`TestEndpoint`] says and tells which calls reached them. The system's network uses the
-//! server of [`crate::test_server`]; the substitute network scripts the same behaviour.
+//! server of [`crate::test_server`] in its own process; the browser's network reaches the same
+//! server, started as the program `x-ports-test-server`, through [`crate::test_server_control`];
+//! the substitute network scripts the same behaviour.
 
 use std::rc::Rc;
 use std::time::Duration;
 
 use async_trait::async_trait;
+use serde::{Deserialize, Serialize};
 use serde_json::json;
 use x_core::{CallContext, CallContextOptions, Cancellation, ErrorKind};
 use x_ports::network::failures::{ALL as NETWORK_CODES, CONNECTION_FAILED, REQUEST_TIMED_OUT};
@@ -17,7 +20,8 @@ use x_ports::network::{HttpCommand, HttpMethod, HttpRead, Network};
 use crate::promises::{Broken, PortNotConforming, Suite, expect, expect_equal};
 
 /// How an endpoint of the test server behaves.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case", deny_unknown_fields)]
 pub enum TestEndpoint {
     /// Answers every call with `status` and `body`.
     Answer { status: u16, body: Vec<u8> },
@@ -29,7 +33,8 @@ pub enum TestEndpoint {
 }
 
 /// A call as an endpoint received it; header names in lower case.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct ReceivedCall {
     pub method: String,
     pub headers: Vec<(String, String)>,
@@ -51,14 +56,15 @@ pub trait NetworkUnderTest {
     /// A fresh network port whose time limit is short, a few seconds at most.
     fn network(&mut self) -> Rc<dyn Network>;
 
-    /// The address of a new endpoint that behaves as `endpoint`.
-    fn endpoint(&mut self, endpoint: TestEndpoint) -> String;
+    /// The address of a new endpoint that behaves as `endpoint`. Asynchronous, because a
+    /// browser asks the test server for it over the network.
+    async fn endpoint(&mut self, endpoint: TestEndpoint) -> String;
 
     /// An address nothing listens on.
-    fn unreachable_address(&mut self) -> String;
+    async fn unreachable_address(&mut self) -> String;
 
     /// The calls the endpoint at `address` received, in order.
-    fn received(&mut self, address: &str) -> Vec<ReceivedCall>;
+    async fn received(&mut self, address: &str) -> Vec<ReceivedCall>;
 
     /// The time since an arbitrary start, by the clock the network's pauses follow.
     fn monotonic(&self) -> Duration;
@@ -135,14 +141,18 @@ pub async fn a_read_gives_the_answer_with_its_status(
     under_test: &mut dyn NetworkUnderTest,
 ) -> Result<(), Broken> {
     let network = under_test.network();
-    let found = under_test.endpoint(TestEndpoint::Answer {
-        status: 200,
-        body: b"hello".to_vec(),
-    });
-    let missing = under_test.endpoint(TestEndpoint::Answer {
-        status: 404,
-        body: b"missing".to_vec(),
-    });
+    let found = under_test
+        .endpoint(TestEndpoint::Answer {
+            status: 200,
+            body: b"hello".to_vec(),
+        })
+        .await;
+    let missing = under_test
+        .endpoint(TestEndpoint::Answer {
+            status: 404,
+            body: b"missing".to_vec(),
+        })
+        .await;
 
     let found = network.read(get(&found)).await?;
     let missing = network.read(get(&missing)).await?;
@@ -163,10 +173,12 @@ pub async fn a_read_sends_its_method_headers_and_body(
     under_test: &mut dyn NetworkUnderTest,
 ) -> Result<(), Broken> {
     let network = under_test.network();
-    let address = under_test.endpoint(TestEndpoint::Answer {
-        status: 200,
-        body: Vec::new(),
-    });
+    let address = under_test
+        .endpoint(TestEndpoint::Answer {
+            status: 200,
+            body: Vec::new(),
+        })
+        .await;
 
     network
         .read(HttpRead {
@@ -178,7 +190,7 @@ pub async fn a_read_sends_its_method_headers_and_body(
         })
         .await?;
 
-    let received = under_test.received(&address);
+    let received = under_test.received(&address).await;
     let [call] = received.as_slice() else {
         return Err(Broken::new(format!(
             "the endpoint received {} calls, not 1",
@@ -200,9 +212,11 @@ pub async fn a_read_that_failed_transiently_is_tried_again(
     under_test: &mut dyn NetworkUnderTest,
 ) -> Result<(), Broken> {
     let network = under_test.network();
-    let address = under_test.endpoint(TestEndpoint::ClosesFirstThenAnswers {
-        body: b"second".to_vec(),
-    });
+    let address = under_test
+        .endpoint(TestEndpoint::ClosesFirstThenAnswers {
+            body: b"second".to_vec(),
+        })
+        .await;
 
     let answer = network.read(get(&address)).await?;
 
@@ -211,17 +225,23 @@ pub async fn a_read_that_failed_transiently_is_tried_again(
         answer.body,
         b"second".to_vec(),
     )?;
-    expect_equal("the calls received", under_test.received(&address).len(), 2)
+    expect_equal(
+        "the calls received",
+        under_test.received(&address).await.len(),
+        2,
+    )
 }
 
 pub async fn a_command_is_sent_once_and_reports_its_effect(
     under_test: &mut dyn NetworkUnderTest,
 ) -> Result<(), Broken> {
     let network = under_test.network();
-    let address = under_test.endpoint(TestEndpoint::Answer {
-        status: 200,
-        body: b"done".to_vec(),
-    });
+    let address = under_test
+        .endpoint(TestEndpoint::Answer {
+            status: 200,
+            body: b"done".to_vec(),
+        })
+        .await;
     let context = context();
 
     let answer = network.command(&context, command_to(&address)).await?;
@@ -231,7 +251,11 @@ pub async fn a_command_is_sent_once_and_reports_its_effect(
         (answer.status, answer.body),
         (200, b"done".to_vec()),
     )?;
-    expect_equal("the calls received", under_test.received(&address).len(), 1)?;
+    expect_equal(
+        "the calls received",
+        under_test.received(&address).await.len(),
+        1,
+    )?;
     expect_equal(
         "the effects",
         context.effects_as_json(),
@@ -243,9 +267,11 @@ pub async fn a_command_without_an_answer_is_not_repeated(
     under_test: &mut dyn NetworkUnderTest,
 ) -> Result<(), Broken> {
     let network = under_test.network();
-    let address = under_test.endpoint(TestEndpoint::ClosesFirstThenAnswers {
-        body: b"second".to_vec(),
-    });
+    let address = under_test
+        .endpoint(TestEndpoint::ClosesFirstThenAnswers {
+            body: b"second".to_vec(),
+        })
+        .await;
     let context = context();
 
     let outcome = network.command(&context, command_to(&address)).await;
@@ -254,7 +280,11 @@ pub async fn a_command_without_an_answer_is_not_repeated(
         outcome.is_err(),
         "a command whose connection closed without an answer fails",
     )?;
-    expect_equal("the calls received", under_test.received(&address).len(), 1)?;
+    expect_equal(
+        "the calls received",
+        under_test.received(&address).await.len(),
+        1,
+    )?;
     expect_equal(
         "the effects",
         context.effects_as_json(),
@@ -266,7 +296,7 @@ pub async fn a_silent_server_ends_with_request_timed_out(
     under_test: &mut dyn NetworkUnderTest,
 ) -> Result<(), Broken> {
     let network = under_test.network();
-    let address = under_test.endpoint(TestEndpoint::Silent);
+    let address = under_test.endpoint(TestEndpoint::Silent).await;
 
     let failure = match network.read(get(&address)).await {
         Ok(answer) => {
@@ -286,7 +316,7 @@ pub async fn an_unreachable_server_ends_with_connection_failed(
     under_test: &mut dyn NetworkUnderTest,
 ) -> Result<(), Broken> {
     let network = under_test.network();
-    let address = under_test.unreachable_address();
+    let address = under_test.unreachable_address().await;
 
     let failure = match network.read(get(&address)).await {
         Ok(answer) => {

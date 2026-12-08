@@ -11,7 +11,8 @@
 //!   broken ones.
 //!
 //! A suite reaches nothing beyond the port. The network's suite talks to the local test server
-//! [`test_server`], which an implementation's test starts natively.
+//! [`test_server`], which an implementation's test starts natively in its own process or, for a
+//! browser, as the program `x-ports-test-server` and steers through [`test_server_control`].
 
 #![forbid(unsafe_code)]
 
@@ -21,5 +22,6 @@ mod promises;
 pub mod signer;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod test_server;
+pub mod test_server_control;
 
 pub use promises::{Broken, BrokenPromise, PortNotConforming};

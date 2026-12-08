@@ -2322,6 +2322,7 @@ dependencies = [
  "aura-chain-sdk",
  "k256",
  "prost",
+ "serde",
  "serde_json",
  "x-core",
  "x-ports",
