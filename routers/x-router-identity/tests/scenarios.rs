@@ -7,7 +7,8 @@
 //!   is `key_not_found`;
 //! - without anybody to ask it is `consent_required` and nothing is sent; a person who sees the
 //!   plan and says yes creates the identity, one who says no changes nothing;
-//! - a taken name is `name_taken` before anything is signed;
+//! - a taken name is `name_taken`, and a key that acts for an identity already
+//!   `active_key_in_use`, before anything is signed;
 //! - a transaction no block takes is `tx_not_included` with its effects;
 //! - a missing identity is `identity_not_found`.
 
@@ -107,7 +108,7 @@ async fn a_creation_with_nobody_to_ask_changes_nothing() {
     let flow = flow_on(&world);
 
     let refused = flow
-        .call(create("beta-team", Some("alice"), Consent::NobodyToAsk))
+        .call(create("beta-team", Some("bob"), Consent::NobodyToAsk))
         .await
         .unwrap_err();
 
@@ -122,7 +123,7 @@ async fn a_person_who_sees_the_plan_and_consents_creates_the_identity() {
     let (consent, seen) = person_answering(ConsentAnswer::Given);
 
     let created = flow
-        .call(create("beta-team", Some("alice"), consent))
+        .call(create("beta-team", Some("bob"), consent))
         .await
         .unwrap();
 
@@ -152,7 +153,7 @@ async fn a_person_who_refuses_changes_nothing() {
     let (consent, _) = person_answering(ConsentAnswer::Refused);
 
     let refused = flow
-        .call(create("beta-team", Some("alice"), consent))
+        .call(create("beta-team", Some("bob"), consent))
         .await
         .unwrap_err();
 
@@ -184,7 +185,7 @@ async fn a_transaction_no_block_takes_carries_its_effects() {
     let flow = flow_on(&world);
 
     let refused = flow
-        .call(create("beta-team", Some("alice"), Consent::GivenInAdvance))
+        .call(create("beta-team", Some("bob"), Consent::GivenInAdvance))
         .await
         .unwrap_err();
 
@@ -216,4 +217,21 @@ async fn a_missing_identity_is_identity_not_found() {
         (refused.code.as_str(), refused.error_type.as_str()),
         ("identity_not_found", "not_found")
     );
+}
+
+#[scenario]
+async fn a_key_that_acts_for_an_identity_cannot_be_the_active_key_of_another() {
+    let world = ExampleWorld::new();
+    let flow = flow_on(&world);
+
+    let refused = flow
+        .call(create("gamma-team", Some("alice"), Consent::GivenInAdvance))
+        .await
+        .unwrap_err();
+
+    assert_eq!(
+        (refused.code.as_str(), refused.error_type.as_str()),
+        ("active_key_in_use", "conflict")
+    );
+    assert!(world.network.calls().iter().all(|call| !call.changing));
 }

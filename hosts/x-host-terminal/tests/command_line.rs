@@ -126,7 +126,7 @@ fn a_command_that_needs_consent_without_a_person_or_yes_is_consent_required() {
         "create",
         "beta-team",
         "--key",
-        "alice",
+        "bob",
         "--network",
         "localnet",
     ]);
@@ -153,7 +153,7 @@ fn a_person_sees_the_plan_on_standard_error_and_consents() {
             "create",
             "beta-team",
             "--key",
-            "alice",
+            "bob",
             "--network",
             "localnet",
             "-o",
@@ -164,7 +164,7 @@ fn a_person_sees_the_plan_on_standard_error_and_consents() {
 
     assert_eq!(printed.status, ExitStatus::Response, "{printed:?}");
     assert!(
-        printed.standard_error.starts_with("acting as alice"),
+        printed.standard_error.starts_with("acting as bob"),
         "{printed:?}"
     );
     assert!(
@@ -190,7 +190,7 @@ fn a_person_who_refuses_changes_nothing() {
             "create",
             "beta-team",
             "--key",
-            "alice",
+            "bob",
             "--network",
             "localnet",
             "-o",
@@ -239,7 +239,9 @@ fn the_long_help_shows_the_examples_as_commands() {
     assert!(!short.standard_output.contains("Examples:"));
     assert!(
         long.standard_output
-            .contains("x identity create beta-team --key <LABEL> --network <NAME>"),
+            .contains(
+                "x identity create beta-team --active-key aura1lm34hgxcg0pmxhvghyg65axhhqj4u3kxqczcd4 --key <LABEL> --network <NAME>"
+            ),
         "{}",
         long.standard_output
     );

@@ -77,11 +77,12 @@
           "code": {
             "anyOf": [
               {
-                "description": "`address_invalid` (bad_request): The active key is no account address of Aura.\n`name_invalid` (bad_request): The chain takes no identity of this name.\n`name_taken` (conflict): Another identity has the name.",
+                "description": "`address_invalid` (bad_request): The active key is no account address of Aura.\n`name_invalid` (bad_request): The chain takes no identity of this name.\n`name_taken` (conflict): Another identity has the name.\n`active_key_in_use` (conflict): The active key is the active key of another identity; a key acts for one identity.",
                 "enum": [
                   "address_invalid",
                   "name_invalid",
-                  "name_taken"
+                  "name_taken",
+                  "active_key_in_use"
                 ],
                 "type": "string"
               },
@@ -164,11 +165,12 @@
           "code": {
             "anyOf": [
               {
-                "description": "`address_invalid` (bad_request): The active key is no account address of Aura.\n`name_invalid` (bad_request): The chain takes no identity of this name.\n`name_taken` (conflict): Another identity has the name.",
+                "description": "`address_invalid` (bad_request): The active key is no account address of Aura.\n`name_invalid` (bad_request): The chain takes no identity of this name.\n`name_taken` (conflict): Another identity has the name.\n`active_key_in_use` (conflict): The active key is the active key of another identity; a key acts for one identity.",
                 "enum": [
                   "address_invalid",
                   "name_invalid",
-                  "name_taken"
+                  "name_taken",
+                  "active_key_in_use"
                 ],
                 "type": "string"
               },
@@ -522,9 +524,10 @@
           "content": {
             "application/json": {
               "examples": {
-                "a_team_of_alice": {
+                "a_team_of_alice_with_bob_active": {
                   "value": {
-                    "name": "beta-team"
+                    "name": "beta-team",
+                    "active_key": "aura1lm34hgxcg0pmxhvghyg65axhhqj4u3kxqczcd4"
                   }
                 }
               },
@@ -540,12 +543,12 @@
             "content": {
               "application/json": {
                 "examples": {
-                  "a_team_of_alice": {
+                  "a_team_of_alice_with_bob_active": {
                     "value": {
                       "id": "2",
                       "name": "beta-team",
                       "transaction": {
-                        "hash": "80CAFAFB891BF8D66CE9DADEAE7B3F6557ECF91ECDA8AF17E82B7141ED130DC9",
+                        "hash": "B05EFA1F1164D82B40495BDC2BCBA2699D78E621B6A239E4F16D5CF331B9FFE6",
                         "height": 1201,
                         "gas_wanted": 150000,
                         "gas_used": 100000,
@@ -601,9 +604,10 @@
           "content": {
             "application/json": {
               "examples": {
-                "a_team_of_alice": {
+                "a_team_of_alice_with_bob_active": {
                   "value": {
-                    "name": "beta-team"
+                    "name": "beta-team",
+                    "active_key": "aura1lm34hgxcg0pmxhvghyg65axhhqj4u3kxqczcd4"
                   }
                 }
               },
@@ -619,21 +623,21 @@
             "content": {
               "application/json": {
                 "examples": {
-                  "a_team_of_alice": {
+                  "a_team_of_alice_with_bob_active": {
                     "value": {
                       "plan": {
                         "steps": [
                           "create the identity `beta-team` controlled by aura1dp3qa77cvdc6rzytlu96aftw7exzp0ekrzz07u",
-                          "make aura1dp3qa77cvdc6rzytlu96aftw7exzp0ekrzz07u its active key at once",
+                          "offer aura1lm34hgxcg0pmxhvghyg65axhhqj4u3kxqczcd4 the active key; it acts once its owner accepts",
                           "pay 5000000 uakt for the name and lock a deposit of 5000000 uakt",
                           "pay a fee of 3750 uakt for 150000 gas"
                         ],
                         "consent": "required",
-                        "digest": "df49e5eb654e7319734d718c16b70a388e9c6ac443571061ba56aff24abad374"
+                        "digest": "68deb88aa40a7e3073b14184a37a352a173ed952fb993c4d3b70b2656f280b8f"
                       },
                       "name": "beta-team",
                       "control_key": "aura1dp3qa77cvdc6rzytlu96aftw7exzp0ekrzz07u",
-                      "active_key": "aura1dp3qa77cvdc6rzytlu96aftw7exzp0ekrzz07u",
+                      "active_key": "aura1lm34hgxcg0pmxhvghyg65axhhqj4u3kxqczcd4",
                       "name_price": {
                         "denom": "uakt",
                         "amount": "5000000"

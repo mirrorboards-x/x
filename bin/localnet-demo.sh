@@ -3,8 +3,13 @@
 # `aura-local-1`, built as a release with the cargo feature `localnet-keys`. It stops nothing
 # and creates an identity and a service whose names carry a random suffix.
 #
+# The new identity's active key is the acting key, and the chain lets a key be the active key of
+# one identity only: a key runs the demo once. The plan refuses a key that acts for an identity
+# already (`active_key_in_use`), and the demo stops there, before anything is signed.
+#
 # Usage: bin/localnet-demo.sh
-#   KEY names the funded key of the validator's `test` keyring to act with (default: tenant).
+#   KEY names the funded key of the validator's `test` keyring to act with (default: tenant); it
+#   must be the active key of no identity.
 set -eu
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
@@ -39,6 +44,12 @@ if [ -z "$ADDRESS" ]; then
 fi
 
 step account show "$ADDRESS" --network localnet
+if ! "$X" identity create "$NAME" --key "$KEY" --network localnet --preview -o json >/dev/null 2>&1; then
+  step identity create "$NAME" --key "$KEY" --network localnet --preview || true
+  echo "the key $KEY cannot create the identity; with active_key_in_use, run the demo with" \
+    "KEY set to a funded key that acts for no identity" >&2
+  exit 1
+fi
 step identity create "$NAME" --key "$KEY" --network localnet --preview
 step identity create "$NAME" --key "$KEY" --network localnet --yes
 step identity show "$NAME" --network localnet -o json

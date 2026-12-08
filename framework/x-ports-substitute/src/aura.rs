@@ -18,6 +18,7 @@ use crate::chain_node::SubstituteNode;
 /// The codespace of the identity module and its codes `x` meets.
 pub const IDENTITY_CODESPACE: &str = "identity";
 pub const IDENTITY_NAME_TAKEN: u32 = 4;
+pub const IDENTITY_KEY_IN_USE: u32 = 5;
 pub const IDENTITY_NOT_ALLOWED: u32 = 6;
 
 /// The codespace of the service module and its codes `x` meets.
@@ -29,6 +30,10 @@ const IDENTITY_BY_NAME: QueryMethod<
     identity::QueryIdentityByNameRequest,
     identity::QueryIdentityByNameResponse,
 > = QueryMethod::new("/aura.identity.v1.Query/IdentityByName");
+const IDENTITY_BY_ACTIVE_KEY: QueryMethod<
+    identity::QueryIdentityByActiveKeyRequest,
+    identity::QueryIdentityByActiveKeyResponse,
+> = QueryMethod::new("/aura.identity.v1.Query/IdentityByActiveKey");
 const IDENTITIES_BY_CONTROL_KEY: QueryMethod<
     identity::QueryIdentitiesByControlKeyRequest,
     identity::QueryIdentitiesByControlKeyResponse,
@@ -192,6 +197,26 @@ impl SubstituteAura {
         });
 
         let registry = self.registry.clone();
+        node.answer_query(IDENTITY_BY_ACTIVE_KEY, move |request| {
+            let registry = registry.borrow();
+            let found = registry
+                .identities
+                .iter()
+                .find(|identity| identity.active_key == request.address)
+                .cloned()
+                .ok_or_else(|| {
+                    not_found(format!(
+                        "{} is not an active key: identity not found",
+                        request.address
+                    ))
+                })?;
+
+            Ok(identity::QueryIdentityByActiveKeyResponse {
+                identity: Some(found),
+            })
+        });
+
+        let registry = self.registry.clone();
         node.answer_query(IDENTITIES_BY_CONTROL_KEY, move |request| {
             let identities = registry
                 .borrow()
@@ -231,6 +256,18 @@ impl SubstituteAura {
                         IDENTITY_CODESPACE,
                         IDENTITY_NAME_TAKEN,
                         format!("name {:?}: name taken", message.name),
+                    ));
+                }
+
+                let is_in_use = registry
+                    .identities
+                    .iter()
+                    .any(|identity| identity.active_key == message.active_key);
+                if is_in_use {
+                    return Err(refusal(
+                        IDENTITY_CODESPACE,
+                        IDENTITY_KEY_IN_USE,
+                        format!("{} is an active key: key in use", message.active_key),
                     ));
                 }
 

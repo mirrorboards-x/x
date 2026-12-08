@@ -1,5 +1,6 @@
 use aura_chain_sdk::aura::identity::v1::{
-    MsgCreateIdentity, MsgCreateIdentityResponse, QueryIdentityByNameRequest,
+    MsgCreateIdentity, MsgCreateIdentityResponse, QueryIdentityByActiveKeyRequest,
+    QueryIdentityByNameRequest,
 };
 use korea_core::neutral::{OperationError, OperationRequest, PlanDigest, Refused, operation};
 use serde::{Deserialize, Serialize};
@@ -8,7 +9,10 @@ use x_core::{Address, CallContext, DecimalString, Failure, Transaction};
 use x_ports::chain::{ChainError, ChainRead, ChainRefusal, TxMessage};
 
 use crate::ports::IdentityPorts;
-use crate::queries::{CODESPACE, IDENTITY_BY_NAME, INVALID_NAME, NAME_TAKEN, is_identity_not_found};
+use crate::queries::{
+    CODESPACE, IDENTITY_BY_ACTIVE_KEY, IDENTITY_BY_NAME, INVALID_NAME, KEY_IN_USE, NAME_TAKEN,
+    is_identity_not_found,
+};
 
 /// The command and its plan take this request.
 #[derive(Debug, Deserialize, ToSchema, OperationRequest)]
@@ -49,6 +53,14 @@ pub enum Error {
     /// Another identity has the name.
     #[refusal(conflict, code = "name_taken", message = "an identity is named {name} already")]
     NameTaken { name: String },
+
+    /// The active key is the active key of another identity; a key acts for one identity.
+    #[refusal(
+        conflict,
+        code = "active_key_in_use",
+        message = "{active_key} is the active key of {identity} already, and a key acts for one identity"
+    )]
+    ActiveKeyInUse { active_key: String, identity: String },
 }
 
 /// The message of a request: the acting key is the control key, and the active key the one
@@ -67,18 +79,36 @@ pub(crate) fn message_of(context: &CallContext, request: &Request) -> Result<Msg
     })
 }
 
-/// Refuses a name another identity has, before anything is signed.
-pub(crate) async fn refuse_a_taken_name(
+/// Refuses a name another identity has and an active key another identity acts with, before
+/// anything is signed.
+pub(crate) async fn refuse_what_is_taken(
     context: &CallContext,
     chain: &ChainRead,
-    name: &str,
+    message: &MsgCreateIdentity,
 ) -> Result<(), Refused<Error>> {
     let query = QueryIdentityByNameRequest {
-        name: name.to_owned(),
+        name: message.name.clone(),
     };
-
     match chain.query(context, IDENTITY_BY_NAME, &query).await {
-        Ok(_) => Err(Error::NameTaken { name: name.to_owned() }.into()),
+        Ok(_) => {
+            return Err(Error::NameTaken {
+                name: message.name.clone(),
+            }
+            .into());
+        }
+        Err(ChainError::Refused(refusal)) if is_identity_not_found(&refusal) => {}
+        Err(error) => return Err(Failure::from(error).into()),
+    }
+
+    let query = QueryIdentityByActiveKeyRequest {
+        address: message.active_key.clone(),
+    };
+    match chain.query(context, IDENTITY_BY_ACTIVE_KEY, &query).await {
+        Ok(found) => Err(Error::ActiveKeyInUse {
+            active_key: message.active_key.clone(),
+            identity: found.identity.map(|identity| identity.name).unwrap_or_default(),
+        }
+        .into()),
         Err(ChainError::Refused(refusal)) if is_identity_not_found(&refusal) => Ok(()),
         Err(error) => Err(Failure::from(error).into()),
     }
@@ -86,8 +116,19 @@ pub(crate) async fn refuse_a_taken_name(
 
 /// The module's refusals of a creation as the router's own codes; any other stays
 /// `chain_refused`.
-pub(crate) fn refusal_of(error: ChainError, name: &str) -> Refused<Error> {
+pub(crate) fn refusal_of(error: ChainError, message: &MsgCreateIdentity) -> Refused<Error> {
+    let name = message.name.as_str();
+
     match error {
+        ChainError::Refused(ChainRefusal { codespace, code, .. })
+            if codespace == CODESPACE && code == KEY_IN_USE =>
+        {
+            Error::ActiveKeyInUse {
+                active_key: message.active_key.clone(),
+                identity: String::new(),
+            }
+            .into()
+        }
         ChainError::Refused(ChainRefusal { codespace, code, .. })
             if codespace == CODESPACE && code == NAME_TAKEN =>
         {
@@ -110,13 +151,13 @@ pub async fn handler(
     request: Request,
 ) -> Result<Response, Refused<Error>> {
     let message = message_of(context, &request)?;
-    refuse_a_taken_name(context, &ports.chain.reading(), &request.name).await?;
+    refuse_what_is_taken(context, &ports.chain.reading(), &message).await?;
 
     let submitted = ports
         .chain
         .submit(context, vec![TxMessage::of(&message)])
         .await
-        .map_err(|error| refusal_of(error, &request.name))?;
+        .map_err(|error| refusal_of(error, &message))?;
     let created: MsgCreateIdentityResponse = submitted.response(0)?;
 
     Ok(Response {

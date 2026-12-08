@@ -81,11 +81,11 @@ async fn a_missing_object_is_a_refusal_a_router_can_read() {
 async fn a_transaction_is_signed_sent_and_taken_by_a_block() {
     let world = ExampleWorld::new();
     let ports = PortSet::new(world.simple_ports());
-    let context = context_of(Some("alice"));
+    let context = context_of(Some("bob"));
 
     let submitted = ports
         .chain
-        .submit(&context, vec![create("beta-team", "alice")])
+        .submit(&context, vec![create("beta-team", "bob")])
         .await
         .unwrap();
     let response: MsgCreateIdentityResponse = submitted.response(0).unwrap();
@@ -94,8 +94,8 @@ async fn a_transaction_is_signed_sent_and_taken_by_a_block() {
     assert_eq!(submitted.height, 1201);
     assert_eq!(submitted.gas_wanted, 150_000);
     assert_eq!(submitted.fee.amount.as_str(), "3750");
-    let alice = substitute_public_key("alice").address();
-    assert_eq!(world.node.account(&alice).unwrap().sequence, 4);
+    let bob = substitute_public_key("bob").address();
+    assert_eq!(world.node.account(&bob).unwrap().sequence, 1);
     let kinds: Vec<_> = context.effects().iter().map(|effect| effect.kind).collect();
     assert_eq!(kinds, ["command_sent", "tx_broadcast"]);
 }
@@ -159,11 +159,11 @@ async fn a_transaction_no_block_takes_ends_with_tx_not_included_and_its_effect()
     let world = ExampleWorld::new();
     world.node.set_looks_before_inclusion(u32::MAX);
     let ports = PortSet::new(world.simple_ports());
-    let context = context_of(Some("alice"));
+    let context = context_of(Some("bob"));
 
     let refused = ports
         .chain
-        .submit(&context, vec![create("beta-team", "alice")])
+        .submit(&context, vec![create("beta-team", "bob")])
         .await;
 
     let failure: x_core::Failure = refused.unwrap_err().into();

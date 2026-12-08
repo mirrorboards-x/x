@@ -10,7 +10,7 @@ use crate::ports::IdentityPortsRead;
 use crate::queries::NAME_PRICE;
 /// The plan shares the request and the errors of its command.
 pub use crate::routes::_command::create::{Error, Request};
-use crate::routes::_command::create::{message_of, refuse_a_taken_name, refusal_of};
+use crate::routes::_command::create::{message_of, refusal_of, refuse_what_is_taken};
 
 /// What creating the identity does and costs.
 #[derive(Debug, Serialize, ToSchema)]
@@ -40,7 +40,7 @@ pub async fn handler(
     request: Request,
 ) -> Result<Response, Refused<Error>> {
     let message = message_of(context, &request)?;
-    refuse_a_taken_name(context, &ports.chain, &request.name).await?;
+    refuse_what_is_taken(context, &ports.chain, &message).await?;
 
     let price_query = QueryNamePriceRequest {
         name: request.name.clone(),
@@ -49,7 +49,7 @@ pub async fn handler(
         .chain
         .query(context, NAME_PRICE, &price_query)
         .await
-        .map_err(|error| refusal_of(error, &request.name))?;
+        .map_err(|error| refusal_of(error, &message))?;
     let name_price = coin_of(price.price)?;
     let deposit = coin_of(price.deposit)?;
 
@@ -57,7 +57,7 @@ pub async fn handler(
         .chain
         .estimate(context, &[TxMessage::of(&message)])
         .await
-        .map_err(|error| refusal_of(error, &request.name))?;
+        .map_err(|error| refusal_of(error, &message))?;
     let gas = SafeInteger::try_from(estimate.gas_wanted)?;
 
     let mut steps = vec![format!(
