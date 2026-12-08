@@ -10,6 +10,10 @@ name: CI
 # The SSH key of the mirror is needed only to lay the mirror out. It is written in the first
 # step, no checkout keeps it, and the step right after the layout removes it, before anything is
 # built: no code of x, Korea or a build tool ever runs while the key is on the runner.
+#
+# The repository is public, but the mirror it builds in is not: a pull request from a fork gets
+# no secret, so it cannot lay the mirror out, and its run is skipped rather than failing on a
+# missing key.
 on:
   push:
     branches:
@@ -33,6 +37,7 @@ env:
 jobs:
   check-all:
     name: check-all
+    if: github.event_name == 'push' || github.event.pull_request.head.repo.full_name == github.repository
     runs-on: ubuntu-latest
     timeout-minutes: 60
     steps:
