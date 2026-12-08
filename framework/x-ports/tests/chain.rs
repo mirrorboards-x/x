@@ -332,7 +332,7 @@ async fn a_vesting_account_signs_with_the_number_and_sequence_of_its_base_accoun
             account_type: AccountType::ContinuousVesting,
             account_number: 8,
             sequence: 0,
-            balances: Vec::new(),
+            balances: vec![("uakt".to_owned(), 25_000_000)],
         },
     );
     let ports = PortSet::new(world.simple_ports());
@@ -633,6 +633,72 @@ async fn a_readable_refusal_of_check_tx_reports_no_broadcast() {
     };
     assert!(refusal.is("sdk", 32), "{refusal:?}");
     assert_eq!(effect_kinds(&context), ["command_sent"]);
+}
+
+/// The ante handler takes the fee before the messages: a payer whose balance is smaller than
+/// the fee is refused at `check_tx` with the SDK's `insufficient funds`, and nothing reaches a
+/// block.
+#[scenario]
+async fn a_fee_the_signer_cannot_pay_is_refused_at_check_tx() {
+    let world = ExampleWorld::new();
+    let bob = substitute_public_key("bob").address();
+    world.node.set_account(
+        &bob,
+        NodeAccount::base(8, 0, vec![("uakt".to_owned(), 3_749)]),
+    );
+    let ports = PortSet::new(world.simple_ports());
+    let context = localnet_context();
+
+    let refused = ports
+        .chain
+        .submit(
+            &context,
+            &substitute_public_key("bob"),
+            vec![create("beta-team", "bob")],
+            &shown_fee(),
+        )
+        .await;
+
+    let Err(ChainError::Refused(refusal)) = refused else {
+        panic!("a fee nobody can pay gave {refused:?}");
+    };
+    assert!(refusal.is("sdk", 5), "{refusal:?}");
+    assert!(
+        refusal
+            .log
+            .contains("spendable balance 3749uakt is smaller than 3750uakt"),
+        "{refusal:?}"
+    );
+    assert_eq!(effect_kinds(&context), ["command_sent"]);
+    assert!(world.node.delivered_fees().is_empty());
+    assert_eq!(world.node.account(&bob).unwrap().sequence, 0);
+}
+
+/// The fee leaves the payer's balance in the block, before the messages, which take what they
+/// cost: the name's price and the deposit of an identity.
+#[scenario]
+async fn a_block_takes_the_fee_and_what_the_messages_cost() {
+    let world = ExampleWorld::new();
+    let bob = substitute_public_key("bob").address();
+    let ports = PortSet::new(world.simple_ports());
+
+    ports
+        .chain
+        .submit(
+            &localnet_context(),
+            &substitute_public_key("bob"),
+            vec![create("beta-team", "bob")],
+            &shown_fee(),
+        )
+        .await
+        .unwrap();
+
+    // 25000000 less the fee of 3750, the price of a name of nine letters, 5000000, and the
+    // deposit of 5000000.
+    assert_eq!(
+        world.node.account(&bob).unwrap().balances,
+        vec![("uakt".to_owned(), 14_996_250)]
+    );
 }
 
 /// How a node answers a broadcast in a test.

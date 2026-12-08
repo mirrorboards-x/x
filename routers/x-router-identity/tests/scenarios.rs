@@ -17,6 +17,9 @@
 //! - the chain's refusals map to the router's codes as the chain gives them: an invalid name
 //!   in a query (`sdk` 18), a taken name in a simulation (`sdk` 6);
 //! - a list follows its pages to the end;
+//! - a transaction is atomic: a first transaction whose transfer fails in the block creates no
+//!   identity and costs only its fee, and the plan's simulation, which runs the messages in
+//!   order, refuses a transfer the creation leaves no funds for before anything is signed;
 //! - an identity whose active key is the acting key is one transaction; another active key
 //!   (a key of the signer named by its label) is funded in the first and accepts its offer in a
 //!   second, signed by itself, with the fee of the plan's fixed gas limit;
@@ -42,6 +45,7 @@ use x_flow::{
 use x_ports::network::HttpAnswer;
 use x_ports::port_set::SimplePorts;
 use x_ports::signer::{Approval, Approved, KeyInfo, Signer, SignerRead};
+use x_ports_substitute::chain_node::NodeAccount;
 use x_ports_substitute::network::{ReceivedCall, ServerAnswer, SubstituteServer};
 use x_ports_substitute::signer::substitute_public_key;
 use x_ports_substitute::{ExampleWorld, SubstituteNode, SubstituteSigner};
@@ -563,14 +567,14 @@ async fn another_active_key_is_funded_and_accepts_its_offer_in_a_second_transact
     );
     assert_eq!(plan["acceptance"]["label"], json!("dave"));
     // The first transaction sends the fee of the acceptance and the funds, and creates the
-    // account; the substitute node takes no fee from it.
+    // account; the acceptance pays exactly its planned fee from it, so the funds stay.
     let sent: u128 = 1_000_000 + second.amount[0].amount.parse::<u128>().unwrap();
     assert_eq!(
         plan["acceptance"]["sent"]["amount"],
         json!(sent.to_string())
     );
     let account = world.node.account(&dave).unwrap();
-    assert_eq!(account.balances, vec![("uakt".to_owned(), sent)]);
+    assert_eq!(account.balances, vec![("uakt".to_owned(), 1_000_000)]);
     assert_eq!(account.sequence, 1);
     assert_eq!(created["acceptance"]["fee"], plan["acceptance"]["fee"]);
     let shown = flow.call(show("beta-team")).await.unwrap();
@@ -652,6 +656,130 @@ async fn a_second_transaction_the_signer_refuses_leaves_the_identity_and_says_ho
     let shown = flow.call(show("beta-team")).await.unwrap();
     assert_eq!(accepted["roles"], json!(["active"]));
     assert_eq!(shown["identity"]["active_key"], json!(bob));
+}
+
+/// A signer that holds the world's keys and, when `alice` approves, leaves her `balance`: she
+/// spends the rest elsewhere between the plan and the block.
+struct AliceSpendsFirst {
+    inner: SubstituteSigner,
+    node: Rc<SubstituteNode>,
+    balance: u128,
+}
+
+#[async_trait(?Send)]
+impl SignerRead for AliceSpendsFirst {
+    async fn keys(&self) -> Result<Vec<KeyInfo>, Failure> {
+        self.inner.keys().await
+    }
+
+    async fn key(&self, label: &KeyLabel) -> Result<KeyInfo, Failure> {
+        self.inner.key(label).await
+    }
+}
+
+#[async_trait(?Send)]
+impl Signer for AliceSpendsFirst {
+    async fn approve(&self, approval: Approval) -> Result<Approved, Failure> {
+        let alice = substitute_public_key("alice");
+        if *approval.public_key() == alice {
+            let sequence = self.node.account(&alice.address()).unwrap().sequence;
+            self.node.set_account(
+                &alice.address(),
+                NodeAccount::base(7, sequence, vec![("uakt".to_owned(), self.balance)]),
+            );
+        }
+
+        self.inner.approve(approval).await
+    }
+}
+
+/// A transaction is atomic, as on the chain: when its `MsgSend` fails in the block, the identity
+/// its first message created is gone with it, and only the fee left the acting key.
+#[scenario]
+async fn a_first_transaction_whose_send_fails_in_the_block_creates_no_identity() {
+    let world = ExampleWorld::new();
+    let request = json!({"name": "beta-team", "active_key": "bob"});
+    let plan = flow_on(&world)
+        .call(options(
+            "identity.query.create",
+            request.clone(),
+            Some("alice"),
+            Consent::NobodyToAsk,
+        ))
+        .await
+        .unwrap();
+    let fee: u128 = plan["fee"]["amount"].as_str().unwrap().parse().unwrap();
+    // The fee, the name's price and the deposit, and nothing for the transfer.
+    let balance = fee + 10_000_000;
+    let simple = SimplePorts {
+        signer: Rc::new(AliceSpendsFirst {
+            inner: SubstituteSigner::with_keys(&["alice", "bob"]),
+            node: world.node.clone(),
+            balance,
+        }),
+        ..world.simple_ports()
+    };
+    let flow = CallFlow::new(simple, world.networks()).mount::<XIdentityRouter>();
+
+    let refused = flow
+        .call(options(
+            "identity.command.create",
+            request,
+            Some("alice"),
+            Consent::GivenInAdvance,
+        ))
+        .await
+        .unwrap_err();
+
+    assert_eq!(refused.code, "chain_refused");
+    assert!(refused.message.contains("message index: 1"), "{refused:?}");
+    let shown = flow.call(show("beta-team")).await.unwrap_err();
+    assert_eq!(shown.code, "identity_not_found");
+    let alice = substitute_public_key("alice").address();
+    assert_eq!(
+        world.node.account(&alice).unwrap().balances,
+        vec![("uakt".to_owned(), 10_000_000)]
+    );
+    let bob = world
+        .node
+        .account(&substitute_public_key("bob").address())
+        .unwrap();
+    assert_eq!(bob.balances, vec![("uakt".to_owned(), 25_000_000)]);
+}
+
+/// The plan's simulation runs the messages in order on a copy of the state: a transfer the
+/// creation's cost leaves no funds for fails there, before anything is signed.
+#[scenario]
+async fn a_transfer_the_creation_leaves_no_funds_for_is_refused_by_the_plan() {
+    let world = ExampleWorld::new();
+    let alice = substitute_public_key("alice").address();
+    world.node.set_account(
+        &alice,
+        NodeAccount::base(7, 3, vec![("uakt".to_owned(), 10_000_000)]),
+    );
+    let flow = flow_on(&world);
+
+    let refused = flow
+        .call(create_with(
+            "beta-team",
+            "alice",
+            json!({"active_key": "bob"}),
+            Consent::GivenInAdvance,
+        ))
+        .await
+        .unwrap_err();
+
+    assert_eq!(refused.code, "chain_refused");
+    assert!(
+        refused.message.contains("message index: 1")
+            && refused.message.contains("insufficient funds"),
+        "{refused:?}"
+    );
+    assert_eq!(changing_calls(&world), 0);
+    assert_eq!(
+        world.node.account(&alice).unwrap().balances,
+        vec![("uakt".to_owned(), 10_000_000)]
+    );
 }
 
 #[scenario]

@@ -8,7 +8,7 @@
 //! |-------|-------|
 //! | node | `aura-local-1` at height 1200 |
 //! | `alice` | account 7, sequence 3, 1000000000 uakt; control and active key of `acme` |
-//! | `bob` | account 8, sequence 0, 2500000 uakt |
+//! | `bob` | account 8, sequence 0, 25000000 uakt |
 //! | `acme` | identity 1, top level |
 //! | `acme:public` | service 1, kind `xmcp`, capabilities hash [`ExampleWorld::CAPABILITIES_HASH`] |
 //! | `globex` | identity 2, top level, of keys nobody holds here; offers `alice` its control key |
@@ -61,7 +61,7 @@ impl ExampleWorld {
         );
         node.set_account(
             &bob,
-            NodeAccount::base(8, 0, vec![("uakt".to_owned(), 2_500_000)]),
+            NodeAccount::base(8, 0, vec![("uakt".to_owned(), 25_000_000)]),
         );
 
         let aura = SubstituteAura::mount_on(&node);

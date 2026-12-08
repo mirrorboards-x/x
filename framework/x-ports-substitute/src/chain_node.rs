@@ -6,15 +6,21 @@
 //! | Where | What runs | A refusal |
 //! |-------|-----------|-----------|
 //! | a query (`abci_query`) | the query's handler | `sdk` 22, 18, 4 or 6 by the error's gRPC code, the log `<message>: <description>: <sdk description>` |
-//! | `Simulate` | the checks of `check_tx` but the signature, then every message's handler, changing nothing | `sdk` 6, the log `rpc error: code = Unknown desc = <error> [<place>] with gas used: '<gas>': unknown request` |
-//! | `check_tx` | the decoding, each message's `ValidateBasic`, the sequence and the signature | the error's own codespace and code, the log `<message>: <description>` |
-//! | the block | every message's handler, in order | the error's own codespace and code, the log `failed to execute message; message index: <i>: <message>: <description>` |
+//! | `Simulate` | the checks of `check_tx` but the signature, then the fee and every message's handler in order, on a copy of the state it drops | `sdk` 6, the log `rpc error: code = Unknown desc = <error> [<place>] with gas used: '<gas>': unknown request` |
+//! | `check_tx` | the decoding, each message's `ValidateBasic`, the sequence, the signature and the fee payer's balance for the fee | the error's own codespace and code, the log `<message>: <description>` |
+//! | the block | the sequence and the fee as the ante handler takes them, then every message's handler in order | the error's own codespace and code, the log `failed to execute message; message index: <i>: <message>: <description>` |
+//!
+//! A transaction is atomic, as on the chain: a refusal of one message puts back the state of
+//! every message before it, the node's accounts and every module's state
+//! ([`SubstituteNode::keep_module_state`]); only the sequence and the fee, which the ante
+//! handler took before the messages, stay. The fee payer is the signer.
 //!
 //! The auth module's `Account`, the bank's `AllBalances` and `MsgSend` and the tx service's
 //! `Simulate` are built in; a test answers any other query and message with typed handlers
 //! ([`SubstituteNode::answer_query`], [`SubstituteNode::answer_message`]) that refuse with a
 //! [`NodeRefusal`], a registered error wrapped with a message as `errorsmod.Wrapf` makes it. A
-//! list answers [`PAGE_LIMIT`] items a page, as the SDK does, and names the next page in
+//! message's handler takes what the message costs from an account through the node's [`Bank`].
+//! A list answers [`PAGE_LIMIT`] items a page, as the SDK does, and names the next page in
 //! `next_key`.
 
 use std::cell::RefCell;
@@ -210,9 +216,10 @@ impl TxFailure {
     }
 }
 
-/// Where a message's handler runs: in a simulation, which changes nothing, or in a block.
+/// Where a transaction is checked: in a simulation, which checks no signature, or before a
+/// block.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Execution {
+enum Execution {
     Simulation,
     Block,
 }
@@ -240,7 +247,10 @@ impl NodeAccount {
 
 type QueryHandler = Rc<dyn Fn(&[u8]) -> Result<Vec<u8>, NodeRefusal>>;
 type ValidateBasic = Rc<dyn Fn(&Any) -> Result<(), NodeRefusal>>;
-type Deliver = Rc<dyn Fn(&Address, &Any, Execution) -> Result<Any, NodeRefusal>>;
+type Deliver = Rc<dyn Fn(&Address, &Bank<'_>, &Any) -> Result<Any, NodeRefusal>>;
+/// Puts back what a module kept when its state was saved.
+pub type RestoreState = Box<dyn FnOnce()>;
+type SaveState = Rc<dyn Fn() -> RestoreState>;
 
 /// A message type's `ValidateBasic` and its handler.
 #[derive(Clone)]
@@ -273,6 +283,33 @@ struct NodeState {
     scripted_gas: VecDeque<u64>,
     /// The fee of every transaction a block took, in order.
     delivered_fees: Vec<Fee>,
+    /// How each module mounted on the node saves its state.
+    module_states: Vec<SaveState>,
+}
+
+/// The bank as a message's handler sees it: what the message costs leaves an account here.
+pub struct Bank<'node> {
+    state: &'node RefCell<NodeState>,
+}
+
+impl Bank<'_> {
+    /// Takes `amount` of `denom` from the account `address`, as the module's
+    /// `SendCoinsFromAccountToModule` does: the SDK's `insufficient funds` when its balance is
+    /// smaller. Nothing is taken for 0.
+    pub fn take(&self, address: &Address, denom: &str, amount: u128) -> Result<(), NodeRefusal> {
+        take_from(
+            &mut self.state.borrow_mut().accounts,
+            address.as_str(),
+            denom,
+            amount,
+        )
+    }
+}
+
+/// What a transaction's messages may change, saved before them.
+struct SavedState {
+    accounts: BTreeMap<String, NodeAccount>,
+    modules: Vec<RestoreState>,
 }
 
 /// The substitute node; place it on a [`crate::SubstituteNetwork`] at the network's RPC address.
@@ -340,6 +377,7 @@ impl SubstituteNode {
                 looks_before_inclusion: 0,
                 scripted_gas: VecDeque::new(),
                 delivered_fees: Vec::new(),
+                module_states: Vec::new(),
             }),
         }
     }
@@ -404,13 +442,22 @@ impl SubstituteNode {
         self.state.borrow_mut().queries.insert(path, untyped);
     }
 
+    /// Keeps the state of a module that lives outside the node: `save` saves it and gives back
+    /// what puts it back. The node saves it before a transaction's messages and puts it back
+    /// after a simulation and after a refusal of any message, so a module's handler changes
+    /// its state as in a block, always.
+    pub fn keep_module_state(&self, save: impl Fn() -> RestoreState + 'static) {
+        self.state.borrow_mut().module_states.push(Rc::new(save));
+    }
+
     /// Takes the messages of the type `M`: `validate` is their `ValidateBasic`, which
     /// `check_tx` and a simulation run; `deliver` is their handler, which gets the signer's
-    /// address and runs in a simulation, where it changes nothing, and in a block.
+    /// address and the bank, and runs in a simulation and in a block alike: the node puts the
+    /// state back after a simulation and after a refusal.
     pub fn answer_message<M, R>(
         &self,
         validate: impl Fn(&M) -> Result<(), NodeRefusal> + 'static,
-        deliver: impl Fn(&Address, M, Execution) -> Result<R, NodeRefusal> + 'static,
+        deliver: impl Fn(&Address, &Bank<'_>, M) -> Result<R, NodeRefusal> + 'static,
     ) where
         M: Message + Name + Default + 'static,
         R: Message + Name + 'static,
@@ -422,8 +469,8 @@ impl SubstituteNode {
         };
         let handlers = MessageHandlers {
             validate: Rc::new(move |any: &Any| validate(&decode(any)?)),
-            deliver: Rc::new(move |signer: &Address, any: &Any, execution| {
-                let response = deliver(signer, decode(any)?, execution)?;
+            deliver: Rc::new(move |signer: &Address, bank: &Bank<'_>, any: &Any| {
+                let response = deliver(signer, bank, decode(any)?)?;
 
                 Ok(Any {
                     type_url: R::type_url(),
@@ -544,8 +591,11 @@ impl SubstituteNode {
             .map_err(|failure| failure.of_simulation(SIMULATED_GAS_BASE))?;
         let scripted = self.state.borrow_mut().scripted_gas.pop_front();
         let gas_used = scripted.unwrap_or_else(|| gas_of(&checked));
-        self.run_messages(&checked, Execution::Simulation)
-            .map_err(|failure| failure.of_simulation(gas_used))?;
+        let saved = self.save_state();
+        self.take_fee(&checked);
+        let ran = self.run_messages(&checked);
+        self.restore_state(saved);
+        ran.map_err(|failure| failure.of_simulation(gas_used))?;
 
         Ok(SimulateResponse {
             gas_info: Some(GasInfo {
@@ -558,7 +608,8 @@ impl SubstituteNode {
     }
 
     /// Checks a transaction as `check_tx` does: its decoding, each message's `ValidateBasic`,
-    /// the account and its sequence, and, but in a simulation, its signature.
+    /// the account and its sequence, but in a simulation its signature, and the fee payer's
+    /// balance for the fee, as the ante handler's `DeductFees` refuses it.
     fn check(&self, tx_bytes: &[u8], execution: Execution) -> Result<CheckedTx, TxFailure> {
         let refuse = |error: NodeError, message: String| TxFailure::of(&error.wrap(message));
 
@@ -652,29 +703,73 @@ impl SubstituteNode {
             }
         }
 
+        let fee = auth_info.fee.unwrap_or_default();
+        let mut balances = state.accounts.clone();
+        for coin in &fee.amount {
+            let amount = coin.amount.parse::<u128>().map_err(|_| {
+                refuse(
+                    SDK_INVALID_COINS,
+                    format!("the fee {:?} is no amount", coin.amount),
+                )
+            })?;
+            take_from(&mut balances, signer.as_str(), &coin.denom, amount)
+                .map_err(|refusal| refuse(SDK_INSUFFICIENT_FUNDS, refusal.text()))?;
+        }
+
         Ok(CheckedTx {
             signer,
             messages: body.messages,
-            fee: auth_info.fee.unwrap_or_default(),
+            fee,
         })
     }
 
-    /// Runs the messages in order; the first refusal is the transaction's.
-    fn run_messages(
-        &self,
-        checked: &CheckedTx,
-        execution: Execution,
-    ) -> Result<Vec<Any>, TxFailure> {
+    /// Takes the fee from its payer, the signer, as the ante handler does before the messages;
+    /// the check found it in the balance.
+    fn take_fee(&self, checked: &CheckedTx) {
+        let mut state = self.state.borrow_mut();
+        for coin in &checked.fee.amount {
+            take_from(
+                &mut state.accounts,
+                checked.signer.as_str(),
+                &coin.denom,
+                amount_of(coin),
+            )
+            .expect("the check found the fee in the payer's balance");
+        }
+    }
+
+    /// The node's accounts and every module's state, before a transaction's messages.
+    fn save_state(&self) -> SavedState {
+        let state = self.state.borrow();
+
+        SavedState {
+            accounts: state.accounts.clone(),
+            modules: state.module_states.iter().map(|save| save()).collect(),
+        }
+    }
+
+    /// Puts back what [`SubstituteNode::save_state`] saved.
+    fn restore_state(&self, saved: SavedState) {
+        self.state.borrow_mut().accounts = saved.accounts;
+        for restore in saved.modules {
+            restore();
+        }
+    }
+
+    /// Runs the messages in order; the first refusal is the transaction's. The caller saved
+    /// the state before and puts it back after a refusal.
+    fn run_messages(&self, checked: &CheckedTx) -> Result<Vec<Any>, TxFailure> {
+        let bank = Bank { state: &self.state };
         let mut responses = Vec::new();
 
         for (index, message) in checked.messages.iter().enumerate() {
             let response = if message.type_url == MsgSend::type_url() {
-                decode_send(message).and_then(|send| self.send(&checked.signer, &send, execution))
+                decode_send(message).and_then(|send| self.send(&checked.signer, &send))
             } else {
                 let handlers = self.state.borrow().messages.get(&message.type_url).cloned();
                 let handlers = handlers.expect("the check found a handler of every message");
 
-                (handlers.deliver)(&checked.signer, message, execution)
+                (handlers.deliver)(&checked.signer, &bank, message)
             };
             responses.push(response.map_err(|refusal| TxFailure::of_message(index, &refusal))?);
         }
@@ -683,14 +778,8 @@ impl SubstituteNode {
     }
 
     /// The bank's `MsgSend` by `signer`: its coins move from the sender to the recipient, whose
-    /// account the transfer creates when it has none, with the next account number. A
-    /// simulation only checks.
-    fn send(
-        &self,
-        signer: &Address,
-        send: &MsgSend,
-        execution: Execution,
-    ) -> Result<Any, NodeRefusal> {
+    /// account the transfer creates when it has none, with the next account number.
+    fn send(&self, signer: &Address, send: &MsgSend) -> Result<Any, NodeRefusal> {
         if send.from_address != signer.as_str() {
             return Err(
                 SDK_UNAUTHORIZED.wrap(format!("{} is not the signer {signer}", send.from_address))
@@ -698,52 +787,35 @@ impl SubstituteNode {
         }
 
         let mut state = self.state.borrow_mut();
-        let mut sender_balances = state
-            .accounts
-            .get(&send.from_address)
-            .map(|account| account.balances.clone())
-            .unwrap_or_default();
         for coin in &send.amount {
-            let amount = amount_of(coin);
-            match sender_balances
+            take_from(
+                &mut state.accounts,
+                &send.from_address,
+                &coin.denom,
+                amount_of(coin),
+            )?;
+        }
+
+        let next_number = state
+            .accounts
+            .values()
+            .map(|account| account.account_number)
+            .max()
+            .map_or(0, |number| number + 1);
+        let recipient = state
+            .accounts
+            .entry(send.to_address.clone())
+            .or_insert_with(|| NodeAccount::base(next_number, 0, Vec::new()));
+        for coin in &send.amount {
+            match recipient
+                .balances
                 .iter_mut()
                 .find(|(denom, _)| *denom == coin.denom)
             {
-                Some((_, balance)) if *balance >= amount => *balance -= amount,
-                _ => {
-                    return Err(SDK_INSUFFICIENT_FUNDS.wrap(format!(
-                        "spendable balance is smaller than {}{}",
-                        coin.amount, coin.denom
-                    )));
-                }
-            }
-        }
-
-        if execution == Execution::Block {
-            let next_number = state
-                .accounts
-                .values()
-                .map(|account| account.account_number)
-                .max()
-                .map_or(0, |number| number + 1);
-            if let Some(sender) = state.accounts.get_mut(&send.from_address) {
-                sender.balances = sender_balances;
-            }
-            let recipient = state
-                .accounts
-                .entry(send.to_address.clone())
-                .or_insert_with(|| NodeAccount::base(next_number, 0, Vec::new()));
-            for coin in &send.amount {
-                match recipient
+                Some((_, balance)) => *balance += amount_of(coin),
+                None => recipient
                     .balances
-                    .iter_mut()
-                    .find(|(denom, _)| *denom == coin.denom)
-                {
-                    Some((_, balance)) => *balance += amount_of(coin),
-                    None => recipient
-                        .balances
-                        .push((coin.denom.clone(), amount_of(coin))),
-                }
+                    .push((coin.denom.clone(), amount_of(coin))),
             }
         }
 
@@ -776,8 +848,9 @@ impl SubstituteNode {
         json!({"code": 0, "data": "", "log": "", "codespace": "", "hash": hash})
     }
 
-    /// Puts the transaction into the next block: its sequence moves on and its messages run in
-    /// order; the first refusal is the transaction's.
+    /// Puts the transaction into the next block: its sequence moves on and its fee is taken, as
+    /// the ante handler does, then its messages run in order. The first refusal is the
+    /// transaction's and puts back what its messages changed; the sequence and the fee stay.
     fn deliver(&self, hash: String, tx: Vec<u8>, checked: CheckedTx) {
         let (height, looks) = {
             let mut state = self.state.borrow_mut();
@@ -789,9 +862,15 @@ impl SubstituteNode {
 
             (state.height, state.looks_before_inclusion)
         };
+        self.take_fee(&checked);
 
         let gas_used = gas_of(&checked);
-        let result = match self.run_messages(&checked, Execution::Block) {
+        let saved = self.save_state();
+        let ran = self.run_messages(&checked);
+        if ran.is_err() {
+            self.restore_state(saved);
+        }
+        let result = match ran {
             Ok(responses) => json!({
                 "code": 0,
                 "data": BASE64.encode(TxMsgData { msg_responses: responses, ..Default::default() }.encode_to_vec()),
@@ -878,7 +957,34 @@ fn validate_send(send: &MsgSend) -> Result<(), NodeRefusal> {
     Ok(())
 }
 
-/// The amount of a coin `validate_send` checked.
+/// Takes `amount` of `denom` from the account `address` in `accounts`: the SDK's `insufficient
+/// funds` when its balance is smaller, with the bank's text. Nothing is taken for 0.
+fn take_from(
+    accounts: &mut BTreeMap<String, NodeAccount>,
+    address: &str,
+    denom: &str,
+    amount: u128,
+) -> Result<(), NodeRefusal> {
+    if amount == 0 {
+        return Ok(());
+    }
+
+    let balance = accounts
+        .get_mut(address)
+        .and_then(|account| account.balances.iter_mut().find(|(held, _)| held == denom));
+    match balance {
+        Some((_, balance)) if *balance >= amount => {
+            *balance -= amount;
+            Ok(())
+        }
+        balance => Err(SDK_INSUFFICIENT_FUNDS.wrap(format!(
+            "spendable balance {}{denom} is smaller than {amount}{denom}",
+            balance.map_or(0, |(_, balance)| *balance)
+        ))),
+    }
+}
+
+/// The amount of a coin `validate_send` or the check of the fee read.
 fn amount_of(coin: &ChainCoin) -> u128 {
     coin.amount
         .parse()

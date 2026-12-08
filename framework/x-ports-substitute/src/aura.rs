@@ -1,6 +1,9 @@
 //! The identity and service modules of Aura on the substitute node, in memory: the queries and
 //! messages the routers of `x` use, with the rules that decide their answers (aura-spec,
-//! `identities.typ` and `services.typ`, as far as `x` sees them).
+//! `identities.typ` and `services.typ`, as far as `x` sees them). A creation takes what it costs
+//! from the signer, as the modules do: an identity its name's price and its deposit, a service
+//! its deposit. The node keeps the modules' state, so a transaction a message of fails changes
+//! none of it.
 
 use std::cell::RefCell;
 use std::rc::Rc;
@@ -12,7 +15,7 @@ use x_core::Address;
 use x_ports::chain::{QueryMethod, RegisteredError};
 
 use crate::chain_node::{
-    Execution, GrpcCode, NodeError, NodeRefusal, SDK_INVALID_ADDRESS, SDK_UNAUTHORIZED,
+    Bank, GrpcCode, NodeError, NodeRefusal, RestoreState, SDK_INVALID_ADDRESS, SDK_UNAUTHORIZED,
     SubstituteNode, page_of,
 };
 
@@ -84,6 +87,8 @@ pub const SERVICE_INVALID_CAPABILITIES_HASH: NodeError = module_error(
 /// The kinds of a public service (SV-33), in byte order.
 pub const SERVICE_KINDS: [&str; 4] = ["xagent", "xautomation", "xmcp", "xserver"];
 
+const IDENTITY: QueryMethod<identity::QueryIdentityRequest, identity::QueryIdentityResponse> =
+    QueryMethod::new("/aura.identity.v1.Query/Identity");
 const IDENTITY_BY_NAME: QueryMethod<
     identity::QueryIdentityByNameRequest,
     identity::QueryIdentityByNameResponse,
@@ -175,7 +180,7 @@ pub fn name_price(name: &str) -> u128 {
         .unwrap_or(NAME_PRICES[0].1)
 }
 
-#[derive(Default)]
+#[derive(Clone, Default)]
 struct Registry {
     identities: Vec<identity::Identity>,
     services: Vec<service::Service>,
@@ -186,6 +191,20 @@ impl Registry {
         self.identities
             .iter()
             .find(|identity| identity.name == name)
+    }
+
+    /// The controller of `identity` now, as `isController` decides it (ID-51): its control key,
+    /// or for an owned identity the active key of its owner.
+    fn controller_of(&self, identity: &identity::Identity) -> String {
+        if identity.owner_id == 0 {
+            return identity.control_key.clone();
+        }
+
+        self.identities
+            .iter()
+            .find(|owner| owner.id == identity.owner_id)
+            .map(|owner| owner.active_key.clone())
+            .unwrap_or_default()
     }
 
     /// The identity whose active key is `address`, as `identityByActiveKey` finds it.
@@ -208,6 +227,13 @@ impl SubstituteAura {
     pub fn mount_on(node: &SubstituteNode) -> Self {
         let aura = Self::default();
 
+        let registry = aura.registry.clone();
+        node.keep_module_state(move || -> RestoreState {
+            let saved = registry.borrow().clone();
+            let registry = registry.clone();
+
+            Box::new(move || *registry.borrow_mut() = saved)
+        });
         aura.mount_identity(node);
         aura.mount_service(node);
 
@@ -286,6 +312,23 @@ impl SubstituteAura {
 
     fn mount_identity(&self, node: &SubstituteNode) {
         let registry = self.registry.clone();
+        node.answer_query(IDENTITY, move |request| {
+            let registry = registry.borrow();
+            let found = registry
+                .identities
+                .iter()
+                .find(|identity| identity.id == request.identity_id)
+                .cloned()
+                .ok_or_else(|| {
+                    IDENTITY_NOT_FOUND.wrap(format!("identity {}", request.identity_id))
+                })?;
+
+            Ok(identity::QueryIdentityResponse {
+                identity: Some(found),
+            })
+        });
+
+        let registry = self.registry.clone();
         node.answer_query(IDENTITY_BY_NAME, move |request| {
             let registry = registry.borrow();
             let found = registry
@@ -337,7 +380,7 @@ impl SubstituteAura {
         let registry = self.registry.clone();
         node.answer_message(
             |message: &identity::MsgCreateIdentity| validate_top_level_name(&message.name),
-            move |signer: &Address, message: identity::MsgCreateIdentity, execution| {
+            move |signer: &Address, bank: &Bank<'_>, message: identity::MsgCreateIdentity| {
                 let mut registry = registry.borrow_mut();
                 if registry.identity_named(&message.name).is_some() {
                     return Err(IDENTITY_NAME_TAKEN.wrap(format!("{:?}", message.name)));
@@ -353,9 +396,7 @@ impl SubstituteAura {
                 }
 
                 let id = registry.identities.len() as u64 + 1;
-                if execution == Execution::Simulation {
-                    return Ok(identity::MsgCreateIdentityResponse { identity_id: id });
-                }
+                bank.take(signer, DENOM, name_price(&message.name) + TOP_LEVEL_DEPOSIT)?;
 
                 // ID-47: an active key equal to the signer is accepted at once; another one waits
                 // for its owner to accept it, offered by the control key.
@@ -388,7 +429,7 @@ impl SubstituteAura {
         let registry = self.registry.clone();
         node.answer_message(
             validate_accept_key,
-            move |signer: &Address, message: identity::MsgAcceptKey, execution| {
+            move |signer: &Address, _bank: &Bank<'_>, message: identity::MsgAcceptKey| {
                 if message.key != signer.as_str() {
                     return Err(SDK_UNAUTHORIZED.wrap(format!(
                         "the key {} is not the signer {signer}",
@@ -404,6 +445,10 @@ impl SubstituteAura {
                         .identities
                         .iter()
                         .any(|identity| identity.active_key == message.key);
+                let controller = registry
+                    .identity_named(&message.name)
+                    .map(|identity| registry.controller_of(identity))
+                    .unwrap_or_default();
                 let found = registry
                     .identities
                     .iter_mut()
@@ -425,7 +470,7 @@ impl SubstituteAura {
                     )));
                 }
                 // ID-51: an offer counts only while its issuer still controls the identity.
-                if *issuer != found.control_key {
+                if issuer.is_empty() || *issuer != controller {
                     return Err(IDENTITY_NO_KEY_OFFER.wrap(format!(
                         "the {} offer of identity {} was made by {issuer}, no longer its controller",
                         role.as_str_name(),
@@ -434,9 +479,6 @@ impl SubstituteAura {
                 }
                 if is_in_use {
                     return Err(IDENTITY_KEY_IN_USE.wrap(format!("{} is an active key", message.key)));
-                }
-                if execution == Execution::Simulation {
-                    return Ok(identity::MsgAcceptKeyResponse {});
                 }
 
                 match role {
@@ -518,7 +560,7 @@ impl SubstituteAura {
         let registry = self.registry.clone();
         node.answer_message(
             validate_create_service,
-            move |signer: &Address, message: service::MsgCreateService, execution| {
+            move |signer: &Address, bank: &Bank<'_>, message: service::MsgCreateService| {
                 let mut registry = registry.borrow_mut();
 
                 let identity = registry.identity_acting_as(signer.as_str())?;
@@ -538,9 +580,7 @@ impl SubstituteAura {
                 }
 
                 let id = registry.services.len() as u64 + 1;
-                if execution == Execution::Simulation {
-                    return Ok(service::MsgCreateServiceResponse { service_id: id });
-                }
+                bank.take(signer, DENOM, SERVICE_DEPOSIT)?;
 
                 registry.services.push(service::Service {
                     id,
