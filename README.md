@@ -2,7 +2,8 @@
 
 `x` is the tool of Aura for people and agents: it reads the registry of identities and
 services, signs transactions and later deploys the services of the registry. It is written in
-Rust once and runs in the terminal, and later in a browser (WASM) and in a Flutter app. Its
+Rust once and runs in the terminal, and as one engine with a JSON protocol in a browser (WASM)
+and in a Flutter app. Its
 specification is [`x-spec`](https://github.com/mirrorboards-x/x-spec) (`typst compile
 index.typ`); where this repository and the specification differ, the specification wins.
 
@@ -38,8 +39,10 @@ framework/
   x-core/               call context, network as data, keys and addresses, effects, errors
   x-ports/              network, clock and signer ports; the chain port over CometBFT RPC
   x-flow/               the one call flow
+  x-engine/             the engine of the browser and Flutter: the flow behind JSON messages
   x-ports-substitute/   substitute ports and the world of the examples, for tests
   x-ports-conformance/  conformance suites of the simple ports and the network's test server
+                        (also the program x-ports-test-server, for a browser's test)
   x-scenario/           #[scenario]: one test, natively and as WASM
   clippy.toml           the lists of decision X-8 for the framework
 routers/
@@ -47,11 +50,15 @@ routers/
   clippy.toml           the lists of decision X-8 for the routers
 ports/
   x-ports-system/       network (reqwest, rustls) and clock of the operating system
+  x-ports-browser/      network (fetch) and clock of a browser, in a window, a worker or Node
   x-ports-localnet-keys/  the localnet keys, for tests only (cargo feature localnet-keys)
 hosts/
   x-host-terminal/      the program x
+  x-host-browser/       the engine as a WASM module (wasm-bindgen): `new Engine(networks)`
+  x-host-flutter/       the engine in an app's process, on the system's ports
 contracts/              the contract snapshot of every router
-bin/                    check-all.sh, test-scenarios.sh, localnet-key.sh, localnet-demo.sh
+bin/                    check-all.sh, test-scenarios.sh, test-browser-conformance.sh,
+                        localnet-key.sh, localnet-demo.sh, localnet-browser-smoke.sh
 ```
 
 A router has one fixed layout: `src/routes/<groups…>/<_kind>/<name>.rs` with `Request`,
@@ -72,12 +79,54 @@ cargo build -p x-host-terminal --features localnet-keys # with the localnet keys
 bin/check-all.sh                                        # every check
 ```
 
-`bin/check-all.sh` runs rustfmt, clippy with `-D warnings`, cargo-deny, the wasm32 build of the
-framework and the routers, the native tests and every scenario natively and as WASM under Node
-(`bin/test-scenarios.sh <crate> [<test target>…]`, through `wasm-pack test --node`). It needs
-cargo-deny, wasm-pack and Node. A router's contract snapshot is written with
+`bin/check-all.sh` runs rustfmt, clippy with `-D warnings` (natively, and for wasm32 on the
+browser's crates), cargo-deny, the wasm32 build of the framework, the routers and the browser's
+crates, the native tests, every scenario natively and as WASM under Node
+(`bin/test-scenarios.sh <crate> [<test target>…]`, through `wasm-pack test --node`) and the
+conformance suites of the browser's ports in headless Chrome. It needs cargo-deny, wasm-pack,
+Node and Google Chrome. A router's contract snapshot is written with
 `UPDATE_KOREA_CONTRACT_SNAPSHOT=1 cargo test -p x-router-<scope>`, the terminal's text
 snapshots with `UPDATE_X_TERMINAL_SNAPSHOTS=1 cargo test -p x-host-terminal`.
+
+## The browser and Flutter
+
+Both hosts are thin wrappers of one engine, `x-engine` (x-spec, decision X-23): the call flow on
+the host's ports, on one thread, with the routers of the terminal and a signer that holds no key
+yet. The page or the app gives the network descriptions at the start, as a JSON array of
+objects with `name`, `chain_id`, `rpc`, `fee_denom`, `gas_price`, `gas_adjustment` and `kind`;
+no network is built in. Every call is one message, and gets one reply:
+
+```text
+→ {"call": {"id": 7, "operation": "identity.query.show", "network": "localnet",
+            "key": null, "consent": "given", "request": {"name": "acme"}}}
+← {"id": 7, "result": {…}}
+← {"id": 7, "error": {"error_type": "not_found", "code": "identity_not_found", …}}
+→ {"cancel": {"id": 7}}
+```
+
+Every field is required, `null` included. `consent` is `given` or `none`: the engine never asks a
+person, and a page shows a plan by calling it as a query. A cancel gets no reply; a message the
+engine cannot read gets an error `message_invalid`, with `id` `null` when its id cannot be read.
+
+- Browser: `const engine = new Engine(networks)`, `await engine.call(message)` (a promise of the
+  reply's text) and `engine.cancel(message)`, on `fetch` and the browser's clock.
+- Flutter: `FlutterEngine::start(networks)`, `engine.call(message).await`,
+  `engine.cancel(message).await` and `engine.stop()`, on the system's ports, the engine on a
+  thread of its own. There is no flutter_rust_bridge, Dart package or mobile build yet.
+
+The browser's ports pass their conformance suites in headless Chrome, in a window and in a
+worker; the network's suite talks to the test server of `x-ports-conformance`, started as its
+own program:
+
+```sh
+bin/test-browser-conformance.sh   # wasm-pack test --headless --chrome, around the test server
+```
+
+The test T-10 (`cargo test -p x-host-flutter --test shapes`) sends the same calls through the
+browser's and the app's engine and compares the replies field by field. With the localnet
+running, `bin/localnet-browser-smoke.sh <IDENTITY>` builds the browser's engine as a package for
+Node and reads `chain.query.status` and `identity.query.show <IDENTITY>` through it, live; it is
+not part of `check-all.sh`.
 
 ## The demo
 
