@@ -38,6 +38,7 @@ cargo test -p x-host-terminal --features localnet-keys
 echo "== scenarios natively and as WASM"
 bin/test-scenarios.sh framework/x-ports chain
 bin/test-scenarios.sh framework/x-ports-substitute conformance
+bin/test-scenarios.sh framework/x-engine protocol
 for ROUTER in routers/*/; do
   bin/test-scenarios.sh "${ROUTER%/}"
 done

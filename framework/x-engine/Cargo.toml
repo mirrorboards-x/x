@@ -1,0 +1,32 @@
+# The engine of the browser and Flutter (x-spec, "Silnik przeglądarki i Fluttera", decision
+# X-23): the one call flow on a host's ports, on one thread, behind the protocol of JSON
+# messages. `x-host-browser` and `x-host-flutter` are thin wrappers of it. No platform
+# dependency: it builds for wasm32 and natively.
+[package]
+name = "x-engine"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+# The error of a call, Korea's neutral `CallError`, which a reply carries as it is.
+korea-core = { path = "../../../../../mirrorboards-lib/mirrorboards-korea/korea/core" }
+serde = { version = "1", features = ["derive"] }
+# preserve_order: a reply keeps `id` first and a response's keys in the order of its fields.
+serde_json = { version = "1", features = ["preserve_order"] }
+x-core = { path = "../x-core" }
+x-flow = { path = "../x-flow" }
+
+# The protocol on substitute ports, natively and as WASM:
+# `bin/test-scenarios.sh framework/x-engine protocol`.
+[dev-dependencies]
+futures = { version = "0.3", default-features = false, features = ["std", "executor"] }
+x-ports-substitute = { path = "../x-ports-substitute" }
+x-scenario = { path = "../x-scenario" }
+
+[target.'cfg(target_arch = "wasm32")'.dev-dependencies]
+wasm-bindgen-test = "0.3"

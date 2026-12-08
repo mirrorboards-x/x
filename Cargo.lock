@@ -2255,6 +2255,21 @@ dependencies = [
 ]
 
 [[package]]
+name = "x-engine"
+version = "0.1.0"
+dependencies = [
+ "futures",
+ "korea-core",
+ "serde",
+ "serde_json",
+ "wasm-bindgen-test",
+ "x-core",
+ "x-flow",
+ "x-ports-substitute",
+ "x-scenario",
+]
+
+[[package]]
 name = "x-flow"
 version = "0.1.0"
 dependencies = [
