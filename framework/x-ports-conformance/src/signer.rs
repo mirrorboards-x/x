@@ -2,15 +2,19 @@
 //! signature verifies with the public key over the SHA-256 of the `SignDoc`, has a low `s`, is
 //! deterministic, an unknown key ends with `key_not_found`, and a `SignDoc` that does not name
 //! the approving key as its one signer in `SIGN_MODE_DIRECT` is `approval_invalid`, signed by
-//! nobody.
+//! nobody. The suite's `SignDoc` is a real transaction, as a signer that decodes and shows what
+//! it signs expects: a `TxBody` with one `MsgSend` from the key's own address and an auth info
+//! with a fee.
 
 use std::rc::Rc;
 
 use async_trait::async_trait;
+use aura_chain_sdk::cosmos::bank::v1beta1::MsgSend;
+use aura_chain_sdk::cosmos::base::v1beta1::Coin as ChainCoin;
 use aura_chain_sdk::cosmos::crypto::secp256k1::PubKey;
 use aura_chain_sdk::cosmos::tx::signing::v1beta1::SignMode;
 use aura_chain_sdk::cosmos::tx::v1beta1::mode_info::{Single, Sum};
-use aura_chain_sdk::cosmos::tx::v1beta1::{AuthInfo, Fee, ModeInfo, SignDoc, SignerInfo};
+use aura_chain_sdk::cosmos::tx::v1beta1::{AuthInfo, Fee, ModeInfo, SignDoc, SignerInfo, TxBody};
 use k256::ecdsa::signature::Verifier as _;
 use k256::ecdsa::{Signature as EcdsaSignature, VerifyingKey};
 use pbjson_types::Any;
@@ -88,11 +92,36 @@ fn signer_info(public_key: &PublicKey, mode: SignMode) -> SignerInfo {
     }
 }
 
-/// A `SignDoc` of the chain `chain_id` whose auth info names `signer_infos`.
-fn sign_doc_with(chain_id: &str, signer_infos: Vec<SignerInfo>) -> SignDoc {
+/// The denomination of the suite's amounts.
+const DENOM: &str = "uakt";
+
+fn coin(amount: &str) -> ChainCoin {
+    ChainCoin {
+        denom: DENOM.to_owned(),
+        amount: amount.to_owned(),
+    }
+}
+
+/// A `SignDoc` of the chain `chain_id` whose body sends 1 uakt from the address of `sender` to
+/// nobody's, and whose auth info names `signer_infos` and pays 3750 uakt for 150000 gas.
+fn sign_doc_with(sender: &PublicKey, chain_id: &str, signer_infos: Vec<SignerInfo>) -> SignDoc {
+    let nobodys = PublicKey::parse_hex(NOBODYS_KEY).expect("the generator point is a key");
+    let send = MsgSend {
+        from_address: sender.address().to_string(),
+        to_address: nobodys.address().to_string(),
+        amount: vec![coin("1")],
+    };
+    let body = TxBody {
+        messages: vec![Any {
+            type_url: MsgSend::type_url(),
+            value: send.encode_to_vec().into(),
+        }],
+        ..Default::default()
+    };
     let auth_info = AuthInfo {
         signer_infos,
         fee: Some(Fee {
+            amount: vec![coin("3750")],
             gas_limit: 150_000,
             ..Default::default()
         }),
@@ -100,18 +129,22 @@ fn sign_doc_with(chain_id: &str, signer_infos: Vec<SignerInfo>) -> SignDoc {
     };
 
     SignDoc {
-        body_bytes: b"conformance body".to_vec().into(),
+        body_bytes: body.encode_to_vec().into(),
         auth_info_bytes: auth_info.encode_to_vec().into(),
         chain_id: chain_id.to_owned(),
         account_number: 7,
     }
 }
 
-/// A `SignDoc` of the chain `chain_id` signed by `public_key` alone in `SIGN_MODE_DIRECT`: one
-/// a signer approves when it holds the key and signs for the chain. A signer's own tests take
-/// it too.
+/// A `SignDoc` of the chain `chain_id` that sends 1 uakt from the address of `public_key`,
+/// signed by that key alone in `SIGN_MODE_DIRECT`: one a signer approves when it holds the key
+/// and signs for the chain. A signer's own tests take it too.
 pub fn sign_doc(public_key: &PublicKey, chain_id: &str) -> SignDoc {
-    sign_doc_with(chain_id, vec![signer_info(public_key, SignMode::Direct)])
+    sign_doc_with(
+        public_key,
+        chain_id,
+        vec![signer_info(public_key, SignMode::Direct)],
+    )
 }
 
 fn approval_of(public_key: PublicKey, chain_id: &str) -> Approval {
@@ -228,18 +261,26 @@ pub async fn a_sign_doc_that_does_not_name_the_key_alone_in_direct_mode_is_appro
     undecodable.auth_info_bytes = b"no auth info".to_vec().into();
     let cases = [
         ("an auth info that is no protobuf", undecodable),
-        ("no signer", sign_doc_with(&chain_id, Vec::new())),
+        (
+            "no signer",
+            sign_doc_with(&key.public_key, &chain_id, Vec::new()),
+        ),
         (
             "another key as the signer",
-            sign_doc_with(&chain_id, vec![direct(&nobodys)]),
+            sign_doc_with(&key.public_key, &chain_id, vec![direct(&nobodys)]),
         ),
         (
             "two signers, the key among them",
-            sign_doc_with(&chain_id, vec![direct(&key.public_key), direct(&nobodys)]),
+            sign_doc_with(
+                &key.public_key,
+                &chain_id,
+                vec![direct(&key.public_key), direct(&nobodys)],
+            ),
         ),
         (
             "the key in SIGN_MODE_LEGACY_AMINO_JSON",
             sign_doc_with(
+                &key.public_key,
                 &chain_id,
                 vec![signer_info(&key.public_key, SignMode::LegacyAminoJson)],
             ),
