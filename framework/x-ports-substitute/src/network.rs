@@ -1,4 +1,5 @@
-//! A network that answers by script and records every call. A test places servers at addresses
+//! A network that answers by script and records every call, and takes answers of at most
+//! [`ANSWER_LIMIT_BYTES`], the limit the network's conformance suite expects. A test places servers at addresses
 //! ([`SubstituteNetwork::place`]): the substitute node, or a scripted list of answers
 //! ([`SubstituteNetwork::script`]). A call to an address without a server fails as one to a
 //! server that cannot be reached. A pause moves the steered clock it was given instead of
@@ -12,7 +13,13 @@ use std::time::Duration;
 use async_trait::async_trait;
 use x_core::{CallContext, Failure};
 use x_ports::network::effects::report_command_sent;
-use x_ports::network::failures::{CONNECTION_FAILED, REQUEST_FAILED, REQUEST_TIMED_OUT};
+use x_ports::network::failures::{
+    ANSWER_TOO_LARGE, CONNECTION_FAILED, REQUEST_FAILED, REQUEST_TIMED_OUT,
+};
+
+/// The largest answer the substitute network takes, in bytes: the limit the network's
+/// conformance suite expects of a network under test.
+pub const ANSWER_LIMIT_BYTES: usize = 64 * 1024;
 use x_ports::network::{HttpAnswer, HttpCommand, HttpRead, Network, NetworkRead};
 
 use crate::clock::SteeredClock;
@@ -131,22 +138,41 @@ impl SubstituteNetwork {
             .map(|(_, server)| server.clone())
     }
 
-    /// One attempt of a call.
-    async fn send(&self, call: ReceivedCall) -> Result<HttpAnswer, Failure> {
+    /// One attempt of a call: the answer's status once it arrived, and the whole answer or the
+    /// failure.
+    async fn send(&self, call: ReceivedCall) -> (Option<u16>, Result<HttpAnswer, Failure>) {
         let Some(server) = self.server_for(&call.address) else {
-            return Err(CONNECTION_FAILED.failure(format!("{} cannot be reached", call.address)));
+            let unreachable =
+                CONNECTION_FAILED.failure(format!("{} cannot be reached", call.address));
+
+            return (None, Err(unreachable));
         };
 
         self.calls.borrow_mut().push(call.clone());
 
         match server.answer(&call) {
-            ServerAnswer::Answer(answer) => Ok(answer),
-            ServerAnswer::ClosesWithoutAnswer => Err(REQUEST_FAILED.failure(format!(
-                "{} closed the connection without an answer",
-                call.address
-            ))),
+            ServerAnswer::Answer(answer) if answer.body.len() > ANSWER_LIMIT_BYTES => {
+                let too_large = ANSWER_TOO_LARGE.failure(format!(
+                    "the answer of {} is larger than {ANSWER_LIMIT_BYTES} bytes",
+                    call.address
+                ));
+
+                (Some(answer.status), Err(too_large))
+            }
+            ServerAnswer::Answer(answer) => (Some(answer.status), Ok(answer)),
+            ServerAnswer::ClosesWithoutAnswer => {
+                let failed = REQUEST_FAILED.failure(format!(
+                    "{} closed the connection without an answer",
+                    call.address
+                ));
+
+                (None, Err(failed))
+            }
             ServerAnswer::Silent => {
-                Err(REQUEST_TIMED_OUT.failure(format!("{} did not answer in time", call.address)))
+                let timed_out =
+                    REQUEST_TIMED_OUT.failure(format!("{} did not answer in time", call.address));
+
+                (None, Err(timed_out))
             }
             ServerAnswer::NeverAnswers => std::future::pending().await,
         }
@@ -173,7 +199,8 @@ impl NetworkRead for SubstituteNetwork {
 
         let mut attempt = 1;
         loop {
-            match self.send(call.clone()).await {
+            let (_status, outcome) = self.send(call.clone()).await;
+            match outcome {
                 Err(failure) if is_transient(&failure) && attempt < READ_ATTEMPTS => attempt += 1,
                 outcome => return outcome,
             }
@@ -203,14 +230,15 @@ impl Network for SubstituteNetwork {
             changing: true,
         };
 
-        let outcome = self.send(call).await;
+        let (status, outcome) = self.send(call).await;
 
-        match &outcome {
-            Ok(answer) => report_command_sent(context, &request.address, Some(answer.status)),
-            Err(failure) if failure.code != CONNECTION_FAILED.code => {
-                report_command_sent(context, &request.address, None);
-            }
-            Err(_) => {}
+        // A call to an address without a server reached nothing; any other may have reached
+        // it, with the status when it arrived.
+        let never_left = outcome
+            .as_ref()
+            .is_err_and(|failure| failure.code == CONNECTION_FAILED.code);
+        if !never_left {
+            report_command_sent(context, &request.address, status);
         }
 
         outcome

@@ -71,13 +71,18 @@ impl SystemNetwork {
         })
     }
 
-    async fn send(&self, call: &Call<'_>) -> Result<HttpAnswer, Failure> {
+    /// One attempt of `call`: the answer's status once it arrived, and the whole answer or the
+    /// failure. A failure after the status (a body that broke off or is too large) still gives
+    /// the status, so a command reports it.
+    async fn send(&self, call: &Call<'_>) -> (Option<u16>, Result<HttpAnswer, Failure>) {
         let is_http = call.address.starts_with("http://") || call.address.starts_with("https://");
         if !is_http {
-            return Err(ADDRESS_INVALID.failure(format!(
+            let invalid = ADDRESS_INVALID.failure(format!(
                 "{:?} is no http:// or https:// address",
                 call.address
-            )));
+            ));
+
+            return (None, Err(invalid));
         }
 
         let mut request = self.client.request(call.method.clone(), call.address);
@@ -90,12 +95,13 @@ impl SystemNetwork {
                 .body(call.body.to_vec());
         }
 
-        let response = request
-            .send()
-            .await
-            .map_err(|error| failure_of(call.address, &error))?;
+        let response = match request.send().await {
+            Ok(response) => response,
+            Err(error) => return (None, Err(failure_of(call.address, &error))),
+        };
+        let status = response.status().as_u16();
 
-        self.answer_of(call.address, response).await
+        (Some(status), self.answer_of(call.address, response).await)
     }
 
     async fn answer_of(
@@ -158,7 +164,8 @@ impl NetworkRead for SystemNetwork {
 
         let mut attempt = 1;
         loop {
-            match self.send(&call).await {
+            let (_status, outcome) = self.send(&call).await;
+            match outcome {
                 Err(failure) if is_transient(&failure) && attempt < READ_ATTEMPTS => {
                     attempt += 1;
                     tokio::time::sleep(RETRY_PAUSE).await;
@@ -188,17 +195,15 @@ impl Network for SystemNetwork {
             body: &request.body,
         };
 
-        let outcome = self.send(&call).await;
+        let (status, outcome) = self.send(&call).await;
 
-        match &outcome {
-            Ok(answer) => report_command_sent(context, &request.address, Some(answer.status)),
-            Err(failure)
-                if failure.code != CONNECTION_FAILED.code
-                    && failure.code != ADDRESS_INVALID.code =>
-            {
-                report_command_sent(context, &request.address, None);
-            }
-            Err(_) => {}
+        // A call that failed before it left (no connection, no http address) reached nothing;
+        // any other may have reached the server, with the status when it arrived.
+        let never_left = outcome.as_ref().is_err_and(|failure| {
+            failure.code == CONNECTION_FAILED.code || failure.code == ADDRESS_INVALID.code
+        });
+        if !never_left {
+            report_command_sent(context, &request.address, status);
         }
 
         outcome

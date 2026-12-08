@@ -11,7 +11,10 @@ use x_ports::clock::Clock;
 use x_ports::network::{HttpAnswer, Network};
 use x_ports::signer::Signer;
 use x_ports_conformance::clock::{ClockUnderTest, check_clock};
-use x_ports_conformance::network::{NetworkUnderTest, ReceivedCall, TestEndpoint, check_network};
+use x_ports_conformance::network::{
+    NetworkUnderTest, ReceivedCall, TestEndpoint, a_command_over_the_limit_reports_its_status,
+    check_network,
+};
 use x_ports_conformance::signer::{SignerUnderTest, check_signer};
 use x_ports_substitute::network::ServerAnswer;
 use x_ports_substitute::{SteeredClock, SubstituteNetwork, SubstituteSigner};
@@ -103,16 +106,28 @@ impl NetworkUnderTest for SubstituteNetworkUnderTest {
     }
 }
 
-#[scenario]
-async fn the_substitute_network_conforms() {
+fn substitute_network_under_test() -> SubstituteNetworkUnderTest {
     let clock = SteeredClock::new();
-    let mut under_test = SubstituteNetworkUnderTest {
+
+    SubstituteNetworkUnderTest {
         network: Rc::new(SubstituteNetwork::with_clock(clock.clone())),
         clock,
         endpoints: 0,
-    };
+    }
+}
 
-    check_network(&mut under_test).await.unwrap();
+#[scenario]
+async fn the_substitute_network_conforms() {
+    check_network(&mut substitute_network_under_test())
+        .await
+        .unwrap();
+}
+
+#[scenario]
+async fn a_command_over_the_limit_reports_its_status_on_the_substitute_network() {
+    a_command_over_the_limit_reports_its_status(&mut substitute_network_under_test())
+        .await
+        .unwrap();
 }
 
 struct SubstituteSignerUnderTest;

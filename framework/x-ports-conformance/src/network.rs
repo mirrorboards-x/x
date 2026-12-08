@@ -14,10 +14,15 @@ use async_trait::async_trait;
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 use x_core::{CallContext, CallContextOptions, Cancellation, ErrorKind};
-use x_ports::network::failures::{ALL as NETWORK_CODES, CONNECTION_FAILED, REQUEST_TIMED_OUT};
+use x_ports::network::failures::{
+    ALL as NETWORK_CODES, ANSWER_TOO_LARGE, CONNECTION_FAILED, REQUEST_TIMED_OUT,
+};
 use x_ports::network::{HttpCommand, HttpMethod, HttpRead, Network};
 
 use crate::promises::{Broken, PortNotConforming, Suite, expect, expect_equal};
+
+/// The largest answer the network under test takes, in bytes: its host's limit in the test.
+pub const ANSWER_LIMIT_BYTES: usize = 64 * 1024;
 
 /// How an endpoint of the test server behaves.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -53,7 +58,8 @@ impl ReceivedCall {
 /// What the suite needs of a network implementation.
 #[async_trait(?Send)]
 pub trait NetworkUnderTest {
-    /// A fresh network port whose time limit is short, a few seconds at most.
+    /// A fresh network port whose time limit is short, a few seconds at most, and whose largest
+    /// answer is [`ANSWER_LIMIT_BYTES`].
     fn network(&mut self) -> Rc<dyn Network>;
 
     /// The address of a new endpoint that behaves as `endpoint`. Asynchronous, because a
@@ -93,6 +99,14 @@ pub async fn check_network(under_test: &mut dyn NetworkUnderTest) -> Result<(), 
     suite.record(
         "a_command_without_an_answer_is_not_repeated",
         a_command_without_an_answer_is_not_repeated(under_test).await,
+    );
+    suite.record(
+        "a_command_that_timed_out_is_not_sent_again_and_reports_no_status",
+        a_command_that_timed_out_is_not_sent_again_and_reports_no_status(under_test).await,
+    );
+    suite.record(
+        "an_answer_over_the_limit_is_answer_too_large",
+        an_answer_over_the_limit_is_answer_too_large(under_test).await,
     );
     suite.record(
         "a_silent_server_ends_with_request_timed_out",
@@ -289,6 +303,95 @@ pub async fn a_command_without_an_answer_is_not_repeated(
         "the effects",
         context.effects_as_json(),
         vec![json!({"kind": "command_sent", "address": address, "status": null})],
+    )
+}
+
+pub async fn a_command_that_timed_out_is_not_sent_again_and_reports_no_status(
+    under_test: &mut dyn NetworkUnderTest,
+) -> Result<(), Broken> {
+    let network = under_test.network();
+    let address = under_test.endpoint(TestEndpoint::Silent).await;
+    let context = context();
+
+    let outcome = network.command(&context, command_to(&address)).await;
+
+    let failure = match outcome {
+        Ok(answer) => {
+            return Err(Broken::new(format!(
+                "a silent server answered {}",
+                answer.status
+            )));
+        }
+        Err(failure) => failure,
+    };
+    expect_equal("the code", failure.code.as_str(), REQUEST_TIMED_OUT.code)?;
+    expect_equal(
+        "the calls received",
+        under_test.received(&address).await.len(),
+        1,
+    )?;
+    expect_equal(
+        "the effects",
+        context.effects_as_json(),
+        vec![json!({"kind": "command_sent", "address": address, "status": null})],
+    )
+}
+
+pub async fn an_answer_over_the_limit_is_answer_too_large(
+    under_test: &mut dyn NetworkUnderTest,
+) -> Result<(), Broken> {
+    let network = under_test.network();
+    let address = under_test
+        .endpoint(TestEndpoint::Answer {
+            status: 200,
+            body: vec![b'x'; ANSWER_LIMIT_BYTES + 1],
+        })
+        .await;
+
+    let failure = match network.read(get(&address)).await {
+        Ok(answer) => {
+            return Err(Broken::new(format!(
+                "an answer of {} bytes was taken",
+                answer.body.len()
+            )));
+        }
+        Err(failure) => failure,
+    };
+
+    expect_equal("the code", failure.code.as_str(), ANSWER_TOO_LARGE.code)?;
+    expect_equal("the kind", failure.kind, ErrorKind::PayloadTooLarge)
+}
+
+/// A promise the system's and the substitute network keep and the browser's does not yet, so it
+/// is not in [`check_network`]: a command whose status arrived reports it in `command_sent`,
+/// even when its body is refused as too large. It joins the suite once every network keeps it.
+pub async fn a_command_over_the_limit_reports_its_status(
+    under_test: &mut dyn NetworkUnderTest,
+) -> Result<(), Broken> {
+    let network = under_test.network();
+    let address = under_test
+        .endpoint(TestEndpoint::Answer {
+            status: 200,
+            body: vec![b'x'; ANSWER_LIMIT_BYTES + 1],
+        })
+        .await;
+    let context = context();
+
+    let failure = match network.command(&context, command_to(&address)).await {
+        Ok(answer) => {
+            return Err(Broken::new(format!(
+                "an answer of {} bytes was taken",
+                answer.body.len()
+            )));
+        }
+        Err(failure) => failure,
+    };
+
+    expect_equal("the code", failure.code.as_str(), ANSWER_TOO_LARGE.code)?;
+    expect_equal(
+        "the effects",
+        context.effects_as_json(),
+        vec![json!({"kind": "command_sent", "address": address, "status": 200})],
     )
 }
 

@@ -9,7 +9,10 @@ use async_trait::async_trait;
 use x_ports::clock::Clock;
 use x_ports::network::Network;
 use x_ports_conformance::clock::{ClockUnderTest, check_clock};
-use x_ports_conformance::network::{NetworkUnderTest, ReceivedCall, TestEndpoint, check_network};
+use x_ports_conformance::network::{
+    ANSWER_LIMIT_BYTES, NetworkUnderTest, ReceivedCall, TestEndpoint,
+    a_command_over_the_limit_reports_its_status, check_network,
+};
 use x_ports_conformance::test_server::TestServer;
 use x_ports_system::{SystemClock, SystemNetwork, SystemNetworkOptions};
 
@@ -41,7 +44,7 @@ impl NetworkUnderTest for SystemNetworkUnderTest {
         let options = SystemNetworkOptions {
             connect_timeout: Duration::from_secs(2),
             request_timeout: Duration::from_secs(2),
-            answer_limit_bytes: 64 * 1024,
+            answer_limit_bytes: ANSWER_LIMIT_BYTES,
         };
 
         Rc::new(SystemNetwork::new(options).unwrap())
@@ -72,4 +75,16 @@ async fn the_system_network_conforms() {
     };
 
     check_network(&mut under_test).await.unwrap();
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn a_command_over_the_limit_reports_its_status_on_the_system_network() {
+    let mut under_test = SystemNetworkUnderTest {
+        server: TestServer::start(),
+        start: Instant::now(),
+    };
+
+    a_command_over_the_limit_reports_its_status(&mut under_test)
+        .await
+        .unwrap();
 }
