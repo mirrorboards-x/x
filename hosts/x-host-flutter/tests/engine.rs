@@ -1,15 +1,26 @@
 //! The engine of the app, natively: on the substitute ports of the world of the examples, and
-//! on the system's ports where a call reaches no network.
+//! on the system's ports where a call reaches no network; a cancel right after its call, and a
+//! stop while other threads await their calls.
 
+use std::rc::Rc;
+use std::sync::mpsc;
+use std::time::{Duration, Instant};
+
+use async_trait::async_trait;
 use futures::executor::block_on;
 use futures::future::join;
 use serde_json::{Value, json};
-use x_core::{Network, SafeInteger};
+use x_core::{Failure, KeyLabel, Network, SafeInteger};
 use x_engine::protocol::{Call, CallMessage};
 use x_flow::example_calls;
 use x_host_flutter::{EnginePorts, FlutterEngine};
+use x_ports::port_set::SimplePorts;
+use x_ports::signer::{Approval, Approved, KeyInfo, Signer, SignerRead};
 use x_ports_substitute::ExampleWorld;
 use x_ports_substitute::network::ServerAnswer;
+
+/// The time a stopping engine gives its calls, as `x-host-flutter` sets it.
+const CLOSING_TIME: Duration = Duration::from_secs(5);
 
 /// The app's engine on the world of the examples; `node_answers` false: its node never answers.
 fn engine_on_the_world(node_answers: bool) -> FlutterEngine {
@@ -30,6 +41,44 @@ fn engine_on_the_world(node_answers: bool) -> FlutterEngine {
 
 fn json_of(text: &str) -> Value {
     serde_json::from_str(text).unwrap()
+}
+
+/// `chain.query.status` on the localnet with the id `id`.
+fn status_call(id: i64) -> String {
+    json!({"call": {
+        "id": id,
+        "operation": "chain.query.status",
+        "network": "localnet",
+        "key": null,
+        "consent": "none",
+        "request": {}
+    }})
+    .to_string()
+}
+
+/// A signer that says when it is asked for its keys, never gives them and ignores the cancel: a
+/// port that keeps its call running past a stop.
+struct SignerThatNeverAnswers {
+    asked: mpsc::Sender<()>,
+}
+
+#[async_trait(?Send)]
+impl SignerRead for SignerThatNeverAnswers {
+    async fn keys(&self) -> Result<Vec<KeyInfo>, Failure> {
+        let _ = self.asked.send(());
+        std::future::pending().await
+    }
+
+    async fn key(&self, _label: &KeyLabel) -> Result<KeyInfo, Failure> {
+        std::future::pending().await
+    }
+}
+
+#[async_trait(?Send)]
+impl Signer for SignerThatNeverAnswers {
+    async fn approve(&self, _approval: Approval) -> Result<Approved, Failure> {
+        std::future::pending().await
+    }
 }
 
 fn localnet_json() -> String {
@@ -83,16 +132,130 @@ fn a_running_call_ends_with_cancelled_at_its_cancel() {
         "request": {}
     }});
 
-    let (reply, cancel_reply) = block_on(join(engine.call(call.to_string()), async {
-        // The call reaches the engine's thread first: the channel keeps the order.
-        engine.cancel("{\"cancel\": {\"id\": 5}}".to_owned()).await
-    }));
+    let (reply, cancel_reply) = block_on(join(
+        engine.call(call.to_string()),
+        engine.cancel("{\"cancel\": {\"id\": 5}}".to_owned()),
+    ));
     engine.stop();
 
     let reply = json_of(&reply);
     assert_eq!(cancel_reply, None);
     assert_eq!(reply["id"], 5);
     assert_eq!(reply["error"]["code"], "cancelled", "{reply}");
+}
+
+#[test]
+fn a_cancel_right_after_a_call_reaches_it_before_the_call_is_awaited() {
+    let engine = engine_on_the_world(false);
+
+    // The call is made first and not polled; the cancel is sent and answered after it.
+    let call = engine.call(status_call(1));
+    let cancel_reply = block_on(engine.cancel("{\"cancel\": {\"id\": 1}}".to_owned()));
+    let (replied, reply) = mpsc::channel();
+    std::thread::spawn(move || {
+        let _ = replied.send(block_on(call));
+    });
+
+    let reply = json_of(
+        &reply
+            .recv_timeout(Duration::from_secs(3))
+            .expect("the call ended"),
+    );
+    engine.stop();
+    assert_eq!(cancel_reply, None);
+    assert_eq!(reply["id"], 1);
+    assert_eq!(reply["error"]["code"], "cancelled", "{reply}");
+}
+
+#[test]
+fn a_stop_while_other_threads_await_their_calls_ends_them_with_cancelled() {
+    let engine = engine_on_the_world(false);
+    let calls = [engine.call(status_call(1)), engine.call(status_call(2))];
+
+    let started = Instant::now();
+    let replies = std::thread::scope(|scope| {
+        let awaited: Vec<_> = calls
+            .into_iter()
+            .map(|call| scope.spawn(move || block_on(call)))
+            .collect();
+        engine.stop();
+
+        awaited
+            .into_iter()
+            .map(|thread| json_of(&thread.join().unwrap()))
+            .collect::<Vec<_>>()
+    });
+
+    assert!(started.elapsed() < CLOSING_TIME, "{:?}", started.elapsed());
+    for (reply, id) in replies.iter().zip([1, 2]) {
+        assert_eq!(reply["id"], id);
+        assert_eq!(reply["error"]["code"], "cancelled", "{reply}");
+    }
+}
+
+#[test]
+fn a_call_that_outlives_the_closing_time_ends_with_engine_stopped() {
+    let (asked, is_asked) = mpsc::channel();
+    let engine = FlutterEngine::start_on(Box::new(move || {
+        let world = ExampleWorld::new();
+        let ports = world.simple_ports();
+
+        Ok(EnginePorts {
+            simple: SimplePorts {
+                network: ports.network,
+                clock: ports.clock,
+                signer: Rc::new(SignerThatNeverAnswers { asked }),
+            },
+            networks: world.networks(),
+        })
+    }))
+    .unwrap();
+    let call = json!({"call": {
+        "id": 3,
+        "operation": "key.query.list",
+        "network": null,
+        "key": null,
+        "consent": "none",
+        "request": {}
+    }});
+    let waits = engine.call(call.to_string());
+
+    let started = Instant::now();
+    let (reply, ()) = std::thread::scope(|scope| {
+        let awaited = scope.spawn(|| block_on(waits));
+        // The call waits for the signer before the engine stops.
+        is_asked
+            .recv_timeout(Duration::from_secs(5))
+            .expect("the call asks the signer");
+        engine.stop();
+
+        (awaited.join().unwrap(), ())
+    });
+
+    assert!(
+        started.elapsed() >= CLOSING_TIME,
+        "{:?}: {reply}",
+        started.elapsed()
+    );
+    let reply = json_of(&reply);
+    assert_eq!(reply["id"], 3);
+    assert_eq!(reply["error"]["code"], "engine_stopped", "{reply}");
+}
+
+#[test]
+fn a_call_after_a_stop_is_engine_stopped_and_a_second_stop_returns() {
+    let engine = engine_on_the_world(true);
+    engine.stop();
+
+    let reply = json_of(&block_on(engine.call(status_call(4))));
+    engine.stop();
+
+    assert_eq!(reply["id"], 4);
+    assert_eq!(reply["error"]["code"], "engine_stopped", "{reply}");
+    assert_eq!(
+        block_on(engine.cancel("{\"cancel\": {\"id\": 4}}".to_owned())),
+        None
+    );
 }
 
 #[test]

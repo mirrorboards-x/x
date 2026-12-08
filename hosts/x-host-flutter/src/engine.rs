@@ -2,9 +2,15 @@
 //! over a channel to the engine's thread, which runs every call as a task of its own on its
 //! current-thread runtime, so a `cancel` reaches a call that waits. The reply comes back over a
 //! one-shot channel.
+//!
+//! A message is on its way the moment [`FlutterEngine::call`] or [`FlutterEngine::cancel`]
+//! returns, before its future is first polled, and the channel keeps the order: a `cancel` made
+//! right after a `call` always reaches the call. [`FlutterEngine::stop`] takes `&self`, so an app
+//! stops the engine while other threads await their calls.
 
+use std::future::Future;
 use std::rc::Rc;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use futures::channel::oneshot;
@@ -32,10 +38,12 @@ pub type BuildEnginePorts = Box<dyn FnOnce() -> Result<EnginePorts, String> + Se
 /// How long a stopping engine gives its cancelled calls to end before it drops them.
 const CLOSING_TIME: Duration = Duration::from_secs(5);
 
-/// The app's engine, running on its own thread until [`FlutterEngine::stop`].
+/// The app's engine, running on its own thread until [`FlutterEngine::stop`]. It is `Sync`:
+/// any thread calls, cancels and stops it.
 pub struct FlutterEngine {
     to_engine: mpsc::UnboundedSender<ToEngine>,
-    thread: std::thread::JoinHandle<()>,
+    /// The engine's thread, until a `stop` joins it.
+    thread: Mutex<Option<std::thread::JoinHandle<()>>>,
 }
 
 /// A message on its way to the engine's thread, with the way back of its reply.
@@ -48,6 +56,8 @@ enum ToEngine {
         message: String,
         reply: oneshot::Sender<Option<String>>,
     },
+    /// Stop: cancel every running call and end the thread.
+    Stop,
 }
 
 impl FlutterEngine {
@@ -84,7 +94,10 @@ impl FlutterEngine {
             .map_err(|error| format!("the engine's thread did not start: {error}"))?;
 
         match is_ready.recv() {
-            Ok(Ok(())) => Ok(Self { to_engine, thread }),
+            Ok(Ok(())) => Ok(Self {
+                to_engine,
+                thread: Mutex::new(Some(thread)),
+            }),
             Ok(Err(refusal)) => {
                 let _ = thread.join();
                 Err(refusal)
@@ -96,45 +109,63 @@ impl FlutterEngine {
         }
     }
 
-    /// Runs the `call` message `message` and gives its reply once the call ends.
-    pub async fn call(&self, message: String) -> String {
+    /// Sends the `call` message `message` to the engine now and gives the future of its reply,
+    /// which comes once the call ends; a call the engine never ran is `engine_stopped`.
+    pub fn call(&self, message: String) -> impl Future<Output = String> + Send + 'static {
         let (reply, replied) = oneshot::channel();
-        let sent = self.to_engine.send(ToEngine::Call {
-            message: message.clone(),
-            reply,
-        });
+        let sent = self
+            .to_engine
+            .send(ToEngine::Call {
+                message: message.clone(),
+                reply,
+            })
+            .is_ok();
 
-        match (sent, replied.await) {
-            (Ok(()), Ok(reply)) => reply,
-            _ => CallMessage::refuse(
-                &message,
-                ENGINE_STOPPED.failure("the engine stopped before the call ended"),
-            )
-            .to_json(),
+        async move {
+            match replied.await {
+                Ok(reply) if sent => reply,
+                _ => CallMessage::refuse(
+                    &message,
+                    ENGINE_STOPPED.failure("the engine stopped before the call ended"),
+                )
+                .to_json(),
+            }
         }
     }
 
-    /// Cancels the call the `cancel` message `message` names; gives a reply only for a message
-    /// the engine cannot read.
-    pub async fn cancel(&self, message: String) -> Option<String> {
+    /// Sends the `cancel` message `message` to the engine now, behind every call sent before
+    /// it; its future gives a reply only for a message the engine cannot read.
+    pub fn cancel(&self, message: String) -> impl Future<Output = Option<String>> + Send + 'static {
         let (reply, replied) = oneshot::channel();
-        self.to_engine
+        let sent = self
+            .to_engine
             .send(ToEngine::Cancel { message, reply })
-            .ok()?;
+            .is_ok();
 
         // An engine that stopped runs no call, so there is nothing left to cancel.
-        replied.await.ok().flatten()
+        async move {
+            if !sent {
+                return None;
+            }
+
+            replied.await.ok().flatten()
+        }
     }
 
     /// Stops the engine and returns once its thread ended: every running call is cancelled
     /// and gets [`CLOSING_TIME`] to end with `cancelled`; one still running then ends with
-    /// `engine_stopped`.
-    pub fn stop(self) {
-        let Self { to_engine, thread } = self;
+    /// `engine_stopped`, and so does every call sent after this. Calls awaited on other threads
+    /// get their replies; a second `stop` returns at once.
+    pub fn stop(&self) {
+        let _ = self.to_engine.send(ToEngine::Stop);
 
-        // The engine's thread leaves its loop once no sender of its messages is left.
-        drop(to_engine);
-        let _ = thread.join();
+        let thread = match self.thread.lock() {
+            Ok(mut thread) => thread.take(),
+            Err(poisoned) => poisoned.into_inner().take(),
+        };
+        if let Some(thread) = thread {
+            let _ = thread.join();
+        }
     }
 }
 
@@ -171,6 +202,7 @@ fn run_engine_thread(
 
     let calls = tokio::task::LocalSet::new();
     calls.block_on(&runtime, async {
+        // The loop ends at `stop`, or when the engine is dropped and no sender is left.
         while let Some(message) = inbox.recv().await {
             match message {
                 ToEngine::Call { message, reply } => {
@@ -184,11 +216,16 @@ fn run_engine_thread(
                 ToEngine::Cancel { message, reply } => {
                     let _ = reply.send(engine.cancel(&message));
                 }
+                ToEngine::Stop => break,
             }
         }
     });
 
-    // Stopping: the running calls end with `cancelled`, or are dropped after the closing time.
+    // Stopping: no message is taken any more, so every message still on its way, and every one
+    // sent from now on, gets `engine_stopped`. The running calls end with `cancelled`, or are
+    // dropped after the closing time, which ends them with `engine_stopped` too.
+    drop(inbox);
     engine.cancel_all();
-    let _ = runtime.block_on(tokio::time::timeout(CLOSING_TIME, calls));
+    // The limit is made inside the runtime: its timer needs the runtime's clock.
+    let _ = runtime.block_on(async { tokio::time::timeout(CLOSING_TIME, calls).await });
 }
