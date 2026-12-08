@@ -1,0 +1,5 @@
+# The rustfmt style of the Mirrorboards workspace, as in cli-x: lines up to 100 characters.
+max_width = 100
+hard_tabs = false
+tab_spaces = 4
+newline_style = "Unix"

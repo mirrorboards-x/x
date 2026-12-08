@@ -1,0 +1,24 @@
+# The workspace of x, the tool of Aura for people and agents (x-spec, chapter "Układ
+# repozytorium i zależności"). Members join by lying in the directory of their layer:
+# framework, routers, ports and hosts (decision X-5). A layer is a glob once its first crate
+# exists, because Cargo reads a glob that matches nothing as a path and fails.
+#
+# x builds only in the layout of the mirror: Korea and aura-chain-sdk are taken by path from
+# their own checkouts (decisions X-4 and X-22), never copied.
+[workspace]
+resolver = "3"
+members = [
+    "framework/*",
+]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+license = "MIT OR Apache-2.0"
+publish = false
+
+# Every crate of x takes these with `[lints] workspace = true`. `unsafe_code` is forbidden in
+# every crate (x-spec, "Styl"); the lists of X-8 for the framework and the routers are in the
+# `clippy.toml` of their layers.
+[workspace.lints.rust]
+unsafe_code = "forbid"

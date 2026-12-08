@@ -1,0 +1,33 @@
+# The interfaces of the simple ports (network, clock, signer) and the composed chain port, which
+# the framework builds once from the simple ones (x-spec, chapters "Porty", "Łańcuch" and
+# "Podpis"; decisions X-6, X-7, X-9, X-12).
+[package]
+name = "x-ports"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+# Ports are trait objects, and an async method makes a trait unusable as one; this crate boxes
+# the futures. `?Send` everywhere: an operation runs on one thread.
+async-trait = "0.1"
+# The chain's protobuf types, only from aura-chain-sdk (decision X-22).
+aura-chain-sdk = { path = "../../../../mirrorboards-aura/aura-chain-sdk/rs" }
+# CometBFT's JSON-RPC writes the bytes of a transaction and of a hash in base64.
+base64 = "0.22"
+futures = { version = "0.3", default-features = false, features = ["std"] }
+hex = "0.4"
+# `NoCommandPorts`, the command ports of a router without commands.
+korea-core = { path = "../../../../../mirrorboards-lib/mirrorboards-korea/korea/core" }
+# `Any` of the chain's messages, the well-known type aura-chain-sdk uses.
+pbjson-types = "0.7"
+prost = "0.13"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+# A transaction's hash is the SHA-256 of its bytes.
+sha2 = "0.10"
+x-core = { path = "../x-core" }

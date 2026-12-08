@@ -1,0 +1,4 @@
+# The clippy configuration of the ports and the hosts: they reach the computer (files, the
+# environment, the system clock, printing), so nothing is disallowed here. The framework and the
+# routers have their own `clippy.toml` in their layer's directory with the lists of decision
+# X-8; clippy reads the nearest one above a crate's manifest.

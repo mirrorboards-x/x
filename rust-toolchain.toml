@@ -1,0 +1,6 @@
+# The pinned toolchain of x (x-spec, "Styl"), with the target of the framework and the routers
+# in a browser (decision X-8, rule R-1).
+[toolchain]
+channel = "1.99.1"
+components = ["rustfmt", "clippy"]
+targets = ["wasm32-unknown-unknown"]

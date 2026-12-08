@@ -1,0 +1,31 @@
+# The call context an operation receives and the value types every layer shares: the network as
+# data, keys and addresses, effects, cancellation and the framework's failure codes (x-spec,
+# chapter "Operacja"). No port lives here: the context gives no access to the surroundings.
+[package]
+name = "x-core"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+# An address `aura1…` is the bech32 text of a key's hash (A-9).
+bech32 = { version = "0.11", default-features = false, features = ["alloc"] }
+futures = { version = "0.3", default-features = false, features = ["std"] }
+hex = "0.4"
+# The error of x is Korea's neutral error; the context carries the call's attachments for
+# Korea's registry.
+korea-core = { path = "../../../../../mirrorboards-lib/mirrorboards-korea/korea/core" }
+# An address hashes the public key with SHA-256 and then RIPEMD-160, as Cosmos does.
+ripemd = "0.1"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+sha2 = "0.10"
+# The schemas of the shared contract types: a coin and a transaction.
+utoipa = "5"
+
+[dev-dependencies]
+futures = { version = "0.3", default-features = false, features = ["std", "executor"] }
