@@ -1,6 +1,7 @@
 # Decision X-8 for the framework: no surroundings but through the ports. Clippy reads the
 # nearest clippy.toml above a crate's manifest, so this list holds for every crate in
-# `framework/`; `routers/clippy.toml` is the same list. Run with `-D warnings` (rule R-20).
+# `framework/`; `routers/clippy.toml` is the same list. Run with `-D warnings`; x-check
+# keeps these lists whole (rule R-20, `CLIPPY_LISTS` in check/src/lists.rs).
 disallowed-methods = [
     { path = "std::time::SystemTime::now", reason = "the time comes from the clock port (X-8)" },
     { path = "std::time::Instant::now", reason = "the time comes from the clock port (X-8)" },
@@ -9,16 +10,24 @@ disallowed-methods = [
     { path = "std::env::var", reason = "the host reads the configuration (X-8)" },
     { path = "std::env::var_os", reason = "the host reads the configuration (X-8)" },
     { path = "std::env::vars", reason = "the host reads the configuration (X-8)" },
+    { path = "std::env::set_var", reason = "the host reads the configuration (X-8)" },
+    { path = "std::env::remove_var", reason = "the host reads the configuration (X-8)" },
     { path = "std::env::args", reason = "the host reads the command line (X-8)" },
     { path = "std::env::args_os", reason = "the host reads the command line (X-8)" },
     { path = "std::env::current_dir", reason = "no files but through a port (X-8)" },
+    { path = "std::env::current_exe", reason = "no files but through a port (X-8)" },
     { path = "std::env::home_dir", reason = "no files but through a port (X-8)" },
+    { path = "std::env::temp_dir", reason = "no files but through a port (X-8)" },
     { path = "std::fs::read", reason = "no files but through a port (X-8)" },
     { path = "std::fs::read_to_string", reason = "no files but through a port (X-8)" },
     { path = "std::fs::read_dir", reason = "no files but through a port (X-8)" },
     { path = "std::fs::write", reason = "no files but through a port (X-8)" },
+    { path = "std::fs::copy", reason = "no files but through a port (X-8)" },
+    { path = "std::fs::rename", reason = "no files but through a port (X-8)" },
+    { path = "std::fs::create_dir", reason = "no files but through a port (X-8)" },
     { path = "std::fs::create_dir_all", reason = "no files but through a port (X-8)" },
     { path = "std::fs::remove_file", reason = "no files but through a port (X-8)" },
+    { path = "std::fs::remove_dir", reason = "no files but through a port (X-8)" },
     { path = "std::fs::remove_dir_all", reason = "no files but through a port (X-8)" },
     { path = "std::fs::metadata", reason = "no files but through a port (X-8)" },
     { path = "std::process::exit", reason = "the host ends the program (X-8)" },
@@ -31,6 +40,7 @@ disallowed-types = [
     { path = "std::fs::File", reason = "no files but through a port (X-8)" },
     { path = "std::fs::OpenOptions", reason = "no files but through a port (X-8)" },
     { path = "std::process::Command", reason = "x has no process port (X-6, X-8)" },
+    { path = "std::thread::Builder", reason = "an operation runs on one thread (X-8)" },
     { path = "std::net::TcpStream", reason = "the network only through the network port (X-8)" },
     { path = "std::net::TcpListener", reason = "the network only through the network port (X-8)" },
     { path = "std::net::UdpSocket", reason = "the network only through the network port (X-8)" },
