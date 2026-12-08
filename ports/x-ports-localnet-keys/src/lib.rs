@@ -1,0 +1,159 @@
+//! The localnet keys (decision X-13): a signer port whose keys are unencrypted secp256k1
+//! private keys, written as hex in `<directory>/<label>.key` with the permissions `0600`. It
+//! approves a transaction only for a chain of a network of the kind `local`, and refuses every
+//! other with `localnet_key_elsewhere`. `bin/localnet-key.sh <label>` exports a key of the `ax`
+//! validator's `test` keyring into such a file.
+
+#![forbid(unsafe_code)]
+
+use std::path::{Path, PathBuf};
+
+use async_trait::async_trait;
+use k256::ecdsa::signature::Signer as _;
+use k256::ecdsa::{Signature as EcdsaSignature, SigningKey};
+use x_core::{Failure, KeyLabel, PublicKey};
+use x_ports::signer::failures::{KEY_NOT_FOUND, KEY_UNREADABLE, LOCALNET_KEY_ELSEWHERE};
+use x_ports::signer::{Approval, Approved, KeyInfo, Signature, Signer, SignerRead};
+
+/// The extension of a key's file.
+pub const KEY_EXTENSION: &str = "key";
+
+/// The signer of the localnet keys in one directory.
+pub struct LocalnetKeys {
+    directory: PathBuf,
+    local_chain_ids: Vec<String>,
+}
+
+impl LocalnetKeys {
+    /// The keys in `directory`, approved only for the chains `local_chain_ids`: the chain ids
+    /// of the host's networks of the kind `local`.
+    pub fn new(directory: PathBuf, local_chain_ids: Vec<String>) -> Self {
+        Self {
+            directory,
+            local_chain_ids,
+        }
+    }
+
+    /// Every key's label and private key, in the order of the labels. A directory that does not
+    /// exist holds no key.
+    fn read_keys(&self) -> Result<Vec<(KeyLabel, SigningKey)>, Failure> {
+        let entries = match std::fs::read_dir(&self.directory) {
+            Ok(entries) => entries,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
+            Err(error) => {
+                return Err(KEY_UNREADABLE.failure(format!(
+                    "the directory {} cannot be read: {error}",
+                    self.directory.display()
+                )));
+            }
+        };
+
+        let mut keys = Vec::new();
+        for entry in entries.flatten() {
+            let path = entry.path();
+            let is_a_key = path
+                .extension()
+                .is_some_and(|extension| extension == KEY_EXTENSION);
+            let label = path
+                .file_stem()
+                .and_then(|stem| stem.to_str())
+                .and_then(|stem| KeyLabel::parse(stem).ok());
+
+            if let (true, Some(label)) = (is_a_key, label) {
+                keys.push((label, read_key(&path)?));
+            }
+        }
+        keys.sort_by(|(left, _), (right, _)| left.cmp(right));
+
+        Ok(keys)
+    }
+}
+
+/// The private key in the file at `path`: 64 hex digits, readable by its owner only.
+fn read_key(path: &Path) -> Result<SigningKey, Failure> {
+    let unreadable =
+        |problem: String| KEY_UNREADABLE.failure(format!("{}: {problem}", path.display()));
+
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt as _;
+
+        let mode = std::fs::metadata(path)
+            .map_err(|error| unreadable(error.to_string()))?
+            .permissions()
+            .mode();
+        if mode & 0o077 != 0 {
+            return Err(unreadable(format!(
+                "the key file is open to others ({:o}); chmod 600 it",
+                mode & 0o777
+            )));
+        }
+    }
+
+    let text = std::fs::read_to_string(path).map_err(|error| unreadable(error.to_string()))?;
+    let bytes = hex::decode(text.trim()).map_err(|_| unreadable("the key is no hex".to_owned()))?;
+
+    SigningKey::from_slice(&bytes)
+        .map_err(|_| unreadable("the key is no secp256k1 private key".to_owned()))
+}
+
+fn public_key_of(key: &SigningKey) -> PublicKey {
+    let point = key.verifying_key().to_encoded_point(true);
+
+    PublicKey::from_bytes(point.as_bytes()).expect("a compressed point is a public key")
+}
+
+#[async_trait(?Send)]
+impl SignerRead for LocalnetKeys {
+    async fn keys(&self) -> Result<Vec<KeyInfo>, Failure> {
+        Ok(self
+            .read_keys()?
+            .iter()
+            .map(|(label, key)| KeyInfo {
+                label: label.clone(),
+                public_key: public_key_of(key),
+            })
+            .collect())
+    }
+
+    async fn key(&self, label: &KeyLabel) -> Result<KeyInfo, Failure> {
+        let path = self.directory.join(format!("{label}.{KEY_EXTENSION}"));
+        if !path.exists() {
+            return Err(KEY_NOT_FOUND.failure(format!(
+                "no localnet key is labelled `{label}`; export it with bin/localnet-key.sh {label}"
+            )));
+        }
+
+        Ok(KeyInfo {
+            label: label.clone(),
+            public_key: public_key_of(&read_key(&path)?),
+        })
+    }
+}
+
+#[async_trait(?Send)]
+impl Signer for LocalnetKeys {
+    async fn approve(&self, approval: Approval) -> Result<Approved, Failure> {
+        let Approval::Transaction { chain_id, .. } = &approval;
+        if !self.local_chain_ids.contains(chain_id) {
+            return Err(LOCALNET_KEY_ELSEWHERE.failure(format!(
+                "a localnet key signs only for a local network, and {chain_id} is none"
+            )));
+        }
+
+        let public_key = *approval.public_key();
+        let keys = self.read_keys()?;
+        let (_, key) = keys
+            .iter()
+            .find(|(_, key)| public_key_of(key) == public_key)
+            .ok_or_else(|| KEY_NOT_FOUND.failure(format!("no localnet key is {public_key}")))?;
+
+        let signature: EcdsaSignature = key.sign(&approval.signed_bytes());
+        let signature = signature.normalize_s().unwrap_or(signature);
+
+        Ok(Approved {
+            signature: Signature(signature.to_bytes().into()),
+            public_key,
+        })
+    }
+}

@@ -1,0 +1,24 @@
+# The simple ports of the operating system, for the terminal and later Flutter (x-spec, chapter
+# "Porty"): the network over an async HTTP client with rustls, and the clock.
+[package]
+name = "x-ports-system"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+async-trait = "0.1"
+# The HTTP client: rustls instead of the system's TLS, no redirects followed.
+reqwest = { version = "0.12", default-features = false, features = ["rustls-tls", "http2"] }
+# reqwest runs on Tokio; the host's runtime is a current-thread one. `time`: a pause.
+tokio = { version = "1", features = ["time"] }
+x-core = { path = "../../framework/x-core" }
+x-ports = { path = "../../framework/x-ports" }
+
+[dev-dependencies]
+tokio = { version = "1", features = ["rt", "macros", "time"] }
+x-ports-conformance = { path = "../../framework/x-ports-conformance" }
