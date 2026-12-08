@@ -51,6 +51,15 @@ impl SignerUnderTest for LocalnetKeysUnderTest {
     fn chain_id(&self) -> String {
         LOCAL_CHAIN.to_owned()
     }
+
+    /// The chain of a network that is not local.
+    fn another_chain_id(&self) -> String {
+        "aura-1".to_owned()
+    }
+
+    fn local_chain_ids(&self) -> Vec<String> {
+        vec![LOCAL_CHAIN.to_owned()]
+    }
 }
 
 #[test]

@@ -2,10 +2,11 @@
 //! signature verifies with the public key over the SHA-256 of the `SignDoc`, has a low `s`, is
 //! deterministic, an unknown key ends with `key_not_found`, a `SignDoc` that does not name
 //! the approving key as its one signer in `SIGN_MODE_DIRECT` is `approval_invalid`, signed by
-//! nobody, and an approval for a chain the key's listing excludes ([`SignsFor`]) is
-//! `key_for_another_chain`, so the listing and the approval agree. The suite's `SignDoc` is a real transaction, as a signer that decodes and shows what
-//! it signs expects: a `TxBody` with one `MsgSend` from the key's own address and an auth info
-//! with a fee.
+//! nobody, and the listing and the approval agree on both sides: for the suite's chain and for
+//! another chain, an approval succeeds exactly when the key's listing ([`SignsFor`](x_ports::signer::SignsFor)) admits
+//! that chain, and is `key_for_another_chain` otherwise. The suite's `SignDoc` is a real
+//! transaction, as a signer that decodes and shows what it signs expects: a `TxBody` with one
+//! `MsgSend` from the key's own address and an auth info with a fee.
 
 use std::rc::Rc;
 
@@ -22,15 +23,12 @@ use pbjson_types::Any;
 use prost::{Message as _, Name as _};
 use x_core::{KeyLabel, PublicKey};
 use x_ports::signer::failures::{APPROVAL_INVALID, KEY_FOR_ANOTHER_CHAIN, KEY_NOT_FOUND};
-use x_ports::signer::{Approval, Signer, SignsFor};
+use x_ports::signer::{Approval, Signer};
 
 use crate::promises::{Broken, PortNotConforming, Suite, expect, expect_equal};
 
 /// A public key no signer of a test holds: the secp256k1 generator point.
 const NOBODYS_KEY: &str = "0279be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798";
-
-/// A chain no network of a test has, local or not.
-const NOBODYS_CHAIN: &str = "x-conformance-nobodys-chain-1";
 
 /// What the suite needs of a signer implementation.
 #[async_trait(?Send)]
@@ -41,8 +39,16 @@ pub trait SignerUnderTest {
     /// The label of a key the signer holds.
     fn label(&self) -> KeyLabel;
 
-    /// A chain the signer approves transactions for, one the key's [`SignsFor`] admits.
+    /// A chain the signer approves transactions for, one the key's [`SignsFor`](x_ports::signer::SignsFor) admits.
     fn chain_id(&self) -> String;
+
+    /// Another chain than [`SignerUnderTest::chain_id`], which the suite asks the key to approve
+    /// for too: the approval must agree with whether the key's listing admits it.
+    fn another_chain_id(&self) -> String;
+
+    /// The chains of the networks of the kind `local` the signer knows: what
+    /// [`SignsFor::LocalNetworks`](x_ports::signer::SignsFor::LocalNetworks) admits.
+    fn local_chain_ids(&self) -> Vec<String>;
 }
 
 /// Checks every promise of the signer port.
@@ -75,8 +81,8 @@ pub async fn check_signer(under_test: &mut dyn SignerUnderTest) -> Result<(), Po
             .await,
     );
     suite.record(
-        "an_approval_for_a_chain_the_listing_excludes_is_key_for_another_chain",
-        an_approval_for_a_chain_the_listing_excludes_is_key_for_another_chain(under_test).await,
+        "an_approval_succeeds_exactly_for_a_chain_the_listing_admits",
+        an_approval_succeeds_exactly_for_a_chain_the_listing_admits(under_test).await,
     );
 
     suite.end()
@@ -314,29 +320,51 @@ pub async fn a_sign_doc_that_does_not_name_the_key_alone_in_direct_mode_is_appro
     Ok(())
 }
 
-/// The listing says where the key signs, and the approval agrees: a chain its [`SignsFor`]
-/// excludes is `key_for_another_chain`. A key that signs for every chain excludes none.
-pub async fn an_approval_for_a_chain_the_listing_excludes_is_key_for_another_chain(
+/// The listing says where the key signs, and the approval agrees on both sides: for the suite's
+/// chain and for another one, the key approves exactly when its [`SignsFor`](x_ports::signer::SignsFor) admits the chain,
+/// and refuses otherwise with `key_for_another_chain`. A listing wider than the approval, or
+/// narrower, breaks the promise.
+pub async fn an_approval_succeeds_exactly_for_a_chain_the_listing_admits(
     under_test: &mut dyn SignerUnderTest,
 ) -> Result<(), Broken> {
     let signer = under_test.signer();
     let key = signer.key(&under_test.label()).await?;
+    let local_chain_ids = under_test.local_chain_ids();
+    let chains = [under_test.chain_id(), under_test.another_chain_id()];
+    expect(
+        chains[0] != chains[1],
+        "the suite's other chain is another chain than its own",
+    )?;
 
-    let excluded = match &key.signs_for {
-        SignsFor::EveryChain => return Ok(()),
-        SignsFor::LocalNetworks => NOBODYS_CHAIN.to_owned(),
-        SignsFor::Chain(chain_id) => format!("{chain_id}-another"),
-    };
+    for chain_id in chains {
+        let admitted = key
+            .signs_for
+            .admits_chain(&chain_id, local_chain_ids.contains(&chain_id));
 
-    match signer.approve(approval_of(key.public_key, &excluded)).await {
-        Ok(_) => Err(Broken::new(format!(
-            "a key listed as signing for {:?} approved for {excluded}",
-            key.signs_for
-        ))),
-        Err(failure) => expect_equal(
-            "the code",
-            failure.code.as_str(),
-            KEY_FOR_ANOTHER_CHAIN.code,
-        ),
+        match (
+            admitted,
+            signer.approve(approval_of(key.public_key, &chain_id)).await,
+        ) {
+            (true, Ok(_)) => {}
+            (true, Err(failure)) => {
+                return Err(Broken::new(format!(
+                    "a key listed as signing for {:?} refused {chain_id} with {}: {}",
+                    key.signs_for, failure.code, failure.message
+                )));
+            }
+            (false, Ok(_)) => {
+                return Err(Broken::new(format!(
+                    "a key listed as signing for {:?} approved for {chain_id}",
+                    key.signs_for
+                )));
+            }
+            (false, Err(failure)) => expect_equal(
+                &format!("the code for {chain_id}"),
+                failure.code.as_str(),
+                KEY_FOR_ANOTHER_CHAIN.code,
+            )?,
+        }
     }
+
+    Ok(())
 }

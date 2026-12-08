@@ -57,10 +57,16 @@ pub enum SignsFor {
 impl SignsFor {
     /// Whether the key signs for the chain of `network`.
     pub fn admits(&self, network: &Network) -> bool {
+        self.admits_chain(&network.chain_id, network.kind == NetworkKind::Local)
+    }
+
+    /// Whether the key signs for the chain `chain_id`, the chain of a network of the kind
+    /// `local` when `is_local`.
+    pub fn admits_chain(&self, chain_id: &str, is_local: bool) -> bool {
         match self {
             Self::EveryChain => true,
-            Self::LocalNetworks => network.kind == NetworkKind::Local,
-            Self::Chain(chain_id) => *chain_id == network.chain_id,
+            Self::LocalNetworks => is_local,
+            Self::Chain(bound) => bound == chain_id,
         }
     }
 
