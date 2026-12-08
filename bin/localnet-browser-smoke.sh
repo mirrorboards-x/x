@@ -19,7 +19,7 @@ ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 PACKAGE="$ROOT/target/x-host-browser-node"
 
 echo "== x-host-browser as a WASM package for Node"
-wasm-pack build --dev --target nodejs --out-dir "$PACKAGE" "$ROOT/hosts/x-host-browser"
+wasm-pack build --dev --target nodejs --out-dir "$PACKAGE" "$ROOT/hosts/x-host-browser" --locked
 
 echo "== the engine on the localnet"
 X_PACKAGE="$PACKAGE" X_IDENTITY="$IDENTITY" node <<'SCRIPT'

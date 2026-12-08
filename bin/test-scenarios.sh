@@ -11,6 +11,7 @@
 #
 # Needs wasm-pack and Node. Scenarios touch no browser API, so Node runs the same WASM a browser
 # would. wasm-pack fetches the wasm-bindgen test runner of the version in Cargo.lock itself.
+# Both runs take `--locked`: Cargo.lock is never resolved again here.
 set -eu
 
 if [ "$#" -lt 1 ]; then
@@ -37,7 +38,7 @@ counts_of() {
 
 for TARGET in "$@"; do
   echo "== $TARGET natively"
-  cargo test --manifest-path "$CRATE/Cargo.toml" --test "$TARGET" 2>&1 | tee "$NATIVE_OUTPUT"
+  cargo test --locked --manifest-path "$CRATE/Cargo.toml" --test "$TARGET" 2>&1 | tee "$NATIVE_OUTPUT"
   # `tee` hides the exit code of the runner; a failed run has no "ok" summary.
   if ! grep -q '^test result: ok\.' "$NATIVE_OUTPUT"; then
     echo "$TARGET failed natively" >&2
@@ -45,7 +46,7 @@ for TARGET in "$@"; do
   fi
 
   echo "== $TARGET as WASM under Node"
-  wasm-pack test --node "$CRATE" --test "$TARGET" 2>&1 | tee "$WASM_OUTPUT"
+  wasm-pack test --node "$CRATE" --test "$TARGET" --locked 2>&1 | tee "$WASM_OUTPUT"
   if ! grep -q '^test result: ok\.' "$WASM_OUTPUT"; then
     echo "$TARGET failed as WASM" >&2
     exit 1

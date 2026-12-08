@@ -24,7 +24,7 @@ KEYS="${XDG_DATA_HOME:-$HOME/.local/share}/x/localnet-keys"
 KEY_FILE="$KEYS/$KEY.key"
 
 echo "== building x (release, localnet-keys)" >&2
-cargo build --release --quiet -p x-host-terminal --features localnet-keys
+cargo build --locked --release --quiet -p x-host-terminal --features localnet-keys
 X="$ROOT/target/release/x"
 
 # Prints the command, then runs it.

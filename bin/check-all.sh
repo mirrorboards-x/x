@@ -8,6 +8,11 @@
 # Usage: bin/check-all.sh
 # Needs the pinned toolchain (rust-toolchain.toml), cargo-deny, wasm-pack, Node and Google
 # Chrome, and x-spec beside x in the mirror (../x-spec), whose decisions and tables x-check reads.
+#
+# Every cargo command that resolves the graph runs with `--locked`, here and in the scripts it
+# calls: a change that would rewrite Cargo.lock (a new dependency of x, or of Korea's crates on
+# their main) fails the check instead of being resolved again in silence. rustfmt resolves
+# nothing.
 set -eu
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
@@ -24,25 +29,25 @@ echo "== rustfmt"
 cargo fmt --all -- --check
 
 echo "== the rules of x-check, and its tables in x-spec"
-cargo run --quiet -p x-check
-cargo run --quiet -p x-check -- tables --check
+cargo run --locked --quiet -p x-check
+cargo run --locked --quiet -p x-check -- tables --check
 
 echo "== clippy"
-cargo clippy --workspace --all-targets -- -D warnings
-cargo clippy -p x-host-terminal --all-targets --features localnet-keys -- -D warnings
+cargo clippy --locked --workspace --all-targets -- -D warnings
+cargo clippy --locked -p x-host-terminal --all-targets --features localnet-keys -- -D warnings
 # The browser's crates have code and tests for wasm32 only.
-cargo clippy --target wasm32-unknown-unknown -p x-ports-browser -p x-host-browser --all-targets -- -D warnings
+cargo clippy --locked --target wasm32-unknown-unknown -p x-ports-browser -p x-host-browser --all-targets -- -D warnings
 
 echo "== cargo-deny"
-cargo deny check
+cargo deny --locked check
 
 echo "== the framework, the routers and the browser's crates for wasm32-unknown-unknown"
 # shellcheck disable=SC2046
-cargo build --target wasm32-unknown-unknown $(packages_of framework/*/Cargo.toml routers/*/Cargo.toml) -p x-ports-browser -p x-host-browser
+cargo build --locked --target wasm32-unknown-unknown $(packages_of framework/*/Cargo.toml routers/*/Cargo.toml) -p x-ports-browser -p x-host-browser
 
 echo "== tests natively"
-cargo test --workspace
-cargo test -p x-host-terminal --features localnet-keys
+cargo test --locked --workspace
+cargo test --locked -p x-host-terminal --features localnet-keys
 
 echo "== scenarios natively and as WASM"
 bin/test-scenarios.sh framework/x-ports chain

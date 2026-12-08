@@ -22,7 +22,7 @@ stop_server() {
 trap stop_server EXIT INT TERM
 
 echo "== the network's test server"
-cargo build -p x-ports-conformance --bin x-ports-test-server
+cargo build --locked -p x-ports-conformance --bin x-ports-test-server
 "$ROOT/target/debug/x-ports-test-server" >"$SERVER_OUTPUT" &
 SERVER_PID=$!
 
@@ -42,7 +42,7 @@ echo "== the test server listens at $X_PORTS_TEST_SERVER"
 
 for TARGET in conformance_in_window conformance_in_worker; do
   echo "== $TARGET in headless Chrome"
-  wasm-pack test --headless --chrome ports/x-ports-browser --test "$TARGET"
+  wasm-pack test --headless --chrome ports/x-ports-browser --test "$TARGET" --locked
 done
 
 echo "== the browser's ports conform"

@@ -3,11 +3,13 @@ name: Release
 # The binaries of x (decision X-24), built only for a tag `v*`: the program `x` (package
 # x-host-terminal) in release mode, without the feature `localnet-keys` and without any test
 # crate, for macOS arm64 and x86_64 and Linux arm64 and x86_64 (musl). Each goes in an archive
-# `x-<version>-<target>.tar.gz`; SHA256SUMS lists them; GitHub attests their provenance.
+# `x-<version>-<target>.tar.gz`; SHA256SUMS lists them. There is no attestation of their
+# provenance: GitHub offers it to a private repository only on a paid plan.
 #
 # Jobs: `layout` lays out the mirror once (x builds only in that layout, ci.yml does the same) and
 # hands it on as an artifact, because mctl exists for Linux only; `build` compiles one target per
-# job from that layout; `release` gathers the archives, attests them and creates the release.
+# job from that layout; `release` gathers the archives and creates the release. The SSH key of
+# the mirror lives only in `layout`, until the mirror is laid out; no checkout keeps it.
 #
 # The Linux targets are built with cargo-zigbuild: Zig is the C compiler and linker of the musl
 # targets, which the network port's rustls needs (it uses `ring`, which compiles C and assembly).
@@ -44,11 +46,13 @@ jobs:
         with:
           repository: mirrorboards-aura/workspace
           ssh-key: ${{ secrets.MCTL_SSH_KEY }}
+          persist-credentials: false
           path: mirror
 
       - name: Check out x at the tag
         uses: actions/checkout@v4
         with:
+          persist-credentials: false
           path: mirror/${{ env.X_PATH }}
 
       - name: Install mctl
@@ -61,6 +65,13 @@ jobs:
       - name: Hydrate the closure of x
         working-directory: mirror
         run: mctl hydrate "$X_PATH"
+
+      - name: Remove the SSH key of the mirror
+        # The layout is complete; nothing after this step reaches a repository over SSH.
+        run: |
+          rm -f ~/.ssh/id_ed25519 ~/.ssh/id_ed25519.pub ~/.ssh/config
+          if [ -n "${SSH_AUTH_SOCK:-}" ]; then ssh-add -D || true; fi
+          if [ -e ~/.ssh/id_ed25519 ]; then echo "the key is still there" >&2; exit 1; fi
 
       - name: Pack the layout
         # The sources only: a build needs no history.
@@ -128,9 +139,9 @@ jobs:
 
       - name: Install Zig
         if: matrix.zigbuild
-        run: |
-          pip3 install --user ziglang
-          echo "$(python3 -c 'import site; print(site.USER_BASE)')/bin" >> "$GITHUB_PATH"
+        uses: mlugg/setup-zig@v2
+        with:
+          version: 0.14.1
 
       - name: Build x
         # Without the feature `localnet-keys` (R-14): the default features of x-host-terminal are
@@ -166,8 +177,6 @@ jobs:
     timeout-minutes: 15
     permissions:
       contents: write
-      id-token: write
-      attestations: write
     steps:
       - name: Fetch the archives
         uses: actions/download-artifact@v4
@@ -181,11 +190,6 @@ jobs:
         run: |
           sha256sum x-*.tar.gz > SHA256SUMS
           cat SHA256SUMS
-
-      - name: Attest the build provenance
-        uses: actions/attest-build-provenance@v2
-        with:
-          subject-path: dist/x-*.tar.gz
 
       - name: Create the release
         env:

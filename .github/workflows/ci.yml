@@ -6,6 +6,10 @@ name: CI
 # (mirrorboards-aura/workspace), the commit under test at mirrorboards/mirrorboards-x/x, the
 # rest of x's closure (Korea, aura-chain-sdk) at its main, cloned by `mctl hydrate`, and x-spec at
 # its main beside x, whose decisions and tables the rule checker x-check reads (decision X-20).
+#
+# The SSH key of the mirror is needed only to lay the mirror out. It is written in the first
+# step, no checkout keeps it, and the step right after the layout removes it, before anything is
+# built: no code of x, Korea or a build tool ever runs while the key is on the runner.
 on:
   push:
     branches:
@@ -46,11 +50,13 @@ jobs:
         with:
           repository: mirrorboards-aura/workspace
           ssh-key: ${{ secrets.MCTL_SSH_KEY }}
+          persist-credentials: false
           path: ${{ env.MIRROR_DIR }}
 
       - name: Check out x at the commit under test
         uses: actions/checkout@v4
         with:
+          persist-credentials: false
           path: ${{ env.X_DIR }}
 
       - name: Install mctl
@@ -70,6 +76,13 @@ jobs:
         # x-spec/generated; no build of x reaches x-spec, so hydrate does not clone it.
         working-directory: ${{ env.MIRROR_DIR }}
         run: mctl sync --path mirrorboards/mirrorboards-x/x-spec
+
+      - name: Remove the SSH key of the mirror
+        # The layout is complete; nothing after this step reaches a repository over SSH.
+        run: |
+          rm -f ~/.ssh/id_ed25519 ~/.ssh/id_ed25519.pub ~/.ssh/config
+          if [ -n "${SSH_AUTH_SOCK:-}" ]; then ssh-add -D || true; fi
+          if [ -e ~/.ssh/id_ed25519 ]; then echo "the key is still there" >&2; exit 1; fi
 
       - name: Install the pinned Rust toolchain
         # rust-toolchain.toml of x: the channel, rustfmt, clippy and wasm32-unknown-unknown.
