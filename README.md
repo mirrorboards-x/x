@@ -13,7 +13,7 @@ This is the skeleton: it proves the architecture end to end on the `ax` localnet
 |---------|--------------|
 | `x chain status` | the node of the network: chain, height, block time, version |
 | `x key list` | the keys this host signs with; reaches no network |
-| `x account show <ADDRESS>` | an account's number, sequence and balances |
+| `x account show <ADDRESS>` | an account's type (`base`, `module`, `continuous_vesting`, `delayed_vesting`, `periodic_vesting`, `permanent_locked`), number, sequence and balances |
 | `x identity show <NAME>` | the identity of a name |
 | `x identity list --control-key <ADDRESS>` | the identities of a control key |
 | `x identity create <NAME>` | `MsgCreateIdentity` by the acting key; a plan that needs consent |
