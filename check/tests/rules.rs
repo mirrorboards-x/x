@@ -1,0 +1,352 @@
+//! Every rule this tool checks, against fixture trees: the good tree keeps every rule, and each
+//! overlay breaks one. An overlay holds only what differs from the good tree;
+//! `fixture-removes.txt` lists the files it takes away. The tree is put together in a temporary
+//! directory and the real binary runs on it with every rule it checks itself, the lists' own
+//! rules R-15 and R-16 aside: they compare this repository with x-spec, and run in CI on both.
+
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::process::Command;
+
+const FIXTURES: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures");
+const REMOVALS: &str = "fixture-removes.txt";
+
+/// The rules a fixture tree can keep: every rule the tool checks but its lists' own.
+const TREE_RULES: &[u16] = &[2, 3, 4, 7, 9, 10, 11, 12, 13, 14, 17, 18, 19, 20];
+
+struct Run {
+    findings: Vec<String>,
+    output: String,
+    exit_code: Option<i32>,
+}
+
+fn copy_tree(from: &Path, to: &Path) {
+    fs::create_dir_all(to).expect("the copy's directory is created");
+
+    for entry in fs::read_dir(from).expect("the fixture is readable") {
+        let entry = entry.expect("the fixture is readable");
+        let target = to.join(entry.file_name());
+
+        if entry.file_type().expect("the entry has a type").is_dir() {
+            copy_tree(&entry.path(), &target);
+        } else if entry.file_name() != REMOVALS {
+            fs::copy(entry.path(), &target).expect("the file is copied");
+        }
+    }
+}
+
+/// The good tree with the overlay laid over it, in a directory of its own.
+fn assemble(overlay: Option<&str>) -> PathBuf {
+    let name = overlay.unwrap_or("good");
+    let tree = std::env::temp_dir().join(format!("x-check-{name}-{}", std::process::id()));
+    if tree.exists() {
+        fs::remove_dir_all(&tree).expect("an old copy is removed");
+    }
+
+    let fixtures = Path::new(FIXTURES);
+    copy_tree(&fixtures.join("good"), &tree);
+
+    if let Some(overlay) = overlay {
+        copy_tree(&fixtures.join(overlay), &tree);
+
+        let removals =
+            fs::read_to_string(fixtures.join(overlay).join(REMOVALS)).unwrap_or_default();
+        for path in removals.lines().filter(|line| !line.trim().is_empty()) {
+            fs::remove_file(tree.join(path)).expect("a listed file exists in the good tree");
+        }
+    }
+
+    tree
+}
+
+fn run_on(tree: &Path) -> Run {
+    let mut arguments = vec!["--root".to_owned(), tree.to_string_lossy().into_owned()];
+    for rule in TREE_RULES {
+        arguments.push("--rule".to_owned());
+        arguments.push(format!("R-{rule}"));
+    }
+
+    let output = Command::new(env!("CARGO_BIN_EXE_x-check"))
+        .args(&arguments)
+        .output()
+        .expect("x-check runs");
+    let stdout = String::from_utf8_lossy(&output.stdout).into_owned();
+    let findings = stdout
+        .lines()
+        .filter(|line| line.starts_with("R-"))
+        .map(str::to_owned)
+        .collect();
+
+    Run {
+        findings,
+        output: format!("{stdout}{}", String::from_utf8_lossy(&output.stderr)),
+        exit_code: output.status.code(),
+    }
+}
+
+/// The findings of the overlay, after `prepare` changed the assembled tree; every one must be
+/// of `rule`, and each of `expected` must be in one.
+fn refuses(overlay: &str, rule: u16, expected: &[&str], prepare: impl FnOnce(&Path)) {
+    let tree = assemble(Some(overlay));
+    prepare(&tree);
+
+    let run = run_on(&tree);
+    let _ = fs::remove_dir_all(&tree);
+
+    assert_eq!(run.exit_code, Some(1), "{overlay}:\n{}", run.output);
+    for finding in &run.findings {
+        assert!(
+            finding.starts_with(&format!("R-{rule} ")),
+            "{overlay} broke another rule:\n{}",
+            run.output
+        );
+    }
+    for text in expected {
+        assert!(
+            run.findings.iter().any(|finding| finding.contains(text)),
+            "{overlay} has no finding with `{text}`:\n{}",
+            run.output
+        );
+    }
+}
+
+#[test]
+fn the_good_tree_keeps_every_rule() {
+    let tree = assemble(None);
+    let run = run_on(&tree);
+    let _ = fs::remove_dir_all(&tree);
+
+    assert_eq!(run.exit_code, Some(0), "{}", run.output);
+    assert!(run.findings.is_empty(), "{}", run.output);
+}
+
+#[test]
+fn r2_refuses_the_framework_taking_a_port_implementation() {
+    refuses(
+        "r2-framework-takes-a-port-implementation",
+        2,
+        &[
+            "framework/x-ports-conformance/Cargo.toml:",
+            "takes `x-ports-system`",
+        ],
+        |_| {},
+    );
+}
+
+#[test]
+fn r3_refuses_a_router_taking_crates_off_its_list() {
+    refuses(
+        "r3-router-takes-surroundings",
+        3,
+        &["takes `tokio` as a normal", "takes `reqwest` as a dev"],
+        |_| {},
+    );
+}
+
+#[test]
+fn r4_refuses_routers_and_hosts_out_of_their_layout() {
+    refuses(
+        "r4-layouts",
+        4,
+        &[
+            "routers/x-router-chain/config.toml",
+            "routers/x-router-chain/tests/another.rs",
+            "routers/x-router-chain/src/lib.rs:7",
+            "routers/x-router-key/build.rs",
+            "hosts/notes.txt",
+            "a host's tests/ has no test file",
+        ],
+        |_| {},
+    );
+}
+
+#[test]
+fn r7_refuses_an_operation_without_an_example_and_an_example_of_no_operation() {
+    refuses(
+        "r7-examples",
+        7,
+        &[
+            "the operation `_query/status` has no example",
+            "routers/x-router-key/examples/_query/lost/one.json",
+        ],
+        |_| {},
+    );
+}
+
+#[test]
+fn r9_refuses_a_field_named_like_a_flag() {
+    refuses(
+        "r9-field-named-like-a-flag",
+        9,
+        &["`chain.query.show` has the field `network`"],
+        |_| {},
+    );
+}
+
+#[test]
+fn r10_refuses_routers_outside_the_list_and_misnamed() {
+    refuses(
+        "r10-routers-outside-the-list",
+        10,
+        &[
+            "`x-router-chat` is no router of the list",
+            "gives `router` as `XKeysRouter`, not `XKeyRouter`",
+            "gives `namespace` as `\"keys\"`",
+            "contracts/chat.openapi.json",
+            "mounts `XChatRouter`",
+        ],
+        |_| {},
+    );
+}
+
+#[test]
+fn r11_refuses_state_and_unsafe_in_a_router_and_a_crate_that_allows_unsafe() {
+    refuses(
+        "r11-state-and-unsafe",
+        11,
+        &[
+            "a router has a `static`",
+            "a router has a `static mut`",
+            "a router has a `thread_local!`",
+            "a router has an `unsafe` block",
+            "ports/x-ports-system/src/lib.rs: the crate does not forbid `unsafe_code`",
+        ],
+        |_| {},
+    );
+}
+
+#[test]
+fn r12_refuses_a_port_outside_the_list() {
+    refuses(
+        "r12-a-port-outside-the-list",
+        12,
+        &["implements `Printer` of `x-ports`, which is no port of the list"],
+        |_| {},
+    );
+}
+
+#[test]
+fn r13_refuses_an_implementation_without_its_conformance_test() {
+    refuses(
+        "r13-implementation-without-its-suite",
+        13,
+        &["`SystemClock` implements `Clock`, and no test of the crate runs `check_clock` on it"],
+        |_| {},
+    );
+}
+
+#[test]
+fn r14_refuses_a_release_with_test_crates_and_the_localnet_keys() {
+    refuses(
+        "r14-release-with-test-crates",
+        14,
+        &[
+            "contains the test crate `x-ports-substitute`",
+            "turn `localnet-keys` on",
+            "the release builds with `--all-features`",
+        ],
+        |_| {},
+    );
+}
+
+#[test]
+fn r17_refuses_a_host_past_the_call_flow() {
+    refuses(
+        "r17-host-past-the-flow",
+        17,
+        &[
+            "builds a call context (`CallContext::new`)",
+            "builds a call context (a `CallContextOptions` literal)",
+            "`korea_core::neutral::query`",
+            "`x_router_chain::routes::_query::show::handler`",
+        ],
+        |_| {},
+    );
+}
+
+#[test]
+fn r18_refuses_chain_types_from_elsewhere() {
+    refuses(
+        "r18-chain-types-elsewhere",
+        18,
+        &["takes `tonic`", "framework/x-core/chain.proto"],
+        |tree| {
+            fs::write(
+                tree.join("framework/x-core/chain.proto"),
+                "syntax = \"proto3\";\n",
+            )
+            .expect("the .proto file is written");
+        },
+    );
+}
+
+#[test]
+fn r19_refuses_a_command_outside_the_contracts() {
+    refuses(
+        "r19-command-outside-the-contract",
+        19,
+        &["the command `vault`", "the command `add`"],
+        |_| {},
+    );
+}
+
+#[test]
+fn r20_refuses_incomplete_lists_hidden_lists_and_lints_switched_off() {
+    refuses(
+        "r20-clippy-lists",
+        20,
+        &[
+            "routers/clippy.toml: `disallowed-methods` lacks `std::fs::write`",
+            "framework/x-core/clippy.toml",
+            "switches off `clippy::disallowed_methods`",
+        ],
+        |_| {},
+    );
+}
+
+/// An x-spec with every decision the lists name, enforced by the tool and naming nothing, and
+/// `broken`, a chapter that breaks the lists.
+fn spec_with(broken: &str) -> PathBuf {
+    let spec = std::env::temp_dir().join(format!("x-check-spec-{}", std::process::id()));
+    let chapters = spec.join("chapters");
+    fs::create_dir_all(&chapters).expect("the chapters' directory is created");
+
+    let mut decisions = String::new();
+    for number in 1..=24 {
+        decisions.push_str(&format!(
+            "#decision(\n  \"X-{number}\",\n  [Decyzja],\n  status: accepted-by-owner(\"2026-12-08\"),\n  enforced-by: [narzędzie. Sprawdzarka.],\n)[Treść.]\n\n"
+        ));
+    }
+    fs::write(chapters.join("01-decyzje.typ"), decisions).expect("the chapter is written");
+    fs::write(chapters.join("02-zlamane.typ"), broken).expect("the chapter is written");
+
+    spec
+}
+
+#[test]
+fn r15_and_r16_refuse_a_spec_that_differs_from_the_lists() {
+    let spec = spec_with(
+        "#decision(\n  \"X-25\",\n  [Decyzja bez testu z listy],\n  status: accepted-by-owner(\"2026-12-08\"),\n  enforced-by: [konstrukcja i test. Test sprawdza to (T-99), a sprawdzarka R-7.],\n)[Treść, która wspomina R-99.]\n",
+    );
+    let repository = concat!(env!("CARGO_MANIFEST_DIR"), "/..");
+
+    let output = Command::new(env!("CARGO_BIN_EXE_x-check"))
+        .args([
+            "--root", repository, "--rule", "R-15", "--rule", "R-16", "--spec",
+        ])
+        .arg(&spec)
+        .output()
+        .expect("x-check runs");
+    let _ = fs::remove_dir_all(&spec);
+    let stdout = String::from_utf8_lossy(&output.stdout);
+
+    assert_eq!(output.status.code(), Some(1), "{stdout}");
+    for expected in [
+        "R-15 x-spec/chapters/02-zlamane.typ:6: x-spec names R-99, which is not on the list",
+        "R-15 check/src/rules.rs: `X-25` names R-7, which does not list it",
+        "R-16 x-spec/chapters/02-zlamane.typ:1: a test enforces `X-25`, and it names no test of the list",
+        "R-16 x-spec/chapters/02-zlamane.typ:5: x-spec names T-99, which is not on the list",
+    ] {
+        assert!(stdout.contains(expected), "no `{expected}`:\n{stdout}");
+    }
+}

@@ -1,0 +1,26 @@
+{
+  "components": {
+    "schemas": {
+      "ServiceShowRequest": {
+        "properties": {
+          "name": { "type": "string" }
+        },
+        "type": "object"
+      }
+    }
+  },
+  "paths": {
+    "/query/show": {
+      "post": {
+        "operationId": "service.query.show",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": { "$ref": "#/components/schemas/ServiceShowRequest" }
+            }
+          }
+        }
+      }
+    }
+  }
+}

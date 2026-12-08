@@ -1,13 +1,15 @@
 # The workspace of x, the tool of Aura for people and agents (x-spec, chapter "Układ
 # repozytorium i zależności"). Members join by lying in the directory of their layer:
-# framework, routers, ports and hosts (decision X-5). A layer is a glob once its first crate
-# exists, because Cargo reads a glob that matches nothing as a path and fails.
+# framework, routers, ports and hosts (decision X-5), and the tools layer, the checker `check`. A
+# layer is a glob once its first crate exists, because Cargo reads a glob that matches nothing as
+# a path and fails.
 #
 # x builds only in the layout of the mirror: Korea and aura-chain-sdk are taken by path from
 # their own checkouts (decisions X-4 and X-22), never copied.
 [workspace]
 resolver = "3"
 members = [
+    "check",
     "framework/*",
     "hosts/*",
     "ports/*",

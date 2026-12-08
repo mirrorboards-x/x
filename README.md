@@ -57,6 +57,7 @@ hosts/
   x-host-browser/       the engine as a WASM module (wasm-bindgen): `new Engine(networks)`
   x-host-flutter/       the engine in an app's process, on the system's ports
 contracts/              the contract snapshot of every router
+check/                  x-check, the rule checker: the rules R-n, the tests T-n, x-spec's tables
 bin/                    check-all.sh, test-scenarios.sh, test-browser-conformance.sh,
                         localnet-key.sh, localnet-demo.sh, localnet-browser-smoke.sh
 ```
@@ -79,14 +80,34 @@ cargo build -p x-host-terminal --features localnet-keys # with the localnet keys
 bin/check-all.sh                                        # every check
 ```
 
-`bin/check-all.sh` runs rustfmt, clippy with `-D warnings` (natively, and for wasm32 on the
-browser's crates), cargo-deny, the wasm32 build of the framework, the routers and the browser's
-crates, the native tests, every scenario natively and as WASM under Node
-(`bin/test-scenarios.sh <crate> [<test target>…]`, through `wasm-pack test --node`) and the
-conformance suites of the browser's ports in headless Chrome. It needs cargo-deny, wasm-pack,
-Node and Google Chrome. A router's contract snapshot is written with
+`bin/check-all.sh` runs rustfmt, the rule checker `x-check` with its tables, clippy with
+`-D warnings` (natively, and for wasm32 on the browser's crates), cargo-deny, the wasm32 build of
+the framework, the routers and the browser's crates, the native tests, every scenario natively
+and as WASM under Node (`bin/test-scenarios.sh <crate> [<test target>…]`, through
+`wasm-pack test --node`) and the conformance suites of the browser's ports in headless Chrome.
+It needs cargo-deny, wasm-pack, Node, Google Chrome and x-spec beside x. A router's contract snapshot is written with
 `UPDATE_KOREA_CONTRACT_SNAPSHOT=1 cargo test -p x-router-<scope>`, the terminal's text
 snapshots with `UPDATE_X_TERMINAL_SNAPSHOTS=1 cargo test -p x-host-terminal`.
+
+## The rule checker
+
+`check/` is `x-check` (x-spec, decision X-20): the one list of rules R-n
+(`check/src/rules.rs`, with its exceptions, each naming the decision that allows it) and the
+one list of tests T-n (`check/src/tests.rs`, with the place of each test). It reads the Cargo
+manifests (`cargo metadata --no-deps`) and the sources (syn) and never builds. It needs x-spec
+beside x in the mirror (`$MCTL sync --path mirrorboards/mirrorboards-x/x-spec`).
+
+```sh
+cargo run -p x-check                        # every rule; a finding names its place and the fix
+cargo run -p x-check -- --rule R-10         # one rule
+cargo run -p x-check -- tables              # write ../x-spec/generated/{rules,tests}-table.typ
+cargo run -p x-check -- tables --check      # fail when those tables differ from the lists
+```
+
+A rule another mechanism enforces (the wasm32 build, korea-build, Korea's contract, a router's
+`tests/contract.rs`, clippy) is on the list with its mechanism, and the summary says so. A new
+rule or test goes into the list, then `cargo run -p x-check -- tables`, and both repositories are
+committed.
 
 ## The browser and Flutter
 

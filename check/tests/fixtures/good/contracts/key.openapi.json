@@ -1,0 +1,26 @@
+{
+  "components": {
+    "schemas": {
+      "KeyShowRequest": {
+        "properties": {
+          "name": { "type": "string" }
+        },
+        "type": "object"
+      }
+    }
+  },
+  "paths": {
+    "/query/show": {
+      "post": {
+        "operationId": "key.query.show",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": { "$ref": "#/components/schemas/KeyShowRequest" }
+            }
+          }
+        }
+      }
+    }
+  }
+}

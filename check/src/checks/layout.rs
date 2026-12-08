@@ -1,0 +1,326 @@
+//! R-4: a router and a host have the fixed layout of their layer (decision X-5).
+//!
+//! - A router: `Cargo.toml`; `build.rs` that runs `korea_build::neutral_routes()`; `src/lib.rs`
+//!   with the router's declaration (`neutral_router!`) and module declarations only;
+//!   `src/ports.rs`; `src/routes/`; `examples/`; `tests/contract.rs` and `tests/scenarios.rs`
+//!   and no other test. Nothing else at the top.
+//! - A host: `Cargo.toml`; `src/lib.rs`, the host as a library its tests reach, and `src/main.rs`
+//!   when it is a program; `tests/` with at least one test file. Nothing else at the top.
+//! - The directory of each layer holds its crates, and `routers/` and `framework/` their
+//!   `clippy.toml`.
+
+use std::path::Path;
+
+use syn::visit::{self, Visit};
+
+use crate::context::Context;
+use crate::lists::Layer;
+use crate::report::{Finding, ToolError};
+use crate::repository::{file_name, rust_files_under, sorted_entries};
+use crate::rust_source::{Aliases, line_of, parse_rust_file};
+
+const RULE: u16 = 4;
+
+/// The top of a router's directory.
+const ROUTER_TOP: &[&str] = &["Cargo.toml", "build.rs", "examples", "src", "tests"];
+/// The files a router's `src/` must have, besides the directory `routes`.
+const ROUTER_SOURCES: &[&str] = &["lib.rs", "ports.rs"];
+/// A router's tests: its contract and its scenarios, nothing else.
+const ROUTER_TESTS: &[&str] = &["contract.rs", "scenarios.rs"];
+/// The macro that declares a router.
+const ROUTER_DECLARATION: &str = "neutral_router";
+/// What a router's `build.rs` runs.
+const ROUTE_BUILD: &str = "korea_build::neutral_routes";
+
+/// The top of a host's directory.
+const HOST_TOP: &[&str] = &["Cargo.toml", "src", "tests"];
+
+/// What a layer's directory holds besides its crates.
+fn layer_files(layer: Layer) -> &'static [&'static str] {
+    match layer {
+        Layer::Framework | Layer::Routers => &["clippy.toml"],
+        Layer::Ports | Layer::Hosts | Layer::Tools => &[],
+    }
+}
+
+pub fn check(context: &Context) -> Result<Vec<Finding>, ToolError> {
+    let mut findings = Vec::new();
+
+    for layer in [Layer::Framework, Layer::Routers, Layer::Ports, Layer::Hosts] {
+        let directory = context.repository.layer_directory(layer);
+        if !directory.is_dir() {
+            continue;
+        }
+
+        for entry in sorted_entries(&directory)? {
+            let is_crate = entry.join("Cargo.toml").is_file();
+            let is_layer_file = layer_files(layer).contains(&file_name(&entry).as_str());
+            if !is_crate && !is_layer_file {
+                findings.push(
+                    Finding::new(
+                        RULE,
+                        context.display(&entry),
+                        None,
+                        format!("`{}/` holds only its crates", layer.directory()),
+                    )
+                    .with_fix(format!(
+                        "move it into a crate or out of `{}/`",
+                        layer.directory()
+                    )),
+                );
+            }
+        }
+    }
+
+    for router in context.crates_of(Layer::Routers)? {
+        check_router(context, &router, &mut findings)?;
+    }
+    for host in context.crates_of(Layer::Hosts)? {
+        check_host(context, &host, &mut findings)?;
+    }
+
+    Ok(findings)
+}
+
+fn check_router(
+    context: &Context,
+    router: &Path,
+    findings: &mut Vec<Finding>,
+) -> Result<(), ToolError> {
+    check_top(
+        context, router, ROUTER_TOP, ROUTER_TOP, "a router", findings,
+    )?;
+
+    for source in ROUTER_SOURCES {
+        require(context, &router.join("src").join(source), findings);
+    }
+    require(context, &router.join("src/routes"), findings);
+    require(context, &router.join("examples"), findings);
+
+    let tests = router.join("tests");
+    for test in ROUTER_TESTS {
+        require(context, &tests.join(test), findings);
+    }
+    if tests.is_dir() {
+        for entry in sorted_entries(&tests)? {
+            if !ROUTER_TESTS.contains(&file_name(&entry).as_str()) {
+                findings.push(
+                    Finding::new(
+                        RULE,
+                        context.display(&entry),
+                        None,
+                        "a router's tests are tests/contract.rs and tests/scenarios.rs only"
+                            .to_owned(),
+                    )
+                    .with_fix("write the test as a scenario in tests/scenarios.rs"),
+                );
+            }
+        }
+    }
+
+    let library = router.join("src/lib.rs");
+    if library.is_file() {
+        check_router_library(context, &library, findings)?;
+    }
+
+    let build_script = router.join("build.rs");
+    if build_script.is_file() {
+        let file = parse_rust_file(&build_script)?;
+        let mut calls = BuildCalls {
+            aliases: Aliases::of(&file.syntax),
+            runs_route_build: false,
+        };
+        calls.visit_file(&file.syntax);
+
+        if !calls.runs_route_build {
+            findings.push(
+                Finding::new(
+                    RULE,
+                    context.display(&build_script),
+                    None,
+                    format!("a router's build.rs does not run `{ROUTE_BUILD}()`"),
+                )
+                .with_fix(format!("write `fn main() {{ {ROUTE_BUILD}(); }}`")),
+            );
+        }
+    }
+
+    Ok(())
+}
+
+/// A router's `lib.rs` holds the router's declaration and module declarations only.
+fn check_router_library(
+    context: &Context,
+    library: &Path,
+    findings: &mut Vec<Finding>,
+) -> Result<(), ToolError> {
+    let file = parse_rust_file(library)?;
+    let mut declarations = 0;
+
+    for item in &file.syntax.items {
+        let (is_allowed, line) = match item {
+            syn::Item::Mod(module) => (module.content.is_none(), line_of(module.ident.span())),
+            syn::Item::Macro(invocation) => {
+                let name = invocation
+                    .mac
+                    .path
+                    .segments
+                    .last()
+                    .map(|segment| segment.ident.to_string())
+                    .unwrap_or_default();
+                let is_declaration = name == ROUTER_DECLARATION;
+                declarations += usize::from(is_declaration);
+
+                (
+                    is_declaration,
+                    invocation
+                        .mac
+                        .path
+                        .segments
+                        .first()
+                        .map(|segment| line_of(segment.ident.span()))
+                        .unwrap_or_default(),
+                )
+            }
+            other => (false, item_line(other)),
+        };
+
+        if !is_allowed {
+            findings.push(Finding::new(
+                RULE,
+                context.display(library),
+                Some(line),
+                "a router's lib.rs holds something besides the router's declaration and module \
+                 declarations"
+                    .to_owned(),
+            ).with_fix("move it into a module of its own and declare the module in lib.rs"));
+        }
+    }
+
+    if declarations != 1 {
+        findings.push(Finding::new(
+            RULE,
+            context.display(library),
+            None,
+            format!("a router's lib.rs declares the router once, with `{ROUTER_DECLARATION}!`, and this one {declarations} times"),
+        ).with_fix(format!("declare the router with one `korea_core::{ROUTER_DECLARATION}!`")));
+    }
+
+    Ok(())
+}
+
+fn item_line(item: &syn::Item) -> usize {
+    use syn::spanned::Spanned as _;
+
+    line_of(item.span())
+}
+
+/// Whether a build script calls Korea's route build.
+struct BuildCalls {
+    aliases: Aliases,
+    runs_route_build: bool,
+}
+
+impl<'ast> Visit<'ast> for BuildCalls {
+    fn visit_expr_call(&mut self, call: &'ast syn::ExprCall) {
+        if let syn::Expr::Path(path) = call.func.as_ref()
+            && self.aliases.resolve(&path.path).join("::") == ROUTE_BUILD
+        {
+            self.runs_route_build = true;
+        }
+
+        visit::visit_expr_call(self, call);
+    }
+}
+
+fn check_host(
+    context: &Context,
+    host: &Path,
+    findings: &mut Vec<Finding>,
+) -> Result<(), ToolError> {
+    check_top(context, host, HOST_TOP, HOST_TOP, "a host", findings)?;
+    require(context, &host.join("src/lib.rs"), findings);
+
+    let tests = host.join("tests");
+    let has_a_test = tests.is_dir()
+        && sorted_entries(&tests)?
+            .iter()
+            .any(|entry| entry.is_file() && file_name(entry).ends_with(".rs"));
+    if tests.is_dir() && !has_a_test {
+        findings.push(
+            Finding::new(
+                RULE,
+                context.display(&tests),
+                None,
+                "a host's tests/ has no test file".to_owned(),
+            )
+            .with_fix("write the host's tests as tests/<subject>.rs"),
+        );
+    }
+
+    let sources = host.join("src");
+    for file in rust_files_under(&sources)? {
+        let name = file_name(&file);
+        let is_binary_outside_main = file.parent() == Some(sources.join("bin").as_path());
+        if is_binary_outside_main {
+            findings.push(
+                Finding::new(
+                    RULE,
+                    context.display(&file),
+                    None,
+                    format!("a host is one program at most, src/main.rs, and this is `{name}`"),
+                )
+                .with_fix("make the program src/main.rs or a module of the host's library"),
+            );
+        }
+    }
+
+    Ok(())
+}
+
+/// The entries at the top of a crate: `required` must be there, and nothing outside `allowed`.
+fn check_top(
+    context: &Context,
+    crate_directory: &Path,
+    required: &[&str],
+    allowed: &[&str],
+    what: &str,
+    findings: &mut Vec<Finding>,
+) -> Result<(), ToolError> {
+    for name in required {
+        require(context, &crate_directory.join(name), findings);
+    }
+
+    for entry in sorted_entries(crate_directory)? {
+        let name = file_name(&entry);
+        if !allowed.contains(&name.as_str()) {
+            findings.push(
+                Finding::new(
+                    RULE,
+                    context.display(&entry),
+                    None,
+                    format!("`{name}` is not part of the layout of {what}"),
+                )
+                .with_fix(format!(
+                    "keep at the top of {what} only {}",
+                    allowed.join(", ")
+                )),
+            );
+        }
+    }
+
+    Ok(())
+}
+
+fn require(context: &Context, path: &Path, findings: &mut Vec<Finding>) {
+    if path.exists() {
+        return;
+    }
+
+    findings.push(Finding::new(
+        RULE,
+        context.display(path),
+        None,
+        "missing from the layout".to_owned(),
+    ));
+}

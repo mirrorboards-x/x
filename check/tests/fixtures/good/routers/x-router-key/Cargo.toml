@@ -1,0 +1,21 @@
+[package]
+name = "x-router-key"
+version.workspace = true
+edition.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+korea-core = { path = "../../vendor/korea-core" }
+serde = "1"
+x-core = { path = "../../framework/x-core" }
+x-ports = { path = "../../framework/x-ports" }
+
+[build-dependencies]
+korea-build = { path = "../../vendor/korea-build" }
+
+[dev-dependencies]
+x-flow = { path = "../../framework/x-flow" }
+x-ports-substitute = { path = "../../framework/x-ports-substitute" }
+x-scenario = { path = "../../framework/x-scenario" }

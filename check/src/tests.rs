@@ -1,0 +1,281 @@
+//! The one list of tests of x (x-spec, decision X-20): every test that enforces a decision, with
+//! its number, the specification's Polish sentence, its level, its decisions and its places.
+//! The table `x-spec/generated/tests-table.typ` is written from this list
+//! (`cargo run -p x-check -- tables`). R-16 finds every place without running anything.
+
+/// Where a test is.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Place {
+    /// A test function, `#[test]`, `#[tokio::test]` or `#[wasm_bindgen_test]`, by its name.
+    Test {
+        file: &'static str,
+        name: &'static str,
+    },
+    /// A function marked `#[scenario]`: one test natively and one as WASM (decision X-19).
+    Scenario {
+        file: &'static str,
+        name: &'static str,
+    },
+    /// A script that runs tests, by a text it holds, e.g. the line that compares two runs.
+    Script {
+        file: &'static str,
+        text: &'static str,
+    },
+}
+
+impl Place {
+    pub fn file(&self) -> &'static str {
+        match self {
+            Place::Test { file, .. }
+            | Place::Scenario { file, .. }
+            | Place::Script { file, .. } => file,
+        }
+    }
+}
+
+pub struct ListedTest {
+    /// `4` for T-4.
+    pub number: u16,
+    /// The specification's sentence, in Polish, as its table shows it.
+    pub sentence: &'static str,
+    /// The level of the chapter "Testy, CI i wydania", 0 to 5.
+    pub level: u8,
+    pub decisions: &'static [&'static str],
+    pub places: &'static [Place],
+}
+
+/// The scenario of each router that runs every example of its contract (decision X-19).
+const EVERY_EXAMPLE_OF_EVERY_ROUTER: &[Place] = &[
+    Place::Scenario {
+        file: "routers/x-router-chain/tests/scenarios.rs",
+        name: "every_example_gives_its_response",
+    },
+    Place::Scenario {
+        file: "routers/x-router-key/tests/scenarios.rs",
+        name: "every_example_gives_its_response",
+    },
+    Place::Scenario {
+        file: "routers/x-router-account/tests/scenarios.rs",
+        name: "every_example_gives_its_response",
+    },
+    Place::Scenario {
+        file: "routers/x-router-identity/tests/scenarios.rs",
+        name: "every_example_gives_its_response",
+    },
+    Place::Scenario {
+        file: "routers/x-router-service/tests/scenarios.rs",
+        name: "every_example_gives_its_response",
+    },
+];
+
+pub const TESTS: &[ListedTest] = &[
+    ListedTest {
+        number: 1,
+        sentence: "Scenariusze routerów biegną natywnie pod `cargo test`, a każdy przykład \
+                   kontraktu daje w nich odpowiedź z przykładu.",
+        level: 1,
+        decisions: &["X-19"],
+        places: EVERY_EXAMPLE_OF_EVERY_ROUTER,
+    },
+    ListedTest {
+        number: 2,
+        sentence: "Te same scenariusze biegną jako WASM pod Node i przechodzi ich tyle samo co \
+                   natywnie.",
+        level: 1,
+        decisions: &["X-19"],
+        places: &[
+            Place::Script {
+                file: "bin/test-scenarios.sh",
+                text: "differs between the targets",
+            },
+            Place::Scenario {
+                file: "routers/x-router-chain/tests/scenarios.rs",
+                name: "every_example_gives_its_response",
+            },
+            Place::Scenario {
+                file: "routers/x-router-key/tests/scenarios.rs",
+                name: "every_example_gives_its_response",
+            },
+            Place::Scenario {
+                file: "routers/x-router-account/tests/scenarios.rs",
+                name: "every_example_gives_its_response",
+            },
+            Place::Scenario {
+                file: "routers/x-router-identity/tests/scenarios.rs",
+                name: "every_example_gives_its_response",
+            },
+            Place::Scenario {
+                file: "routers/x-router-service/tests/scenarios.rs",
+                name: "every_example_gives_its_response",
+            },
+        ],
+    },
+    ListedTest {
+        number: 3,
+        sentence: "Zestaw zgodności portu biegnie natywnie na każdej implementacji portu \
+                   prostego: systemowej, zastępczej i kluczach localnetu.",
+        level: 2,
+        decisions: &["X-18"],
+        places: &[
+            Place::Test {
+                file: "ports/x-ports-system/tests/conformance.rs",
+                name: "the_system_clock_conforms",
+            },
+            Place::Test {
+                file: "ports/x-ports-system/tests/conformance.rs",
+                name: "the_system_network_conforms",
+            },
+            Place::Scenario {
+                file: "framework/x-ports-substitute/tests/conformance.rs",
+                name: "the_steered_clock_conforms",
+            },
+            Place::Scenario {
+                file: "framework/x-ports-substitute/tests/conformance.rs",
+                name: "the_substitute_network_conforms",
+            },
+            Place::Scenario {
+                file: "framework/x-ports-substitute/tests/conformance.rs",
+                name: "the_substitute_signer_conforms",
+            },
+            Place::Test {
+                file: "ports/x-ports-localnet-keys/tests/conformance.rs",
+                name: "the_localnet_keys_conform",
+            },
+        ],
+    },
+    ListedTest {
+        number: 4,
+        sentence: "Zestawy zgodności portów przeglądarki biegną w headless Chrome, w oknie \
+                   i w workerze.",
+        level: 2,
+        decisions: &["X-18"],
+        places: &[
+            Place::Test {
+                file: "ports/x-ports-browser/tests/conformance_in_window.rs",
+                name: "the_browser_clock_conforms_in_a_window",
+            },
+            Place::Test {
+                file: "ports/x-ports-browser/tests/conformance_in_window.rs",
+                name: "the_browser_network_conforms_in_a_window",
+            },
+            Place::Test {
+                file: "ports/x-ports-browser/tests/conformance_in_worker.rs",
+                name: "the_browser_clock_conforms_in_a_worker",
+            },
+            Place::Test {
+                file: "ports/x-ports-browser/tests/conformance_in_worker.rs",
+                name: "the_browser_network_conforms_in_a_worker",
+            },
+            Place::Script {
+                file: "bin/test-browser-conformance.sh",
+                text: "wasm-pack test --headless --chrome",
+            },
+        ],
+    },
+    ListedTest {
+        number: 5,
+        sentence: "Każdy przykład kontraktu wypisuje przez terminal swoją odpowiedź w `json` \
+                   i swój tekst w `text`, a błąd w `-o json` jest jednym obiektem.",
+        level: 5,
+        decisions: &["X-15", "X-16"],
+        places: &[
+            Place::Test {
+                file: "hosts/x-host-terminal/tests/examples.rs",
+                name: "every_example_prints_its_response_in_json",
+            },
+            Place::Test {
+                file: "hosts/x-host-terminal/tests/examples.rs",
+                name: "every_example_prints_its_text",
+            },
+            Place::Test {
+                file: "hosts/x-host-terminal/tests/command_line.rs",
+                name: "an_error_is_one_object_on_standard_output_and_ends_with_1",
+            },
+        ],
+    },
+    ListedTest {
+        number: 6,
+        sentence: "Terminal kończy się kodem 0 przy odpowiedzi, 1 przy błędzie i 2 przy źle \
+                   wpisanym poleceniu.",
+        level: 1,
+        decisions: &["X-16"],
+        places: &[
+            Place::Test {
+                file: "hosts/x-host-terminal/tests/command_line.rs",
+                name: "the_program_commands_answer_without_a_network",
+            },
+            Place::Test {
+                file: "hosts/x-host-terminal/tests/command_line.rs",
+                name: "an_error_is_one_object_on_standard_output_and_ends_with_1",
+            },
+            Place::Test {
+                file: "hosts/x-host-terminal/tests/command_line.rs",
+                name: "a_command_written_wrongly_ends_with_2",
+            },
+        ],
+    },
+    ListedTest {
+        number: 7,
+        sentence: "Operacja, która wymaga klucza, bez klucza kończy się kodem `key_required`.",
+        level: 1,
+        decisions: &["X-11"],
+        places: &[
+            Place::Scenario {
+                file: "routers/x-router-identity/tests/scenarios.rs",
+                name: "a_creation_without_a_key_or_with_a_key_nobody_holds_is_refused",
+            },
+            Place::Test {
+                file: "hosts/x-host-terminal/tests/command_line.rs",
+                name: "a_command_without_a_key_is_key_required",
+            },
+        ],
+    },
+    ListedTest {
+        number: 8,
+        sentence: "Klucze localnetu odmawiają transakcji sieci innej niż lokalna kodem \
+                   `localnet_key_elsewhere`.",
+        level: 2,
+        decisions: &["X-13"],
+        places: &[Place::Test {
+            file: "ports/x-ports-localnet-keys/tests/conformance.rs",
+            name: "a_chain_of_a_network_that_is_not_local_is_refused",
+        }],
+    },
+    ListedTest {
+        number: 9,
+        sentence: "Operacja, która sięga do sieci, bez sieci kończy się kodem `network_required`.",
+        level: 1,
+        decisions: &["X-10"],
+        places: &[
+            Place::Scenario {
+                file: "routers/x-router-chain/tests/scenarios.rs",
+                name: "the_status_needs_a_network_the_host_knows",
+            },
+            Place::Test {
+                file: "hosts/x-host-terminal/tests/command_line.rs",
+                name: "an_operation_that_reaches_a_network_without_one_is_network_required",
+            },
+        ],
+    },
+    ListedTest {
+        number: 10,
+        sentence: "Silnik przeglądarki i silnik Fluttera odpowiadają na te same wiadomości \
+                   tymi samymi polami.",
+        level: 1,
+        decisions: &["X-23"],
+        places: &[
+            Place::Test {
+                file: "hosts/x-host-flutter/tests/shapes.rs",
+                name: "both_hosts_reply_to_the_same_calls_field_by_field",
+            },
+            Place::Test {
+                file: "hosts/x-host-flutter/tests/shapes.rs",
+                name: "both_hosts_reply_to_a_cancel_they_cannot_read_alike",
+            },
+        ],
+    },
+];
+
+pub fn listed_test(number: u16) -> Option<&'static ListedTest> {
+    TESTS.iter().find(|test| test.number == number)
+}

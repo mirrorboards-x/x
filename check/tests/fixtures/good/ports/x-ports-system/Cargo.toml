@@ -1,0 +1,13 @@
+[package]
+name = "x-ports-system"
+version.workspace = true
+edition.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+x-ports = { path = "../../framework/x-ports" }
+
+[dev-dependencies]
+x-ports-conformance = { path = "../../framework/x-ports-conformance" }

@@ -3,8 +3,9 @@ name: CI
 # Every check of x (decision X-21) in one job: bin/check-all.sh, the script a person runs.
 #
 # x builds only in the layout of the mirror, so the job lays it out: the root of the mirror
-# (mirrorboards-aura/workspace), the commit under test at mirrorboards/mirrorboards-x/x, and the
-# rest of x's closure (Korea, aura-chain-sdk) at its main, cloned by `mctl hydrate`.
+# (mirrorboards-aura/workspace), the commit under test at mirrorboards/mirrorboards-x/x, the
+# rest of x's closure (Korea, aura-chain-sdk) at its main, cloned by `mctl hydrate`, and x-spec at
+# its main beside x, whose decisions and tables the rule checker x-check reads (decision X-20).
 on:
   push:
     branches:
@@ -63,6 +64,12 @@ jobs:
         # Clones what x reaches by path and leaves the checkout of x as it is.
         working-directory: ${{ env.MIRROR_DIR }}
         run: mctl hydrate mirrorboards/mirrorboards-x/x
+
+      - name: Lay out x-spec beside x
+        # x-check compares its lists with the decisions of x-spec and its tables with
+        # x-spec/generated; no build of x reaches x-spec, so hydrate does not clone it.
+        working-directory: ${{ env.MIRROR_DIR }}
+        run: mctl sync --path mirrorboards/mirrorboards-x/x-spec
 
       - name: Install the pinned Rust toolchain
         # rust-toolchain.toml of x: the channel, rustfmt, clippy and wasm32-unknown-unknown.

@@ -1,0 +1,11 @@
+# The good tree of x-check's tests: the smallest x that keeps every rule the checker checks.
+[workspace]
+resolver = "3"
+members = ["framework/*", "hosts/*", "ports/*", "routers/*"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+
+[workspace.lints.rust]
+unsafe_code = "forbid"

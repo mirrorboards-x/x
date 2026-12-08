@@ -1,0 +1,11 @@
+[package]
+name = "x-flow"
+version.workspace = true
+edition.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+x-core = { path = "../x-core" }
+x-ports = { path = "../x-ports" }

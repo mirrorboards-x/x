@@ -1,0 +1,13 @@
+[package]
+name = "x-ports-substitute"
+version.workspace = true
+edition.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+x-ports = { path = "../x-ports" }
+
+[dev-dependencies]
+x-ports-conformance = { path = "../x-ports-conformance" }

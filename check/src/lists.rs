@@ -1,0 +1,277 @@
+//! The closed lists the rules compare the repository with. A list changes by a decision of
+//! x-spec, in the same commit as the code it allows.
+
+/// A layer of the repository (decision X-5): a directory under the root.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Layer {
+    Framework,
+    Routers,
+    Ports,
+    Hosts,
+    /// The checker, `check/`: one crate rather than a directory of crates.
+    Tools,
+}
+
+impl Layer {
+    pub const ALL: [Layer; 5] = [
+        Layer::Framework,
+        Layer::Routers,
+        Layer::Ports,
+        Layer::Hosts,
+        Layer::Tools,
+    ];
+
+    /// The directory under the root.
+    pub fn directory(self) -> &'static str {
+        match self {
+            Layer::Framework => "framework",
+            Layer::Routers => "routers",
+            Layer::Ports => "ports",
+            Layer::Hosts => "hosts",
+            Layer::Tools => "check",
+        }
+    }
+
+    pub fn name(self) -> &'static str {
+        match self {
+            Layer::Framework => "the framework",
+            Layer::Routers => "a router",
+            Layer::Ports => "a port implementation",
+            Layer::Hosts => "a host",
+            Layer::Tools => "the checker",
+        }
+    }
+
+    /// The layers whose crates a crate of this layer may depend on (decision X-5).
+    pub fn may_depend_on(self, other: Layer) -> bool {
+        match self {
+            Layer::Framework | Layer::Routers | Layer::Ports => other == Layer::Framework,
+            Layer::Hosts => other != Layer::Tools,
+            Layer::Tools => false,
+        }
+    }
+}
+
+/// The routers of x (decision X-1): the scope of each, in the order the hosts mount them. The
+/// crate is `x-router-<scope>`, the router type `X<Scope>Router`, its ports `<Scope>PortsRead`
+/// and `<Scope>Ports`, its contract `contracts/<scope>.openapi.json`.
+pub const ROUTERS: &[&str] = &["chain", "key", "account", "identity", "service"];
+
+pub const ROUTER_CRATE_PREFIX: &str = "x-router-";
+
+/// The crate of a router's scope, `x-router-identity`.
+pub fn router_crate(scope: &str) -> String {
+    format!("{ROUTER_CRATE_PREFIX}{scope}")
+}
+
+/// The scope as a part of a type name: `identity` is `Identity`, `access-key` `AccessKey`.
+pub fn scope_in_type(scope: &str) -> String {
+    scope
+        .split(['-', '_'])
+        .map(|part| {
+            let mut characters = part.chars();
+            match characters.next() {
+                Some(first) => first.to_uppercase().chain(characters).collect(),
+                None => String::new(),
+            }
+        })
+        .collect()
+}
+
+/// The router type of a scope, `XIdentityRouter`.
+pub fn router_type(scope: &str) -> String {
+    format!("X{}Router", scope_in_type(scope))
+}
+
+/// What a router takes as a normal dependency (decision X-5): the framework's crates that hold
+/// no host's work, Korea, aura-chain-sdk and the short list of crates without surroundings.
+pub const ROUTER_DEPENDENCIES: &[&str] = &[
+    "x-core",
+    "x-ports",
+    "korea-core",
+    "aura-chain-sdk",
+    "serde",
+    "serde_json",
+    "utoipa",
+    "prost",
+    "futures",
+    "async-trait",
+    "hex",
+    "sha2",
+];
+
+/// What a router's `build.rs` takes: Korea's build step, which reads the route tree.
+pub const ROUTER_BUILD_DEPENDENCIES: &[&str] = &["korea-build"];
+
+/// What a router's tests take besides its normal dependencies: the call flow, the substitute
+/// ports and the scenarios natively and as WASM (decision X-19).
+pub const ROUTER_TEST_DEPENDENCIES: &[&str] = &[
+    "x-flow",
+    "x-ports-substitute",
+    "x-scenario",
+    "wasm-bindgen-test",
+];
+
+/// A simple port of the closed list (decision X-6): its traits in x-ports and the entry of its
+/// conformance suite in x-ports-conformance (decision X-18).
+pub struct Port {
+    pub traits: &'static [&'static str],
+    pub suite: &'static str,
+}
+
+pub const PORTS: &[Port] = &[
+    Port {
+        traits: &["NetworkRead", "Network"],
+        suite: "check_network",
+    },
+    Port {
+        traits: &["Clock"],
+        suite: "check_clock",
+    },
+    Port {
+        traits: &["SignerRead", "Signer"],
+        suite: "check_signer",
+    },
+];
+
+/// The crate of the port interfaces.
+pub const PORT_INTERFACES: &str = "x-ports";
+
+/// The port of a trait of the closed list.
+pub fn port_of_trait(name: &str) -> Option<&'static Port> {
+    PORTS.iter().find(|port| port.traits.contains(&name))
+}
+
+/// The framework's flags of the terminal (decision X-17): no request field takes their names.
+pub const FRAMEWORK_FLAGS: &[&str] = &["network", "key", "output", "preview", "yes", "help"];
+
+/// The terminal host, the program `x`.
+pub const TERMINAL: &str = "x-host-terminal";
+
+/// The program's own commands (decision X-17), as their words.
+pub const PROGRAM_COMMANDS: &[&[&str]] = &[&["version"], &["completion"], &["network", "list"]];
+
+/// The feature of the terminal that brings the localnet keys (decision X-13).
+pub const LOCALNET_KEYS_FEATURE: &str = "localnet-keys";
+
+/// The crates of tests that a release never contains (decisions X-13 and X-24).
+pub const TEST_CRATES: &[&str] = &[
+    "x-ports-substitute",
+    "x-ports-conformance",
+    "x-scenario",
+    "x-ports-localnet-keys",
+    "wasm-bindgen-test",
+];
+
+/// The release workflow, which builds the terminal for a tag (decision X-24).
+pub const RELEASE_WORKFLOW: &str = ".github/workflows/release.yml";
+
+/// The crates that make or carry chain types besides aura-chain-sdk (decision X-22) or talk gRPC
+/// (decision X-9).
+pub const CHAIN_TYPE_CRATES: &[&str] = &["prost-build", "tonic", "cosmos-sdk-proto", "cosmrs"];
+
+/// The one crate that builds a call context (decision X-14).
+pub const CALL_FLOW: &str = "x-flow";
+
+/// The types whose value is a call context, built by a call or a struct literal.
+pub const CALL_CONTEXT_TYPES: &[&str] = &["CallContext", "CallContextOptions"];
+
+/// Korea's registry: what calls an operation's handler. Only x-flow reaches it (decision X-14).
+pub const KOREA_REGISTRY: &[&str] = &[
+    "korea_core::neutral::query",
+    "korea_core::neutral::command",
+    "korea_core::neutral::subscribe",
+    "korea_core::neutral::plan_of",
+    "korea_core::neutral::decode_request",
+    "korea_core::neutral::encode_response",
+    "korea_core::neutral::Handler",
+    "korea_core::neutral::NeutralRouter",
+    "korea_core::neutral::RegisteredOperation",
+    "korea_core::neutral::RouterOperation",
+];
+
+/// The lists of decision X-8 in the `clippy.toml` of the framework and the routers.
+pub struct ClippyList {
+    /// The key in `clippy.toml`, e.g. `disallowed-methods`.
+    pub key: &'static str,
+    /// The lint that the list feeds, which an `allow` would switch off.
+    pub lint: &'static str,
+    pub paths: &'static [&'static str],
+}
+
+pub const CLIPPY_LISTS: &[ClippyList] = &[
+    ClippyList {
+        key: "disallowed-methods",
+        lint: "disallowed_methods",
+        paths: &[
+            "std::time::SystemTime::now",
+            "std::time::Instant::now",
+            "std::thread::spawn",
+            "std::thread::sleep",
+            "std::env::var",
+            "std::env::var_os",
+            "std::env::vars",
+            "std::env::set_var",
+            "std::env::remove_var",
+            "std::env::args",
+            "std::env::args_os",
+            "std::env::current_dir",
+            "std::env::current_exe",
+            "std::env::home_dir",
+            "std::env::temp_dir",
+            "std::fs::read",
+            "std::fs::read_to_string",
+            "std::fs::read_dir",
+            "std::fs::write",
+            "std::fs::copy",
+            "std::fs::rename",
+            "std::fs::create_dir",
+            "std::fs::create_dir_all",
+            "std::fs::remove_file",
+            "std::fs::remove_dir",
+            "std::fs::remove_dir_all",
+            "std::fs::metadata",
+            "std::process::exit",
+            "std::process::abort",
+            "std::io::stdin",
+            "std::io::stdout",
+            "std::io::stderr",
+        ],
+    },
+    ClippyList {
+        key: "disallowed-types",
+        lint: "disallowed_types",
+        paths: &[
+            "std::fs::File",
+            "std::fs::OpenOptions",
+            "std::process::Command",
+            "std::thread::Builder",
+            "std::net::TcpStream",
+            "std::net::TcpListener",
+            "std::net::UdpSocket",
+            "std::time::SystemTime",
+            "std::time::Instant",
+        ],
+    },
+    ClippyList {
+        key: "disallowed-macros",
+        lint: "disallowed_macros",
+        paths: &[
+            "std::print",
+            "std::println",
+            "std::eprint",
+            "std::eprintln",
+            "std::dbg",
+        ],
+    },
+];
+
+/// The layers whose `clippy.toml` carries the lists of decision X-8.
+pub const CLIPPY_LAYERS: &[Layer] = &[Layer::Framework, Layer::Routers];
+
+/// What the operating system leaves in a directory; no rule looks at it.
+pub const IGNORED_ENTRIES: &[&str] = &[".DS_Store"];
+
+/// The directories a walk over the whole repository skips: builds, history and installed
+/// packages.
+pub const SKIPPED_DIRECTORIES: &[&str] = &["target", ".git", "node_modules"];

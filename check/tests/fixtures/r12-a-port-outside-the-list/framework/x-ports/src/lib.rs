@@ -1,0 +1,30 @@
+//! The ports.
+
+pub trait NetworkRead {
+    fn read(&self) -> String;
+}
+
+pub trait Network: NetworkRead {
+    fn command(&self, context: &x_core::CallContext) -> String;
+}
+
+pub trait Clock {
+    fn now(&self) -> u64;
+}
+
+pub trait SignerRead {
+    fn keys(&self) -> Vec<String>;
+}
+
+pub trait Signer: SignerRead {
+    fn approve(&self) -> Vec<u8>;
+}
+
+/// What a router's ports are made from; routers implement it, hosts never.
+pub trait FromPortSet {
+    fn from_port_set() -> Self;
+}
+
+pub trait Printer {
+    fn print(&self, text: &str);
+}

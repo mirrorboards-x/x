@@ -1,0 +1,23 @@
+# The rule checker of x (x-spec, decision X-20): the one list of rules R-n and the one list of
+# tests T-n, the checks that read the repository's Cargo graph and its sources, and the tables
+# of both lists for x-spec. It reads and never builds; it is the tools layer, so nothing depends
+# on it (decision X-5). `cargo run -p x-check` checks, `cargo run -p x-check -- tables` writes
+# the tables into ../x-spec/generated.
+[package]
+name = "x-check"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+# The line of a finding in a Rust source comes from the span of the parsed tokens.
+proc-macro2 = { version = "1", features = ["span-locations"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+# Rust is parsed, not matched as text, so a word in a comment or a string is never a finding.
+syn = { version = "2", features = ["full", "visit"] }
+toml = "0.8"

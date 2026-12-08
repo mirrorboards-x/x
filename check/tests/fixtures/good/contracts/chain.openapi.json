@@ -1,0 +1,26 @@
+{
+  "components": {
+    "schemas": {
+      "ChainShowRequest": {
+        "properties": {
+          "name": { "type": "string" }
+        },
+        "type": "object"
+      }
+    }
+  },
+  "paths": {
+    "/query/show": {
+      "post": {
+        "operationId": "chain.query.show",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": { "$ref": "#/components/schemas/ChainShowRequest" }
+            }
+          }
+        }
+      }
+    }
+  }
+}

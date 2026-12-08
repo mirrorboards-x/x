@@ -1,0 +1,341 @@
+//! The one list of rules of x (x-spec, decision X-20) and its exceptions.
+//!
+//! Every rule R-n is an entry here, also a rule another mechanism enforces: its entry names the
+//! mechanism and this tool does not repeat it. The table `x-spec/generated/rules-table.typ` is
+//! written from this list (`cargo run -p x-check -- tables`), so a rule's sentence is the
+//! specification's Polish sentence. What a builder reads, the fix, is in English, like every
+//! message of x.
+//!
+//! An exception is an entry of this same file: the rule, the path of the finding it allows, a
+//! text the finding's problem contains, the decision of x-spec that allows it and why. An
+//! exception without a decision, with a decision x-spec does not have, or one that matches no
+//! finding is itself a finding of R-15.
+
+use crate::checks::{
+    call_context, chain_types, clippy_lists, conformance, examples, layers, layout,
+    port_interfaces, release, request_fields, router_dependencies, router_list, router_state,
+    terminal_commands,
+};
+use crate::context::Context;
+use crate::report::{Finding, ToolError};
+
+/// A mechanism other than this tool that enforces a rule.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Mechanism {
+    /// `bin/check-all.sh` builds the framework and the routers for wasm32-unknown-unknown.
+    WasmBuild,
+    /// Korea's build step, `korea_build::neutral_routes` in a router's `build.rs`.
+    KoreaBuild,
+    /// Korea's contract: `neutral_router!` and the contract it writes.
+    KoreaContract,
+    /// A router's `tests/contract.rs`, which compares the contract with its snapshot.
+    ContractTest,
+    /// `cargo clippy -- -D warnings` in `bin/check-all.sh`, with the `clippy.toml` of a layer.
+    Clippy,
+}
+
+impl Mechanism {
+    /// The name in the specification's table, in Polish.
+    pub fn table_name(self) -> &'static str {
+        match self {
+            Mechanism::WasmBuild => "budowa do wasm32 w `bin/check-all.sh`",
+            Mechanism::KoreaBuild => "`korea-build`",
+            Mechanism::KoreaContract => "kontrakt Korei",
+            Mechanism::ContractTest => "`tests/contract.rs` routera",
+            Mechanism::Clippy => "`clippy` w `bin/check-all.sh`",
+        }
+    }
+
+    /// The name in this tool's summary.
+    pub fn english_name(self) -> &'static str {
+        match self {
+            Mechanism::WasmBuild => "the wasm32 build of bin/check-all.sh",
+            Mechanism::KoreaBuild => "korea-build",
+            Mechanism::KoreaContract => "Korea's contract",
+            Mechanism::ContractTest => "the router's tests/contract.rs",
+            Mechanism::Clippy => "clippy in bin/check-all.sh",
+        }
+    }
+}
+
+/// A check of this tool: it reads the repository through the context.
+pub type CheckFunction = fn(&Context) -> Result<Vec<Finding>, ToolError>;
+
+#[derive(Clone, Copy)]
+pub enum Check {
+    /// This tool checks the rule with this function.
+    Tool(CheckFunction),
+    /// This tool checks its own lists against x-spec after every other check (R-15, R-16).
+    TheLists,
+    /// Another mechanism enforces the rule.
+    Elsewhere(Mechanism),
+    /// Another mechanism enforces the rule, and this tool checks that the mechanism is in place.
+    ElsewhereAndTool(Mechanism, CheckFunction),
+}
+
+pub struct Rule {
+    /// `3` for R-3.
+    pub number: u16,
+    /// The specification's sentence, in Polish, as its table shows it.
+    pub sentence: &'static str,
+    /// The decisions the rule enforces.
+    pub decisions: &'static [&'static str],
+    /// What to do about a finding, in English, without a final period.
+    pub fix: &'static str,
+    pub check: Check,
+}
+
+pub const RULES: &[Rule] = &[
+    Rule {
+        number: 1,
+        sentence: "Każda kratka frameworka i routerów buduje się do `wasm32-unknown-unknown`.",
+        decisions: &["X-8"],
+        fix: "make the crate build for wasm32-unknown-unknown: reach the surroundings through a \
+              port",
+        check: Check::Elsewhere(Mechanism::WasmBuild),
+    },
+    Rule {
+        number: 2,
+        sentence: "Zależności między kratkami `x` idą w jedną stronę warstw: framework, router \
+                   i implementacja portów zależą tylko od frameworka, host od wszystkiego poza \
+                   sprawdzarką, a sprawdzarka od żadnej kratki `x`.",
+        decisions: &["X-5"],
+        fix: "remove the dependency: the framework, a router and a port implementation take only \
+              the framework, a host takes anything but the checker, and the checker takes no \
+              crate of x (X-5)",
+        check: Check::Tool(layers::check),
+    },
+    Rule {
+        number: 3,
+        sentence: "Router zależy tylko od `x-core`, `x-ports`, Korei, `aura-chain-sdk` i listy \
+                   kratek bez otoczenia (`serde`, `serde_json`, `utoipa`, `prost`, `futures`, \
+                   `async-trait`, `hex`, `sha2`), a w testach także od `x-flow`, \
+                   `x-ports-substitute`, `x-scenario` i `wasm-bindgen-test`.",
+        decisions: &["X-5", "X-8"],
+        fix: "remove the dependency and reach the surroundings through a port; a router takes \
+              x-core, x-ports, korea-core, aura-chain-sdk, serde, serde_json, utoipa, prost, \
+              futures, async-trait, hex and sha2, its build.rs korea-build, and its tests also \
+              x-flow, x-ports-substitute, x-scenario and wasm-bindgen-test (X-5)",
+        check: Check::Tool(router_dependencies::check),
+    },
+    Rule {
+        number: 4,
+        sentence: "Router ma stały układ: `Cargo.toml`, `build.rs` z \
+                   `korea_build::neutral_routes()`, `src/lib.rs` tylko z deklaracją routera i \
+                   modułów, `src/ports.rs`, `src/routes/`, `examples/`, `tests/contract.rs` i \
+                   `tests/scenarios.rs`; host ma `Cargo.toml`, `src/lib.rs`, program także \
+                   `src/main.rs`, i `tests/` z testami.",
+        decisions: &["X-5"],
+        fix: "lay the crate out as its layer's fixed layout says",
+        check: Check::Tool(layout::check),
+    },
+    Rule {
+        number: 5,
+        sentence: "Drzewo tras routera zawiera tylko pliki operacji.",
+        decisions: &["X-4"],
+        fix: "move what is no operation out of src/routes",
+        check: Check::Elsewhere(Mechanism::KoreaBuild),
+    },
+    Rule {
+        number: 6,
+        sentence: "Polecenie ma plan: zapytanie o tej samej nazwie i z tym samym żądaniem.",
+        decisions: &["X-4"],
+        fix: "write the query of the command's name with its request",
+        check: Check::Elsewhere(Mechanism::KoreaContract),
+    },
+    Rule {
+        number: 7,
+        sentence: "Każda operacja ma co najmniej jeden przykład, a każdy przykład należy do \
+                   operacji.",
+        decisions: &["X-19"],
+        fix: "write the example as examples/<groups…>/<_kind>/<name>/<example>.json beside the \
+              operation src/routes/<groups…>/<_kind>/<name>.rs",
+        check: Check::Tool(examples::check),
+    },
+    Rule {
+        number: 8,
+        sentence: "Migawka kontraktu routera zgadza się ze źródłami.",
+        decisions: &["X-17"],
+        fix: "write the snapshot with UPDATE_KOREA_CONTRACT_SNAPSHOT=1 cargo test -p \
+              x-router-<scope>",
+        check: Check::Elsewhere(Mechanism::ContractTest),
+    },
+    Rule {
+        number: 9,
+        sentence: "Żadne pole żądania nie nazywa się jak flaga frameworka (`network`, `key`, \
+                   `output`, `preview`, `yes`, `help`).",
+        decisions: &["X-17"],
+        fix: "rename the field: the terminal gives the framework's flags network, key, output, \
+              preview, yes and help to every command (X-17)",
+        check: Check::Tool(request_fields::check),
+    },
+    Rule {
+        number: 10,
+        sentence: "Routery pochodzą z zamkniętej listy sprawdzarki (`chain`, `key`, `account`, \
+                   `identity`, `service`) i mają nazwy z reguł: kratka `x-router-<zakres>`, typ \
+                   `X<Zakres>Router`, porty `<Zakres>PortsRead` i `<Zakres>Ports`, migawka \
+                   `contracts/<zakres>.openapi.json`; host montuje tylko routery z listy.",
+        decisions: &["X-1"],
+        fix: "name the router as the rules say, or add its scope to ROUTERS in check/src/lists.rs \
+              with a decision of x-spec (X-1)",
+        check: Check::Tool(router_list::check),
+    },
+    Rule {
+        number: 11,
+        sentence: "Router nie ma `static`, `static mut`, `thread_local!` ani `unsafe`, a każda \
+                   kratka frameworka, routera i implementacji portów zakazuje `unsafe_code`.",
+        decisions: &["X-8"],
+        fix: "keep state in the ports, never in the router, and take `[lints] workspace = true` \
+              or write `#![forbid(unsafe_code)]` (X-8)",
+        check: Check::Tool(router_state::check),
+    },
+    Rule {
+        number: 12,
+        sentence: "Cechy portów w `x-ports` pochodzą z zamkniętej listy (`NetworkRead`, \
+                   `Network`, `Clock`, `SignerRead`, `Signer`); inna publiczna cecha \
+                   `x-ports`, którą implementuje host albo implementacja portów, jest odrzucana.",
+        decisions: &["X-6"],
+        fix: "a new port needs a decision in x-spec's chapter on ports, its interface, an \
+              implementation on every host, a substitute and a conformance suite (X-6)",
+        check: Check::Tool(port_interfaces::check),
+    },
+    Rule {
+        number: 13,
+        sentence: "Każda implementacja portu prostego ma test, który woła zestaw zgodności tego \
+                   portu (`check_<port>`).",
+        decisions: &["X-6", "X-18"],
+        fix: "write a test in the crate's tests/ that runs the port's suite of \
+              x-ports-conformance on the implementation (X-18)",
+        check: Check::Tool(conformance::check),
+    },
+    Rule {
+        number: 14,
+        sentence: "Wydanie nie ma portów zastępczych, kratek zgodności, scenariuszy ani testów, \
+                   ani cechy `localnet-keys`: zwykła budowa terminala bez cech ich nie zawiera, \
+                   cecha jest domyślnie wyłączona, a `release.yml` buduje bez `--features`.",
+        decisions: &["X-13", "X-24"],
+        fix: "keep the test crates in dev-dependencies and the localnet keys behind the feature \
+              localnet-keys, off by default, and build the release without features (X-13, \
+              X-24)",
+        check: Check::Tool(release::check),
+    },
+    Rule {
+        number: 15,
+        sentence: "Każda reguła ma numer i decyzję z `x-spec`, każda reguła, którą nazywa \
+                   `x-spec`, jest na liście, a każdy wyjątek nazywa decyzję i dopuszcza \
+                   naruszenie, które istnieje.",
+        decisions: &["X-20"],
+        fix: "keep check/src/rules.rs and x-spec in step",
+        check: Check::TheLists,
+    },
+    Rule {
+        number: 16,
+        sentence: "Każdy test z listy istnieje w swoim miejscu, a każda decyzja, którą wymusza \
+                   test, nazywa co najmniej jeden test z listy.",
+        decisions: &["X-20"],
+        fix: "keep check/src/tests.rs, the tests and x-spec in step",
+        check: Check::TheLists,
+    },
+    Rule {
+        number: 17,
+        sentence: "Kontekst wywołania buduje tylko `x-flow`, a host sięga do operacji tylko \
+                   przez `x-flow` albo `x-engine`, nigdy przez rejestr Korei ani funkcję \
+                   `handler`.",
+        decisions: &["X-14"],
+        fix: "hand the call to the call flow, x-flow, which builds the context and calls the \
+              operation through Korea's registry (X-14)",
+        check: Check::Tool(call_context::check),
+    },
+    Rule {
+        number: 18,
+        sentence: "Typy łańcucha pochodzą tylko z `aura-chain-sdk`: żadna kratka `x` nie zależy \
+                   od `prost-build`, `tonic`, `cosmos-sdk-proto` ani `cosmrs`, a repozytorium \
+                   nie ma plików `.proto`.",
+        decisions: &["X-9", "X-22"],
+        fix: "take the chain's types from aura-chain-sdk and talk to the node through the chain \
+              port (X-9, X-22)",
+        check: Check::Tool(chain_types::check),
+    },
+    Rule {
+        number: 19,
+        sentence: "Terminal ma tylko polecenia z kontraktów i polecenia programu `version`, \
+                   `completion` i `network list`.",
+        decisions: &["X-17"],
+        fix: "build the command from the contracts; a new program command needs a decision \
+              (X-17)",
+        check: Check::Tool(terminal_commands::check),
+    },
+    Rule {
+        number: 20,
+        sentence: "`clippy.toml` frameworka i routerów zawiera pełne listy zakazanych wywołań, \
+                   typów i makr X-8, a ich kod ich nie wyłącza.",
+        decisions: &["X-8"],
+        fix: "keep the lists of CLIPPY_LISTS in check/src/lists.rs in the layer's clippy.toml, \
+              and reach the surroundings through a port instead of allowing the lint (X-8)",
+        check: Check::ElsewhereAndTool(Mechanism::Clippy, clippy_lists::check),
+    },
+];
+
+/// An exception: one finding the specification allows.
+pub struct Exception {
+    pub rule: u16,
+    /// The finding's path, e.g. `framework/x-ports/src/signer/no_signer.rs`.
+    pub path: &'static str,
+    /// A text the finding's problem contains.
+    pub about: &'static str,
+    /// The decision that allows it, e.g. `X-18`.
+    pub decision: &'static str,
+    /// Why, in English.
+    pub reason: &'static str,
+}
+
+pub const EXCEPTIONS: &[Exception] = &[
+    Exception {
+        rule: 13,
+        path: "framework/x-ports/src/signer/no_signer.rs",
+        about: "`NoSigner`",
+        decision: "X-13",
+        reason: "NoSigner is the framework's signer of a host that holds no key (the terminal \
+                 without localnet-keys, X-13; the browser and Flutter until the vault): it holds \
+                 no key and reaches no surroundings, so the signer's suite, whose promises are \
+                 about a key the signer holds, has nothing to run on",
+    },
+    Exception {
+        rule: 17,
+        path: "framework/x-ports-conformance/src/network.rs",
+        about: "builds a call context",
+        decision: "X-18",
+        reason: "the network's suite reaches only the port (X-18), and the port's changing call \
+                 takes a context to report its effect; the suite gives it one without a network \
+                 or a key, never to an operation",
+    },
+    Exception {
+        rule: 20,
+        path: "framework/x-ports-conformance/src/test_server.rs",
+        about: "switches off",
+        decision: "X-18",
+        reason: "the network's suite talks to a local test server of x-ports-conformance \
+                 (X-18), which listens on a socket and runs natively only",
+    },
+    Exception {
+        rule: 20,
+        path: "framework/x-ports-conformance/src/bin/x-ports-test-server.rs",
+        about: "switches off",
+        decision: "X-18",
+        reason: "the same test server as a program of its own for the browser's suite (X-18), \
+                 which writes its address on standard output",
+    },
+];
+
+/// The exception that allows a finding, if one does.
+pub fn exception_for(finding: &Finding) -> Option<usize> {
+    EXCEPTIONS.iter().position(|exception| {
+        exception.rule == finding.rule
+            && exception.path == finding.path
+            && finding.problem.contains(exception.about)
+    })
+}
+
+pub fn rule(number: u16) -> Option<&'static Rule> {
+    RULES.iter().find(|rule| rule.number == number)
+}

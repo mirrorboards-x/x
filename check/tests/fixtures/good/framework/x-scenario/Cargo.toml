@@ -1,0 +1,7 @@
+[package]
+name = "x-scenario"
+version.workspace = true
+edition.workspace = true
+
+[lints]
+workspace = true

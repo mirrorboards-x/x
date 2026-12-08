@@ -1,12 +1,13 @@
 #!/bin/sh
 # Every check of x, for a person and for CI (x-spec, chapter "Testy, CI i wydania"), in the
-# order of the levels: rules (fmt, clippy natively and for wasm32, cargo-deny, the wasm32 build
-# of the framework, the routers and the browser's crates), native tests, the scenarios as WASM,
-# then the browser's ports in headless Chrome.
+# order of the levels: rules (fmt, the rule checker x-check and the tables it writes into x-spec,
+# clippy natively and for wasm32, cargo-deny, the wasm32 build of the framework, the routers and
+# the browser's crates), native tests, the scenarios as WASM, then the browser's ports in
+# headless Chrome.
 #
 # Usage: bin/check-all.sh
 # Needs the pinned toolchain (rust-toolchain.toml), cargo-deny, wasm-pack, Node and Google
-# Chrome.
+# Chrome, and x-spec beside x in the mirror (../x-spec), whose decisions and tables x-check reads.
 set -eu
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
@@ -21,6 +22,10 @@ packages_of() {
 
 echo "== rustfmt"
 cargo fmt --all -- --check
+
+echo "== the rules of x-check, and its tables in x-spec"
+cargo run --quiet -p x-check
+cargo run --quiet -p x-check -- tables --check
 
 echo "== clippy"
 cargo clippy --workspace --all-targets -- -D warnings
