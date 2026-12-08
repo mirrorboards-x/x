@@ -28,6 +28,7 @@ korea-build = { path = "../../../../../mirrorboards-lib/mirrorboards-korea/korea
 # The scenarios in `tests/scenarios.rs` run natively under `cargo test` and as WASM under
 # `bin/test-scenarios.sh routers/x-router-identity` (decision X-19).
 [dev-dependencies]
+async-trait = "0.1"
 futures = { version = "0.3", default-features = false, features = ["std", "executor"] }
 serde_json = "1"
 x-flow = { path = "../../framework/x-flow" }

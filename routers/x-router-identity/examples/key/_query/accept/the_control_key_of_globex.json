@@ -1,0 +1,25 @@
+{
+  "request": {
+    "name": "globex"
+  },
+  "response": {
+    "plan": {
+      "steps": [
+        "make aura1dp3qa77cvdc6rzytlu96aftw7exzp0ekrzz07u the control key of `globex`",
+        "pay a fee of 3750 uakt for 150000 gas, signed by `alice`"
+      ],
+      "consent": "required",
+      "digest": "2269bcda53470657f740fdabfff995bb9f1549855ce86c0bbd83ebfb8497ce5e"
+    },
+    "name": "globex",
+    "key": "aura1dp3qa77cvdc6rzytlu96aftw7exzp0ekrzz07u",
+    "roles": [
+      "control"
+    ],
+    "gas": 150000,
+    "fee": {
+      "denom": "uakt",
+      "amount": "3750"
+    }
+  }
+}

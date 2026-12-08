@@ -18,7 +18,7 @@ pub const ACCOUNT_NOT_FOUND: ErrorCode = ErrorCode {
 pub const ACCOUNT_CANNOT_SIGN: ErrorCode = ErrorCode {
     code: "account_cannot_sign",
     kind: ErrorKind::Forbidden,
-    description: "The acting key's address is the account of a module, which no key signs for.",
+    description: "The signing key's address is the account of a module, which no key signs for.",
 };
 
 pub const CHAIN_REFUSED: ErrorCode = ErrorCode {

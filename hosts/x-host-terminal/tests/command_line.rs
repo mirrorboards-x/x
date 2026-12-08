@@ -372,7 +372,7 @@ fn a_person_sees_the_plan_on_standard_error_and_consents() {
         "{printed:?}"
     );
     let response: Value = serde_json::from_str(&printed.standard_output).unwrap();
-    assert_eq!(response["id"], json!("2"));
+    assert_eq!(response["id"], json!("3"));
     assert_eq!(person.questions.borrow().as_slice(), ["Go ahead? [y/N] "]);
 }
 
@@ -476,7 +476,7 @@ fn an_empty_main_list_in_csv_is_its_header() {
     assert_eq!(printed.status, ExitStatus::Response, "{printed:?}");
     assert_eq!(
         printed.standard_output,
-        "id,name,status,control_key,active_key,pending_active_key,deposit\n"
+        "id,name,status,control_key,active_key,pending_active_key,pending_control_key,deposit\n"
     );
 }
 
@@ -490,7 +490,7 @@ fn the_long_help_shows_the_examples_as_commands() {
     assert!(
         long.standard_output
             .contains(
-                "x identity create beta-team --active-key aura1lm34hgxcg0pmxhvghyg65axhhqj4u3kxqczcd4 --key <LABEL> --network <NAME>"
+                "x identity create beta-team --active-key bob --active-key-funds 1000000 --key <LABEL> --network <NAME>"
             ),
         "{}",
         long.standard_output

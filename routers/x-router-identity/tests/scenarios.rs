@@ -16,22 +16,37 @@
 //!   its own plan, simulated once;
 //! - the chain's refusals map to the router's codes as the chain gives them: an invalid name
 //!   in a query (`sdk` 18), a taken name in a simulation (`sdk` 6);
-//! - a list follows its pages to the end.
+//! - a list follows its pages to the end;
+//! - an identity whose active key is the acting key is one transaction; another active key
+//!   (a key of the signer named by its label) is funded in the first and accepts its offer in a
+//!   second, signed by itself, with the fee of the plan's fixed gas limit;
+//! - when the signer refuses the second transaction, or its simulation asks for more gas than
+//!   that limit, the identity exists, the error carries the first transaction's effects and
+//!   says how to finish it, and `identity key accept` finishes it;
+//! - `identity key accept` accepts an active offer, a control offer, and both in one
+//!   transaction, the active first; without an offer it is `key_offer_not_found`, also for an
+//!   offer whose issuer no longer controls the identity.
 
 use std::cell::RefCell;
 use std::rc::Rc;
 
+use async_trait::async_trait;
+use aura_chain_sdk::aura::identity::v1::KeyRole;
+use korea_core::neutral::CallError;
 use serde_json::{Value, json};
 use x_core::network::LOCALNET;
-use x_core::{Cancellation, KeyLabel, Network};
+use x_core::{Cancellation, ErrorKind, Failure, KeyLabel, Network};
 use x_flow::{
     CallFlow, CallOptions, Consent, ConsentAnswer, ConsentQuestion, PersonAtHost, example_calls,
 };
 use x_ports::network::HttpAnswer;
+use x_ports::port_set::SimplePorts;
+use x_ports::signer::{Approval, Approved, KeyInfo, Signer, SignerRead};
 use x_ports_substitute::network::{ReceivedCall, ServerAnswer, SubstituteServer};
 use x_ports_substitute::signer::substitute_public_key;
-use x_ports_substitute::{ExampleWorld, SubstituteNode};
+use x_ports_substitute::{ExampleWorld, SubstituteNode, SubstituteSigner};
 use x_router_identity::XIdentityRouter;
+use x_router_identity::routes::_command::create::ACCEPTANCE_GAS_LIMIT;
 use x_scenario::scenario;
 
 fn flow_on(world: &ExampleWorld) -> CallFlow {
@@ -143,7 +158,7 @@ async fn a_person_who_sees_the_plan_and_consents_creates_the_identity() {
         question.plan["name_price"],
         json!({"denom": "uakt", "amount": "5000000"})
     );
-    assert_eq!(created["id"], json!("2"));
+    assert_eq!(created["id"], json!("3"));
     let shown = flow
         .call(options(
             "identity.query.show",
@@ -425,4 +440,340 @@ async fn a_list_follows_its_pages_to_the_end() {
     let identities = listed["identities"].as_array().unwrap();
     assert_eq!(identities.len(), 151);
     assert_eq!(identities[150]["name"], json!("team-149"));
+}
+
+/// A call of `identity create` acting as `key`, with `request`'s fields beside the name.
+fn create_with(name: &str, key: &str, fields: Value, consent: Consent) -> CallOptions {
+    let mut request = json!({"name": name});
+    request
+        .as_object_mut()
+        .unwrap()
+        .extend(fields.as_object().unwrap().clone());
+
+    options("identity.command.create", request, Some(key), consent)
+}
+
+fn accept(name: &str, key: &str, consent: Consent) -> CallOptions {
+    options(
+        "identity.key.command.accept",
+        json!({"name": name}),
+        Some(key),
+        consent,
+    )
+}
+
+fn show(name: &str) -> CallOptions {
+    options(
+        "identity.query.show",
+        json!({"name": name}),
+        None,
+        Consent::NobodyToAsk,
+    )
+}
+
+/// The kinds of the effects of an error, in order.
+fn effect_kinds(error: &CallError) -> Vec<String> {
+    error
+        .effects
+        .iter()
+        .map(|effect| effect["kind"].as_str().unwrap().to_owned())
+        .collect()
+}
+
+#[scenario]
+async fn an_identity_whose_active_key_is_the_acting_key_is_created_in_one_transaction() {
+    for fields in [json!({}), json!({"active_key": "bob"})] {
+        let world = ExampleWorld::new();
+        let flow = flow_on(&world);
+
+        let created = flow
+            .call(create_with(
+                "beta-team",
+                "bob",
+                fields.clone(),
+                Consent::GivenInAdvance,
+            ))
+            .await
+            .unwrap();
+
+        let bob = substitute_public_key("bob").address().to_string();
+        let shown = flow.call(show("beta-team")).await.unwrap();
+        assert_eq!(world.node.delivered_fees().len(), 1, "{fields}");
+        assert_eq!(created["acceptance"], Value::Null, "{fields}");
+        assert_eq!(shown["identity"]["active_key"], json!(bob), "{fields}");
+    }
+}
+
+#[scenario]
+async fn funds_for_the_acting_key_as_the_active_key_are_refused() {
+    let world = ExampleWorld::new();
+    let flow = flow_on(&world);
+
+    let refused = flow
+        .call(create_with(
+            "beta-team",
+            "bob",
+            json!({"active_key_funds": "1000"}),
+            Consent::GivenInAdvance,
+        ))
+        .await
+        .unwrap_err();
+
+    assert_eq!(refused.code, "active_key_funds_invalid");
+    assert!(world.network.calls().is_empty());
+}
+
+/// The world with a third key, `dave`, which the signer holds and the chain has no account of.
+fn world_with_dave() -> (ExampleWorld, CallFlow) {
+    let world = ExampleWorld::new();
+    let simple = SimplePorts {
+        signer: Rc::new(SubstituteSigner::with_keys(&["alice", "bob", "dave"])),
+        ..world.simple_ports()
+    };
+    let flow = CallFlow::new(simple, world.networks()).mount::<XIdentityRouter>();
+
+    (world, flow)
+}
+
+#[scenario]
+async fn another_active_key_is_funded_and_accepts_its_offer_in_a_second_transaction() {
+    let (world, flow) = world_with_dave();
+    let (consent, seen) = person_answering(ConsentAnswer::Given);
+
+    let created = flow
+        .call(create_with(
+            "beta-team",
+            "alice",
+            json!({"active_key": "dave", "active_key_funds": "1000000"}),
+            consent,
+        ))
+        .await
+        .unwrap();
+
+    let plan = seen.borrow().as_ref().unwrap().plan.clone();
+    let dave = substitute_public_key("dave").address();
+    let [first, second] = world.node.delivered_fees().try_into().unwrap();
+    assert_eq!(json!(first.gas_limit), plan["gas"]);
+    assert_eq!(json!(first.amount[0].amount), plan["fee"]["amount"]);
+    assert_eq!(second.gas_limit, ACCEPTANCE_GAS_LIMIT);
+    assert_eq!(json!(second.gas_limit), plan["acceptance"]["gas"]);
+    assert_eq!(
+        json!(second.amount[0].amount),
+        plan["acceptance"]["fee"]["amount"]
+    );
+    assert_eq!(plan["acceptance"]["label"], json!("dave"));
+    // The first transaction sends the fee of the acceptance and the funds, and creates the
+    // account; the substitute node takes no fee from it.
+    let sent: u128 = 1_000_000 + second.amount[0].amount.parse::<u128>().unwrap();
+    assert_eq!(
+        plan["acceptance"]["sent"]["amount"],
+        json!(sent.to_string())
+    );
+    let account = world.node.account(&dave).unwrap();
+    assert_eq!(account.balances, vec![("uakt".to_owned(), sent)]);
+    assert_eq!(account.sequence, 1);
+    assert_eq!(created["acceptance"]["fee"], plan["acceptance"]["fee"]);
+    let shown = flow.call(show("beta-team")).await.unwrap();
+    assert_eq!(shown["identity"]["active_key"], json!(dave.to_string()));
+    assert_eq!(shown["identity"]["pending_active_key"], Value::Null);
+}
+
+/// A signer that holds the world's keys and refuses every approval by `bob`, as a person who
+/// says no at the signer.
+struct BobSaysNo(SubstituteSigner);
+
+#[async_trait(?Send)]
+impl SignerRead for BobSaysNo {
+    async fn keys(&self) -> Result<Vec<KeyInfo>, Failure> {
+        self.0.keys().await
+    }
+
+    async fn key(&self, label: &KeyLabel) -> Result<KeyInfo, Failure> {
+        self.0.key(label).await
+    }
+}
+
+#[async_trait(?Send)]
+impl Signer for BobSaysNo {
+    async fn approve(&self, approval: Approval) -> Result<Approved, Failure> {
+        if *approval.public_key() == substitute_public_key("bob") {
+            return Err(Failure::new(
+                ErrorKind::Forbidden,
+                "approval_refused",
+                "the person did not approve",
+            ));
+        }
+
+        self.0.approve(approval).await
+    }
+}
+
+#[scenario]
+async fn a_second_transaction_the_signer_refuses_leaves_the_identity_and_says_how_to_finish() {
+    let world = ExampleWorld::new();
+    let simple = SimplePorts {
+        signer: Rc::new(BobSaysNo(SubstituteSigner::with_keys(&["alice", "bob"]))),
+        ..world.simple_ports()
+    };
+    let flow = CallFlow::new(simple, world.networks()).mount::<XIdentityRouter>();
+
+    let refused = flow
+        .call(create_with(
+            "beta-team",
+            "alice",
+            json!({"active_key": "bob"}),
+            Consent::GivenInAdvance,
+        ))
+        .await
+        .unwrap_err();
+
+    assert_eq!(
+        (refused.code.as_str(), refused.error_type.as_str()),
+        ("active_key_not_accepted", "conflict")
+    );
+    assert!(refused.message.contains("approval_refused"), "{refused:?}");
+    assert!(
+        refused
+            .message
+            .contains("`x identity key accept beta-team --key bob` finishes it"),
+        "{refused:?}"
+    );
+    assert_eq!(effect_kinds(&refused), ["command_sent", "tx_broadcast"]);
+    assert_eq!(world.node.delivered_fees().len(), 1);
+    let bob = substitute_public_key("bob").address().to_string();
+    let shown = flow.call(show("beta-team")).await.unwrap();
+    assert_eq!(shown["identity"]["pending_active_key"], json!(bob));
+
+    // The way the error names finishes it.
+    let accepted = flow_on(&world)
+        .call(accept("beta-team", "bob", Consent::GivenInAdvance))
+        .await
+        .unwrap();
+    let shown = flow.call(show("beta-team")).await.unwrap();
+    assert_eq!(accepted["roles"], json!(["active"]));
+    assert_eq!(shown["identity"]["active_key"], json!(bob));
+}
+
+#[scenario]
+async fn an_acceptance_that_needs_more_gas_than_the_plan_s_limit_is_not_signed() {
+    let world = ExampleWorld::new();
+    world.node.script_simulated_gas(vec![100_000, 10_000_000]);
+    let flow = flow_on(&world);
+
+    let refused = flow
+        .call(create_with(
+            "beta-team",
+            "alice",
+            json!({"active_key": "bob"}),
+            Consent::GivenInAdvance,
+        ))
+        .await
+        .unwrap_err();
+
+    assert_eq!(refused.code, "acceptance_gas_over_limit");
+    assert!(refused.message.contains("15000000 gas"), "{refused:?}");
+    assert!(
+        refused
+            .message
+            .contains("`x identity key accept beta-team --key bob` finishes it"),
+        "{refused:?}"
+    );
+    assert_eq!(effect_kinds(&refused), ["command_sent", "tx_broadcast"]);
+    assert_eq!(world.node.delivered_fees().len(), 1);
+}
+
+#[scenario]
+async fn a_key_accepts_the_control_key_an_identity_offers_it() {
+    let world = ExampleWorld::new();
+    let flow = flow_on(&world);
+
+    let accepted = flow
+        .call(accept("globex", "alice", Consent::GivenInAdvance))
+        .await
+        .unwrap();
+
+    let alice = substitute_public_key("alice").address().to_string();
+    let shown = flow.call(show("globex")).await.unwrap();
+    assert_eq!(accepted["roles"], json!(["control"]));
+    assert_eq!(shown["identity"]["control_key"], json!(alice));
+    assert_eq!(shown["identity"]["pending_control_key"], Value::Null);
+}
+
+#[scenario]
+async fn a_key_offered_both_roles_accepts_both_in_one_transaction_the_active_first() {
+    let world = ExampleWorld::new();
+    let bob = substitute_public_key("bob").address();
+    let control = substitute_public_key("delta-control").address();
+    world.aura.add_identity("delta-team", &control, &control);
+    world.aura.offer_key("delta-team", KeyRole::Active, &bob);
+    world.aura.offer_key("delta-team", KeyRole::Control, &bob);
+    let flow = flow_on(&world);
+
+    let accepted = flow
+        .call(accept("delta-team", "bob", Consent::GivenInAdvance))
+        .await
+        .unwrap();
+
+    let shown = flow.call(show("delta-team")).await.unwrap();
+    assert_eq!(accepted["roles"], json!(["active", "control"]));
+    assert_eq!(world.node.delivered_fees().len(), 1);
+    assert_eq!(shown["identity"]["active_key"], json!(bob.to_string()));
+    assert_eq!(shown["identity"]["control_key"], json!(bob.to_string()));
+}
+
+#[scenario]
+async fn a_key_no_identity_offers_a_role_accepts_nothing() {
+    let world = ExampleWorld::new();
+    let flow = flow_on(&world);
+
+    let refused = flow
+        .call(accept("acme", "bob", Consent::GivenInAdvance))
+        .await
+        .unwrap_err();
+    let missing = flow
+        .call(accept("nobody", "bob", Consent::GivenInAdvance))
+        .await
+        .unwrap_err();
+
+    assert_eq!(
+        (refused.code.as_str(), refused.error_type.as_str()),
+        ("key_offer_not_found", "not_found")
+    );
+    assert_eq!(missing.code, "identity_not_found");
+    assert!(world.network.calls().iter().all(|call| !call.changing));
+}
+
+/// An offer whose issuer no longer controls the identity no longer counts (ID-51): the plan's
+/// simulation finds it, and the chain's refusal is the router's `key_offer_not_found`.
+#[scenario]
+async fn an_offer_of_a_former_controller_is_key_offer_not_found() {
+    let world = ExampleWorld::new();
+    let control = substitute_public_key("delta-control").address();
+    world.aura.add_identity("delta-team", &control, &control);
+    world.aura.offer_key(
+        "delta-team",
+        KeyRole::Active,
+        &substitute_public_key("bob").address(),
+    );
+    world.aura.offer_key(
+        "delta-team",
+        KeyRole::Control,
+        &substitute_public_key("alice").address(),
+    );
+    let flow = flow_on(&world);
+    flow.call(accept("delta-team", "alice", Consent::GivenInAdvance))
+        .await
+        .unwrap();
+
+    let refused = flow
+        .call(accept("delta-team", "bob", Consent::GivenInAdvance))
+        .await
+        .unwrap_err();
+
+    assert_eq!(refused.code, "key_offer_not_found");
+    assert!(
+        refused.message.contains("no longer its controller"),
+        "{refused:?}"
+    );
+    assert_eq!(world.node.delivered_fees().len(), 1);
 }

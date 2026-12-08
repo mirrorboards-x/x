@@ -1,13 +1,20 @@
 #!/bin/sh
 # The demo of the skeleton (x-spec, chapter "Szkielet"): x against the running `ax` localnet
 # `aura-local-1`, built as a release with the cargo feature `localnet-keys`. It stops nothing
-# and creates an identity and a service whose names carry a random suffix.
+# and creates identities and services whose names carry a random suffix.
 #
-# Every run acts with a fresh key: the chain lets a key be the active key of one identity only,
-# and the new identity's active key is the acting key. The demo writes a random secp256k1 key
-# into the localnet keys, funds its account from the validator's `tenant` through the node's own
-# CLI in the validator container (a transfer is not x's: decision A-29), and removes the key file
-# when it ends. The identity and the service stay on the localnet.
+# Every run acts with fresh keys: the chain lets a key be the active key of one identity only.
+# The demo writes two random secp256k1 keys into the localnet keys and funds the first, the
+# control key, from the validator's `tenant` through the node's own CLI in the validator
+# container (a transfer is not x's: decision A-29). With it, it creates two identities:
+#
+# - `demo-<suffix>`, whose active key is the control key itself, in one transaction;
+# - `demo-<suffix>-two`, whose active key is the second key, in two: the control key's
+#   transaction also sends the second key the fee of its acceptance and 2 AKT of funds, which
+#   create its account, and the second key accepts its offer in its own transaction. The second
+#   key, funded only so, then creates a service of that identity, locking its 1 AKT deposit.
+#
+# It removes the key files when it ends. The identities and services stay on the localnet.
 #
 # Usage: bin/localnet-demo.sh
 #   AX_VALIDATOR names another validator container (default: ax-aura-local-1-validator-0).
@@ -20,8 +27,11 @@ CONTAINER="${AX_VALIDATOR:-ax-aura-local-1-validator-0}"
 SUFFIX="$(LC_ALL=C tr -dc 'a-z0-9' </dev/urandom | head -c 6)"
 NAME="demo-$SUFFIX"
 KEY="demo-$SUFFIX"
+TWO="demo-$SUFFIX-two"
+ACTIVE_KEY="demo-$SUFFIX-active"
 KEYS="${XDG_DATA_HOME:-$HOME/.local/share}/x/localnet-keys"
 KEY_FILE="$KEYS/$KEY.key"
+ACTIVE_KEY_FILE="$KEYS/$ACTIVE_KEY.key"
 
 echo "== building x (release, localnet-keys)" >&2
 cargo build --locked --release --quiet -p x-host-terminal --features localnet-keys
@@ -37,11 +47,12 @@ step version
 step network list
 step chain status --network localnet
 
-printf '\n# a fresh key %s in %s\n' "$KEY" "$KEYS"
+printf '\n# fresh keys %s and %s in %s\n' "$KEY" "$ACTIVE_KEY" "$KEYS"
 umask 077
 mkdir -p "$KEYS"
+trap 'rm -f "$KEY_FILE" "$ACTIVE_KEY_FILE"' EXIT
 openssl rand -hex 32 > "$KEY_FILE"
-trap 'rm -f "$KEY_FILE"' EXIT
+openssl rand -hex 32 > "$ACTIVE_KEY_FILE"
 
 step key list
 ADDRESS="$("$X" key list -o csv | awk -F, -v key="$KEY" '$1 == key { print $3 }')"
@@ -74,3 +85,23 @@ step service create "$NAME:public" --kind xmcp --capabilities-hash "$HASH" \
   --key "$KEY" --network localnet --yes
 step service list "$NAME" --network localnet
 step service show "$NAME:public" --network localnet
+
+printf '\n# %s: the active key %s, which has no account yet, accepts in its own transaction\n' \
+  "$TWO" "$ACTIVE_KEY"
+step identity create "$TWO" --active-key "$ACTIVE_KEY" --active-key-funds 2000000 \
+  --key "$KEY" --network localnet --preview
+step identity create "$TWO" --active-key "$ACTIVE_KEY" --active-key-funds 2000000 \
+  --key "$KEY" --network localnet --yes -o json
+step identity show "$TWO" --network localnet -o json
+ACTIVE_ADDRESS="$("$X" key list -o csv | awk -F, -v key="$ACTIVE_KEY" '$1 == key { print $3 }')"
+ACCEPTED="$("$X" identity show "$TWO" --network localnet -o json | jq -r '.identity.active_key')"
+if [ "$ACCEPTED" != "$ACTIVE_ADDRESS" ]; then
+  echo "the active key of $TWO is $ACCEPTED, not $ACTIVE_ADDRESS" >&2
+  exit 1
+fi
+step account show "$ACTIVE_ADDRESS" --network localnet
+
+HASH="$(printf '%s capabilities' "$TWO" | shasum -a 256 | cut -d ' ' -f 1)"
+step service create "$TWO:public" --kind xmcp --capabilities-hash "$HASH" \
+  --key "$ACTIVE_KEY" --network localnet --yes
+step service show "$TWO:public" --network localnet

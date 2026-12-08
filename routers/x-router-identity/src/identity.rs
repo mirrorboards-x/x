@@ -22,6 +22,8 @@ pub struct Identity {
     pub active_key: Option<String>,
     /// An active key offered and not yet accepted.
     pub pending_active_key: Option<String>,
+    /// A control key offered and not yet accepted.
+    pub pending_control_key: Option<String>,
     /// What the identity locked.
     pub deposit: Coin,
 }
@@ -43,6 +45,7 @@ impl Identity {
             control_key: identity.control_key,
             active_key: present(identity.active_key),
             pending_active_key: present(identity.pending_active_key),
+            pending_control_key: present(identity.pending_control_key),
             deposit: coin_of(identity.deposit)?,
         })
     }

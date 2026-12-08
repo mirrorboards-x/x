@@ -436,6 +436,7 @@ fn read_fields(id: &str, schema: &Value) -> Result<Vec<RequestField>, ContractEr
         if is_the_plan_digest {
             continue;
         }
+        let property = without_null(property);
 
         let Some(value) = value_of(property) else {
             return refuse(
@@ -466,6 +467,22 @@ fn read_fields(id: &str, schema: &Value) -> Result<Vec<RequestField>, ContractEr
     });
 
     Ok(fields)
+}
+
+/// The schema of a property without its `null`: an optional field whose type is a schema of
+/// its own, e.g. `Option<DecimalString>`, is `oneOf` of `null` and that schema, which carries
+/// the description.
+fn without_null(property: &Value) -> &Value {
+    let Some(Value::Array(alternatives)) = property.get("oneOf") else {
+        return property;
+    };
+    let is_null = |schema: &Value| schema.get("type").and_then(Value::as_str) == Some("null");
+
+    match alternatives.as_slice() {
+        [first, second] if is_null(first) => second,
+        [first, second] if is_null(second) => first,
+        _ => property,
+    }
 }
 
 /// The value of a property: text, a whole number or a yes/no, optional or not.

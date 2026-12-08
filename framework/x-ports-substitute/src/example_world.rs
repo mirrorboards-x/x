@@ -11,8 +11,11 @@
 //! | `bob` | account 8, sequence 0, 2500000 uakt |
 //! | `acme` | identity 1, top level |
 //! | `acme:public` | service 1, kind `xmcp`, capabilities hash [`ExampleWorld::CAPABILITIES_HASH`] |
+//! | `globex` | identity 2, top level, of keys nobody holds here; offers `alice` its control key |
 
 use std::rc::Rc;
+
+use aura_chain_sdk::aura::identity::v1::KeyRole;
 use std::sync::Arc;
 
 use x_core::Network;
@@ -66,6 +69,12 @@ impl ExampleWorld {
         let capabilities_hash =
             hex::decode(Self::CAPABILITIES_HASH).expect("the capabilities hash is hex");
         aura.add_service("acme", "public", "xmcp", &capabilities_hash);
+        aura.add_identity(
+            "globex",
+            &substitute_public_key("globex-control").address(),
+            &substitute_public_key("globex-active").address(),
+        );
+        aura.offer_key("globex", KeyRole::Control, &alice);
 
         let network = Rc::new(SubstituteNetwork::with_clock(clock.clone()));
         network.place(&localnet.rpc, node.clone());

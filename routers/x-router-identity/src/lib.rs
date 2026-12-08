@@ -4,8 +4,13 @@
 //! - `identity list --control-key <ADDRESS>` gives the identities of a control key
 //!   (`IdentitiesByControlKey`);
 //! - `identity create <NAME>` sends `MsgCreateIdentity` signed by the acting key, which becomes
-//!   the control key; the active key is the same address unless `--active-key` names another
-//!   (ID-46, ID-47). Its plan shows the name's price, the deposit and the fee, and needs
+//!   the control key; the active key is the same key, accepted at once (ID-46, ID-47), unless
+//!   `--active-key` names another key of the signer by its label. That one gets the fee of its
+//!   acceptance and `--active-key-funds` in the same transaction and accepts its offer in a
+//!   second, signed by itself. Its plan shows the name's price, the deposit and both fees, and
+//!   needs consent;
+//! - `identity key accept <NAME>` accepts every key role the identity offers the acting key,
+//!   active and control, in one transaction; its plan shows the roles and the fee, and needs
 //!   consent.
 
 #![forbid(unsafe_code)]
@@ -21,5 +26,7 @@ korea_core::neutral_router! {
     command_ports: ports::IdentityPorts,
     namespace: "identity",
     description: "Show, list and create the identities of Aura's registry.",
-    groups: {},
+    groups: {
+        "key": "The keys of an identity: accept the roles it offers the acting key.",
+    },
 }

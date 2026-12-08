@@ -4,6 +4,10 @@
 //! [`Chain`] extends it with [`Chain::submit`], which signs through the signer port, broadcasts
 //! and waits for the block.
 //!
+//! The key that signs is an argument of [`ChainRead::estimate`] and [`Chain::submit`], never
+//! taken from the call: an operation passes the acting key, or another key of the signer it
+//! named, e.g. the active key that accepts its offer in `identity create`.
+//!
 //! | Call | Way to the node |
 //! |------|-----------------|
 //! | [`ChainRead::status`] | `status` |
@@ -50,7 +54,8 @@ use pbjson_types::Any;
 use prost::{Message, Name};
 use serde_json::{Value, json};
 use x_core::{
-    Address, CallContext, Coin, DecimalString, Failure, Network, SafeInteger, Transaction,
+    Address, CallContext, Coin, DecimalString, Failure, Network, PublicKey, SafeInteger,
+    Transaction,
 };
 
 use self::effects::{TX_BROADCAST, TxBroadcast};
@@ -360,16 +365,36 @@ impl Account {
     }
 }
 
-/// What a transaction of the acting key uses: gas and fee. The plan of a command shows it, and
+/// What a transaction asks for: gas and fee. The plan of a command shows it, and
 /// [`Chain::submit`] signs the same.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Estimate {
-    /// The gas a simulation used.
-    pub gas_used: u64,
-    /// The gas the transaction asks for: the gas used times the network's adjustment.
+    /// The gas the transaction asks for: the gas a simulation used times the network's
+    /// adjustment ([`ChainRead::estimate`]), or a fixed limit ([`Estimate::of_gas`]).
     pub gas_wanted: u64,
     /// The fee: the gas wanted times the network's gas price, rounded up.
     pub fee: Coin,
+}
+
+impl Estimate {
+    /// The estimate of a transaction that asks for `gas_wanted`, a limit the caller fixed: the
+    /// fee is the gas times the network's gas price, rounded up, as for a simulated one. A
+    /// plan shows it for a transaction nothing can simulate before an earlier one is in a block.
+    pub fn of_gas(network: &Network, gas_wanted: u64) -> Result<Self, Failure> {
+        let not_computable = |problem: String| FEE_NOT_COMPUTABLE.failure(problem);
+        let price = network.gas_price().map_err(not_computable)?;
+        let fee_amount = price
+            .times_rounded_up(gas_wanted)
+            .ok_or_else(|| not_computable("the fee is too large".to_owned()))?;
+
+        Ok(Self {
+            gas_wanted,
+            fee: Coin {
+                denom: network.fee_denom.clone(),
+                amount: DecimalString::from(fee_amount),
+            },
+        })
+    }
 }
 
 /// A transaction a block took.
@@ -617,10 +642,14 @@ impl ChainRead {
         Account::of_any(address, &any).map(Some)
     }
 
-    /// The account of the acting key: `account_not_found` without one, `account_cannot_sign`
-    /// for a module's account.
-    async fn acting_account(&self, context: &CallContext) -> Result<Account, Failure> {
-        let address = context.required_actor()?.address();
+    /// The account of the key that signs: `account_not_found` without one,
+    /// `account_cannot_sign` for a module's account.
+    async fn signing_account(
+        &self,
+        context: &CallContext,
+        signing_key: &PublicKey,
+    ) -> Result<Account, Failure> {
+        let address = signing_key.address();
 
         let account = self.account(context, &address).await?.ok_or_else(|| {
             ACCOUNT_NOT_FOUND.failure(format!(
@@ -636,19 +665,19 @@ impl ChainRead {
         Ok(account)
     }
 
-    /// What a transaction of `messages` signed by the acting key uses: it is simulated with an
+    /// What a transaction of `messages` signed by `signing_key` uses: it is simulated with an
     /// empty signature, and its gas and fee follow the network's adjustment and price. A
     /// command's plan shows it, and the command signs it ([`Chain::submit`]).
     pub async fn estimate(
         &self,
         context: &CallContext,
+        signing_key: &PublicKey,
         messages: &[TxMessage],
     ) -> Result<Estimate, ChainError> {
         let network = context.required_network()?;
-        let actor = context.required_actor()?;
-        let account = self.acting_account(context).await?;
+        let account = self.signing_account(context, signing_key).await?;
 
-        let unsigned = UnsignedTx::new(messages, &actor.public_key, account.sequence, None);
+        let unsigned = UnsignedTx::new(messages, signing_key, account.sequence, None);
         let request = SimulateRequest {
             tx_bytes: unsigned.with_empty_signature().into(),
             ..Default::default()
@@ -662,22 +691,11 @@ impl ChainRead {
 
         let not_computable = |problem: String| FEE_NOT_COMPUTABLE.failure(problem);
         let adjustment = network.gas_adjustment().map_err(not_computable)?;
-        let price = network.gas_price().map_err(not_computable)?;
         let gas_wanted = adjustment
             .times_rounded_up(gas_used)
             .ok_or_else(|| not_computable("the gas wanted is too large".to_owned()))?;
-        let fee_amount = price
-            .times_rounded_up(gas_wanted)
-            .ok_or_else(|| not_computable("the fee is too large".to_owned()))?;
 
-        Ok(Estimate {
-            gas_used,
-            gas_wanted,
-            fee: Coin {
-                denom: network.fee_denom.clone(),
-                amount: DecimalString::from(fee_amount),
-            },
-        })
+        Estimate::of_gas(network, gas_wanted).map_err(ChainError::from)
     }
 
     /// Looks for the transaction `hash` after short pauses until a block took it or the
@@ -762,13 +780,13 @@ impl Chain {
         self.read.clone()
     }
 
-    /// Sends a transaction of `messages`, signed by the acting key, with the gas and fee of
+    /// Sends a transaction of `messages`, signed by `signing_key`, with the gas and fee of
     /// `estimate`, the one its plan showed, and waits for its block. It never simulates again,
     /// so the fee signed is the fee shown:
     ///
     /// 1. checks the node's `chain_id` against the network's, `chain_id_mismatch` before
     ///    anything is signed;
-    /// 2. reads the acting key's account, `account_not_found` without one and
+    /// 2. reads the signing key's account, `account_not_found` without one and
     ///    `account_cannot_sign` for a module's;
     /// 3. asks the signer to approve the `SignDoc` (decision X-12);
     /// 4. broadcasts the `TxRaw` with `broadcast_tx_sync`; every outcome but a readable refusal
@@ -778,18 +796,18 @@ impl Chain {
     pub async fn submit(
         &self,
         context: &CallContext,
+        signing_key: &PublicKey,
         messages: Vec<TxMessage>,
         estimate: &Estimate,
     ) -> Result<Submitted, ChainError> {
         let network = context.required_network()?.clone();
-        let actor = context.required_actor()?.clone();
 
         self.read.check_chain_id(context).await?;
-        let account = self.read.acting_account(context).await?;
+        let account = self.read.signing_account(context, signing_key).await?;
 
         let unsigned = UnsignedTx::new(
             &messages,
-            &actor.public_key,
+            signing_key,
             account.sequence,
             Some((&estimate.fee, estimate.gas_wanted)),
         );
@@ -797,7 +815,7 @@ impl Chain {
         let approved = self
             .signer
             .approve(Approval::Transaction {
-                public_key: actor.public_key,
+                public_key: *signing_key,
                 sign_doc,
             })
             .await?;

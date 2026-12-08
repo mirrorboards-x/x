@@ -10,8 +10,8 @@
 //! | `check_tx` | the decoding, each message's `ValidateBasic`, the sequence and the signature | the error's own codespace and code, the log `<message>: <description>` |
 //! | the block | every message's handler, in order | the error's own codespace and code, the log `failed to execute message; message index: <i>: <message>: <description>` |
 //!
-//! The auth module's `Account`, the bank's `AllBalances` and the tx service's `Simulate` are
-//! built in; a test answers any other query and message with typed handlers
+//! The auth module's `Account`, the bank's `AllBalances` and `MsgSend` and the tx service's
+//! `Simulate` are built in; a test answers any other query and message with typed handlers
 //! ([`SubstituteNode::answer_query`], [`SubstituteNode::answer_message`]) that refuse with a
 //! [`NodeRefusal`], a registered error wrapped with a message as `errorsmod.Wrapf` makes it. A
 //! list answers [`PAGE_LIMIT`] items a page, as the SDK does, and names the next page in
@@ -24,7 +24,9 @@ use std::rc::Rc;
 use aura_chain_sdk::cosmos::auth::v1beta1::{
     BaseAccount, ModuleAccount, QueryAccountRequest, QueryAccountResponse,
 };
-use aura_chain_sdk::cosmos::bank::v1beta1::{QueryAllBalancesRequest, QueryAllBalancesResponse};
+use aura_chain_sdk::cosmos::bank::v1beta1::{
+    MsgSend, MsgSendResponse, QueryAllBalancesRequest, QueryAllBalancesResponse,
+};
 use aura_chain_sdk::cosmos::base::abci::v1beta1::{GasInfo, TxMsgData};
 use aura_chain_sdk::cosmos::base::query::v1beta1::{PageRequest, PageResponse};
 use aura_chain_sdk::cosmos::base::v1beta1::Coin as ChainCoin;
@@ -108,10 +110,16 @@ impl NodeError {
 pub const SDK_TX_DECODE: NodeError = NodeError::sdk(2, "tx parse error", GrpcCode::Unknown);
 pub const SDK_UNAUTHORIZED: NodeError =
     NodeError::sdk(4, "unauthorized", GrpcCode::Unauthenticated);
+pub const SDK_INSUFFICIENT_FUNDS: NodeError =
+    NodeError::sdk(5, "insufficient funds", GrpcCode::Unknown);
 pub const SDK_UNKNOWN_REQUEST: NodeError = NodeError::sdk(6, "unknown request", GrpcCode::Unknown);
+pub const SDK_INVALID_ADDRESS: NodeError =
+    NodeError::sdk(7, "invalid address", GrpcCode::InvalidArgument);
 pub const SDK_UNKNOWN_ADDRESS: NodeError = NodeError::sdk(9, "unknown address", GrpcCode::Unknown);
 pub const SDK_INVALID_REQUEST: NodeError =
     NodeError::sdk(18, "invalid request", GrpcCode::InvalidArgument);
+pub const SDK_INVALID_COINS: NodeError =
+    NodeError::sdk(10, "invalid coins", GrpcCode::InvalidArgument);
 pub const SDK_KEY_NOT_FOUND: NodeError = NodeError::sdk(22, "key not found", GrpcCode::NotFound);
 pub const SDK_WRONG_SEQUENCE: NodeError =
     NodeError::sdk(32, "incorrect account sequence", GrpcCode::Unknown);
@@ -562,6 +570,12 @@ impl SubstituteNode {
             .map_err(|error| refuse(SDK_TX_DECODE, error.to_string()))?;
 
         for message in &body.messages {
+            if message.type_url == MsgSend::type_url() {
+                validate_send(&decode_send(message).map_err(|refusal| TxFailure::of(&refusal))?)
+                    .map_err(|refusal| TxFailure::of(&refusal))?;
+                continue;
+            }
+
             let handlers = self.state.borrow().messages.get(&message.type_url).cloned();
             let handlers = handlers.ok_or_else(|| {
                 refuse(
@@ -654,14 +668,89 @@ impl SubstituteNode {
         let mut responses = Vec::new();
 
         for (index, message) in checked.messages.iter().enumerate() {
-            let handlers = self.state.borrow().messages.get(&message.type_url).cloned();
-            let handlers = handlers.expect("the check found a handler of every message");
-            let response = (handlers.deliver)(&checked.signer, message, execution)
-                .map_err(|refusal| TxFailure::of_message(index, &refusal))?;
-            responses.push(response);
+            let response = if message.type_url == MsgSend::type_url() {
+                decode_send(message).and_then(|send| self.send(&checked.signer, &send, execution))
+            } else {
+                let handlers = self.state.borrow().messages.get(&message.type_url).cloned();
+                let handlers = handlers.expect("the check found a handler of every message");
+
+                (handlers.deliver)(&checked.signer, message, execution)
+            };
+            responses.push(response.map_err(|refusal| TxFailure::of_message(index, &refusal))?);
         }
 
         Ok(responses)
+    }
+
+    /// The bank's `MsgSend` by `signer`: its coins move from the sender to the recipient, whose
+    /// account the transfer creates when it has none, with the next account number. A
+    /// simulation only checks.
+    fn send(
+        &self,
+        signer: &Address,
+        send: &MsgSend,
+        execution: Execution,
+    ) -> Result<Any, NodeRefusal> {
+        if send.from_address != signer.as_str() {
+            return Err(
+                SDK_UNAUTHORIZED.wrap(format!("{} is not the signer {signer}", send.from_address))
+            );
+        }
+
+        let mut state = self.state.borrow_mut();
+        let mut sender_balances = state
+            .accounts
+            .get(&send.from_address)
+            .map(|account| account.balances.clone())
+            .unwrap_or_default();
+        for coin in &send.amount {
+            let amount = amount_of(coin);
+            match sender_balances
+                .iter_mut()
+                .find(|(denom, _)| *denom == coin.denom)
+            {
+                Some((_, balance)) if *balance >= amount => *balance -= amount,
+                _ => {
+                    return Err(SDK_INSUFFICIENT_FUNDS.wrap(format!(
+                        "spendable balance is smaller than {}{}",
+                        coin.amount, coin.denom
+                    )));
+                }
+            }
+        }
+
+        if execution == Execution::Block {
+            let next_number = state
+                .accounts
+                .values()
+                .map(|account| account.account_number)
+                .max()
+                .map_or(0, |number| number + 1);
+            if let Some(sender) = state.accounts.get_mut(&send.from_address) {
+                sender.balances = sender_balances;
+            }
+            let recipient = state
+                .accounts
+                .entry(send.to_address.clone())
+                .or_insert_with(|| NodeAccount::base(next_number, 0, Vec::new()));
+            for coin in &send.amount {
+                match recipient
+                    .balances
+                    .iter_mut()
+                    .find(|(denom, _)| *denom == coin.denom)
+                {
+                    Some((_, balance)) => *balance += amount_of(coin),
+                    None => recipient
+                        .balances
+                        .push((coin.denom.clone(), amount_of(coin))),
+                }
+            }
+        }
+
+        Ok(Any {
+            type_url: MsgSendResponse::type_url(),
+            value: MsgSendResponse {}.encode_to_vec().into(),
+        })
     }
 
     fn broadcast_tx_sync(&self, params: &Value) -> Value {
@@ -768,6 +857,32 @@ impl NodeRefusal {
             log: self.text(),
         }
     }
+}
+
+/// The bank's `MsgSend` in `any`.
+fn decode_send(any: &Any) -> Result<MsgSend, NodeRefusal> {
+    MsgSend::decode(any.value.as_ref())
+        .map_err(|error| SDK_TX_DECODE.wrap(format!("the message is no MsgSend: {error}")))
+}
+
+/// `ValidateBasic` of the bank's `MsgSend`: two addresses and positive whole amounts.
+fn validate_send(send: &MsgSend) -> Result<(), NodeRefusal> {
+    for address in [&send.from_address, &send.to_address] {
+        Address::parse(address).map_err(|reason| SDK_INVALID_ADDRESS.wrap(reason))?;
+    }
+    let is_positive = |coin: &ChainCoin| coin.amount.parse::<u128>().is_ok_and(|amount| amount > 0);
+    if send.amount.is_empty() || !send.amount.iter().all(is_positive) {
+        return Err(SDK_INVALID_COINS.wrap(format!("{:?}", send.amount)));
+    }
+
+    Ok(())
+}
+
+/// The amount of a coin `validate_send` checked.
+fn amount_of(coin: &ChainCoin) -> u128 {
+    coin.amount
+        .parse()
+        .expect("the check took only whole amounts")
 }
 
 /// The gas a transaction uses.

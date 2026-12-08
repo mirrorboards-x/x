@@ -1,13 +1,21 @@
 plan:
   1. create the identity `beta-team` controlled by aura1dp3qa77cvdc6rzytlu96aftw7exzp0ekrzz07u
-  2. offer aura1lm34hgxcg0pmxhvghyg65axhhqj4u3kxqczcd4 the active key; it acts once its owner accepts
-  3. pay 5000000 uakt for the name and lock a deposit of 5000000 uakt
-  4. pay a fee of 3750 uakt for 150000 gas
+  2. offer aura1lm34hgxcg0pmxhvghyg65axhhqj4u3kxqczcd4 (`bob`) the active key
+  3. send aura1lm34hgxcg0pmxhvghyg65axhhqj4u3kxqczcd4 1005000 uakt: 5000 uakt for the fee of its acceptance and 1000000 uakt of funds
+  4. pay 5000000 uakt for the name and lock a deposit of 5000000 uakt
+  5. pay a fee of 5250 uakt for 210000 gas, signed by `alice`
+  6. then, in a second transaction, accept the active key and pay a fee of 5000 uakt for 200000 gas, signed by `bob`
 
 name: beta-team
 control_key: aura1dp3qa77cvdc6rzytlu96aftw7exzp0ekrzz07u
 active_key: aura1lm34hgxcg0pmxhvghyg65axhhqj4u3kxqczcd4
 name_price: denom: uakt, amount: 5000000
 deposit: denom: uakt, amount: 5000000
-gas: 150000
-fee: denom: uakt, amount: 3750
+gas: 210000
+fee: denom: uakt, amount: 5250
+
+acceptance:
+  label: bob
+  sent: denom: uakt, amount: 1005000
+  gas: 200000
+  fee: denom: uakt, amount: 5000

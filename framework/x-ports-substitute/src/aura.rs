@@ -11,7 +11,10 @@ use aura_chain_sdk::cosmos::base::v1beta1::Coin as ChainCoin;
 use x_core::Address;
 use x_ports::chain::{QueryMethod, RegisteredError};
 
-use crate::chain_node::{Execution, GrpcCode, NodeError, NodeRefusal, SubstituteNode, page_of};
+use crate::chain_node::{
+    Execution, GrpcCode, NodeError, NodeRefusal, SDK_INVALID_ADDRESS, SDK_UNAUTHORIZED,
+    SubstituteNode, page_of,
+};
 
 /// An error of a module of Aura, as its `types/errors.go` registers it.
 const fn module_error(
@@ -39,6 +42,14 @@ pub const IDENTITY_NAME_TAKEN: NodeError =
     module_error("identity", 4, "name taken", GrpcCode::AlreadyExists);
 pub const IDENTITY_KEY_IN_USE: NodeError =
     module_error("identity", 5, "key in use", GrpcCode::AlreadyExists);
+pub const IDENTITY_NO_KEY_OFFER: NodeError =
+    module_error("identity", 13, "no key offer", GrpcCode::FailedPrecondition);
+pub const IDENTITY_INVALID_KEY_ROLE: NodeError = module_error(
+    "identity",
+    20,
+    "invalid key role",
+    GrpcCode::InvalidArgument,
+);
 pub const IDENTITY_DISABLED: NodeError = module_error(
     "identity",
     9,
@@ -221,6 +232,30 @@ impl SubstituteAura {
         id
     }
 
+    /// Offers `key` the role `role` of the identity `name`, as its control key does with
+    /// `MsgOfferKey`: the offer's issuer is the identity's control key.
+    pub fn offer_key(&self, name: &str, role: identity::KeyRole, key: &Address) {
+        let mut registry = self.registry.borrow_mut();
+        let found = registry
+            .identities
+            .iter_mut()
+            .find(|identity| identity.name == name)
+            .expect("a key is offered by an identity that exists");
+        let issuer = found.control_key.clone();
+
+        match role {
+            identity::KeyRole::Active => {
+                found.pending_active_key = key.as_str().to_owned();
+                found.pending_active_issuer = issuer;
+            }
+            identity::KeyRole::Control => {
+                found.pending_control_key = key.as_str().to_owned();
+                found.pending_control_issuer = issuer;
+            }
+            identity::KeyRole::Unspecified => panic!("a key is offered in a role"),
+        }
+    }
+
     /// Adds a public service of the identity `identity_name`.
     pub fn add_service(
         &self,
@@ -323,28 +358,101 @@ impl SubstituteAura {
                 }
 
                 // ID-47: an active key equal to the signer is accepted at once; another one waits
-                // for its owner to accept it.
+                // for its owner to accept it, offered by the control key.
                 let accepted_at_once = message.active_key == signer.as_str();
+                let (active_key, pending_active_key, pending_active_issuer) = if accepted_at_once {
+                    (message.active_key, String::new(), String::new())
+                } else {
+                    (
+                        String::new(),
+                        message.active_key,
+                        message.control_key.clone(),
+                    )
+                };
                 registry.identities.push(identity::Identity {
                     id,
                     name: message.name,
                     control_key: message.control_key,
-                    active_key: if accepted_at_once {
-                        message.active_key.clone()
-                    } else {
-                        String::new()
-                    },
-                    pending_active_key: if accepted_at_once {
-                        String::new()
-                    } else {
-                        message.active_key
-                    },
+                    active_key,
+                    pending_active_key,
+                    pending_active_issuer,
                     status: identity::IdentityStatus::Enabled as i32,
                     deposit: Some(coin(TOP_LEVEL_DEPOSIT)),
                     ..Default::default()
                 });
 
                 Ok(identity::MsgCreateIdentityResponse { identity_id: id })
+            },
+        );
+
+        let registry = self.registry.clone();
+        node.answer_message(
+            validate_accept_key,
+            move |signer: &Address, message: identity::MsgAcceptKey, execution| {
+                if message.key != signer.as_str() {
+                    return Err(SDK_UNAUTHORIZED.wrap(format!(
+                        "the key {} is not the signer {signer}",
+                        message.key
+                    )));
+                }
+
+                let mut registry = registry.borrow_mut();
+                let role = identity::KeyRole::try_from(message.role)
+                    .unwrap_or(identity::KeyRole::Unspecified);
+                let is_in_use = role == identity::KeyRole::Active
+                    && registry
+                        .identities
+                        .iter()
+                        .any(|identity| identity.active_key == message.key);
+                let found = registry
+                    .identities
+                    .iter_mut()
+                    .find(|identity| identity.name == message.name)
+                    .ok_or_else(|| IDENTITY_NOT_FOUND.wrap(format!("name {:?}", message.name)))?;
+
+                let (offered, issuer) = match role {
+                    identity::KeyRole::Active => {
+                        (&found.pending_active_key, &found.pending_active_issuer)
+                    }
+                    _ => (&found.pending_control_key, &found.pending_control_issuer),
+                };
+                if *offered != message.key {
+                    return Err(IDENTITY_NO_KEY_OFFER.wrap(format!(
+                        "identity {} offers no {} key to {}",
+                        found.id,
+                        role.as_str_name(),
+                        message.key
+                    )));
+                }
+                // ID-51: an offer counts only while its issuer still controls the identity.
+                if *issuer != found.control_key {
+                    return Err(IDENTITY_NO_KEY_OFFER.wrap(format!(
+                        "the {} offer of identity {} was made by {issuer}, no longer its controller",
+                        role.as_str_name(),
+                        found.id
+                    )));
+                }
+                if is_in_use {
+                    return Err(IDENTITY_KEY_IN_USE.wrap(format!("{} is an active key", message.key)));
+                }
+                if execution == Execution::Simulation {
+                    return Ok(identity::MsgAcceptKeyResponse {});
+                }
+
+                match role {
+                    identity::KeyRole::Active => {
+                        found.active_key = message.key;
+                        found.pending_active_key.clear();
+                        found.pending_active_issuer.clear();
+                    }
+                    _ => {
+                        found.control_key = message.key;
+                        found.pending_control_key.clear();
+                        found.pending_control_issuer.clear();
+                    }
+                }
+
+                Ok(identity::MsgAcceptKeyResponse {})
             },
         );
     }
@@ -448,6 +556,21 @@ impl SubstituteAura {
             },
         );
     }
+}
+
+/// `ValidateBasic` of `MsgAcceptKey`: an address, a name and a role.
+fn validate_accept_key(message: &identity::MsgAcceptKey) -> Result<(), NodeRefusal> {
+    Address::parse(&message.key)
+        .map_err(|reason| SDK_INVALID_ADDRESS.wrap(format!("key: {reason}")))?;
+    if message.name.is_empty() {
+        return Err(IDENTITY_INVALID_NAME.wrap("the name is empty"));
+    }
+    let role = identity::KeyRole::try_from(message.role).unwrap_or(identity::KeyRole::Unspecified);
+    if role == identity::KeyRole::Unspecified {
+        return Err(IDENTITY_INVALID_KEY_ROLE.wrap(format!("role {}", message.role)));
+    }
+
+    Ok(())
 }
 
 /// `ValidateBasic` of `MsgCreateService`: a label for a name, and for a public service a kind of

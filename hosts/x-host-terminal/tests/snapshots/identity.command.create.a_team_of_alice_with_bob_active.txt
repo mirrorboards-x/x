@@ -1,9 +1,16 @@
-id: 2
+id: 3
 name: beta-team
 
 transaction:
-  hash: B05EFA1F1164D82B40495BDC2BCBA2699D78E621B6A239E4F16D5CF331B9FFE6
+  hash: 4B6145DADC8F067F9EC61DBCDFA422FD32A9938C1701071BDDD881C7AA0F1F4F
   height: 1201
-  gas_wanted: 150000
+  gas_wanted: 210000
+  gas_used: 140000
+  fee: denom: uakt, amount: 5250
+
+acceptance:
+  hash: 5B5CEFB6CFDADFECAAE30D77B1673541A8B47AC1A0286E07FDE35045FCE33048
+  height: 1202
+  gas_wanted: 200000
   gas_used: 100000
-  fee: denom: uakt, amount: 3750
+  fee: denom: uakt, amount: 5000

@@ -16,7 +16,8 @@ This is the skeleton: it proves the architecture end to end on the `ax` localnet
 | `x account show <ADDRESS>` | an account's type (`base`, `module`, `continuous_vesting`, `delayed_vesting`, `periodic_vesting`, `permanent_locked`), number, sequence and balances |
 | `x identity show <NAME>` | the identity of a name |
 | `x identity list --control-key <ADDRESS>` | the identities of a control key |
-| `x identity create <NAME>` | `MsgCreateIdentity` by the acting key; a plan that needs consent |
+| `x identity create <NAME>` | `MsgCreateIdentity` by the acting key, the control key; with `--active-key <LABEL>` of another key also a `MsgSend` of `--active-key-funds` and the fee of a second transaction, `MsgAcceptKey`, which that key signs; a plan that needs consent |
+| `x identity key accept <NAME>` | `MsgAcceptKey` of every role the identity offers the acting key; a plan that needs consent |
 | `x service show <ADDRESS>` | the service of an address `<identity>:<name>` |
 | `x service list <IDENTITY>` | the services of an identity |
 | `x service create <ADDRESS>` | `MsgCreateService` with `--kind` and `--capabilities-hash`; a plan that needs consent |
@@ -196,11 +197,15 @@ container `ax-aura-local-1-validator-0`):
 bin/localnet-demo.sh
 ```
 
-It builds `x` as a release with `localnet-keys` and acts with a fresh key on every run, since the
-chain lets a key be the active key of one identity only: it writes a random key `demo-<suffix>`
-into `$XDG_DATA_HOME/x/localnet-keys/`, funds its account from the validator's `tenant` with the
-node's own CLI in the validator container, reads the chain, the key and its account, creates the
-identity `demo-<suffix>` (plan first with `--preview`, then with `--yes`) and its service
-`demo-<suffix>:public`, reads both back and removes the key file. The identity and the service
-stay on the localnet; it stops nothing. `bin/localnet-key.sh <label>` exports a key of the
+It builds `x` as a release with `localnet-keys` and acts with fresh keys on every run, since the
+chain lets a key be the active key of one identity only: it writes random keys `demo-<suffix>`
+and `demo-<suffix>-active` into `$XDG_DATA_HOME/x/localnet-keys/`, funds the first from the
+validator's `tenant` with the node's own CLI in the validator container, reads the chain, the keys
+and the account, creates the identity `demo-<suffix>` (plan first with `--preview`, then with
+`--yes`) and its service `demo-<suffix>:public`, and reads both back. Then it creates
+`demo-<suffix>-two` with `--active-key demo-<suffix>-active --active-key-funds 2000000`: the first
+transaction funds the second key, which has no account before, and the second key accepts its
+offer in its own transaction; the demo checks that the identity shows it as the active key, and
+the second key creates the service `demo-<suffix>-two:public`. It removes the key files at the
+end. The identities and the services stay on the localnet; it stops nothing. `bin/localnet-key.sh <label>` exports a key of the
 validator's `test` keyring into the localnet keys by hand.

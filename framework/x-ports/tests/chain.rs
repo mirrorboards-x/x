@@ -1,8 +1,9 @@
 //! The chain port on the substitute simple ports (x-spec, chapter "Łańcuch"): the check of the
 //! node's chain id before any call, the node's status, typed queries and their pages, accounts
 //! of every type, a strict reading of the node's answers, and a transaction from its signature
-//! with the fee given to its block, with the effects it reports on every outcome. Natively and
-//! as WASM: `bin/test-scenarios.sh framework/x-ports chain`.
+//! with the fee given to its block, signed by the key the operation passes, with the effects it
+//! reports on every outcome. Natively and as WASM: `bin/test-scenarios.sh framework/x-ports
+//! chain`.
 
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
@@ -55,13 +56,12 @@ const IDENTITY_ERRORS: &[RegisteredError] = &[
     },
 ];
 
-fn context_of(key: Option<&str>) -> CallContext {
+/// The context of a call on the localnet. It names no acting key: the chain port takes the key
+/// that signs as an argument.
+fn localnet_context() -> CallContext {
     CallContext::new(CallContextOptions {
         network: Network::built_in(LOCALNET),
-        actor: key.map(|label| Actor {
-            label: KeyLabel::parse(label).unwrap(),
-            public_key: substitute_public_key(label),
-        }),
+        actor: None,
         cancellation: Cancellation::new(),
     })
 }
@@ -79,7 +79,6 @@ fn create(name: &str, key: &str) -> TxMessage {
 /// The fee a plan showed: 150000 gas for 3750 uakt.
 fn shown_fee() -> Estimate {
     Estimate {
-        gas_used: 100_000,
         gas_wanted: 150_000,
         fee: Coin {
             denom: "uakt".to_owned(),
@@ -152,7 +151,7 @@ async fn the_status_names_the_chain_and_its_height() {
     let status = ports
         .chain
         .reading()
-        .status(&context_of(None))
+        .status(&localnet_context())
         .await
         .unwrap();
 
@@ -168,7 +167,7 @@ async fn a_node_of_another_chain_is_refused_before_any_call() {
     world.node.set_chain_id("aura-other-1");
     let ports = PortSet::new(world.simple_ports());
     let chain = ports.chain.reading();
-    let context = context_of(None);
+    let context = localnet_context();
     let request = QueryIdentityByNameRequest {
         name: "acme".to_owned(),
     };
@@ -204,11 +203,11 @@ async fn the_chain_id_is_asked_once_per_port_set() {
     };
 
     chain
-        .query(&context_of(None), IDENTITY_BY_NAME, &request)
+        .query(&localnet_context(), IDENTITY_BY_NAME, &request)
         .await
         .unwrap();
     chain
-        .query(&context_of(None), IDENTITY_BY_NAME, &request)
+        .query(&localnet_context(), IDENTITY_BY_NAME, &request)
         .await
         .unwrap();
 
@@ -232,7 +231,7 @@ async fn a_missing_object_is_a_refusal_a_router_can_read() {
     let found = ports
         .chain
         .reading()
-        .query(&context_of(None), IDENTITY_BY_NAME, &request)
+        .query(&localnet_context(), IDENTITY_BY_NAME, &request)
         .await;
 
     let Err(ChainError::Refused(refusal)) = found else {
@@ -264,7 +263,7 @@ async fn a_list_is_read_to_its_last_page() {
         .chain
         .reading()
         .query_every_page(
-            &context_of(None),
+            &localnet_context(),
             ALL_BALANCES,
             |pagination| QueryAllBalancesRequest {
                 address: bob.to_string(),
@@ -307,7 +306,7 @@ async fn an_account_of_every_type_is_read() {
         );
 
         let account = chain
-            .account(&context_of(None), &address)
+            .account(&localnet_context(), &address)
             .await
             .unwrap()
             .unwrap();
@@ -341,7 +340,8 @@ async fn a_vesting_account_signs_with_the_number_and_sequence_of_its_base_accoun
     let submitted = ports
         .chain
         .submit(
-            &context_of(Some("bob")),
+            &localnet_context(),
+            &substitute_public_key("bob"),
             vec![create("beta-team", "bob")],
             &shown_fee(),
         )
@@ -350,6 +350,38 @@ async fn a_vesting_account_signs_with_the_number_and_sequence_of_its_base_accoun
 
     assert_eq!(submitted.height, 1201);
     assert_eq!(world.node.account(&bob).unwrap().sequence, 1);
+}
+
+/// The key that signs is the one the operation passes, not the call's acting key: a command
+/// may sign a second transaction with another key of the signer.
+#[scenario]
+async fn a_transaction_is_signed_by_the_key_passed_not_by_the_acting_key() {
+    let world = ExampleWorld::new();
+    let alice = substitute_public_key("alice");
+    let bob = substitute_public_key("bob");
+    let ports = PortSet::new(world.simple_ports());
+    let context = CallContext::new(CallContextOptions {
+        network: Network::built_in(LOCALNET),
+        actor: Some(Actor {
+            label: KeyLabel::parse("alice").unwrap(),
+            public_key: alice,
+        }),
+        cancellation: Cancellation::new(),
+    });
+
+    ports
+        .chain
+        .submit(
+            &context,
+            &bob,
+            vec![create("beta-team", "bob")],
+            &shown_fee(),
+        )
+        .await
+        .unwrap();
+
+    assert_eq!(world.node.account(&bob.address()).unwrap().sequence, 1);
+    assert_eq!(world.node.account(&alice.address()).unwrap().sequence, 3);
 }
 
 #[scenario]
@@ -366,11 +398,16 @@ async fn a_module_account_cannot_sign() {
         },
     );
     let ports = PortSet::new(world.simple_ports());
-    let context = context_of(Some("bob"));
+    let context = localnet_context();
 
     let refused = ports
         .chain
-        .submit(&context, vec![create("beta-team", "bob")], &shown_fee())
+        .submit(
+            &context,
+            &substitute_public_key("bob"),
+            vec![create("beta-team", "bob")],
+            &shown_fee(),
+        )
         .await;
 
     let Err(ChainError::Failed(failure)) = refused else {
@@ -404,7 +441,7 @@ async fn an_answer_without_a_code_or_a_value_is_unreadable() {
         let read = ports
             .chain
             .reading()
-            .query(&context_of(None), IDENTITY_BY_NAME, &request)
+            .query(&localnet_context(), IDENTITY_BY_NAME, &request)
             .await;
 
         let Err(ChainError::Failed(failure)) = read else {
@@ -437,11 +474,16 @@ async fn a_transaction_is_signed_with_the_fee_given_sent_and_taken_by_a_block() 
         None
     });
     let ports = PortSet::new(world.simple_ports());
-    let context = context_of(Some("bob"));
+    let context = localnet_context();
 
     let submitted = ports
         .chain
-        .submit(&context, vec![create("beta-team", "bob")], &shown_fee())
+        .submit(
+            &context,
+            &substitute_public_key("bob"),
+            vec![create("beta-team", "bob")],
+            &shown_fee(),
+        )
         .await
         .unwrap();
     let response: MsgCreateIdentityResponse = submitted.response(0).unwrap();
@@ -452,7 +494,7 @@ async fn a_transaction_is_signed_with_the_fee_given_sent_and_taken_by_a_block() 
         0,
         "the fee given is signed, never simulated again"
     );
-    assert_eq!(response.identity_id, 2);
+    assert_eq!(response.identity_id, 3);
     assert_eq!(submitted.height, 1201);
     assert_eq!(submitted.fee.amount.as_str(), "3750");
     let bob = substitute_public_key("bob").address();
@@ -465,11 +507,16 @@ async fn a_node_of_another_chain_is_refused_before_anything_is_signed() {
     let world = ExampleWorld::new();
     world.node.set_chain_id("aura-other-1");
     let ports = PortSet::new(world.simple_ports());
-    let context = context_of(Some("alice"));
+    let context = localnet_context();
 
     let refused = ports
         .chain
-        .submit(&context, vec![create("beta-team", "alice")], &shown_fee())
+        .submit(
+            &context,
+            &substitute_public_key("alice"),
+            vec![create("beta-team", "alice")],
+            &shown_fee(),
+        )
         .await;
 
     let Err(ChainError::Failed(failure)) = refused else {
@@ -487,7 +534,8 @@ async fn a_key_without_an_account_is_refused() {
     let refused = ports
         .chain
         .submit(
-            &context_of(Some("carol")),
+            &localnet_context(),
+            &substitute_public_key("carol"),
             vec![create("carol-team", "carol")],
             &shown_fee(),
         )
@@ -503,11 +551,16 @@ async fn a_key_without_an_account_is_refused() {
 async fn a_refusal_in_the_block_comes_back_with_its_codespace() {
     let world = ExampleWorld::new();
     let ports = PortSet::new(world.simple_ports());
-    let context = context_of(Some("alice"));
+    let context = localnet_context();
 
     let refused = ports
         .chain
-        .submit(&context, vec![create("acme", "alice")], &shown_fee())
+        .submit(
+            &context,
+            &substitute_public_key("alice"),
+            vec![create("acme", "alice")],
+            &shown_fee(),
+        )
         .await;
 
     let Err(ChainError::Refused(refusal)) = refused else {
@@ -529,7 +582,11 @@ async fn a_simulation_refuses_as_the_chain_does() {
     let refused = ports
         .chain
         .reading()
-        .estimate(&context_of(Some("alice")), &[create("acme", "alice")])
+        .estimate(
+            &localnet_context(),
+            &substitute_public_key("alice"),
+            &[create("acme", "alice")],
+        )
         .await;
 
     let Err(ChainError::Refused(refusal)) = refused else {
@@ -559,11 +616,16 @@ async fn a_readable_refusal_of_check_tx_reports_no_broadcast() {
         (method == "broadcast_tx_sync").then(|| json_rpc_result(refusal.clone()))
     });
     let ports = PortSet::new(world.simple_ports());
-    let context = context_of(Some("bob"));
+    let context = localnet_context();
 
     let refused = ports
         .chain
-        .submit(&context, vec![create("beta-team", "bob")], &shown_fee())
+        .submit(
+            &context,
+            &substitute_public_key("bob"),
+            vec![create("beta-team", "bob")],
+            &shown_fee(),
+        )
         .await;
 
     let Err(ChainError::Refused(refusal)) = refused else {
@@ -615,11 +677,16 @@ async fn every_other_outcome_of_the_broadcast_reports_its_hash() {
             Some(answer())
         });
         let ports = PortSet::new(world.simple_ports());
-        let context = context_of(Some("bob"));
+        let context = localnet_context();
 
         let refused = ports
             .chain
-            .submit(&context, vec![create("beta-team", "bob")], &shown_fee())
+            .submit(
+                &context,
+                &substitute_public_key("bob"),
+                vec![create("beta-team", "bob")],
+                &shown_fee(),
+            )
             .await;
 
         let failure: x_core::Failure = refused.unwrap_err().into();
@@ -657,7 +724,8 @@ async fn a_look_for_the_block_that_failed_is_tried_again() {
     let submitted = ports
         .chain
         .submit(
-            &context_of(Some("bob")),
+            &localnet_context(),
+            &substitute_public_key("bob"),
             vec![create("beta-team", "bob")],
             &shown_fee(),
         )
@@ -673,11 +741,16 @@ async fn a_transaction_no_block_takes_ends_with_tx_not_included_and_its_effect()
     let world = ExampleWorld::new();
     world.node.set_looks_before_inclusion(u32::MAX);
     let ports = PortSet::new(world.simple_ports());
-    let context = context_of(Some("bob"));
+    let context = localnet_context();
 
     let refused = ports
         .chain
-        .submit(&context, vec![create("beta-team", "bob")], &shown_fee())
+        .submit(
+            &context,
+            &substitute_public_key("bob"),
+            vec![create("beta-team", "bob")],
+            &shown_fee(),
+        )
         .await;
 
     let failure: x_core::Failure = refused.unwrap_err().into();
@@ -694,11 +767,16 @@ async fn a_node_that_stops_answering_after_the_broadcast_ends_with_tx_not_includ
         (method == "tx").then_some(ServerAnswer::Silent)
     });
     let ports = PortSet::new(world.simple_ports());
-    let context = context_of(Some("bob"));
+    let context = localnet_context();
 
     let refused = ports
         .chain
-        .submit(&context, vec![create("beta-team", "bob")], &shown_fee())
+        .submit(
+            &context,
+            &substitute_public_key("bob"),
+            vec![create("beta-team", "bob")],
+            &shown_fee(),
+        )
         .await;
 
     let failure: x_core::Failure = refused.unwrap_err().into();

@@ -1,0 +1,21 @@
+{
+  "request": {
+    "name": "globex"
+  },
+  "response": {
+    "name": "globex",
+    "roles": [
+      "control"
+    ],
+    "transaction": {
+      "hash": "7AA7B684B76CF9E91CD672DA38AD857C23E36B24DCFDC2A5ADFBE20721E743F6",
+      "height": 1201,
+      "gas_wanted": 150000,
+      "gas_used": 100000,
+      "fee": {
+        "denom": "uakt",
+        "amount": "3750"
+      }
+    }
+  }
+}

@@ -1,4 +1,4 @@
-//! The assembly of a transaction: its body of messages, its auth info with the acting key in
+//! The assembly of a transaction: its body of messages, its auth info with the signing key in
 //! `SIGN_MODE_DIRECT`, the `SignDoc` the signer approves and the `TxRaw` that goes to the node.
 
 use aura_chain_sdk::cosmos::base::v1beta1::Coin as ChainCoin;

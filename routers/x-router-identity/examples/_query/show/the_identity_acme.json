@@ -10,6 +10,7 @@
       "control_key": "aura1dp3qa77cvdc6rzytlu96aftw7exzp0ekrzz07u",
       "active_key": "aura1dp3qa77cvdc6rzytlu96aftw7exzp0ekrzz07u",
       "pending_active_key": null,
+      "pending_control_key": null,
       "deposit": {
         "denom": "uakt",
         "amount": "5000000"
