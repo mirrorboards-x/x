@@ -9,16 +9,10 @@ use std::rc::Rc;
 
 use futures::executor::block_on;
 use x_core::Cancellation;
-use x_flow::CallFlow;
-use x_host_terminal::program::{TerminalHost, run_program};
+use x_host_terminal::program::{Configuration, TerminalHost, run_program};
 use x_host_terminal::show::ExitStatus;
-use x_host_terminal::terminal::{Person, Terminal};
+use x_host_terminal::terminal::{Answer, Person, Terminal};
 use x_ports_substitute::ExampleWorld;
-use x_router_account::XAccountRouter;
-use x_router_chain::XChainRouter;
-use x_router_identity::XIdentityRouter;
-use x_router_key::XKeyRouter;
-use x_router_service::XServiceRouter;
 
 /// What one run printed and how it ended.
 #[derive(Debug)]
@@ -44,28 +38,78 @@ impl ScriptedPerson {
 }
 
 impl Person for ScriptedPerson {
-    fn ask(&self, question: &str) -> Option<String> {
+    fn ask(&self, question: &str) -> Answer {
         self.questions.borrow_mut().push(question.to_owned());
 
-        self.answers.borrow_mut().pop_front()
+        Box::pin(std::future::ready(self.answers.borrow_mut().pop_front()))
+    }
+}
+
+/// A person who never answers: the call waits until it is cancelled.
+pub struct SilentPerson {
+    pub questions: RefCell<Vec<String>>,
+}
+
+impl SilentPerson {
+    pub fn new() -> Rc<Self> {
+        Rc::new(Self {
+            questions: RefCell::new(Vec::new()),
+        })
+    }
+}
+
+impl Person for SilentPerson {
+    fn ask(&self, question: &str) -> Answer {
+        self.questions.borrow_mut().push(question.to_owned());
+
+        Box::pin(std::future::pending())
     }
 }
 
 /// The host of the program, with every router, on `world`.
 pub fn host_on(world: &ExampleWorld) -> TerminalHost {
-    let flow = CallFlow::new(world.simple_ports(), world.networks())
-        .mount::<XChainRouter>()
-        .mount::<XKeyRouter>()
-        .mount::<XAccountRouter>()
-        .mount::<XIdentityRouter>()
-        .mount::<XServiceRouter>();
+    let ports = world.simple_ports();
+    let signer = ports.signer.clone();
+    let networks = world.networks();
 
-    TerminalHost { flow }
+    host_configured_by(
+        world,
+        Box::new(move || {
+            Ok(Configuration {
+                networks: networks.clone(),
+                signer: signer.clone(),
+            })
+        }),
+    )
+}
+
+/// The host on `world` whose configuration `configure` reads, e.g. a broken one.
+pub fn host_configured_by(
+    world: &ExampleWorld,
+    configure: Box<dyn Fn() -> Result<Configuration, String>>,
+) -> TerminalHost {
+    let ports = world.simple_ports();
+
+    TerminalHost {
+        network: ports.network,
+        clock: ports.clock,
+        configure,
+    }
 }
 
 /// `x <arguments>` on `world`, with `person` at the terminal or nobody.
 pub fn run_on(world: &ExampleWorld, arguments: &[&str], person: Option<Rc<dyn Person>>) -> Run {
-    let host = host_on(world);
+    run_host(&host_on(world), arguments, person, Cancellation::new())
+}
+
+/// `x <arguments>` on `host`, with `person` at the terminal or nobody, cancelled by
+/// `cancellation`.
+pub fn run_host(
+    host: &TerminalHost,
+    arguments: &[&str],
+    person: Option<Rc<dyn Person>>,
+    cancellation: Cancellation,
+) -> Run {
     let standard_output = Rc::new(RefCell::new(Vec::<u8>::new()));
     let standard_error = Rc::new(RefCell::new(Vec::<u8>::new()));
     let terminal = Terminal {
@@ -78,12 +122,7 @@ pub fn run_on(world: &ExampleWorld, arguments: &[&str], person: Option<Rc<dyn Pe
         .chain(arguments.iter().copied())
         .map(OsString::from)
         .collect();
-    let status = block_on(run_program(
-        &host,
-        arguments,
-        &terminal,
-        Cancellation::new(),
-    ));
+    let status = block_on(run_program(host, arguments, &terminal, cancellation));
 
     Run {
         status,

@@ -1,21 +1,48 @@
 //! The command line of `x` on the world of the examples: exit codes (T-6), the error in
 //! `-o json` (T-5), `key_required` (T-7), `network_required` (T-9), consent, the question for a
-//! missing field, the program's own commands and the formats of a main list.
+//! missing field and its cancel, help, the program's own commands without the configuration and
+//! the formats of a main list.
 
 mod common;
 
+use std::time::Duration;
+
 use serde_json::{Value, json};
+use x_core::Cancellation;
+use x_host_terminal::command_line::CommandLine;
+use x_host_terminal::contract::{
+    FieldValue, HostContract, KeyNeed, Operation, OperationKind, RequestField, ResponseShape,
+};
 use x_host_terminal::show::ExitStatus;
 use x_ports_substitute::ExampleWorld;
 
-use common::{ScriptedPerson, run, run_on};
+use common::{ScriptedPerson, SilentPerson, host_configured_by, host_on, run, run_host, run_on};
+
+/// The address of bob, a key of the world that controls no identity.
+const BOB: &str = "aura1lm34hgxcg0pmxhvghyg65axhhqj4u3kxqczcd4";
+
+fn json_of(text: &str) -> Value {
+    serde_json::from_str(text).unwrap_or_else(|error| panic!("{error}: {text:?}"))
+}
+
+/// A cancellation that comes `after` from now, as Ctrl-C would.
+fn cancelled_after(after: Duration) -> Cancellation {
+    let cancellation = Cancellation::new();
+    let cancels = cancellation.clone();
+    std::thread::spawn(move || {
+        std::thread::sleep(after);
+        cancels.cancel();
+    });
+
+    cancellation
+}
 
 #[test]
 fn a_command_written_wrongly_ends_with_2() {
     for arguments in [
         vec![],
         vec!["nothing"],
-        vec!["identity", "show"],
+        vec!["identity", "show", "acme", "--no-such-flag"],
         vec![
             "identity",
             "show",
@@ -41,14 +68,185 @@ fn a_command_written_wrongly_ends_with_2() {
 }
 
 #[test]
-fn a_missing_word_names_itself_without_a_person() {
-    let printed = run(&["identity", "show", "--network", "localnet"]);
+fn a_missing_word_without_a_person_is_the_error_field_missing() {
+    let printed = run(&["identity", "show", "--network", "localnet", "-o", "json"]);
 
-    assert_eq!(printed.status, ExitStatus::Usage);
+    assert_eq!(printed.status, ExitStatus::Error, "{printed:?}");
+    assert_eq!(printed.standard_error, "");
     assert_eq!(
-        printed.standard_error,
-        "the field name is missing: give it as <NAME>\n"
+        json_of(&printed.standard_output),
+        json!({"error": {
+            "error_type": "bad_request",
+            "code": "field_missing",
+            "message": "`x identity show` needs the field name: give it as <NAME>",
+            "effects": [],
+        }})
     );
+}
+
+#[test]
+fn a_missing_flag_without_a_person_names_the_flag() {
+    let printed = run(&["identity", "list", "--network", "localnet"]);
+
+    assert_eq!(printed.status, ExitStatus::Error, "{printed:?}");
+    assert_eq!(
+        printed.standard_output,
+        "error: `x identity list` needs the field control_key: give it as --control-key \
+         <CONTROL_KEY>\ncode: field_missing\nkind: bad_request\n"
+    );
+}
+
+#[test]
+fn a_key_label_written_wrongly_is_the_error_key_label_invalid() {
+    let printed = run(&[
+        "identity",
+        "create",
+        "beta-team",
+        "--key",
+        "Bob!",
+        "--network",
+        "localnet",
+        "--yes",
+        "-o",
+        "json",
+    ]);
+
+    assert_eq!(printed.status, ExitStatus::Error, "{printed:?}");
+    let error = json_of(&printed.standard_output);
+    assert_eq!(error["error"]["code"], "key_label_invalid");
+    assert_eq!(error["error"]["error_type"], "bad_request");
+    let message = error["error"]["message"].as_str().unwrap();
+    assert!(
+        message.starts_with("--key: \"Bob!\" is no key label"),
+        "{message}"
+    );
+}
+
+#[test]
+fn ctrl_c_at_the_question_for_a_field_is_the_error_cancelled() {
+    let person = SilentPerson::new();
+
+    let printed = run_host(
+        &host_on(&ExampleWorld::new()),
+        &["identity", "show", "--network", "localnet", "-o", "json"],
+        Some(person.clone()),
+        cancelled_after(Duration::from_millis(200)),
+    );
+
+    assert_eq!(printed.status, ExitStatus::Error, "{printed:?}");
+    assert_eq!(
+        json_of(&printed.standard_output)["error"]["code"],
+        "cancelled"
+    );
+    assert_eq!(person.questions.borrow().len(), 1);
+}
+
+#[test]
+fn ctrl_c_at_the_consent_question_is_the_error_cancelled_and_changes_nothing() {
+    let world = ExampleWorld::new();
+    let person = SilentPerson::new();
+
+    let printed = run_host(
+        &host_on(&world),
+        &[
+            "identity",
+            "create",
+            "beta-team",
+            "--key",
+            "bob",
+            "--network",
+            "localnet",
+        ],
+        Some(person.clone()),
+        cancelled_after(Duration::from_millis(200)),
+    );
+
+    assert_eq!(printed.status, ExitStatus::Error, "{printed:?}");
+    assert!(
+        printed.standard_output.contains("code: cancelled\n"),
+        "{printed:?}"
+    );
+    assert!(
+        printed
+            .standard_error
+            .contains("1. create the identity `beta-team`")
+    );
+    assert_eq!(person.questions.borrow().as_slice(), ["Go ahead? [y/N] "]);
+    assert!(world.network.calls().iter().all(|call| !call.changing));
+}
+
+#[test]
+fn a_message_names_the_command_and_not_the_operation() {
+    let printed = run(&["chain", "status", "-o", "json"]);
+
+    let message = json_of(&printed.standard_output)["error"]["message"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    assert!(
+        message.starts_with("`x chain status` reaches a network"),
+        "{message}"
+    );
+    assert!(!message.contains("chain.query.status"), "{message}");
+}
+
+#[test]
+fn help_shows_a_required_word_and_a_required_flag_as_required() {
+    let word = run(&["identity", "show", "-h"]);
+    let flag = run(&["identity", "list", "-h"]);
+
+    assert_eq!(word.status, ExitStatus::Response);
+    assert!(
+        word.standard_output
+            .contains("Usage: x identity show [OPTIONS] <NAME>"),
+        "{}",
+        word.standard_output
+    );
+    assert!(
+        flag.standard_output
+            .contains("Usage: x identity list [OPTIONS] --control-key <CONTROL_KEY>"),
+        "{}",
+        flag.standard_output
+    );
+    assert!(
+        flag.standard_output.contains("[required]"),
+        "{}",
+        flag.standard_output
+    );
+}
+
+#[test]
+fn a_boolean_word_is_refused_when_the_command_line_is_built() {
+    let operation = Operation {
+        id: "demo.query.show".to_owned(),
+        namespace: "demo".to_owned(),
+        groups: Vec::new(),
+        kind: OperationKind::Query,
+        name: "show".to_owned(),
+        summary: "Show".to_owned(),
+        description: String::new(),
+        key: KeyNeed::None,
+        reaches_a_network: false,
+        fields: vec![RequestField {
+            name: "active".to_owned(),
+            description: String::new(),
+            value: FieldValue::Boolean,
+            required: true,
+            is_word: true,
+        }],
+        response: ResponseShape::default(),
+        plan: None,
+        examples: Vec::new(),
+    };
+    let contract = HostContract {
+        routers: Vec::new(),
+        operations: vec![operation],
+    };
+
+    let refused = CommandLine::from_contract(contract).err().unwrap();
+
+    assert!(refused.0.contains("`demo.query.show`"), "{refused:?}");
+    assert!(refused.0.contains("`active`"), "{refused:?}");
 }
 
 #[test]
@@ -206,6 +404,38 @@ fn a_person_who_refuses_changes_nothing() {
 }
 
 #[test]
+fn help_version_and_completion_read_no_configuration() {
+    let world = ExampleWorld::new();
+    let host = host_configured_by(
+        &world,
+        Box::new(|| Err("networks.toml is broken".to_owned())),
+    );
+
+    for arguments in [
+        vec!["--help"],
+        vec!["identity", "show", "--help"],
+        vec!["version"],
+        vec!["completion", "zsh"],
+    ] {
+        let printed = run_host(&host, &arguments, None, Cancellation::new());
+
+        assert_eq!(
+            printed.status,
+            ExitStatus::Response,
+            "x {arguments:?}: {printed:?}"
+        );
+        assert_eq!(printed.standard_error, "", "x {arguments:?}");
+    }
+
+    let networks = run_host(&host, &["network", "list"], None, Cancellation::new());
+    let call = run_host(&host, &["key", "list"], None, Cancellation::new());
+    for printed in [networks, call] {
+        assert_eq!(printed.status, ExitStatus::Error, "{printed:?}");
+        assert_eq!(printed.standard_error, "x: networks.toml is broken\n");
+    }
+}
+
+#[test]
 fn the_program_commands_answer_without_a_network() {
     let version = run(&["version"]);
     let networks = run(&["network", "list", "-o", "name"]);
@@ -228,6 +458,26 @@ fn a_main_list_has_its_names_and_its_csv() {
         Some("label,public_key,address")
     );
     assert_eq!(csv.standard_output.lines().count(), 3);
+}
+
+#[test]
+fn an_empty_main_list_in_csv_is_its_header() {
+    let printed = run(&[
+        "identity",
+        "list",
+        "--control-key",
+        BOB,
+        "--network",
+        "localnet",
+        "-o",
+        "csv",
+    ]);
+
+    assert_eq!(printed.status, ExitStatus::Response, "{printed:?}");
+    assert_eq!(
+        printed.standard_output,
+        "id,name,status,control_key,active_key,pending_active_key,deposit\n"
+    );
 }
 
 #[test]

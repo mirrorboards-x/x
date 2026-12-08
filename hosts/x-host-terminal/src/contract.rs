@@ -100,6 +100,9 @@ pub struct ResponseShape {
     pub main_list: Option<String>,
     /// The field of a main list's element that names it, for `-o name`.
     pub name_field: Option<String>,
+    /// The fields of a main list's element, in the order of its schema: the columns of
+    /// `-o csv`, also of an empty list.
+    pub main_list_fields: Vec<String>,
 }
 
 /// A named example: a request and its response.
@@ -188,6 +191,57 @@ impl HostContract {
     pub fn operation(&self, id: &str) -> Option<&Operation> {
         self.operations.iter().find(|operation| operation.id == id)
     }
+
+    /// The command a person writes for the operation `id`, e.g. `x identity show` for
+    /// `identity.query.show`; the plan of a command is the command with `--preview`.
+    pub fn command_of(&self, id: &str) -> Option<String> {
+        let command_of_plan = self.operations.iter().find(|command| {
+            command
+                .plan
+                .as_ref()
+                .is_some_and(|plan| plan.operation_id == id)
+        });
+
+        match command_of_plan {
+            Some(command) => Some(format!("x {} --preview", command.command_words().join(" "))),
+            None => self
+                .operation(id)
+                .map(|operation| format!("x {}", operation.command_words().join(" "))),
+        }
+    }
+
+    /// `text` with every operation id in it written as its command in backticks, e.g.
+    /// `identity.command.create acts with a key` as `` `x identity create` acts with a key ``:
+    /// what the terminal shows names commands, which a person types, and never ids.
+    pub fn with_commands_for_ids(&self, text: &str) -> String {
+        let is_part_of_an_id =
+            |character: char| character.is_ascii_alphanumeric() || "._-".contains(character);
+        let mut written = String::with_capacity(text.len());
+        let mut rest = text;
+
+        while let Some(start) = rest.find(|character: char| character.is_ascii_alphanumeric()) {
+            let (before, from_start) = rest.split_at(start);
+            written.push_str(before);
+
+            let length = from_start
+                .find(|character: char| !is_part_of_an_id(character))
+                .unwrap_or(from_start.len());
+            let (word, after) = from_start.split_at(length);
+            // A sentence's full stop is no part of the id before it.
+            let id = word.trim_end_matches('.');
+            match self.command_of(id) {
+                Some(command) => {
+                    written.push_str(&format!("`{command}`"));
+                    written.push_str(&word[id.len()..]);
+                }
+                None => written.push_str(word),
+            }
+            rest = after;
+        }
+        written.push_str(rest);
+
+        written
+    }
 }
 
 fn read_operations(namespace: &str, document: &Value) -> Result<Vec<Operation>, ContractError> {
@@ -271,15 +325,21 @@ fn read_operation(
 
     let fields = read_fields(&id, request_schema)?;
     let presentation = response_schema.get("x-korea-presentation");
+    let main_list = presentation
+        .and_then(|hints| hints.get("list"))
+        .and_then(Value::as_str)
+        .map(str::to_owned);
+    let main_list_fields = match &main_list {
+        Some(list) => element_fields(&id, response_schema, list, schemas)?,
+        None => Vec::new(),
+    };
     let response = ResponseShape {
-        main_list: presentation
-            .and_then(|hints| hints.get("list"))
-            .and_then(Value::as_str)
-            .map(str::to_owned),
+        main_list,
         name_field: presentation
             .and_then(|hints| hints.get("name"))
             .and_then(Value::as_str)
             .map(str::to_owned),
+        main_list_fields,
     };
     let needs_consent = response_schema
         .pointer("/properties/plan/$ref")
@@ -308,6 +368,36 @@ fn read_operation(
         }),
         examples,
     })
+}
+
+/// The fields of an element of the list `list` of a response, in the order of its schema.
+fn element_fields(
+    id: &str,
+    response_schema: &Value,
+    list: &str,
+    schemas: &Map<String, Value>,
+) -> Result<Vec<String>, ContractError> {
+    let Some(items) = response_schema.pointer(&format!("/properties/{list}/items")) else {
+        return refuse(id, format!("the main list `{list}` is no list"));
+    };
+    let element = match items.get("$ref").and_then(Value::as_str) {
+        Some(reference) => reference
+            .rsplit('/')
+            .next()
+            .and_then(|name| schemas.get(name)),
+        None => Some(items),
+    };
+    let Some(properties) = element
+        .and_then(|element| element.get("properties"))
+        .and_then(Value::as_object)
+    else {
+        return refuse(
+            id,
+            format!("an element of the main list `{list}` is no object"),
+        );
+    };
+
+    Ok(properties.keys().cloned().collect())
 }
 
 /// The schema at `pointer` of the operation, through its `$ref`.

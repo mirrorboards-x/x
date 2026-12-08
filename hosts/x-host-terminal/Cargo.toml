@@ -39,8 +39,8 @@ serde = { version = "1", features = ["derive"] }
 # preserve_order: the contract's fields and a response's keys keep their order.
 serde_json = { version = "1", features = ["preserve_order"] }
 # The system's network port runs on Tokio; the runtime is a current-thread one. `signal`:
-# Ctrl-C cancels the call.
-tokio = { version = "1", features = ["rt", "signal", "time"] }
+# Ctrl-C cancels the call; `sync`: the answer of a question comes from the thread that reads it.
+tokio = { version = "1", features = ["rt", "signal", "sync", "time"] }
 # `$XDG_CONFIG_HOME/x/networks.toml`.
 toml = "0.8"
 x-core = { path = "../../framework/x-core" }
@@ -59,3 +59,7 @@ x-router-service = { path = "../../routers/x-router-service" }
 futures = { version = "0.3", default-features = false, features = ["std", "executor"] }
 tempfile = "3"
 x-ports-substitute = { path = "../../framework/x-ports-substitute" }
+
+# tests/process.rs: the program under a pseudo-terminal, and Ctrl-C as the signal it sends.
+[target.'cfg(unix)'.dev-dependencies]
+rustix = { version = "1", features = ["process", "pty"] }

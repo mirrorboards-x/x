@@ -1,25 +1,72 @@
 //! One run of `x` on a host that is already built: help, a wrongly written command, a program
 //! command or a call, with everything it says on the given [`Terminal`]. The program's `main`
-//! gives it the process's terminal and arguments; a test gives buffers, a scripted person, a
-//! flow on substitute ports and the arguments it wants.
+//! gives it the process's terminal and arguments; a test gives buffers, a scripted person,
+//! substitute ports and the arguments it wants.
+//!
+//! The configuration (the networks of `networks.toml`, the data directory and the signer on it)
+//! is read only by a command that needs it: a call and `x network list`. Help, `x version` and
+//! `x completion` work without it, also when it is broken.
 
 use std::ffi::OsString;
 use std::rc::Rc;
+use std::sync::Arc;
 
 use korea_core::neutral::CallError;
 use serde_json::Value;
-use x_core::{Cancellation, KeyLabel};
+use x_core::{Cancellation, KeyLabel, Network};
 use x_flow::{CallFlow, CallOptions, Consent, ConsentAnswer, PersonAtHost, WhoActs};
+use x_ports::clock::Clock;
+use x_ports::network::Network as NetworkPort;
+use x_ports::port_set::SimplePorts;
+use x_ports::signer::{NoSigner, Signer};
 
 use crate::command_line::{Call, CommandLine, Parsed, UsageError, value_of_text};
 use crate::contract::{HostContract, Operation, ResponseShape};
+use crate::failures::{FIELD_MISSING, KEY_LABEL_INVALID};
 use crate::program_commands::{completion_script, network_list, version_text};
 use crate::show::{ExitStatus, OutputFormat, write_error, write_response};
 use crate::terminal::{Person, Terminal};
+use crate::with_the_terminals_routers;
 
-/// What a run needs of the host: the call flow with the routers mounted and the networks.
+/// The host of a run: the ports that read no configuration, and the configuration, read only
+/// when a command needs it.
 pub struct TerminalHost {
-    pub flow: CallFlow,
+    pub network: Rc<dyn NetworkPort>,
+    pub clock: Arc<dyn Clock>,
+    /// Reads the configuration and the data of the host: the networks it knows and the signer.
+    pub configure: Box<dyn Fn() -> Result<Configuration, String>>,
+}
+
+/// What the configuration and the data of a host give a call.
+pub struct Configuration {
+    pub networks: Vec<Network>,
+    pub signer: Rc<dyn Signer>,
+}
+
+impl TerminalHost {
+    /// The routers on the ports that read no configuration, with no network and no key: what
+    /// the command line is built from.
+    pub fn flow_of_the_command_line(&self) -> CallFlow {
+        let ports = SimplePorts {
+            network: self.network.clone(),
+            clock: self.clock.clone(),
+            signer: Rc::new(NoSigner),
+        };
+
+        with_the_terminals_routers(CallFlow::new(ports, Vec::new()))
+    }
+
+    /// The routers on the host's ports and its configuration, for a command that needs it.
+    pub fn configured_flow(&self) -> Result<CallFlow, String> {
+        let Configuration { networks, signer } = (self.configure)()?;
+        let ports = SimplePorts {
+            network: self.network.clone(),
+            clock: self.clock.clone(),
+            signer,
+        };
+
+        Ok(with_the_terminals_routers(CallFlow::new(ports, networks)))
+    }
 }
 
 /// The command line of what the flow mounts, from the contracts the flow reports.
@@ -47,7 +94,7 @@ pub async fn run_program(
     terminal: &Terminal,
     cancellation: Cancellation,
 ) -> ExitStatus {
-    let command_line = match command_line_of(&host.flow) {
+    let command_line = match command_line_of(&host.flow_of_the_command_line()) {
         Ok(command_line) => command_line,
         Err(problem) => {
             terminal.tell(&format!(
@@ -72,38 +119,62 @@ pub async fn run_program(
             print(terminal, &completion_script(command_line.parser(), shell))
         }
         Parsed::NetworkList(format) => {
-            let (response, shape) = network_list(host.flow.networks());
+            let Some(flow) = configured_flow(host, terminal) else {
+                return ExitStatus::Error;
+            };
+            let (response, shape) = network_list(flow.networks());
             show_response(terminal, &response, &shape, format)
         }
         Parsed::Call(call) => {
-            run_call(host, command_line.contract(), call, terminal, cancellation).await
+            let Some(flow) = configured_flow(host, terminal) else {
+                return ExitStatus::Error;
+            };
+            let contract = command_line.contract();
+            let output = call.output;
+
+            match run_call(&flow, contract, call, terminal, cancellation).await {
+                Ok((response, shape)) => show_response(terminal, &response, &shape, output),
+                Err(error) => {
+                    let message = contract.with_commands_for_ids(&error.message);
+                    show_error(terminal, &CallError { message, ..error }, output)
+                }
+            }
         }
     }
 }
 
+/// The flow on the host's configuration, or `None` after the problem with it was told.
+fn configured_flow(host: &TerminalHost, terminal: &Terminal) -> Option<CallFlow> {
+    match host.configured_flow() {
+        Ok(flow) => Some(flow),
+        Err(problem) => {
+            terminal.tell(&format!("x: {problem}\n"));
+            None
+        }
+    }
+}
+
+/// The call: the fields asked for or refused, the key and the consent, then the flow; the
+/// response with the shape it is shown in, or the error.
 async fn run_call(
-    host: &TerminalHost,
+    flow: &CallFlow,
     contract: &HostContract,
     mut call: Call,
     terminal: &Terminal,
     cancellation: Cancellation,
-) -> ExitStatus {
+) -> Result<(Value, ResponseShape), CallError> {
     let operation = contract
         .operation(&call.operation_id)
         .expect("a parsed call names an operation of the contract");
 
-    if let Err(UsageError(message)) = fill_missing_fields(&mut call, terminal.person.as_deref()) {
-        terminal.tell(&message);
-        return ExitStatus::Usage;
-    }
+    fill_missing_fields(&mut call, contract, terminal, &cancellation).await?;
 
-    let key = match call.key.as_deref().map(KeyLabel::parse).transpose() {
-        Ok(key) => key,
-        Err(problem) => {
-            terminal.tell(&format!("--key: {problem}\n"));
-            return ExitStatus::Usage;
-        }
-    };
+    let key = call
+        .key
+        .as_deref()
+        .map(KeyLabel::parse)
+        .transpose()
+        .map_err(|problem| KEY_LABEL_INVALID.failure(format!("--key: {problem}")))?;
 
     // A preview calls the plan, like any query, and shows it with the plan's shape.
     let (operation_id, shape) = match (&operation.plan, call.preview) {
@@ -137,13 +208,13 @@ async fn run_call(
         },
     };
 
-    match host.flow.call(options).await {
-        Ok(response) => show_response(terminal, &response, &shape, call.output),
-        Err(error) => show_error(terminal, &error, call.output),
-    }
+    let response = flow.call(options).await?;
+
+    Ok((response, shape))
 }
 
 /// The consent of the person at the terminal: the plan on standard error, then a yes or no.
+/// The flow waits for the answer until the call is cancelled (Ctrl-C).
 fn ask_the_person(
     terminal: &Terminal,
     person: Rc<dyn Person>,
@@ -163,41 +234,64 @@ fn ask_the_person(
         let _ = write_response(&mut plan, &question.plan, &plan_shape, OutputFormat::Text);
         terminal.tell(&String::from_utf8_lossy(&plan));
 
-        let answer = match person.ask("Go ahead? [y/N] ").as_deref().map(str::trim) {
-            Some("y" | "yes") => ConsentAnswer::Given,
-            Some(_) => ConsentAnswer::Refused,
-            None => ConsentAnswer::NobodyToAsk,
-        };
+        let answer = person.ask("Go ahead? [y/N] ");
 
-        Box::pin(async move { answer })
+        Box::pin(async move {
+            match answer.await.as_deref().map(str::trim) {
+                Some("y" | "yes") => ConsentAnswer::Given,
+                Some(_) => ConsentAnswer::Refused,
+                None => ConsentAnswer::NobodyToAsk,
+            }
+        })
     }))
 }
 
-/// Asks the person for each required field not given, or refuses the call with the flag or the
-/// word it misses when nobody is there to ask (decision X-15).
-fn fill_missing_fields(call: &mut Call, person: Option<&dyn Person>) -> Result<(), UsageError> {
+/// Asks the person for each required field not given, again until the value fits the field, or
+/// refuses the call with `field_missing` and the word or flag it misses when nobody is there to
+/// ask (decision X-15). A cancelled call (Ctrl-C) ends the question with `cancelled`.
+async fn fill_missing_fields(
+    call: &mut Call,
+    contract: &HostContract,
+    terminal: &Terminal,
+    cancellation: &Cancellation,
+) -> Result<(), CallError> {
+    let command = contract
+        .command_of(&call.operation_id)
+        .unwrap_or_else(|| call.operation_id.clone());
+
     for field in std::mem::take(&mut call.missing) {
         let place = if field.is_word {
             format!("<{}>", field.value_name())
         } else {
             format!("--{} <{}>", field.flag(), field.value_name())
         };
-
-        let Some(person) = person else {
-            return Err(UsageError(format!(
-                "the field {} is missing: give it as {place}\n",
+        let missing = || {
+            CallError::from(FIELD_MISSING.failure(format!(
+                "`{command}` needs the field {}: give it as {place}",
                 field.name
-            )));
-        };
-        let Some(text) = person.ask(&format!("{} ({}): ", field.name, field.description)) else {
-            return Err(UsageError(format!(
-                "the field {} is missing: give it as {place}\n",
-                field.name
-            )));
+            )))
         };
 
-        call.request
-            .insert(field.name.clone(), value_of_text(&field, text.trim())?);
+        let Some(person) = &terminal.person else {
+            return Err(missing());
+        };
+
+        let value = loop {
+            let question = person.ask(&format!("{} ({}): ", field.name, field.description));
+            let answer = cancellation
+                .until_cancelled(async { Ok(question.await) })
+                .await?;
+            let Some(text) = answer else {
+                return Err(missing());
+            };
+
+            match value_of_text(&field, text.trim()) {
+                Ok(value) => break value,
+                Err(UsageError(problem)) => terminal.tell(&problem),
+            }
+        };
+
+        call.request.insert(field.name.clone(), value);
     }
 
     Ok(())

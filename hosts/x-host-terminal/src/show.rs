@@ -392,14 +392,12 @@ fn names_of_main_list(object: &Map<String, Value>, shape: &ResponseShape) -> io:
 
 fn csv_of_main_list(object: &Map<String, Value>, shape: &ResponseShape) -> io::Result<String> {
     let elements = main_list(object, shape)?;
-    let columns: Vec<String> = elements
-        .first()
-        .and_then(Value::as_object)
-        .map(|first| first.keys().cloned().collect())
-        .unwrap_or_default();
+    // The columns are the element's fields in the order of its schema, so an empty list still
+    // has its header.
+    let columns = &shape.main_list_fields;
 
     let mut writer = csv::Writer::from_writer(Vec::new());
-    writer.write_record(&columns).map_err(io::Error::other)?;
+    writer.write_record(columns).map_err(io::Error::other)?;
     for element in elements {
         let record: Vec<String> = columns
             .iter()

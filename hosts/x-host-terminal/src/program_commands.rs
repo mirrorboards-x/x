@@ -39,6 +39,18 @@ pub fn completion_script(parser: &Command, shell: Shell) -> Vec<u8> {
     script
 }
 
+/// The fields of a network in `x network list`, in their order.
+const NETWORK_LIST_FIELDS: [&str; 8] = [
+    "name",
+    "chain_id",
+    "kind",
+    "rpc",
+    "fee_denom",
+    "gas_price",
+    "gas_adjustment",
+    "source",
+];
+
 /// The answer of `x network list`, shown as a response with a main list.
 pub fn network_list(networks: &[Network]) -> (Value, ResponseShape) {
     let built_in: Vec<String> = Network::built_in_networks()
@@ -70,6 +82,10 @@ pub fn network_list(networks: &[Network]) -> (Value, ResponseShape) {
     let shape = ResponseShape {
         main_list: Some("networks".to_owned()),
         name_field: Some("name".to_owned()),
+        main_list_fields: NETWORK_LIST_FIELDS
+            .iter()
+            .map(|field| (*field).to_owned())
+            .collect(),
     };
 
     (json!({"networks": listed}), shape)

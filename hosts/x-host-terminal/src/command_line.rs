@@ -3,6 +3,12 @@
 //! as a word is a positional argument and every other field a flag named after it. The
 //! framework's flags are the same in every command; the program's own commands are a closed
 //! list ([`crate::program_commands`]).
+//!
+//! Help shows a required field as required: `<NAME>` for a word, a flag marked `[required]`.
+//! Parsing does not insist on them: a required field not given is a [`Call::missing`] field,
+//! which the person is asked for, or which refuses the call when nobody is there to ask. So the
+//! command line has two parsers of the same commands: the one of help, usage and completion,
+//! which marks the required fields, and the one that takes a call without them.
 
 use std::ffi::OsString;
 
@@ -63,8 +69,18 @@ pub struct Call {
 
 /// The command line of the host's contract.
 pub struct CommandLine {
+    /// Help, usage, completion and every refusal: the required fields marked required.
     parser: Command,
+    /// The same commands without a required field, for a call that misses one.
+    parser_without_required_fields: Command,
     contract: HostContract,
+}
+
+/// Whether a parser marks the required fields as required.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum RequiredFields {
+    Marked,
+    Missable,
 }
 
 /// A node of the tree of words.
@@ -95,7 +111,22 @@ impl Node {
 }
 
 impl CommandLine {
+    /// The command line of `contract`, or the first operation it cannot represent.
     pub fn from_contract(contract: HostContract) -> Result<Self, UsageError> {
+        for operation in &contract.operations {
+            let boolean_word = operation
+                .fields
+                .iter()
+                .find(|field| field.is_word && field.value == FieldValue::Boolean);
+            if let Some(field) = boolean_word {
+                return Err(UsageError(format!(
+                    "operation `{}`: the field `{}` is a yes or no marked as a word; a yes or no \
+                     is a flag, so take `#[word]` off it",
+                    operation.id, field.name
+                )));
+            }
+        }
+
         let mut root = Node {
             word: "x".to_owned(),
             about: PROGRAM_SENTENCE.to_owned(),
@@ -130,31 +161,17 @@ impl CommandLine {
             node.operation = Some(index);
         }
 
-        let mut parser = command_of(&root, &contract)
-            .subcommand(Command::new(VERSION_WORD).about(VERSION_SENTENCE))
-            .subcommand(
-                Command::new(COMPLETION_WORD)
-                    .about(COMPLETION_SENTENCE)
-                    .arg(
-                        Arg::new("shell")
-                            .value_name("SHELL")
-                            .required(true)
-                            .value_parser(clap::value_parser!(Shell)),
-                    ),
-            )
-            .subcommand(
-                Command::new(NETWORK_WORD)
-                    .about(NETWORK_SENTENCE)
-                    .subcommand_required(true)
-                    .subcommand(
-                        Command::new("list")
-                            .about(NETWORK_LIST_SENTENCE)
-                            .arg(output_flag(&OutputFormat::ALL)),
-                    ),
-            );
+        let mut parser = program_command(&root, &contract, RequiredFields::Marked);
         parser.build();
+        let mut parser_without_required_fields =
+            program_command(&root, &contract, RequiredFields::Missable);
+        parser_without_required_fields.build();
 
-        Ok(Self { parser, contract })
+        Ok(Self {
+            parser,
+            parser_without_required_fields,
+            contract,
+        })
     }
 
     pub fn contract(&self) -> &HostContract {
@@ -167,14 +184,25 @@ impl CommandLine {
 
     /// The command line `arguments`, the program's name first.
     pub fn parse(&self, arguments: Vec<OsString>) -> Result<Parsed, UsageError> {
-        let matches = match self.parser.clone().try_get_matches_from(arguments) {
+        let matches = match self.parser.clone().try_get_matches_from(arguments.clone()) {
             Ok(matches) => matches,
             Err(error) if error.kind() == ClapErrorKind::DisplayHelp => {
                 return Ok(Parsed::Help(error.render().to_string()));
             }
+            // Only required fields are missing: the call takes them from the person, or ends
+            // with `field_missing`.
+            Err(error) if error.kind() == ClapErrorKind::MissingRequiredArgument => self
+                .parser_without_required_fields
+                .clone()
+                .try_get_matches_from(arguments)
+                .map_err(|error| UsageError(error.render().to_string()))?,
             Err(error) => return Err(UsageError(error.render().to_string())),
         };
 
+        self.parsed_of(&matches)
+    }
+
+    fn parsed_of(&self, matches: &ArgMatches) -> Result<Parsed, UsageError> {
         let Some((word, sub)) = matches.subcommand() else {
             return Err(UsageError(self.parser.clone().render_help().to_string()));
         };
@@ -220,26 +248,52 @@ impl CommandLine {
     }
 }
 
-fn command_of(node: &Node, contract: &HostContract) -> Command {
+/// The whole command line: the commands of the operations and the program's own.
+fn program_command(root: &Node, contract: &HostContract, required: RequiredFields) -> Command {
+    command_of(root, contract, required)
+        .subcommand(Command::new(VERSION_WORD).about(VERSION_SENTENCE))
+        .subcommand(
+            Command::new(COMPLETION_WORD)
+                .about(COMPLETION_SENTENCE)
+                .arg(
+                    Arg::new("shell")
+                        .value_name("SHELL")
+                        .required(true)
+                        .value_parser(clap::value_parser!(Shell)),
+                ),
+        )
+        .subcommand(
+            Command::new(NETWORK_WORD)
+                .about(NETWORK_SENTENCE)
+                .subcommand_required(true)
+                .subcommand(
+                    Command::new("list")
+                        .about(NETWORK_LIST_SENTENCE)
+                        .arg(output_flag(&OutputFormat::ALL)),
+                ),
+        )
+}
+
+fn command_of(node: &Node, contract: &HostContract, required: RequiredFields) -> Command {
     let mut command = Command::new(node.word.clone())
         .about(node.about.clone())
         .disable_help_subcommand(true)
         .disable_version_flag(true);
 
     if let Some(index) = node.operation {
-        command = operation_command(command, &contract.operations[index]);
+        command = operation_command(command, &contract.operations[index], required);
     }
     if !node.children.is_empty() {
         command = command.subcommand_required(node.operation.is_none());
         for child in &node.children {
-            command = command.subcommand(command_of(child, contract));
+            command = command.subcommand(command_of(child, contract, required));
         }
     }
 
     command
 }
 
-fn operation_command(command: Command, operation: &Operation) -> Command {
+fn operation_command(command: Command, operation: &Operation, required: RequiredFields) -> Command {
     let mut long_about = operation.summary.clone();
     if !operation.description.is_empty() {
         long_about.push_str("\n\n");
@@ -252,7 +306,16 @@ fn operation_command(command: Command, operation: &Operation) -> Command {
         .after_long_help(examples_help(operation));
 
     for field in &operation.fields {
-        let mut argument = Arg::new(field.name.clone()).help(field.description.clone());
+        // A yes or no is a flag that is given or not, so it is never missing.
+        let can_be_missing = field.required && field.value != FieldValue::Boolean;
+        let mut help = field.description.clone();
+        if can_be_missing && !field.is_word {
+            help.push_str(" [required]");
+        }
+
+        let mut argument = Arg::new(field.name.clone())
+            .help(help)
+            .required(can_be_missing && required == RequiredFields::Marked);
         argument = match (field.is_word, field.value) {
             (true, _) => argument.value_name(field.value_name()),
             (false, FieldValue::Boolean) => argument.long(field.flag()).action(ArgAction::SetTrue),

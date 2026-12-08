@@ -29,7 +29,7 @@ struct ExampleRun {
 
 fn example_runs() -> Vec<ExampleRun> {
     let host = host_on(&ExampleWorld::new());
-    let command_line = command_line_of(&host.flow).unwrap();
+    let command_line = command_line_of(&host.flow_of_the_command_line()).unwrap();
     let contract = command_line.contract();
 
     let mut runs = Vec::new();
