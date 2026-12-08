@@ -208,12 +208,25 @@ fn last_bounded(log: &str, description: &str) -> Option<usize> {
         .last()
 }
 
-/// What a chain call ends with when it does not answer: the chain's refusal, which a router
-/// may turn into its own code, or any other failure.
+/// What a chain call ends with when it does not answer, and what is known of a transaction:
+///
+/// - [`ChainError::Refused`]: the chain refused, in a query, a simulation, `check_tx` or the
+///   block; a transaction it refused changed nothing but, in the block, took its fee;
+/// - [`ChainError::Failed`]: any other failure before a transaction was broadcast, so nothing
+///   of it reached the chain;
+/// - [`ChainError::OutcomeUnknown`]: a failure after a transaction was broadcast, a refusal in
+///   the block aside, e.g. `tx_not_included` or `cancelled`: the transaction may be in a block.
+///
+/// A router may turn a refusal into its own code; it keeps the code of the other two.
 #[derive(Debug, Clone, PartialEq)]
 pub enum ChainError {
     Refused(ChainRefusal),
     Failed(Failure),
+    OutcomeUnknown {
+        /// The hash of the transaction broadcast, as its `tx_broadcast` effect names it.
+        hash: String,
+        failure: Failure,
+    },
 }
 
 impl From<Failure> for ChainError {
@@ -227,7 +240,7 @@ impl From<Failure> for ChainError {
 impl From<ChainError> for Failure {
     fn from(error: ChainError) -> Self {
         match error {
-            ChainError::Failed(failure) => failure,
+            ChainError::Failed(failure) | ChainError::OutcomeUnknown { failure, .. } => failure,
             ChainError::Refused(refusal) => CHAIN_REFUSED.failure(format!(
                 "the chain refused: codespace {}, code {}: {}",
                 refusal.codespace, refusal.code, refusal.log
@@ -367,29 +380,39 @@ impl Account {
     }
 }
 
-/// What a transaction asks for: gas and fee. The plan of a command shows it, and
+/// What a transaction uses and asks for: gas and fee. The plan of a command shows it, and
 /// [`Chain::submit`] signs the same.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Estimate {
-    /// The gas the transaction asks for: the gas a simulation used times the network's
-    /// adjustment ([`ChainRead::estimate`]), or a fixed limit ([`Estimate::of_gas`]).
+    /// The gas a simulation used ([`ChainRead::estimate`]), or the gas a plan assumes for a
+    /// transaction it cannot simulate yet.
+    pub gas_used: u64,
+    /// The gas the transaction asks for: the gas used times the network's adjustment, rounded
+    /// up.
     pub gas_wanted: u64,
     /// The fee: the gas wanted times the network's gas price, rounded up.
     pub fee: Coin,
 }
 
 impl Estimate {
-    /// The estimate of a transaction that asks for `gas_wanted`, a limit the caller fixed: the
-    /// fee is the gas times the network's gas price, rounded up, as for a simulated one. A
-    /// plan shows it for a transaction nothing can simulate before an earlier one is in a block.
-    pub fn of_gas(network: &Network, gas_wanted: u64) -> Result<Self, Failure> {
+    /// The estimate of a transaction that uses `gas_used`: the gas wanted is that times the
+    /// network's adjustment and the fee the gas wanted times its price, each rounded up. The one
+    /// way every transaction turns its gas into gas wanted and fee, a simulated one
+    /// ([`ChainRead::estimate`]) and one whose gas a plan assumes before an earlier transaction
+    /// is in a block. `fee_not_computable` when the network's numbers do not give one.
+    pub fn of_gas_used(network: &Network, gas_used: u64) -> Result<Self, Failure> {
         let not_computable = |problem: String| FEE_NOT_COMPUTABLE.failure(problem);
+        let adjustment = network.gas_adjustment().map_err(not_computable)?;
         let price = network.gas_price().map_err(not_computable)?;
+        let gas_wanted = adjustment
+            .times_rounded_up(gas_used)
+            .ok_or_else(|| not_computable("the gas wanted is too large".to_owned()))?;
         let fee_amount = price
             .times_rounded_up(gas_wanted)
             .ok_or_else(|| not_computable("the fee is too large".to_owned()))?;
 
         Ok(Self {
+            gas_used,
             gas_wanted,
             fee: Coin {
                 denom: network.fee_denom.clone(),
@@ -693,13 +716,7 @@ impl ChainRead {
             .map(|gas| gas.gas_used)
             .ok_or_else(|| NODE_ANSWER_UNREADABLE.failure("the simulation answered no gas"))?;
 
-        let not_computable = |problem: String| FEE_NOT_COMPUTABLE.failure(problem);
-        let adjustment = network.gas_adjustment().map_err(not_computable)?;
-        let gas_wanted = adjustment
-            .times_rounded_up(gas_used)
-            .ok_or_else(|| not_computable("the gas wanted is too large".to_owned()))?;
-
-        Estimate::of_gas(network, gas_wanted).map_err(ChainError::from)
+        Estimate::of_gas_used(network, gas_used).map_err(ChainError::from)
     }
 
     /// Looks for the transaction `hash` after short pauses until a block took it or the
@@ -799,6 +816,10 @@ impl Chain {
     ///    of `check_tx` reports `tx_broadcast` with the transaction's hash, once the network
     ///    reported that the call may have reached the node;
     /// 5. waits for the block and gives the hash, height, gas, fee and message responses.
+    ///
+    /// A failure after the broadcast, but a refusal in the block, is
+    /// [`ChainError::OutcomeUnknown`]: the transaction may still be in a block, cancelled or
+    /// not.
     pub async fn submit(
         &self,
         context: &CallContext,
@@ -831,7 +852,26 @@ impl Chain {
 
         self.broadcast(context, &network, &tx_bytes, &hash).await?;
 
-        let included = self.read.wait_for_block(context, &hash).await?;
+        self.included(context, &hash, estimate)
+            .await
+            .map_err(|error| match error {
+                ChainError::Failed(failure) => ChainError::OutcomeUnknown {
+                    hash: hash.clone(),
+                    failure,
+                },
+                known => known,
+            })
+    }
+
+    /// The broadcast transaction `hash` once a block took it: its refusal in the block, or
+    /// what it gave. Every failure here comes after the broadcast; the caller tells so.
+    async fn included(
+        &self,
+        context: &CallContext,
+        hash: &str,
+        estimate: &Estimate,
+    ) -> Result<Submitted, ChainError> {
+        let included = self.read.wait_for_block(context, hash).await?;
         let method = "tx";
         let result = included.get("tx_result").ok_or_else(|| {
             NODE_ANSWER_UNREADABLE
@@ -856,7 +896,7 @@ impl Chain {
                 })?;
 
         Ok(Submitted {
-            hash,
+            hash: hash.to_owned(),
             height: number_at(&included, "/height", method)?,
             gas_wanted: number_at(result, "/gas_wanted", method)?,
             gas_used: number_at(result, "/gas_used", method)?,
@@ -866,10 +906,11 @@ impl Chain {
     }
 
     /// Sends `tx_bytes` with `broadcast_tx_sync`. Every outcome after which the transaction may
-    /// be in the node's mempool reports `tx_broadcast` with `hash`: an accepting `check_tx`, a
-    /// JSON-RPC error (e.g. "tx already exists in cache"), an answer that cannot be read, and a
-    /// failure of the network once it reported that the call may have reached the node (e.g.
-    /// a timeout). Only a readable refusal of `check_tx` reports none: the node took nothing.
+    /// be in the node's mempool reports `tx_broadcast` with `hash` and, when it is a failure,
+    /// ends with [`ChainError::OutcomeUnknown`]: a JSON-RPC error (e.g. "tx already exists in
+    /// cache"), an answer that cannot be read, and a failure of the network once it reported
+    /// that the call may have reached the node (e.g. a timeout). Only a readable refusal of
+    /// `check_tx` reports none: the node took nothing.
     async fn broadcast(
         &self,
         context: &CallContext,
@@ -886,12 +927,16 @@ impl Chain {
                 hash,
             }));
         };
+        let unknown = |failure: Failure| ChainError::OutcomeUnknown {
+            hash: hash.to_owned(),
+            failure,
+        };
 
         let checked = match rpc::command(self.network.as_ref(), context, method, params).await {
             Ok(RpcAnswer::Result(checked)) => checked,
             Ok(error) => {
                 report();
-                return Err(error.into_result(method).unwrap_err().into());
+                return Err(unknown(error.into_result(method).unwrap_err()));
             }
             Err(failure) => {
                 let may_have_arrived = context.effects()[effects_before..]
@@ -899,6 +944,7 @@ impl Chain {
                     .any(|effect| effect.kind == COMMAND_SENT.kind);
                 if may_have_arrived {
                     report();
+                    return Err(unknown(failure));
                 }
                 return Err(failure.into());
             }
@@ -916,7 +962,7 @@ impl Chain {
             Ok(Some(refusal)) => Err(ChainError::Refused(refusal)),
             Err(unreadable) => {
                 report();
-                Err(unreadable.into())
+                Err(unknown(unreadable))
             }
         }
     }

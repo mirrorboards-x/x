@@ -6,7 +6,9 @@ use korea_core::neutral::{OperationError, OperationRequest, PlanDigest, Refused,
 use serde::{Deserialize, Serialize};
 use utoipa::ToSchema;
 use x_core::plan::refuse_a_changed_plan;
-use x_core::{CallContext, DecimalString, Failure, KeyLabel, NamedKey, Transaction};
+use x_core::{
+    CallContext, Coin, DecimalString, ErrorKind, Failure, KeyLabel, NamedKey, Transaction,
+};
 use x_ports::chain::{Chain, ChainError, ChainRead, TxMessage};
 
 use crate::ports::IdentityPorts;
@@ -16,16 +18,19 @@ use crate::queries::{
 };
 use crate::routes::_query::create::{PlannedAcceptance, planned};
 
-/// The gas limit of the second transaction, the active key's `MsgAcceptKey`. It is fixed, since
-/// nothing can simulate that transaction before the first is in a block (the identity does not
-/// exist yet, and the active key may have no account), and the fee a plan shows is the fee
-/// signed.
+/// The gas the plan assumes the second transaction, the active key's `MsgAcceptKey`, uses in
+/// its simulation: an upper bound, since nothing can simulate that transaction before the first
+/// is in a block (the identity does not exist yet, and the active key may have no account). The
+/// plan turns it into gas wanted and fee as any simulated gas, times the network's adjustment
+/// (`Estimate::of_gas_used`), so the fee a plan shows is the fee signed; after the first block
+/// the command simulates the acceptance and signs nothing when it uses more.
 ///
 /// Measured on `aura-local-1` on 2026-12-08, as the first transaction of a fresh account (its
-/// public key set, its signature checked), for names of 11 and 30 characters: the block used
-/// 72148 and 72775 gas, and the simulation times the adjustment 1.5 asked for 84146 and 85457.
-/// The limit is about 2.7 times the gas used and 2.3 times the gas asked for.
-pub const ACCEPTANCE_GAS_LIMIT: u64 = 200_000;
+/// public key set, its signature checked), for names of 11 and 30 characters: the simulation
+/// used 56097 and 56971 gas, the block 72148 and 72775. The bound is about 1.75 times the
+/// simulated gas; with the adjustment 1.5 the transaction asks for 150000 gas, about 2 times
+/// what the block used, and with any adjustment of at least 1 for more than the block used.
+pub const ACCEPTANCE_GAS_EXPECTED: u64 = 100_000;
 
 /// The command and its plan take this request.
 #[derive(Debug, Deserialize, ToSchema, OperationRequest)]
@@ -57,6 +62,9 @@ pub struct Response {
     pub name: String,
     /// The transaction that created it, signed by the acting key.
     pub transaction: Transaction,
+    /// What the first transaction sent another active key: the fee of its acceptance and the
+    /// funds asked for; `null` when the acting key is the active key.
+    pub sent_to_active_key: Option<Coin>,
     /// The transaction in which another active key accepted its offer, signed by itself;
     /// `null` when the acting key is the active key.
     pub acceptance: Option<Transaction>,
@@ -84,25 +92,27 @@ pub enum Error {
     )]
     ActiveKeyInUse { active_key: String },
 
-    /// The identity exists, and the simulation of the active key's acceptance asks for more gas
-    /// than the fixed limit the plan showed; nothing was signed by the active key.
+    /// The identity exists, and the simulation of the active key's acceptance used more gas than
+    /// the plan assumed; the active key signed nothing.
     #[refusal(
         conflict,
-        code = "acceptance_gas_over_limit",
-        message = "the identity {name} exists, and its active key {label} did not accept it: the acceptance asks for {gas} gas, more than the limit of {limit} the plan showed, so the key signed nothing; `x identity key accept {name} --key {label}` finishes it"
+        code = "acceptance_gas_over_expected",
+        message = "the identity {name} exists, and its active key `{label}` did not accept it: the acceptance's simulation used {gas} gas, more than the {expected} the plan assumed, so the key signed nothing. The key received {sent} in the first transaction; `x identity key accept {name} --key {label}` simulates the acceptance again and pays a fee for the gas it uses, which the key must hold"
     )]
-    AcceptanceGasOverLimit {
+    AcceptanceGasOverExpected {
         name: String,
         label: String,
         gas: u64,
-        limit: u64,
+        expected: u64,
+        sent: String,
     },
 
-    /// The identity exists, and its active key did not accept its offer.
+    /// The identity exists, and its active key did not accept its offer: the signer, the
+    /// simulation, `check_tx` or the block refused the acceptance.
     #[refusal(
         conflict,
         code = "active_key_not_accepted",
-        message = "the identity {name} exists, and its active key {label} did not accept it: {cause}; `x identity key accept {name} --key {label}` finishes it"
+        message = "the identity {name} exists, and its active key `{label}` did not accept it: {cause}; `x identity show {name}` shows it, and `x identity key accept {name} --key {label}` finishes it"
     )]
     ActiveKeyNotAccepted {
         name: String,
@@ -241,6 +251,71 @@ pub(crate) fn refusal_of(error: ChainError, message: &MsgCreateIdentity) -> Refu
     }
 }
 
+/// What a failure after the first transaction's broadcast says it knows: the identity exists, or
+/// may exist once that transaction is in a block, how to see it, and how to finish it while it
+/// still offers the active key to another key.
+struct AfterCreation<'request> {
+    name: &'request str,
+    /// The other active key, which accepts its offer in the second transaction.
+    active_key: Option<&'request KeyLabel>,
+}
+
+impl AfterCreation<'_> {
+    /// `failure` with `known`, what is known of the identity, and how to see and finish it, in
+    /// its message; its code stays.
+    fn told(&self, failure: Failure, known: &str) -> Failure {
+        let name = self.name;
+        let finish = match self.active_key {
+            Some(label) => format!(
+                "; while it shows the offer of the active key to `{label}`, `x identity key \
+                 accept {name} --key {label}` finishes it"
+            ),
+            None => String::new(),
+        };
+
+        Failure {
+            message: format!(
+                "{}; {known}: `x identity show {name}` tells{finish}",
+                failure.message
+            ),
+            ..failure
+        }
+    }
+
+    /// A failure once the first transaction is in a block.
+    fn exists(&self, failure: Failure) -> Failure {
+        self.told(failure, &format!("the identity {} exists", self.name))
+    }
+
+    /// A failure after the first transaction `hash` was broadcast and before x saw its block.
+    fn may_exist(&self, failure: Failure, hash: &str) -> Failure {
+        self.told(
+            failure,
+            &format!(
+                "the identity {} may exist once the transaction {hash} is in a block",
+                self.name
+            ),
+        )
+    }
+
+    /// A failure after the acceptance `hash` was broadcast and before x saw its block.
+    fn may_be_accepted(&self, failure: Failure, hash: &str) -> Failure {
+        self.told(
+            failure,
+            &format!(
+                "the identity {} exists, and its active key's acceptance {hash} may still be in \
+                 a block",
+                self.name
+            ),
+        )
+    }
+}
+
+/// Whether the caller cancelled: Ctrl-C at any point of the command is `cancelled`.
+fn is_cancelled(failure: &Failure) -> bool {
+    failure.kind == ErrorKind::Cancelled
+}
+
 /// Creates a top-level identity: the acting key signs `MsgCreateIdentity` as its control key
 /// and pays the name's price, the deposit and the fee. The command computes its plan as the
 /// plan query does and signs the fees that plan shows; with the digest of the plan the person
@@ -249,8 +324,9 @@ pub(crate) fn refusal_of(error: ChainError, message: &MsgCreateIdentity) -> Refu
 /// With the acting key as the active key the identity acts at once, in one transaction. Another
 /// active key, a key of the signer named by its label, takes two: the first also sends it the
 /// fee of its acceptance and the funds asked for, which create its account, and in the second,
-/// once the first is in a block, it accepts its offer with its own signature. When the second
-/// fails, the identity exists, and the error says how to finish it.
+/// once the first is in a block, it accepts its offer with its own signature. Ctrl-C at any
+/// point is `cancelled`; every failure after the first transaction's broadcast says in its
+/// message whether the identity exists or may exist, how to see it and how to finish it.
 #[operation(summary = "Create an identity controlled by the acting key", identity = "required")]
 pub async fn handler(
     context: &CallContext,
@@ -260,6 +336,10 @@ pub async fn handler(
     let planned = planned(context, &ports.chain.reading(), &request).await?;
     refuse_a_changed_plan(&planned.plan, request.plan_digest.as_ref())?;
     let acting = context.required_actor()?;
+    let after = AfterCreation {
+        name: &request.name,
+        active_key: planned.acceptance.as_ref().map(|second| &second.key.label),
+    };
 
     let submitted = ports
         .chain
@@ -270,67 +350,102 @@ pub async fn handler(
             &planned.estimate,
         )
         .await
-        .map_err(|error| refusal_of(error, &planned.message))?;
+        .map_err(|error| match error {
+            ChainError::OutcomeUnknown { hash, failure } => after.may_exist(failure, &hash).into(),
+            known => refusal_of(known, &planned.message),
+        })?;
+    // The first transaction is in a block, so the identity exists; its answer is read before
+    // the second transaction, so no failure to read it comes after both.
+    let created: MsgCreateIdentityResponse = submitted
+        .response(0)
+        .map_err(|failure| after.exists(failure))?;
+    let transaction = submitted
+        .transaction()
+        .map_err(|failure| after.exists(failure))?;
 
-    let acceptance = match planned.acceptance {
-        Some(acceptance) => Some(accept(context, &ports.chain, &request.name, acceptance).await?),
-        None => None,
+    let sent_to_active_key = planned.plan.sent_to_active_key;
+    let acceptance = match (&planned.acceptance, &sent_to_active_key) {
+        (Some(second), Some(sent)) => {
+            Some(accept(context, &ports.chain, &after, second, sent).await?)
+        }
+        _ => None,
     };
-    let created: MsgCreateIdentityResponse = submitted.response(0)?;
 
     Ok(Response {
         id: DecimalString::from(created.identity_id),
         name: request.name,
-        transaction: submitted.transaction()?,
+        transaction,
+        sent_to_active_key,
         acceptance,
     })
 }
 
 /// The second transaction: the active key accepts its offer with the gas and fee of the plan.
 /// It is simulated first, now that the identity and the key's account exist; when the
-/// simulation asks for more gas than the plan's fixed limit, the key signs nothing. Every way
-/// it ends without a block is an error that says how to finish it.
+/// simulation uses more gas than the plan assumed, the key signs nothing. The code of a failure
+/// says what is known of the acceptance: `active_key_not_accepted` when it is known not to be
+/// in a block, `cancelled` for Ctrl-C, and the failure's own code when it was broadcast and its
+/// block is not known. Every message says what is known of the identity and how to finish it.
 async fn accept(
     context: &CallContext,
     chain: &Chain,
-    name: &str,
-    acceptance: PlannedAcceptance,
+    after: &AfterCreation<'_>,
+    second: &PlannedAcceptance,
+    sent: &Coin,
 ) -> Result<Transaction, Refused<Error>> {
-    let label = acceptance.key.label.to_string();
+    let label = &second.key.label;
     let not_accepted = |failure: Failure| -> Refused<Error> {
+        if is_cancelled(&failure) {
+            return after.exists(failure).into();
+        }
+
         Error::ActiveKeyNotAccepted {
-            name: name.to_owned(),
-            label: label.clone(),
+            name: after.name.to_owned(),
+            label: label.to_string(),
             cause: format!("{}: {}", failure.code, failure.message),
         }
         .into()
     };
-    let messages = vec![TxMessage::of(&acceptance.message)];
+    if context.cancellation().is_cancelled() {
+        return Err(after.exists(Failure::cancelled()).into());
+    }
+    let messages = vec![TxMessage::of(&second.message)];
 
     let simulated = chain
         .reading()
-        .estimate(context, &acceptance.key.label, &messages)
+        .estimate(context, label, &messages)
         .await
         .map_err(|error| not_accepted(error.into()))?;
-    if simulated.gas_wanted > acceptance.estimate.gas_wanted {
-        return Err(Error::AcceptanceGasOverLimit {
-            name: name.to_owned(),
-            label: label.clone(),
-            gas: simulated.gas_wanted,
-            limit: acceptance.estimate.gas_wanted,
+    if simulated.gas_used > ACCEPTANCE_GAS_EXPECTED {
+        return Err(Error::AcceptanceGasOverExpected {
+            name: after.name.to_owned(),
+            label: label.to_string(),
+            gas: simulated.gas_used,
+            expected: ACCEPTANCE_GAS_EXPECTED,
+            sent: format!("{} {}", sent.amount, sent.denom),
         }
         .into());
     }
 
     let submitted = chain
-        .submit(
-            context,
-            &acceptance.key.label,
-            messages,
-            &acceptance.estimate,
-        )
+        .submit(context, label, messages, &second.estimate)
         .await
-        .map_err(|error| not_accepted(error.into()))?;
+        .map_err(|error| match error {
+            ChainError::OutcomeUnknown { hash, failure } => {
+                after.may_be_accepted(failure, &hash).into()
+            }
+            known => not_accepted(known.into()),
+        })?;
 
-    submitted.transaction().map_err(not_accepted)
+    submitted.transaction().map_err(|failure| {
+        after
+            .told(
+                failure,
+                &format!(
+                    "the identity {} exists, and its active key accepted it in the transaction {}",
+                    after.name, submitted.hash
+                ),
+            )
+            .into()
+    })
 }

@@ -7,7 +7,7 @@ use x_ports::chain::{ChainRead, Estimate, TxMessage};
 use crate::ports::IdentityPortsRead;
 /// The plan shares the request and the errors of its command.
 pub use crate::routes::key::_command::accept::{Error, Request};
-use crate::routes::key::_command::accept::{checked_messages, refusal_of};
+use crate::routes::key::_command::accept::{Skipped, checked_offers, refusal_of};
 
 /// What accepting the offers does and costs.
 #[derive(Debug, Serialize, ToSchema)]
@@ -21,6 +21,8 @@ pub struct Response {
     pub key: String,
     /// The roles the acting key accepts, `active` and `control`, in the order it accepts them.
     pub roles: Vec<String>,
+    /// The offers to the acting key the chain would refuse, which the transaction leaves out.
+    pub skipped: Vec<Skipped>,
     /// The gas the transaction asks for.
     pub gas: SafeInteger,
     pub fee: Coin,
@@ -42,8 +44,9 @@ pub(crate) async fn planned(
 ) -> Result<Planned, Refused<Error>> {
     let acting = context.required_actor()?;
     let key = acting.address().to_string();
-    let accepted = checked_messages(context, chain, request).await?;
-    let messages: Vec<TxMessage> = accepted
+    let offers = checked_offers(context, chain, request).await?;
+    let messages: Vec<TxMessage> = offers
+        .accepted
         .iter()
         .map(|offer| TxMessage::of(&offer.message))
         .collect();
@@ -54,7 +57,8 @@ pub(crate) async fn planned(
         .map_err(|error| refusal_of(error, request, &key))?;
     let gas = SafeInteger::try_from(estimate.gas_wanted)?;
 
-    let roles: Vec<String> = accepted
+    let roles: Vec<String> = offers
+        .accepted
         .iter()
         .map(|offer| offer.role.to_owned())
         .collect();
@@ -62,6 +66,12 @@ pub(crate) async fn planned(
         .iter()
         .map(|role| format!("make {key} the {role} key of `{}`", request.name))
         .collect();
+    steps.extend(offers.skipped.iter().map(|offer| {
+        format!(
+            "skip the {} offer of `{}`: {}",
+            offer.role, request.name, offer.reason
+        )
+    }));
     steps.push(format!(
         "pay a fee of {} {} for {} gas, signed by `{}`",
         estimate.fee.amount, estimate.fee.denom, estimate.gas_wanted, acting.label
@@ -72,6 +82,7 @@ pub(crate) async fn planned(
         name: request.name.clone(),
         key,
         roles,
+        skipped: offers.skipped,
         gas,
         fee: estimate.fee.clone(),
     };
@@ -83,8 +94,9 @@ pub(crate) async fn planned(
     })
 }
 
-/// The plan of `identity key accept`: the offers the identity makes to the acting key and the
-/// fee of a simulated transaction, which the command signs.
+/// The plan of `identity key accept`: the offers the identity makes to the acting key that the
+/// chain would accept, those it skips with the reason, and the fee of a simulated transaction,
+/// which the command signs.
 #[operation(summary = "Plan the acceptance of the key roles an identity offers", identity = "required")]
 pub async fn handler(
     context: &CallContext,

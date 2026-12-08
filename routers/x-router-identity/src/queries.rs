@@ -4,9 +4,13 @@
 use aura_chain_sdk::aura::identity::v1::{
     QueryIdentitiesByControlKeyRequest, QueryIdentitiesByControlKeyResponse,
     QueryIdentityByActiveKeyRequest, QueryIdentityByActiveKeyResponse, QueryIdentityByNameRequest,
-    QueryIdentityByNameResponse, QueryNamePriceRequest, QueryNamePriceResponse,
+    QueryIdentityByNameResponse, QueryIdentityRequest, QueryIdentityResponse,
+    QueryNamePriceRequest, QueryNamePriceResponse,
 };
 use x_ports::chain::{ChainRefusal, QueryMethod, RegisteredError};
+
+pub const IDENTITY: QueryMethod<QueryIdentityRequest, QueryIdentityResponse> =
+    QueryMethod::new("/aura.identity.v1.Query/Identity");
 
 pub const IDENTITY_BY_NAME: QueryMethod<QueryIdentityByNameRequest, QueryIdentityByNameResponse> =
     QueryMethod::new("/aura.identity.v1.Query/IdentityByName");

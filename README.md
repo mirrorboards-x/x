@@ -17,7 +17,7 @@ This is the skeleton: it proves the architecture end to end on the `ax` localnet
 | `x identity show <NAME>` | the identity of a name |
 | `x identity list --control-key <ADDRESS>` | the identities of a control key |
 | `x identity create <NAME>` | `MsgCreateIdentity` by the acting key, the control key; with `--active-key <LABEL>` of another key also a `MsgSend` of `--active-key-funds` and the fee of a second transaction, `MsgAcceptKey`, which that key signs; a plan that needs consent |
-| `x identity key accept <NAME>` | `MsgAcceptKey` of every role the identity offers the acting key; a plan that needs consent |
+| `x identity key accept <NAME>` | `MsgAcceptKey` of every role the identity offers the acting key that the chain would accept; a plan that skips a stale offer with its reason and needs consent |
 | `x service show <ADDRESS>` | the service of an address `<identity>:<name>` |
 | `x service list <IDENTITY>` | the services of an identity |
 | `x service create <ADDRESS>` | `MsgCreateService` with `--kind` and `--capabilities-hash`; a plan that needs consent |

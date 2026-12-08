@@ -6,7 +6,8 @@
 # Every run acts with fresh keys: the chain lets a key be the active key of one identity only.
 # The demo writes two random secp256k1 keys into the localnet keys and funds the first, the
 # control key, from the validator's `tenant` through the node's own CLI in the validator
-# container (a transfer is not x's: decision A-29). With it, it creates two identities:
+# container: x has no general transfer command (decision A-29). With it, it creates two
+# identities:
 #
 # - `demo-<suffix>`, whose active key is the control key itself, in one transaction;
 # - `demo-<suffix>-two`, whose active key is the second key, in two: the control key's
@@ -18,10 +19,22 @@
 #
 # Usage: bin/localnet-demo.sh
 #   AX_VALIDATOR names another validator container (default: ax-aura-local-1-validator-0).
+# Needs cargo, docker, openssl, jq, awk, tr and shasum; it checks them before anything else.
 set -eu
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 cd "$ROOT"
+
+MISSING=""
+for TOOL in cargo docker openssl jq awk tr shasum; do
+  if ! command -v "$TOOL" >/dev/null 2>&1; then
+    MISSING="$MISSING $TOOL"
+  fi
+done
+if [ -n "$MISSING" ]; then
+  echo "the demo needs these tools, which are not on PATH:$MISSING" >&2
+  exit 1
+fi
 
 CONTAINER="${AX_VALIDATOR:-ax-aura-local-1-validator-0}"
 SUFFIX="$(LC_ALL=C tr -dc 'a-z0-9' </dev/urandom | head -c 6)"

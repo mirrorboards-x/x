@@ -22,13 +22,21 @@
 //!   order, refuses a transfer the creation leaves no funds for before anything is signed;
 //! - an identity whose active key is the acting key is one transaction; another active key
 //!   (a key of the signer named by its label) is funded in the first and accepts its offer in a
-//!   second, signed by itself, with the fee of the plan's fixed gas limit;
-//! - when the signer refuses the second transaction, or its simulation asks for more gas than
-//!   that limit, the identity exists, the error carries the first transaction's effects and
-//!   says how to finish it, and `identity key accept` finishes it;
+//!   second, signed by itself, with the gas the plan assumes times the network's adjustment,
+//!   and pays exactly the planned fee;
+//! - the flow resolves the active key before anything is sent: `key_not_found` for one the
+//!   signer does not hold, `key_for_another_chain` for one bound to another chain, and
+//!   `active_key_in_use` for the active key of another identity, never asked to sign;
+//! - a plan of two transactions that changed since the person saw it signs nothing;
+//! - after the first transaction every error says what is known and how to finish: the
+//!   signer's refusal of the second is `active_key_not_accepted`, a simulation above the plan's
+//!   assumption `acceptance_gas_over_expected` with the active key never asked, Ctrl-C
+//!   `cancelled`, and a transaction broadcast and not seen in a block keeps its
+//!   `tx_not_included`, saying that the identity or the acceptance may be in a block;
 //! - `identity key accept` accepts an active offer, a control offer, and both in one
-//!   transaction, the active first; without an offer it is `key_offer_not_found`, also for an
-//!   offer whose issuer no longer controls the identity.
+//!   transaction, the active first; it skips an offer whose issuer no longer controls the
+//!   identity, with the reason, so that offer no longer blocks the other, and without an offer
+//!   the chain would accept it is `key_offer_not_found`.
 
 use std::cell::RefCell;
 use std::rc::Rc;
@@ -38,7 +46,7 @@ use aura_chain_sdk::aura::identity::v1::KeyRole;
 use korea_core::neutral::CallError;
 use serde_json::{Value, json};
 use x_core::network::LOCALNET;
-use x_core::{Cancellation, ErrorKind, Failure, KeyLabel, Network};
+use x_core::{Cancellation, ErrorKind, Failure, KeyLabel, Network, PublicKey};
 use x_flow::{
     CallFlow, CallOptions, Consent, ConsentAnswer, ConsentQuestion, PersonAtHost, example_calls,
 };
@@ -50,7 +58,7 @@ use x_ports_substitute::network::{ReceivedCall, ServerAnswer, SubstituteServer};
 use x_ports_substitute::signer::substitute_public_key;
 use x_ports_substitute::{ExampleWorld, SubstituteNode, SubstituteSigner};
 use x_router_identity::XIdentityRouter;
-use x_router_identity::routes::_command::create::ACCEPTANCE_GAS_LIMIT;
+use x_router_identity::routes::_command::create::ACCEPTANCE_GAS_EXPECTED;
 use x_scenario::scenario;
 
 fn flow_on(world: &ExampleWorld) -> CallFlow {
@@ -559,7 +567,8 @@ async fn another_active_key_is_funded_and_accepts_its_offer_in_a_second_transact
     let [first, second] = world.node.delivered_fees().try_into().unwrap();
     assert_eq!(json!(first.gas_limit), plan["gas"]);
     assert_eq!(json!(first.amount[0].amount), plan["fee"]["amount"]);
-    assert_eq!(second.gas_limit, ACCEPTANCE_GAS_LIMIT);
+    // The gas the plan assumes the acceptance uses, times the localnet's adjustment of 1.5.
+    assert_eq!(second.gas_limit, ACCEPTANCE_GAS_EXPECTED * 3 / 2);
     assert_eq!(json!(second.gas_limit), plan["acceptance"]["gas"]);
     assert_eq!(
         json!(second.amount[0].amount),
@@ -570,12 +579,13 @@ async fn another_active_key_is_funded_and_accepts_its_offer_in_a_second_transact
     // account; the acceptance pays exactly its planned fee from it, so the funds stay.
     let sent: u128 = 1_000_000 + second.amount[0].amount.parse::<u128>().unwrap();
     assert_eq!(
-        plan["acceptance"]["sent"]["amount"],
-        json!(sent.to_string())
+        plan["sent_to_active_key"],
+        json!({"denom": "uakt", "amount": sent.to_string()})
     );
     let account = world.node.account(&dave).unwrap();
     assert_eq!(account.balances, vec![("uakt".to_owned(), 1_000_000)]);
     assert_eq!(account.sequence, 1);
+    assert_eq!(created["sent_to_active_key"], plan["sent_to_active_key"]);
     assert_eq!(created["acceptance"]["fee"], plan["acceptance"]["fee"]);
     let shown = flow.call(show("beta-team")).await.unwrap();
     assert_eq!(shown["identity"]["active_key"], json!(dave.to_string()));
@@ -827,32 +837,291 @@ async fn a_transfer_the_creation_leaves_no_funds_for_is_refused_by_the_plan() {
     );
 }
 
+/// A signer that holds the world's keys, records which key each approval asks for, and lets a
+/// test act when a key is asked: the person presses Ctrl-C, or the node hides the block.
+struct Watched {
+    inner: SubstituteSigner,
+    asked: RefCell<Vec<PublicKey>>,
+    when_asked: Box<dyn Fn(&PublicKey)>,
+}
+
+impl Watched {
+    fn new(when_asked: impl Fn(&PublicKey) + 'static) -> Rc<Self> {
+        Rc::new(Self {
+            inner: SubstituteSigner::with_keys(&["alice", "bob"]),
+            asked: RefCell::new(Vec::new()),
+            when_asked: Box::new(when_asked),
+        })
+    }
+
+    /// How many approvals asked for the test key `label`.
+    fn asked_of(&self, label: &str) -> usize {
+        let key = substitute_public_key(label);
+
+        self.asked
+            .borrow()
+            .iter()
+            .filter(|asked| **asked == key)
+            .count()
+    }
+}
+
+#[async_trait(?Send)]
+impl SignerRead for Watched {
+    async fn keys(&self) -> Result<Vec<KeyInfo>, Failure> {
+        self.inner.keys().await
+    }
+
+    async fn key(&self, label: &KeyLabel) -> Result<KeyInfo, Failure> {
+        self.inner.key(label).await
+    }
+}
+
+#[async_trait(?Send)]
+impl Signer for Watched {
+    async fn approve(&self, approval: Approval) -> Result<Approved, Failure> {
+        self.asked.borrow_mut().push(*approval.public_key());
+        (self.when_asked)(approval.public_key());
+
+        self.inner.approve(approval).await
+    }
+}
+
+/// The flow of the world on `signer`, with `networks`.
+fn flow_with(world: &ExampleWorld, signer: Rc<Watched>, networks: Vec<Network>) -> CallFlow {
+    let simple = SimplePorts {
+        signer,
+        ..world.simple_ports()
+    };
+
+    CallFlow::new(simple, networks).mount::<XIdentityRouter>()
+}
+
+/// `identity create beta-team --active-key bob` acting as `alice`, with consent in advance and
+/// `cancellation`.
+fn create_with_bob_active(cancellation: Cancellation) -> CallOptions {
+    CallOptions {
+        cancellation,
+        ..create_with(
+            "beta-team",
+            "alice",
+            json!({"active_key": "bob"}),
+            Consent::GivenInAdvance,
+        )
+    }
+}
+
+/// The message of an error after the first transaction says how to see and finish the identity.
+fn says_how_to_finish(error: &CallError) {
+    for text in [
+        "`x identity show beta-team` tells",
+        "while it shows the offer of the active key to `bob`, `x identity key accept beta-team --key bob` finishes it",
+    ] {
+        assert!(error.message.contains(text), "{error:?}");
+    }
+}
+
+/// The acceptance's simulation uses more gas than the plan assumed: the active key is never asked
+/// to sign, and the error says what the key holds and that it needs the fee of a new acceptance.
 #[scenario]
-async fn an_acceptance_that_needs_more_gas_than_the_plan_s_limit_is_not_signed() {
+async fn an_acceptance_that_uses_more_gas_than_the_plan_assumed_is_not_signed() {
+    let world = ExampleWorld::new();
+    world
+        .node
+        .script_simulated_gas(vec![100_000, ACCEPTANCE_GAS_EXPECTED + 1]);
+    let signer = Watched::new(|_| {});
+    let flow = flow_with(&world, signer.clone(), world.networks());
+
+    let refused = flow
+        .call(create_with_bob_active(Cancellation::new()))
+        .await
+        .unwrap_err();
+
+    assert_eq!(refused.code, "acceptance_gas_over_expected");
+    for text in [
+        "used 100001 gas, more than the 100000 the plan assumed",
+        "The key received 3750 uakt in the first transaction",
+        "which the key must hold",
+        "`x identity key accept beta-team --key bob`",
+    ] {
+        assert!(refused.message.contains(text), "{refused:?}");
+    }
+    assert_eq!(signer.asked_of("bob"), 0);
+    assert_eq!(signer.asked_of("alice"), 1);
+    assert_eq!(effect_kinds(&refused), ["command_sent", "tx_broadcast"]);
+    assert_eq!(world.node.delivered_fees().len(), 1);
+}
+
+/// Ctrl-C while the active key is asked to sign is `cancelled`, whatever happens to the
+/// acceptance after; the error says the identity exists and carries both broadcasts.
+#[scenario]
+async fn ctrl_c_during_the_acceptance_is_cancelled_and_says_the_identity_exists() {
+    let world = ExampleWorld::new();
+    let cancellation = Cancellation::new();
+    let pressed = cancellation.clone();
+    let bob = substitute_public_key("bob");
+    let signer = Watched::new(move |key| {
+        if *key == bob {
+            pressed.cancel();
+        }
+    });
+    let flow = flow_with(&world, signer, world.networks());
+
+    let refused = flow
+        .call(create_with_bob_active(cancellation))
+        .await
+        .unwrap_err();
+
+    assert_eq!(
+        (refused.code.as_str(), refused.error_type.as_str()),
+        ("cancelled", "cancelled")
+    );
+    assert!(
+        refused.message.contains("the identity beta-team exists"),
+        "{refused:?}"
+    );
+    says_how_to_finish(&refused);
+}
+
+/// An acceptance broadcast but not seen in a block keeps its own code: x does not know it did not
+/// land, so it says the acceptance may still be in a block.
+#[scenario]
+async fn an_acceptance_no_block_shows_keeps_its_code_and_says_it_may_be_in_one() {
+    let world = ExampleWorld::new();
+    let node = world.node.clone();
+    let bob = substitute_public_key("bob");
+    let signer = Watched::new(move |key| {
+        if *key == bob {
+            node.set_looks_before_inclusion(u32::MAX);
+        }
+    });
+    let flow = flow_with(&world, signer, world.networks());
+
+    let refused = flow
+        .call(create_with_bob_active(Cancellation::new()))
+        .await
+        .unwrap_err();
+
+    assert_eq!(refused.code, "tx_not_included");
+    assert!(
+        refused
+            .message
+            .contains("the identity beta-team exists, and its active key's acceptance"),
+        "{refused:?}"
+    );
+    assert!(
+        refused.message.contains("may still be in a block"),
+        "{refused:?}"
+    );
+    says_how_to_finish(&refused);
+    assert_eq!(
+        effect_kinds(&refused),
+        [
+            "command_sent",
+            "tx_broadcast",
+            "command_sent",
+            "tx_broadcast"
+        ]
+    );
+}
+
+/// A first transaction broadcast but not seen in a block keeps its own code and says the
+/// identity may exist once it is in one; the active key is never asked to sign.
+#[scenario]
+async fn a_first_transaction_no_block_shows_says_the_identity_may_exist() {
+    let world = ExampleWorld::new();
+    world.node.set_looks_before_inclusion(u32::MAX);
+    let signer = Watched::new(|_| {});
+    let flow = flow_with(&world, signer.clone(), world.networks());
+
+    let refused = flow
+        .call(create_with_bob_active(Cancellation::new()))
+        .await
+        .unwrap_err();
+
+    assert_eq!(refused.code, "tx_not_included");
+    assert!(
+        refused
+            .message
+            .contains("the identity beta-team may exist once the transaction"),
+        "{refused:?}"
+    );
+    says_how_to_finish(&refused);
+    assert_eq!(signer.asked_of("bob"), 0);
+}
+
+/// The acceptance's gas follows the network's adjustment as any transaction's: with an
+/// adjustment of 4 it asks for 400000 gas, and the simulation within the plan's assumption
+/// passes the check after the first block.
+#[scenario]
+async fn a_large_gas_adjustment_raises_the_acceptance_s_gas_and_it_is_signed() {
+    let world = ExampleWorld::new();
+    let mut localnet = Network::built_in(LOCALNET).unwrap();
+    localnet.gas_adjustment = "4".to_owned();
+    let signer = Watched::new(|_| {});
+    let flow = flow_with(&world, signer.clone(), vec![localnet]);
+
+    let created = flow
+        .call(create_with_bob_active(Cancellation::new()))
+        .await
+        .unwrap();
+
+    let [_, second] = world.node.delivered_fees().try_into().unwrap();
+    assert_eq!(second.gas_limit, 400_000);
+    assert_eq!(created["acceptance"]["gas_wanted"], json!(400_000));
+    assert_eq!(signer.asked_of("bob"), 1);
+}
+
+/// An active key that is already the active key of another identity is refused before anything
+/// is signed.
+#[scenario]
+async fn an_active_key_of_another_identity_is_refused_before_anything_is_signed() {
+    let world = ExampleWorld::new();
+    let bob = substitute_public_key("bob").address();
+    world.aura.add_identity("initech", &bob, &bob);
+    let signer = Watched::new(|_| {});
+    let flow = flow_with(&world, signer.clone(), world.networks());
+
+    let refused = flow
+        .call(create_with_bob_active(Cancellation::new()))
+        .await
+        .unwrap_err();
+
+    assert_eq!(
+        (refused.code.as_str(), refused.error_type.as_str()),
+        ("active_key_in_use", "conflict")
+    );
+    assert!(signer.asked.borrow().is_empty());
+    assert_eq!(changing_calls(&world), 0);
+}
+
+/// The plan of the two transactions the person saw differs from the command's own: nothing is
+/// signed, by either key.
+#[scenario]
+async fn a_plan_of_two_transactions_that_changed_signs_nothing() {
     let world = ExampleWorld::new();
     world.node.script_simulated_gas(vec![100_000, 10_000_000]);
-    let flow = flow_on(&world);
+    let signer = Watched::new(|_| {});
+    let flow = flow_with(&world, signer.clone(), world.networks());
+    let (consent, seen) = person_answering(ConsentAnswer::Given);
 
     let refused = flow
         .call(create_with(
             "beta-team",
             "alice",
             json!({"active_key": "bob"}),
-            Consent::GivenInAdvance,
+            consent,
         ))
         .await
         .unwrap_err();
 
-    assert_eq!(refused.code, "acceptance_gas_over_limit");
-    assert!(refused.message.contains("15000000 gas"), "{refused:?}");
-    assert!(
-        refused
-            .message
-            .contains("`x identity key accept beta-team --key bob` finishes it"),
-        "{refused:?}"
+    assert_eq!(refused.code, "plan_changed");
+    assert_eq!(
+        seen.borrow().as_ref().unwrap().plan["acceptance"]["label"],
+        json!("bob")
     );
-    assert_eq!(effect_kinds(&refused), ["command_sent", "tx_broadcast"]);
-    assert_eq!(world.node.delivered_fees().len(), 1);
+    assert!(signer.asked.borrow().is_empty());
+    assert_eq!(changing_calls(&world), 0);
 }
 
 #[scenario]
@@ -945,8 +1214,59 @@ async fn an_offer_of_a_former_controller_is_key_offer_not_found() {
 
     assert_eq!(refused.code, "key_offer_not_found");
     assert!(
-        refused.message.contains("no longer its controller"),
+        refused.message.contains("no longer controls the identity"),
         "{refused:?}"
     );
     assert_eq!(world.node.delivered_fees().len(), 1);
+}
+
+/// A stale offer of one role no longer blocks a valid offer of the other: the plan skips the
+/// active offer a former controller made, says why, and the key takes the control key.
+#[scenario]
+async fn a_stale_offer_is_skipped_and_the_valid_one_accepted() {
+    let world = ExampleWorld::new();
+    let control = substitute_public_key("delta-control").address();
+    let alice = substitute_public_key("alice").address();
+    let bob = substitute_public_key("bob").address();
+    world.aura.add_identity("delta-team", &control, &control);
+    world.aura.offer_key("delta-team", KeyRole::Active, &bob);
+    world.aura.offer_key("delta-team", KeyRole::Control, &alice);
+    let flow = flow_on(&world);
+    flow.call(accept("delta-team", "alice", Consent::GivenInAdvance))
+        .await
+        .unwrap();
+    // alice controls delta-team now, and offers bob its control key; bob's active offer is
+    // delta-control's, a former controller's.
+    world.aura.offer_key("delta-team", KeyRole::Control, &bob);
+
+    let plan = flow
+        .call(options(
+            "identity.key.query.accept",
+            json!({"name": "delta-team"}),
+            Some("bob"),
+            Consent::NobodyToAsk,
+        ))
+        .await
+        .unwrap();
+    let accepted = flow
+        .call(accept("delta-team", "bob", Consent::GivenInAdvance))
+        .await
+        .unwrap();
+
+    assert_eq!(plan["roles"], json!(["control"]));
+    assert_eq!(plan["skipped"][0]["role"], json!("active"));
+    assert!(
+        plan["skipped"][0]["reason"]
+            .as_str()
+            .unwrap()
+            .contains("no longer controls the identity"),
+        "{plan}"
+    );
+    assert_eq!(accepted["roles"], json!(["control"]));
+    let shown = flow.call(show("delta-team")).await.unwrap();
+    assert_eq!(shown["identity"]["control_key"], json!(bob.to_string()));
+    assert_eq!(
+        shown["identity"]["pending_active_key"],
+        json!(bob.to_string())
+    );
 }

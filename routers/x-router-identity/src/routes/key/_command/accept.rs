@@ -1,6 +1,6 @@
 use aura_chain_sdk::aura::identity::v1::{
     Identity as ChainIdentity, KeyRole, MsgAcceptKey, QueryIdentityByActiveKeyRequest,
-    QueryIdentityByNameRequest,
+    QueryIdentityByNameRequest, QueryIdentityRequest,
 };
 use korea_core::neutral::{OperationError, OperationRequest, PlanDigest, Refused, operation};
 use serde::{Deserialize, Serialize};
@@ -12,7 +12,7 @@ use x_ports::chain::{ChainError, ChainRead};
 
 use crate::ports::IdentityPorts;
 use crate::queries::{
-    ERRORS, IDENTITY_BY_ACTIVE_KEY, IDENTITY_BY_NAME, IDENTITY_NOT_FOUND, KEY_IN_USE,
+    ERRORS, IDENTITY, IDENTITY_BY_ACTIVE_KEY, IDENTITY_BY_NAME, IDENTITY_NOT_FOUND, KEY_IN_USE,
     NO_KEY_OFFER, is_identity_not_found,
 };
 use crate::routes::key::_query::accept::planned;
@@ -46,7 +46,8 @@ pub enum Error {
     #[refusal(not_found, code = "identity_not_found", message = "no identity is named {name}")]
     IdentityNotFound { name: String },
 
-    /// The identity offers the acting key no role, or its offer no longer counts.
+    /// The identity offers the acting key no role the chain would accept: no offer names it, or
+    /// every offer that does was made by a key that no longer controls the identity (ID-51).
     #[refusal(
         not_found,
         code = "key_offer_not_found",
@@ -74,16 +75,58 @@ pub(crate) struct Accepted {
     pub message: MsgAcceptKey,
 }
 
-/// The messages that accept every offer the identity of a request makes to the acting key: the
-/// active key first, then the control key, since an offer counts only while its issuer still
-/// controls the identity (ID-51). `identity_not_found` without the identity,
-/// `key_offer_not_found` without an offer, and `active_key_in_use` when the acting key acts for
-/// another identity, before anything is signed.
-pub(crate) async fn checked_messages(
+/// An offer to the acting key the chain would refuse, which the plan skips.
+#[derive(Debug, Clone, Serialize, ToSchema)]
+#[schema(as = IdentityKeyAcceptSkipped)]
+pub struct Skipped {
+    /// The role offered, `active` or `control`.
+    pub role: String,
+    /// Why the chain would refuse its acceptance.
+    pub reason: String,
+}
+
+/// The offers of an identity to the acting key: those it accepts and those it skips.
+pub(crate) struct Offers {
+    pub accepted: Vec<Accepted>,
+    pub skipped: Vec<Skipped>,
+}
+
+/// The controller of `identity` now, as the module's `isController` decides an offer's issuer
+/// must be (ID-51): the control key of a top-level identity, the active key of the owner of an
+/// owned one.
+async fn controller_of(
+    context: &CallContext,
+    chain: &ChainRead,
+    identity: &ChainIdentity,
+) -> Result<String, Failure> {
+    if identity.owner_id == 0 {
+        return Ok(identity.control_key.clone());
+    }
+
+    let query = QueryIdentityRequest {
+        identity_id: identity.owner_id,
+    };
+    let owner = chain
+        .query(context, IDENTITY, &query)
+        .await?
+        .identity
+        .ok_or_else(|| NODE_ANSWER_UNREADABLE.failure("the chain answered no owner"))?;
+
+    Ok(owner.active_key)
+}
+
+/// The offers the identity of a request makes to the acting key, in the order a transaction
+/// accepts them: the active key first, then the control key, since accepting the control key
+/// changes the controller an offer's issuer must be (ID-51). An offer whose issuer no longer
+/// controls the identity is skipped, so it never blocks the other. `identity_not_found` without
+/// the identity, `key_offer_not_found` without an offer the chain would accept, and
+/// `active_key_in_use` when the acting key acts for another identity, before anything is
+/// signed.
+pub(crate) async fn checked_offers(
     context: &CallContext,
     chain: &ChainRead,
     request: &Request,
-) -> Result<Vec<Accepted>, Refused<Error>> {
+) -> Result<Offers, Refused<Error>> {
     let key = context.required_actor()?.address().to_string();
 
     let query = QueryIdentityByNameRequest {
@@ -101,32 +144,70 @@ pub(crate) async fn checked_messages(
         }
         Err(error) => return Err(Failure::from(error).into()),
     };
+    let controller = controller_of(context, chain, &identity).await?;
 
-    let accepted: Vec<Accepted> = [
-        ("active", KeyRole::Active, &identity.pending_active_key),
-        ("control", KeyRole::Control, &identity.pending_control_key),
-    ]
-    .into_iter()
-    .filter(|(_, _, offered)| **offered == key)
-    .map(|(name, role, _)| Accepted {
-        role: name,
-        message: MsgAcceptKey {
-            key: key.clone(),
-            name: request.name.clone(),
-            role: role as i32,
-        },
-    })
-    .collect();
-    if accepted.is_empty() {
+    let mut offers = Offers {
+        accepted: Vec::new(),
+        skipped: Vec::new(),
+    };
+    let roles = [
+        (
+            "active",
+            KeyRole::Active,
+            &identity.pending_active_key,
+            &identity.pending_active_issuer,
+        ),
+        (
+            "control",
+            KeyRole::Control,
+            &identity.pending_control_key,
+            &identity.pending_control_issuer,
+        ),
+    ];
+    for (name, role, offered, issuer) in roles {
+        if *offered != key {
+            continue;
+        }
+        if issuer.is_empty() || *issuer != controller {
+            offers.skipped.push(Skipped {
+                role: name.to_owned(),
+                reason: format!(
+                    "its issuer {issuer} no longer controls the identity, which {controller} \
+                     controls now (ID-51)"
+                ),
+            });
+            continue;
+        }
+
+        offers.accepted.push(Accepted {
+            role: name,
+            message: MsgAcceptKey {
+                key: key.clone(),
+                name: request.name.clone(),
+                role: role as i32,
+            },
+        });
+    }
+    if offers.accepted.is_empty() {
+        let reason = match offers.skipped.as_slice() {
+            [] => "no pending offer names it".to_owned(),
+            skipped => skipped
+                .iter()
+                .map(|offer| format!("the {} offer: {}", offer.role, offer.reason))
+                .collect::<Vec<_>>()
+                .join("; "),
+        };
+
         return Err(Error::KeyOfferNotFound {
             name: request.name.clone(),
             key,
-            reason: "no pending offer names it".to_owned(),
+            reason,
         }
         .into());
     }
 
-    let accepts_active = accepted
+    let accepts_active = offers
+        .accepted
         .iter()
         .any(|offer| offer.message.role == KeyRole::Active as i32);
     if accepts_active {
@@ -140,7 +221,7 @@ pub(crate) async fn checked_messages(
         }
     }
 
-    Ok(accepted)
+    Ok(offers)
 }
 
 /// The module's refusals of an acceptance as the router's own codes, through the module's table
@@ -169,8 +250,9 @@ pub(crate) fn refusal_of(error: ChainError, request: &Request, key: &str) -> Ref
     }
 }
 
-/// Accepts every key role the identity of a name offers the acting key, active and control, in
-/// one transaction it signs; it finishes a creation whose active key did not accept at once.
+/// Accepts every key role the identity of a name offers the acting key and the chain would
+/// accept, active and control, in one transaction it signs; it finishes a creation whose active
+/// key did not accept at once. An offer whose issuer no longer controls the identity is skipped.
 /// The command computes its plan as the plan query does and signs the fee that plan shows; with
 /// the digest of the plan the person saw, a plan that changed since is `plan_changed` and
 /// nothing is signed.

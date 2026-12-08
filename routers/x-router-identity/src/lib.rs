@@ -9,9 +9,10 @@
 //!   acceptance and `--active-key-funds` in the same transaction and accepts its offer in a
 //!   second, signed by itself. Its plan shows the name's price, the deposit and both fees, and
 //!   needs consent;
-//! - `identity key accept <NAME>` accepts every key role the identity offers the acting key,
-//!   active and control, in one transaction; its plan shows the roles and the fee, and needs
-//!   consent.
+//! - `identity key accept <NAME>` accepts every key role the identity offers the acting key and
+//!   the chain would accept, active and control, in one transaction; its plan shows the roles,
+//!   the offers it skips because their issuer no longer controls the identity, and the fee, and
+//!   needs consent.
 
 #![forbid(unsafe_code)]
 

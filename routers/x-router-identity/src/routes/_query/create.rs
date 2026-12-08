@@ -14,7 +14,7 @@ use crate::queries::NAME_PRICE;
 /// The plan shares the request and the errors of its command.
 pub use crate::routes::_command::create::{Error, Request};
 use crate::routes::_command::create::{
-    ACCEPTANCE_GAS_LIMIT, acceptance_of, active_key_funds_of, message_of, other_active_key,
+    ACCEPTANCE_GAS_EXPECTED, acceptance_of, active_key_funds_of, message_of, other_active_key,
     refusal_of, refuse_what_is_taken,
 };
 
@@ -34,7 +34,12 @@ pub struct Response {
     pub deposit: Coin,
     /// The gas the first transaction, the acting key's, asks for.
     pub gas: SafeInteger,
+    /// The fee of the first transaction.
     pub fee: Coin,
+    /// What the first transaction sends another active key: the fee of its acceptance and the
+    /// funds asked for, which create its account when it has none; `null` when the acting key
+    /// is the active key.
+    pub sent_to_active_key: Option<Coin>,
     /// The second transaction, in which another active key accepts its offer; `null` when the
     /// acting key is the active key.
     pub acceptance: Option<Acceptance>,
@@ -47,11 +52,8 @@ pub struct Response {
 pub struct Acceptance {
     /// The label of the active key, which signs it.
     pub label: String,
-    /// What the first transaction sends the active key: the fee below and the funds asked for.
-    /// It creates the key's account when it has none.
-    pub sent: Coin,
-    /// The gas it asks for: a fixed limit, since nothing can simulate it before the first
-    /// transaction is in a block.
+    /// The gas it asks for: the gas the plan assumes it uses times the network's adjustment,
+    /// since nothing can simulate it before the first transaction is in a block.
     pub gas: SafeInteger,
     pub fee: Coin,
 }
@@ -72,6 +74,13 @@ pub(crate) struct Planned {
     pub messages: Vec<TxMessage>,
     pub estimate: Estimate,
     pub acceptance: Option<PlannedAcceptance>,
+}
+
+/// The second transaction while the plan is computed, and what the first sends its key.
+struct Second {
+    key: NamedKey,
+    estimate: Estimate,
+    sent: Coin,
 }
 
 /// The plan of a request, the one function of the plan query and of its command.
@@ -97,17 +106,21 @@ pub(crate) async fn planned(
     let name_price = coin_of(price.price)?;
     let deposit = coin_of(price.deposit)?;
 
-    // The second transaction's fee is the fixed limit's; the first sends it to the active key.
+    // The second transaction's gas and fee follow the gas the plan assumes it uses; the first
+    // sends its fee and the funds to the active key.
     let mut messages = vec![TxMessage::of(&message)];
-    let acceptance = match other_key {
+    let second = match other_key {
         Some(key) => {
-            let estimate = Estimate::of_gas(network, ACCEPTANCE_GAS_LIMIT)?;
-            let not_computable = |problem: &str| FEE_NOT_COMPUTABLE.failure(problem);
+            let estimate = Estimate::of_gas_used(network, ACCEPTANCE_GAS_EXPECTED)?;
             let fee: u128 = estimate.fee.amount.as_str().parse().map_err(|_| {
-                not_computable("the fee of the acceptance is no whole amount")
+                FEE_NOT_COMPUTABLE.failure("the fee of the acceptance is no whole amount")
             })?;
-            let sent = fee.checked_add(funds).ok_or_else(|| {
-                not_computable("the fee of the acceptance and the funds are too large")
+            let sent = fee.checked_add(funds).ok_or_else(|| Error::ActiveKeyFundsInvalid {
+                reason: format!(
+                    "{funds} {denom} of funds and the fee of the acceptance, {fee} {denom}, are \
+                     more than any amount",
+                    denom = network.fee_denom
+                ),
             })?;
             messages.push(TxMessage::of(&MsgSend {
                 from_address: message.control_key.clone(),
@@ -118,7 +131,14 @@ pub(crate) async fn planned(
                 }],
             }));
 
-            Some((key.clone(), estimate, sent))
+            Some(Second {
+                key: key.clone(),
+                estimate,
+                sent: Coin {
+                    denom: network.fee_denom.clone(),
+                    amount: DecimalString::from(sent),
+                },
+            })
         }
         None => None,
     };
@@ -133,19 +153,19 @@ pub(crate) async fn planned(
         "create the identity `{}` controlled by {}",
         message.name, message.control_key
     )];
-    match &acceptance {
+    match &second {
         None => steps.push(format!("make {} its active key at once", message.active_key)),
-        Some((key, acceptance_estimate, sent)) => {
-            let acceptance_fee = &acceptance_estimate.fee;
+        Some(second) => {
             steps.push(format!(
                 "offer {} (`{}`) the active key",
-                message.active_key, key.label
+                message.active_key, second.key.label
             ));
             steps.push(format!(
-                "send {} {sent} {denom}: {} {denom} for the fee of its acceptance and {funds} \
+                "send {} {} {denom}: {} {denom} for the fee of its acceptance and {funds} \
                  {denom} of funds",
                 message.active_key,
-                acceptance_fee.amount,
+                second.sent.amount,
+                second.estimate.fee.amount,
                 denom = network.fee_denom
             ));
         }
@@ -158,17 +178,25 @@ pub(crate) async fn planned(
         "pay a fee of {} {} for {} gas, signed by `{}`",
         estimate.fee.amount, estimate.fee.denom, estimate.gas_wanted, acting.label
     ));
-    if let Some((key, acceptance_estimate, _)) = &acceptance {
+    if let Some(second) = &second {
         steps.push(format!(
             "then, in a second transaction, accept the active key and pay a fee of {} {} for {} \
              gas, signed by `{}`",
-            acceptance_estimate.fee.amount,
-            acceptance_estimate.fee.denom,
-            acceptance_estimate.gas_wanted,
-            key.label
+            second.estimate.fee.amount,
+            second.estimate.fee.denom,
+            second.estimate.gas_wanted,
+            second.key.label
         ));
     }
 
+    let acceptance = match &second {
+        Some(second) => Some(Acceptance {
+            label: second.key.label.to_string(),
+            gas: SafeInteger::try_from(second.estimate.gas_wanted)?,
+            fee: second.estimate.fee.clone(),
+        }),
+        None => None,
+    };
     let plan = Response {
         plan: PlanWithConsent::new(steps),
         name: message.name.clone(),
@@ -178,25 +206,15 @@ pub(crate) async fn planned(
         deposit,
         gas,
         fee: estimate.fee.clone(),
-        acceptance: match &acceptance {
-            Some((key, acceptance_estimate, sent)) => Some(Acceptance {
-                label: key.label.to_string(),
-                sent: Coin {
-                    denom: network.fee_denom.clone(),
-                    amount: DecimalString::from(*sent),
-                },
-                gas: SafeInteger::try_from(acceptance_estimate.gas_wanted)?,
-                fee: acceptance_estimate.fee.clone(),
-            }),
-            None => None,
-        },
+        sent_to_active_key: second.as_ref().map(|second| second.sent.clone()),
+        acceptance,
     };
 
     Ok(Planned {
-        acceptance: acceptance.map(|(key, estimate, _)| PlannedAcceptance {
-            key,
+        acceptance: second.map(|second| PlannedAcceptance {
+            key: second.key,
             message: acceptance_of(&message),
-            estimate,
+            estimate: second.estimate,
         }),
         plan,
         message,
@@ -206,8 +224,8 @@ pub(crate) async fn planned(
 }
 
 /// The plan of `identity create`: the name is free, its price and deposit, the fee of the
-/// simulated first transaction and, with another active key, the fee of its acceptance at a
-/// fixed gas limit; the command signs both.
+/// simulated first transaction and, with another active key, what it sends that key and the fee
+/// of its acceptance at the gas the plan assumes; the command signs both.
 #[operation(summary = "Plan the creation of an identity", identity = "required")]
 pub async fn handler(
     context: &CallContext,

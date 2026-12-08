@@ -83,13 +83,9 @@
             "description": "The label of the active key, which signs it.",
             "type": "string"
           },
-          "sent": {
-            "$ref": "#/components/schemas/Coin",
-            "description": "What the first transaction sends the active key: the fee below and the funds asked for.\nIt creates the key's account when it has none."
-          },
           "gas": {
             "$ref": "#/components/schemas/KoreaSafeInteger",
-            "description": "The gas it asks for: a fixed limit, since nothing can simulate it before the first\ntransaction is in a block."
+            "description": "The gas it asks for: the gas the plan assumes it uses times the network's adjustment,\nsince nothing can simulate it before the first transaction is in a block."
           },
           "fee": {
             "$ref": "#/components/schemas/Coin"
@@ -97,7 +93,6 @@
         },
         "required": [
           "label",
-          "sent",
           "gas",
           "fee"
         ],
@@ -112,13 +107,13 @@
           "code": {
             "anyOf": [
               {
-                "description": "`active_key_funds_invalid` (bad_request): The funds of the active key are no amount, or there is no other active key to send them.\n`name_invalid` (bad_request): The chain takes no identity of this name.\n`name_taken` (conflict): Another identity has the name.\n`active_key_in_use` (conflict): The active key is the active key of another identity; a key acts for one identity.\n`acceptance_gas_over_limit` (conflict): The identity exists, and the simulation of the active key's acceptance asks for more gas than the fixed limit the plan showed; nothing was signed by the active key.\n`active_key_not_accepted` (conflict): The identity exists, and its active key did not accept its offer.",
+                "description": "`active_key_funds_invalid` (bad_request): The funds of the active key are no amount, or there is no other active key to send them.\n`name_invalid` (bad_request): The chain takes no identity of this name.\n`name_taken` (conflict): Another identity has the name.\n`active_key_in_use` (conflict): The active key is the active key of another identity; a key acts for one identity.\n`acceptance_gas_over_expected` (conflict): The identity exists, and the simulation of the active key's acceptance used more gas than the plan assumed; the active key signed nothing.\n`active_key_not_accepted` (conflict): The identity exists, and its active key did not accept its offer: the signer, the simulation, `check_tx` or the block refused the acceptance.",
                 "enum": [
                   "active_key_funds_invalid",
                   "name_invalid",
                   "name_taken",
                   "active_key_in_use",
-                  "acceptance_gas_over_limit",
+                  "acceptance_gas_over_expected",
                   "active_key_not_accepted"
                 ],
                 "type": "string"
@@ -177,7 +172,19 @@
             "description": "The gas the first transaction, the acting key's, asks for."
           },
           "fee": {
-            "$ref": "#/components/schemas/Coin"
+            "$ref": "#/components/schemas/Coin",
+            "description": "The fee of the first transaction."
+          },
+          "sent_to_active_key": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/Coin",
+                "description": "What the first transaction sends another active key: the fee of its acceptance and the\nfunds asked for, which create its account when it has none; `null` when the acting key\nis the active key."
+              }
+            ]
           },
           "acceptance": {
             "oneOf": [
@@ -200,6 +207,7 @@
           "deposit",
           "gas",
           "fee",
+          "sent_to_active_key",
           "acceptance"
         ],
         "type": "object",
@@ -214,13 +222,13 @@
           "code": {
             "anyOf": [
               {
-                "description": "`active_key_funds_invalid` (bad_request): The funds of the active key are no amount, or there is no other active key to send them.\n`name_invalid` (bad_request): The chain takes no identity of this name.\n`name_taken` (conflict): Another identity has the name.\n`active_key_in_use` (conflict): The active key is the active key of another identity; a key acts for one identity.\n`acceptance_gas_over_limit` (conflict): The identity exists, and the simulation of the active key's acceptance asks for more gas than the fixed limit the plan showed; nothing was signed by the active key.\n`active_key_not_accepted` (conflict): The identity exists, and its active key did not accept its offer.",
+                "description": "`active_key_funds_invalid` (bad_request): The funds of the active key are no amount, or there is no other active key to send them.\n`name_invalid` (bad_request): The chain takes no identity of this name.\n`name_taken` (conflict): Another identity has the name.\n`active_key_in_use` (conflict): The active key is the active key of another identity; a key acts for one identity.\n`acceptance_gas_over_expected` (conflict): The identity exists, and the simulation of the active key's acceptance used more gas than the plan assumed; the active key signed nothing.\n`active_key_not_accepted` (conflict): The identity exists, and its active key did not accept its offer: the signer, the simulation, `check_tx` or the block refused the acceptance.",
                 "enum": [
                   "active_key_funds_invalid",
                   "name_invalid",
                   "name_taken",
                   "active_key_in_use",
-                  "acceptance_gas_over_limit",
+                  "acceptance_gas_over_expected",
                   "active_key_not_accepted"
                 ],
                 "type": "string"
@@ -313,6 +321,17 @@
             "$ref": "#/components/schemas/Transaction",
             "description": "The transaction that created it, signed by the acting key."
           },
+          "sent_to_active_key": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/Coin",
+                "description": "What the first transaction sent another active key: the fee of its acceptance and the\nfunds asked for; `null` when the acting key is the active key."
+              }
+            ]
+          },
           "acceptance": {
             "oneOf": [
               {
@@ -329,6 +348,7 @@
           "id",
           "name",
           "transaction",
+          "sent_to_active_key",
           "acceptance"
         ],
         "type": "object",
@@ -343,7 +363,7 @@
           "code": {
             "anyOf": [
               {
-                "description": "`identity_not_found` (not_found): No identity has this name.\n`key_offer_not_found` (not_found): The identity offers the acting key no role, or its offer no longer counts.\n`active_key_in_use` (conflict): The acting key is the active key of another identity; a key acts for one identity.",
+                "description": "`identity_not_found` (not_found): No identity has this name.\n`key_offer_not_found` (not_found): The identity offers the acting key no role the chain would accept: no offer names it, or every offer that does was made by a key that no longer controls the identity (ID-51).\n`active_key_in_use` (conflict): The acting key is the active key of another identity; a key acts for one identity.",
                 "enum": [
                   "identity_not_found",
                   "key_offer_not_found",
@@ -396,6 +416,13 @@
             },
             "type": "array"
           },
+          "skipped": {
+            "description": "The offers to the acting key the chain would refuse, which the transaction leaves out.",
+            "items": {
+              "$ref": "#/components/schemas/IdentityKeyAcceptSkipped"
+            },
+            "type": "array"
+          },
           "gas": {
             "$ref": "#/components/schemas/KoreaSafeInteger",
             "description": "The gas the transaction asks for."
@@ -409,6 +436,7 @@
           "name",
           "key",
           "roles",
+          "skipped",
           "gas",
           "fee"
         ],
@@ -424,7 +452,7 @@
           "code": {
             "anyOf": [
               {
-                "description": "`identity_not_found` (not_found): No identity has this name.\n`key_offer_not_found` (not_found): The identity offers the acting key no role, or its offer no longer counts.\n`active_key_in_use` (conflict): The acting key is the active key of another identity; a key acts for one identity.",
+                "description": "`identity_not_found` (not_found): No identity has this name.\n`key_offer_not_found` (not_found): The identity offers the acting key no role the chain would accept: no offer names it, or every offer that does was made by a key that no longer controls the identity (ID-51).\n`active_key_in_use` (conflict): The acting key is the active key of another identity; a key acts for one identity.",
                 "enum": [
                   "identity_not_found",
                   "key_offer_not_found",
@@ -509,6 +537,24 @@
         ],
         "type": "object",
         "x-korea-presentation": {}
+      },
+      "IdentityKeyAcceptSkipped": {
+        "description": "An offer to the acting key the chain would refuse, which the plan skips.",
+        "properties": {
+          "role": {
+            "description": "The role offered, `active` or `control`.",
+            "type": "string"
+          },
+          "reason": {
+            "description": "Why the chain would refuse its acceptance.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "role",
+          "reason"
+        ],
+        "type": "object"
       },
       "IdentityListError": {
         "description": "An error of `identity.query.list`.",
@@ -769,7 +815,7 @@
   "paths": {
     "/command/create": {
       "post": {
-        "description": "Creates a top-level identity: the acting key signs `MsgCreateIdentity` as its control key and pays the name's price, the deposit and the fee. The command computes its plan as the plan query does and signs the fees that plan shows; with the digest of the plan the person saw, a plan that changed since is `plan_changed` and nothing is signed.  With the acting key as the active key the identity acts at once, in one transaction. Another active key, a key of the signer named by its label, takes two: the first also sends it the fee of its acceptance and the funds asked for, which create its account, and in the second, once the first is in a block, it accepts its offer with its own signature. When the second fails, the identity exists, and the error says how to finish it.",
+        "description": "Creates a top-level identity: the acting key signs `MsgCreateIdentity` as its control key and pays the name's price, the deposit and the fee. The command computes its plan as the plan query does and signs the fees that plan shows; with the digest of the plan the person saw, a plan that changed since is `plan_changed` and nothing is signed.  With the acting key as the active key the identity acts at once, in one transaction. Another active key, a key of the signer named by its label, takes two: the first also sends it the fee of its acceptance and the funds asked for, which create its account, and in the second, once the first is in a block, it accepts its offer with its own signature. Ctrl-C at any point is `cancelled`; every failure after the first transaction's broadcast says in its message whether the identity exists or may exist, how to see it and how to finish it.",
         "operationId": "identity.command.create",
         "parameters": [
           {
@@ -811,7 +857,7 @@
                       "id": "3",
                       "name": "beta-team",
                       "transaction": {
-                        "hash": "4B6145DADC8F067F9EC61DBCDFA422FD32A9938C1701071BDDD881C7AA0F1F4F",
+                        "hash": "235B76A7C70D71A987314721C962E3B8E34A694AB4819BF5D2F990358CE924A2",
                         "height": 1201,
                         "gas_wanted": 210000,
                         "gas_used": 140000,
@@ -820,14 +866,18 @@
                           "amount": "5250"
                         }
                       },
+                      "sent_to_active_key": {
+                        "denom": "uakt",
+                        "amount": "1003750"
+                      },
                       "acceptance": {
-                        "hash": "5B5CEFB6CFDADFECAAE30D77B1673541A8B47AC1A0286E07FDE35045FCE33048",
+                        "hash": "CB179C41D234065EDD115866F4AB0EB6AB81FA9BBE9A93E17A516EBE5629806A",
                         "height": 1202,
-                        "gas_wanted": 200000,
+                        "gas_wanted": 150000,
                         "gas_used": 100000,
                         "fee": {
                           "denom": "uakt",
-                          "amount": "5000"
+                          "amount": "3750"
                         }
                       }
                     }
@@ -860,7 +910,7 @@
     },
     "/key/command/accept": {
       "post": {
-        "description": "Accepts every key role the identity of a name offers the acting key, active and control, in one transaction it signs; it finishes a creation whose active key did not accept at once. The command computes its plan as the plan query does and signs the fee that plan shows; with the digest of the plan the person saw, a plan that changed since is `plan_changed` and nothing is signed.",
+        "description": "Accepts every key role the identity of a name offers the acting key and the chain would accept, active and control, in one transaction it signs; it finishes a creation whose active key did not accept at once. An offer whose issuer no longer controls the identity is skipped. The command computes its plan as the plan query does and signs the fee that plan shows; with the digest of the plan the person saw, a plan that changed since is `plan_changed` and nothing is signed.",
         "operationId": "identity.key.command.accept",
         "parameters": [
           {
@@ -941,7 +991,7 @@
     },
     "/key/query/accept": {
       "post": {
-        "description": "The plan of `identity key accept`: the offers the identity makes to the acting key and the fee of a simulated transaction, which the command signs.",
+        "description": "The plan of `identity key accept`: the offers the identity makes to the acting key that the chain would accept, those it skips with the reason, and the fee of a simulated transaction, which the command signs.",
         "operationId": "identity.key.query.accept",
         "parameters": [
           {
@@ -984,13 +1034,14 @@
                           "pay a fee of 3750 uakt for 150000 gas, signed by `alice`"
                         ],
                         "consent": "required",
-                        "digest": "2269bcda53470657f740fdabfff995bb9f1549855ce86c0bbd83ebfb8497ce5e"
+                        "digest": "4d3d026ff62f02a8a41a00442cb64af1842ebbcf0f0112db5d86da3e97ac5988"
                       },
                       "name": "globex",
                       "key": "aura1dp3qa77cvdc6rzytlu96aftw7exzp0ekrzz07u",
                       "roles": [
                         "control"
                       ],
+                      "skipped": [],
                       "gas": 150000,
                       "fee": {
                         "denom": "uakt",
@@ -1026,7 +1077,7 @@
     },
     "/query/create": {
       "post": {
-        "description": "The plan of `identity create`: the name is free, its price and deposit, the fee of the simulated first transaction and, with another active key, the fee of its acceptance at a fixed gas limit; the command signs both.",
+        "description": "The plan of `identity create`: the name is free, its price and deposit, the fee of the simulated first transaction and, with another active key, what it sends that key and the fee of its acceptance at the gas the plan assumes; the command signs both.",
         "operationId": "identity.query.create",
         "parameters": [
           {
@@ -1069,13 +1120,13 @@
                         "steps": [
                           "create the identity `beta-team` controlled by aura1dp3qa77cvdc6rzytlu96aftw7exzp0ekrzz07u",
                           "offer aura1lm34hgxcg0pmxhvghyg65axhhqj4u3kxqczcd4 (`bob`) the active key",
-                          "send aura1lm34hgxcg0pmxhvghyg65axhhqj4u3kxqczcd4 1005000 uakt: 5000 uakt for the fee of its acceptance and 1000000 uakt of funds",
+                          "send aura1lm34hgxcg0pmxhvghyg65axhhqj4u3kxqczcd4 1003750 uakt: 3750 uakt for the fee of its acceptance and 1000000 uakt of funds",
                           "pay 5000000 uakt for the name and lock a deposit of 5000000 uakt",
                           "pay a fee of 5250 uakt for 210000 gas, signed by `alice`",
-                          "then, in a second transaction, accept the active key and pay a fee of 5000 uakt for 200000 gas, signed by `bob`"
+                          "then, in a second transaction, accept the active key and pay a fee of 3750 uakt for 150000 gas, signed by `bob`"
                         ],
                         "consent": "required",
-                        "digest": "8c7351792452ede70f89fc920d75373461f7609fa2744d35a87d892a4cca24ac"
+                        "digest": "914112081d5d5f02d705c98bfa4ae4a7922c5c8a14bc832c8295f0cd5659c03a"
                       },
                       "name": "beta-team",
                       "control_key": "aura1dp3qa77cvdc6rzytlu96aftw7exzp0ekrzz07u",
@@ -1093,16 +1144,16 @@
                         "denom": "uakt",
                         "amount": "5250"
                       },
+                      "sent_to_active_key": {
+                        "denom": "uakt",
+                        "amount": "1003750"
+                      },
                       "acceptance": {
                         "label": "bob",
-                        "sent": {
-                          "denom": "uakt",
-                          "amount": "1005000"
-                        },
-                        "gas": 200000,
+                        "gas": 150000,
                         "fee": {
                           "denom": "uakt",
-                          "amount": "5000"
+                          "amount": "3750"
                         }
                       }
                     }

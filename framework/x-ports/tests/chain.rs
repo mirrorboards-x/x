@@ -1,8 +1,9 @@
 //! The chain port on the substitute simple ports (x-spec, chapter "Łańcuch"): the check of the
 //! node's chain id before any call, the node's status, typed queries and their pages, accounts
 //! of every type, a strict reading of the node's answers, and a transaction from its signature
-//! with the fee given to its block, signed by the key the operation passes, with the effects it
-//! reports on every outcome. Natively and as WASM: `bin/test-scenarios.sh framework/x-ports
+//! with the fee given to its block, signed by a key the call names whose label the operation
+//! passes, with the effects it reports on every outcome and, after its broadcast, an error whose
+//! outcome is unknown. Natively and as WASM: `bin/test-scenarios.sh framework/x-ports
 //! chain`.
 
 use std::cell::{Cell, RefCell};
@@ -92,6 +93,7 @@ fn create(name: &str, key: &str) -> TxMessage {
 /// The fee a plan showed: 150000 gas for 3750 uakt.
 fn shown_fee() -> Estimate {
     Estimate {
+        gas_used: 100_000,
         gas_wanted: 150_000,
         fee: Coin {
             denom: "uakt".to_owned(),
@@ -867,11 +869,15 @@ async fn a_transaction_no_block_takes_ends_with_tx_not_included_and_its_effect()
         )
         .await;
 
-    let failure: x_core::Failure = refused.unwrap_err().into();
+    // Broadcast and not seen in a block: its outcome is unknown, and the error names its hash.
+    let Err(ChainError::OutcomeUnknown { hash, failure }) = refused else {
+        panic!("a transaction no block takes gave {refused:?}");
+    };
     assert_eq!(failure.code, "tx_not_included");
     let broadcast = context.effects_as_json().pop().unwrap();
     assert_eq!(broadcast["kind"], json!("tx_broadcast"));
     assert_eq!(broadcast["network"], json!("localnet"));
+    assert_eq!(broadcast["hash"], json!(hash));
 }
 
 #[scenario]

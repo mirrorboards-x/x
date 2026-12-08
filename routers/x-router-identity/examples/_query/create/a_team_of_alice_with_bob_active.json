@@ -9,13 +9,13 @@
       "steps": [
         "create the identity `beta-team` controlled by aura1dp3qa77cvdc6rzytlu96aftw7exzp0ekrzz07u",
         "offer aura1lm34hgxcg0pmxhvghyg65axhhqj4u3kxqczcd4 (`bob`) the active key",
-        "send aura1lm34hgxcg0pmxhvghyg65axhhqj4u3kxqczcd4 1005000 uakt: 5000 uakt for the fee of its acceptance and 1000000 uakt of funds",
+        "send aura1lm34hgxcg0pmxhvghyg65axhhqj4u3kxqczcd4 1003750 uakt: 3750 uakt for the fee of its acceptance and 1000000 uakt of funds",
         "pay 5000000 uakt for the name and lock a deposit of 5000000 uakt",
         "pay a fee of 5250 uakt for 210000 gas, signed by `alice`",
-        "then, in a second transaction, accept the active key and pay a fee of 5000 uakt for 200000 gas, signed by `bob`"
+        "then, in a second transaction, accept the active key and pay a fee of 3750 uakt for 150000 gas, signed by `bob`"
       ],
       "consent": "required",
-      "digest": "8c7351792452ede70f89fc920d75373461f7609fa2744d35a87d892a4cca24ac"
+      "digest": "914112081d5d5f02d705c98bfa4ae4a7922c5c8a14bc832c8295f0cd5659c03a"
     },
     "name": "beta-team",
     "control_key": "aura1dp3qa77cvdc6rzytlu96aftw7exzp0ekrzz07u",
@@ -33,16 +33,16 @@
       "denom": "uakt",
       "amount": "5250"
     },
+    "sent_to_active_key": {
+      "denom": "uakt",
+      "amount": "1003750"
+    },
     "acceptance": {
       "label": "bob",
-      "sent": {
-        "denom": "uakt",
-        "amount": "1005000"
-      },
-      "gas": 200000,
+      "gas": 150000,
       "fee": {
         "denom": "uakt",
-        "amount": "5000"
+        "amount": "3750"
       }
     }
   }
