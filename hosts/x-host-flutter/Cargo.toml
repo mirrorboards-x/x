@@ -1,0 +1,38 @@
+# The Flutter host of x (x-spec, "Silnik przeglądarki i Fluttera", decision X-23): x-engine in
+# the app's process, on a thread of its own with a single-threaded runtime, on the system's
+# ports, with the routers of the terminal. Its API is an async Rust function a bridge of
+# flutter_rust_bridge can wrap later; there is no bridge, no Dart and no mobile build yet.
+[package]
+name = "x-host-flutter"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+# The reply of a call travels back from the engine's thread.
+futures = { version = "0.3", default-features = false, features = ["std"] }
+# The engine's thread runs a current-thread runtime, as the terminal does: the system's network
+# runs on Tokio and an operation is not `Send`. `time`: the limit of a stopping engine.
+tokio = { version = "1", features = ["rt", "sync", "time"] }
+x-core = { path = "../../framework/x-core" }
+x-engine = { path = "../../framework/x-engine" }
+x-flow = { path = "../../framework/x-flow" }
+x-ports = { path = "../../framework/x-ports" }
+x-ports-system = { path = "../../ports/x-ports-system" }
+# The routers this host mounts, one line each, the terminal's.
+x-router-account = { path = "../../routers/x-router-account" }
+x-router-chain = { path = "../../routers/x-router-chain" }
+x-router-identity = { path = "../../routers/x-router-identity" }
+x-router-key = { path = "../../routers/x-router-key" }
+x-router-service = { path = "../../routers/x-router-service" }
+
+[dev-dependencies]
+futures = { version = "0.3", default-features = false, features = ["std", "executor"] }
+serde_json = "1"
+# tests/shapes.rs (T-10): the browser's engine beside this one, on the same calls.
+x-host-browser = { path = "../x-host-browser" }
+x-ports-substitute = { path = "../../framework/x-ports-substitute" }
