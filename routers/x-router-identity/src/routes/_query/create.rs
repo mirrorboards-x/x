@@ -2,8 +2,9 @@ use aura_chain_sdk::aura::identity::v1::QueryNamePriceRequest;
 use korea_core::neutral::{PlanWithConsent, Refused, operation};
 use serde::Serialize;
 use utoipa::ToSchema;
+use aura_chain_sdk::aura::identity::v1::MsgCreateIdentity;
 use x_core::{CallContext, Coin, SafeInteger};
-use x_ports::chain::TxMessage;
+use x_ports::chain::{ChainRead, Estimate, TxMessage};
 
 use crate::identity::coin_of;
 use crate::ports::IdentityPortsRead;
@@ -31,30 +32,34 @@ pub struct Response {
     pub fee: Coin,
 }
 
-/// The plan of `identity create`: the name is free, its price and deposit, and the fee of a
-/// simulated transaction.
-#[operation(summary = "Plan the creation of an identity", identity = "required")]
-pub async fn handler(
+/// The plan of a request and what its command signs: the message and the gas and fee the plan
+/// shows.
+pub(crate) struct Planned {
+    pub plan: Response,
+    pub message: MsgCreateIdentity,
+    pub estimate: Estimate,
+}
+
+/// The plan of a request, the one function of the plan query and of its command.
+pub(crate) async fn planned(
     context: &CallContext,
-    ports: &IdentityPortsRead,
-    request: Request,
-) -> Result<Response, Refused<Error>> {
-    let message = message_of(context, &request)?;
-    refuse_what_is_taken(context, &ports.chain, &message).await?;
+    chain: &ChainRead,
+    request: &Request,
+) -> Result<Planned, Refused<Error>> {
+    let message = message_of(context, request)?;
+    refuse_what_is_taken(context, chain, &message).await?;
 
     let price_query = QueryNamePriceRequest {
         name: request.name.clone(),
     };
-    let price = ports
-        .chain
+    let price = chain
         .query(context, NAME_PRICE, &price_query)
         .await
         .map_err(|error| refusal_of(error, &message))?;
     let name_price = coin_of(price.price)?;
     let deposit = coin_of(price.deposit)?;
 
-    let estimate = ports
-        .chain
+    let estimate = chain
         .estimate(context, &[TxMessage::of(&message)])
         .await
         .map_err(|error| refusal_of(error, &message))?;
@@ -81,14 +86,31 @@ pub async fn handler(
         estimate.fee.amount, estimate.fee.denom, estimate.gas_wanted
     ));
 
-    Ok(Response {
+    let plan = Response {
         plan: PlanWithConsent::new(steps),
-        name: message.name,
-        control_key: message.control_key,
-        active_key: message.active_key,
+        name: message.name.clone(),
+        control_key: message.control_key.clone(),
+        active_key: message.active_key.clone(),
         name_price,
         deposit,
         gas,
-        fee: estimate.fee,
+        fee: estimate.fee.clone(),
+    };
+
+    Ok(Planned {
+        plan,
+        message,
+        estimate,
     })
+}
+
+/// The plan of `identity create`: the name is free, its price and deposit, and the fee of a
+/// simulated transaction, which the command signs.
+#[operation(summary = "Plan the creation of an identity", identity = "required")]
+pub async fn handler(
+    context: &CallContext,
+    ports: &IdentityPortsRead,
+    request: Request,
+) -> Result<Response, Refused<Error>> {
+    Ok(planned(context, &ports.chain, &request).await?.plan)
 }

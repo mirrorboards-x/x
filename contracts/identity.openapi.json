@@ -507,7 +507,7 @@
   "paths": {
     "/command/create": {
       "post": {
-        "description": "Creates a top-level identity: the acting key signs `MsgCreateIdentity` as its control key and pays the name's price, the deposit and the fee. With an active key of its own address the identity can act at once; another active key waits for its owner to accept it.",
+        "description": "Creates a top-level identity: the acting key signs `MsgCreateIdentity` as its control key and pays the name's price, the deposit and the fee. The command computes its plan as the plan query does and signs the fee that plan shows; with the digest of the plan the person saw, a plan that changed since is `plan_changed` and nothing is signed. With an active key of its own address the identity can act at once; another active key waits for its owner to accept it.",
         "operationId": "identity.command.create",
         "parameters": [
           {
@@ -587,7 +587,7 @@
     },
     "/query/create": {
       "post": {
-        "description": "The plan of `identity create`: the name is free, its price and deposit, and the fee of a simulated transaction.",
+        "description": "The plan of `identity create`: the name is free, its price and deposit, and the fee of a simulated transaction, which the command signs.",
         "operationId": "identity.query.create",
         "parameters": [
           {
@@ -681,7 +681,7 @@
     },
     "/query/list": {
       "post": {
-        "description": "The identities a key controls, in the order of the chain.",
+        "description": "The identities a key controls, every page of them, in the order of the chain.",
         "operationId": "identity.query.list",
         "requestBody": {
           "content": {

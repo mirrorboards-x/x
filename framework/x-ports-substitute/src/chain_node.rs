@@ -1,25 +1,40 @@
 //! A substitute CometBFT node on the substitute network (x-spec, "Porty zastępcze"): `status`,
 //! `abci_query` by path, `broadcast_tx_sync` and `tx` over JSON-RPC, with state the test sets.
 //!
-//! The node checks a transaction as a chain would where it matters to `x`: the signature over
-//! the `SignDoc` with the account's number and the chain's id, the sequence, and one message
-//! handler per type. The auth module's `Account`, the bank's `AllBalances` and the tx
-//! service's `Simulate` are built in; a test answers any other query and message with typed
-//! handlers ([`SubstituteNode::answer_query`], [`SubstituteNode::answer_message`]).
+//! The node answers as the chain does where it matters to `x`, refusals included:
+//!
+//! | Where | What runs | A refusal |
+//! |-------|-----------|-----------|
+//! | a query (`abci_query`) | the query's handler | `sdk` 22, 18, 4 or 6 by the error's gRPC code, the log `<message>: <description>: <sdk description>` |
+//! | `Simulate` | the checks of `check_tx` but the signature, then every message's handler, changing nothing | `sdk` 6, the log `rpc error: code = Unknown desc = <error> [<place>] with gas used: '<gas>': unknown request` |
+//! | `check_tx` | the decoding, each message's `ValidateBasic`, the sequence and the signature | the error's own codespace and code, the log `<message>: <description>` |
+//! | the block | every message's handler, in order | the error's own codespace and code, the log `failed to execute message; message index: <i>: <message>: <description>` |
+//!
+//! The auth module's `Account`, the bank's `AllBalances` and the tx service's `Simulate` are
+//! built in; a test answers any other query and message with typed handlers
+//! ([`SubstituteNode::answer_query`], [`SubstituteNode::answer_message`]) that refuse with a
+//! [`NodeRefusal`], a registered error wrapped with a message as `errorsmod.Wrapf` makes it. A
+//! list answers [`PAGE_LIMIT`] items a page, as the SDK does, and names the next page in
+//! `next_key`.
 
 use std::cell::RefCell;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, VecDeque};
 use std::rc::Rc;
 
 use aura_chain_sdk::cosmos::auth::v1beta1::{
-    BaseAccount, QueryAccountRequest, QueryAccountResponse,
+    BaseAccount, ModuleAccount, QueryAccountRequest, QueryAccountResponse,
 };
 use aura_chain_sdk::cosmos::bank::v1beta1::{QueryAllBalancesRequest, QueryAllBalancesResponse};
 use aura_chain_sdk::cosmos::base::abci::v1beta1::{GasInfo, TxMsgData};
+use aura_chain_sdk::cosmos::base::query::v1beta1::{PageRequest, PageResponse};
 use aura_chain_sdk::cosmos::base::v1beta1::Coin as ChainCoin;
 use aura_chain_sdk::cosmos::crypto::secp256k1::PubKey;
 use aura_chain_sdk::cosmos::tx::v1beta1::{
-    AuthInfo, SignDoc, SimulateRequest, SimulateResponse, TxBody, TxRaw,
+    AuthInfo, Fee, SignDoc, SimulateRequest, SimulateResponse, TxBody, TxRaw,
+};
+use aura_chain_sdk::cosmos::vesting::v1beta1::{
+    BaseVestingAccount, ContinuousVestingAccount, DelayedVestingAccount, PeriodicVestingAccount,
+    PermanentLockedAccount,
 };
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD as BASE64;
@@ -31,7 +46,7 @@ use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use x_core::{Address, PublicKey};
 use x_ports::chain::{
-    ACCOUNT, ChainRefusal, QueryMethod, SDK_CODESPACE, SDK_KEY_NOT_FOUND, SIMULATE,
+    ACCOUNT, AccountType, ChainRefusal, QueryMethod, RegisteredError, SDK_CODESPACE, SIMULATE,
 };
 use x_ports::network::HttpAnswer;
 
@@ -41,23 +56,190 @@ use crate::network::{ReceivedCall, ServerAnswer, SubstituteServer};
 pub const SIMULATED_GAS_BASE: u64 = 60_000;
 pub const SIMULATED_GAS_PER_MESSAGE: u64 = 40_000;
 
-/// The SDK's code of a wrong signature.
-pub const SDK_UNAUTHORIZED: u32 = 4;
-/// The SDK's code of a wrong sequence.
-pub const SDK_WRONG_SEQUENCE: u32 = 32;
-/// The SDK's code of an unknown message.
-pub const SDK_UNKNOWN_REQUEST: u32 = 6;
+/// The items of one page of a list when the request names no limit, as in the SDK.
+pub const PAGE_LIMIT: usize = 100;
+
+/// Where a refusal of a simulation says it was made; the chain names a Go file and line there.
+const PLACE: &str = "x-ports-substitute/src/chain_node.rs";
+
+/// The gRPC code an error was registered with (`errorsmod.RegisterWithGRPCCode`), which
+/// decides the SDK's error a query answers it with.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum GrpcCode {
+    NotFound,
+    InvalidArgument,
+    AlreadyExists,
+    PermissionDenied,
+    FailedPrecondition,
+    Unauthenticated,
+    Unknown,
+}
+
+/// An error of the chain the node refuses with: as registered, and its gRPC code.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct NodeError {
+    pub registered: RegisteredError,
+    pub grpc: GrpcCode,
+}
+
+impl NodeError {
+    /// An error of the codespace `sdk`.
+    pub const fn sdk(code: u32, description: &'static str, grpc: GrpcCode) -> Self {
+        Self {
+            registered: RegisteredError {
+                codespace: SDK_CODESPACE,
+                code,
+                description,
+            },
+            grpc,
+        }
+    }
+
+    /// The error wrapped with `message`, as `errorsmod.Wrapf(error, message)`.
+    pub fn wrap(self, message: impl Into<String>) -> NodeRefusal {
+        NodeRefusal {
+            error: self,
+            message: message.into(),
+        }
+    }
+}
+
+/// The errors of the SDK the node meets.
+pub const SDK_TX_DECODE: NodeError = NodeError::sdk(2, "tx parse error", GrpcCode::Unknown);
+pub const SDK_UNAUTHORIZED: NodeError =
+    NodeError::sdk(4, "unauthorized", GrpcCode::Unauthenticated);
+pub const SDK_UNKNOWN_REQUEST: NodeError = NodeError::sdk(6, "unknown request", GrpcCode::Unknown);
+pub const SDK_UNKNOWN_ADDRESS: NodeError = NodeError::sdk(9, "unknown address", GrpcCode::Unknown);
+pub const SDK_INVALID_REQUEST: NodeError =
+    NodeError::sdk(18, "invalid request", GrpcCode::InvalidArgument);
+pub const SDK_KEY_NOT_FOUND: NodeError = NodeError::sdk(22, "key not found", GrpcCode::NotFound);
+pub const SDK_WRONG_SEQUENCE: NodeError =
+    NodeError::sdk(32, "incorrect account sequence", GrpcCode::Unknown);
+
+/// A refusal on the node: an error wrapped with a message.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct NodeRefusal {
+    pub error: NodeError,
+    pub message: String,
+}
+
+impl NodeRefusal {
+    /// The refusal's text, as Go's `err.Error()` writes it: `<message>: <description>`.
+    pub fn text(&self) -> String {
+        match self.message.as_str() {
+            "" => self.error.registered.description.to_owned(),
+            message => format!("{message}: {}", self.error.registered.description),
+        }
+    }
+
+    /// The refusal as a query answers it: the SDK's error of its gRPC code, wrapping its text.
+    fn of_query(&self) -> ChainRefusal {
+        let sdk = match self.error.grpc {
+            GrpcCode::NotFound => SDK_KEY_NOT_FOUND,
+            GrpcCode::InvalidArgument | GrpcCode::FailedPrecondition => SDK_INVALID_REQUEST,
+            GrpcCode::Unauthenticated => SDK_UNAUTHORIZED,
+            GrpcCode::AlreadyExists | GrpcCode::PermissionDenied | GrpcCode::Unknown => {
+                SDK_UNKNOWN_REQUEST
+            }
+        };
+
+        ChainRefusal {
+            codespace: sdk.registered.codespace.to_owned(),
+            code: sdk.registered.code,
+            log: format!("{}: {}", self.text(), sdk.registered.description),
+        }
+    }
+}
+
+/// How a transaction failed, before or in its messages.
+#[derive(Debug, Clone)]
+struct TxFailure {
+    error: NodeError,
+    /// The text of the error, with the index of its message when a message failed.
+    text: String,
+}
+
+impl TxFailure {
+    fn of(refusal: &NodeRefusal) -> Self {
+        Self {
+            error: refusal.error,
+            text: refusal.text(),
+        }
+    }
+
+    fn of_message(index: usize, refusal: &NodeRefusal) -> Self {
+        Self {
+            error: refusal.error,
+            text: format!(
+                "failed to execute message; message index: {index}: {}",
+                refusal.text()
+            ),
+        }
+    }
+
+    /// The failure as `check_tx` and the block answer it: the error's own codespace and code.
+    fn of_transaction(&self) -> ChainRefusal {
+        ChainRefusal {
+            codespace: self.error.registered.codespace.to_owned(),
+            code: self.error.registered.code,
+            log: self.text.clone(),
+        }
+    }
+
+    /// The failure as `Simulate` answers it: the tx service's gRPC error `Unknown`, which the
+    /// query turns into the SDK's `unknown request`.
+    fn of_simulation(&self, gas_used: u64) -> ChainRefusal {
+        let unknown = SDK_UNKNOWN_REQUEST.registered;
+
+        ChainRefusal {
+            codespace: unknown.codespace.to_owned(),
+            code: unknown.code,
+            log: format!(
+                "rpc error: code = Unknown desc = {} [{PLACE}] with gas used: '{gas_used}': {}",
+                self.text, unknown.description
+            ),
+        }
+    }
+}
+
+/// Where a message's handler runs: in a simulation, which changes nothing, or in a block.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Execution {
+    Simulation,
+    Block,
+}
 
 /// An account of the node.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct NodeAccount {
+    pub account_type: AccountType,
     pub account_number: u64,
     pub sequence: u64,
     pub balances: Vec<(String, u128)>,
 }
 
-type QueryHandler = Rc<dyn Fn(&[u8]) -> Result<Vec<u8>, ChainRefusal>>;
-type MessageHandler = Rc<dyn Fn(&Address, &Any) -> Result<Any, ChainRefusal>>;
+impl NodeAccount {
+    /// The account of a key, a `BaseAccount`.
+    pub fn base(account_number: u64, sequence: u64, balances: Vec<(String, u128)>) -> Self {
+        Self {
+            account_type: AccountType::Base,
+            account_number,
+            sequence,
+            balances,
+        }
+    }
+}
+
+type QueryHandler = Rc<dyn Fn(&[u8]) -> Result<Vec<u8>, NodeRefusal>>;
+type ValidateBasic = Rc<dyn Fn(&Any) -> Result<(), NodeRefusal>>;
+type Deliver = Rc<dyn Fn(&Address, &Any, Execution) -> Result<Any, NodeRefusal>>;
+
+/// A message type's `ValidateBasic` and its handler.
+#[derive(Clone)]
+struct MessageHandlers {
+    validate: ValidateBasic,
+    deliver: Deliver,
+}
 
 /// A transaction the node took into a block.
 #[derive(Debug, Clone)]
@@ -76,14 +258,62 @@ struct NodeState {
     version: String,
     accounts: BTreeMap<String, NodeAccount>,
     queries: BTreeMap<String, QueryHandler>,
-    messages: BTreeMap<String, MessageHandler>,
+    messages: BTreeMap<String, MessageHandlers>,
     txs: BTreeMap<String, IncludedTx>,
     looks_before_inclusion: u32,
+    /// The gas the next simulations use, in order, before the gas of their messages.
+    scripted_gas: VecDeque<u64>,
+    /// The fee of every transaction a block took, in order.
+    delivered_fees: Vec<Fee>,
 }
 
 /// The substitute node; place it on a [`crate::SubstituteNetwork`] at the network's RPC address.
 pub struct SubstituteNode {
     state: RefCell<NodeState>,
+}
+
+/// The page of `items` a request's `page` asks for, and the page's answer: at most the page's
+/// limit, or [`PAGE_LIMIT`], from the item its key names; `next_key` names the item after it,
+/// or is empty after the last.
+pub fn page_of<T: Clone>(
+    items: &[T],
+    page: Option<&PageRequest>,
+) -> Result<(Vec<T>, PageResponse), NodeRefusal> {
+    let key = page.map(|page| page.key.as_ref()).unwrap_or_default();
+    let start = match key {
+        [] => 0,
+        key => {
+            let bytes: [u8; 8] = key.try_into().map_err(|_| {
+                SDK_INVALID_REQUEST.wrap(format!(
+                    "the page key {} is no key of this list",
+                    hex::encode(key)
+                ))
+            })?;
+            usize::try_from(u64::from_be_bytes(bytes)).unwrap_or(usize::MAX)
+        }
+    };
+    let limit = page
+        .map(|page| page.limit)
+        .filter(|limit| *limit > 0)
+        .map_or(PAGE_LIMIT, |limit| {
+            usize::try_from(limit).unwrap_or(usize::MAX)
+        });
+
+    let end = start.saturating_add(limit).min(items.len());
+    let taken = items.get(start..end).unwrap_or_default().to_vec();
+    let next_key = if end < items.len() {
+        (end as u64).to_be_bytes().to_vec()
+    } else {
+        Vec::new()
+    };
+
+    Ok((
+        taken,
+        PageResponse {
+            next_key: next_key.into(),
+            total: 0,
+        },
+    ))
 }
 
 impl SubstituteNode {
@@ -100,6 +330,8 @@ impl SubstituteNode {
                 messages: BTreeMap::new(),
                 txs: BTreeMap::new(),
                 looks_before_inclusion: 0,
+                scripted_gas: VecDeque::new(),
+                delivered_fees: Vec::new(),
             }),
         }
     }
@@ -131,21 +363,31 @@ impl SubstituteNode {
         self.state.borrow_mut().looks_before_inclusion = looks;
     }
 
+    /// The gas the next simulations use, one number each, in order; after them a simulation
+    /// uses the gas of its messages again. A node whose answer to `Simulate` changes between
+    /// a plan and its command, as a chain's may.
+    pub fn script_simulated_gas(&self, gas: Vec<u64>) {
+        self.state.borrow_mut().scripted_gas = gas.into();
+    }
+
+    /// The fee of every transaction a block took, in order, as its auth info names it.
+    pub fn delivered_fees(&self) -> Vec<Fee> {
+        self.state.borrow().delivered_fees.clone()
+    }
+
     /// Answers the query `method` with `handler`.
     pub fn answer_query<Request, Response>(
         &self,
         method: QueryMethod<Request, Response>,
-        handler: impl Fn(Request) -> Result<Response, ChainRefusal> + 'static,
+        handler: impl Fn(Request) -> Result<Response, NodeRefusal> + 'static,
     ) where
         Request: Message + Default + 'static,
         Response: Message + 'static,
     {
         let path = method.path().to_owned();
         let untyped: QueryHandler = Rc::new(move |bytes: &[u8]| {
-            let request = Request::decode(bytes).map_err(|error| ChainRefusal {
-                codespace: SDK_CODESPACE.to_owned(),
-                code: 18,
-                log: format!("the request is no protobuf of its type: {error}"),
+            let request = Request::decode(bytes).map_err(|error| {
+                SDK_INVALID_REQUEST.wrap(format!("the request is no protobuf of its type: {error}"))
             })?;
 
             handler(request).map(|response| response.encode_to_vec())
@@ -154,34 +396,38 @@ impl SubstituteNode {
         self.state.borrow_mut().queries.insert(path, untyped);
     }
 
-    /// Delivers the messages of the type `M` with `handler`, which gets the signer's address
-    /// and answers with the message's response.
+    /// Takes the messages of the type `M`: `validate` is their `ValidateBasic`, which
+    /// `check_tx` and a simulation run; `deliver` is their handler, which gets the signer's
+    /// address and runs in a simulation, where it changes nothing, and in a block.
     pub fn answer_message<M, R>(
         &self,
-        handler: impl Fn(&Address, M) -> Result<R, ChainRefusal> + 'static,
+        validate: impl Fn(&M) -> Result<(), NodeRefusal> + 'static,
+        deliver: impl Fn(&Address, M, Execution) -> Result<R, NodeRefusal> + 'static,
     ) where
         M: Message + Name + Default + 'static,
         R: Message + Name + 'static,
     {
-        let untyped: MessageHandler = Rc::new(move |signer: &Address, any: &Any| {
-            let message = M::decode(any.value.as_ref()).map_err(|error| ChainRefusal {
-                codespace: SDK_CODESPACE.to_owned(),
-                code: 18,
-                log: format!("the message is no {}: {error}", M::NAME),
-            })?;
-
-            let response = handler(signer, message)?;
-
-            Ok(Any {
-                type_url: R::type_url(),
-                value: response.encode_to_vec().into(),
+        let decode = |any: &Any| {
+            M::decode(any.value.as_ref()).map_err(|error| {
+                SDK_TX_DECODE.wrap(format!("the message is no {}: {error}", M::NAME))
             })
-        });
+        };
+        let handlers = MessageHandlers {
+            validate: Rc::new(move |any: &Any| validate(&decode(any)?)),
+            deliver: Rc::new(move |signer: &Address, any: &Any, execution| {
+                let response = deliver(signer, decode(any)?, execution)?;
+
+                Ok(Any {
+                    type_url: R::type_url(),
+                    value: response.encode_to_vec().into(),
+                })
+            }),
+        };
 
         self.state
             .borrow_mut()
             .messages
-            .insert(M::type_url(), untyped);
+            .insert(M::type_url(), handlers);
     }
 
     fn status(&self) -> Value {
@@ -203,17 +449,17 @@ impl SubstituteNode {
         let outcome = match path {
             path if path == ACCOUNT.path() => self.query_account(&data),
             path if path == SIMULATE.path() => self.simulate(&data),
-            "/cosmos.bank.v1beta1.Query/AllBalances" => self.query_balances(&data),
+            "/cosmos.bank.v1beta1.Query/AllBalances" => self
+                .query_balances(&data)
+                .map_err(|refusal| refusal.of_query()),
             _ => {
                 let handler = self.state.borrow().queries.get(path).cloned();
 
                 match handler {
-                    Some(handler) => handler(&data),
-                    None => Err(ChainRefusal {
-                        codespace: SDK_CODESPACE.to_owned(),
-                        code: SDK_UNKNOWN_REQUEST,
-                        log: format!("unknown query path {path}"),
-                    }),
+                    Some(handler) => handler(&data).map_err(|refusal| refusal.of_query()),
+                    None => Err(SDK_UNKNOWN_REQUEST
+                        .wrap("unknown query path")
+                        .of_query_as_is()),
                 }
             }
         };
@@ -237,35 +483,28 @@ impl SubstituteNode {
         let request = QueryAccountRequest::decode(data).unwrap_or_default();
         let state = self.state.borrow();
 
-        let account = state
-            .accounts
-            .get(&request.address)
-            .ok_or_else(|| ChainRefusal {
-                codespace: SDK_CODESPACE.to_owned(),
-                code: SDK_KEY_NOT_FOUND,
-                log: format!("account {} not found: key not found", request.address),
-            })?;
-        let base = BaseAccount {
-            address: request.address.clone(),
-            pub_key: None,
-            account_number: account.account_number,
-            sequence: account.sequence,
-        };
+        // The auth module answers a missing account with a gRPC status of its own, which the
+        // query wraps in the SDK's `key not found`.
+        let account = state.accounts.get(&request.address).ok_or_else(|| {
+            SDK_KEY_NOT_FOUND
+                .wrap(format!(
+                    "rpc error: code = NotFound desc = account {} not found",
+                    request.address
+                ))
+                .of_query_as_is()
+        })?;
 
         Ok(QueryAccountResponse {
-            account: Some(Any {
-                type_url: BaseAccount::type_url(),
-                value: base.encode_to_vec().into(),
-            }),
+            account: Some(any_of_account(&request.address, account)),
         }
         .encode_to_vec())
     }
 
-    fn query_balances(&self, data: &[u8]) -> Result<Vec<u8>, ChainRefusal> {
+    fn query_balances(&self, data: &[u8]) -> Result<Vec<u8>, NodeRefusal> {
         let request = QueryAllBalancesRequest::decode(data).unwrap_or_default();
         let state = self.state.borrow();
 
-        let balances = state
+        let balances: Vec<ChainCoin> = state
             .accounts
             .get(&request.address)
             .map(|account| {
@@ -279,20 +518,26 @@ impl SubstituteNode {
                     .collect()
             })
             .unwrap_or_default();
+        let (balances, page) = page_of(&balances, request.pagination.as_ref())?;
 
         Ok(QueryAllBalancesResponse {
             balances,
-            pagination: None,
+            pagination: Some(page),
         }
         .encode_to_vec())
     }
 
     fn simulate(&self, data: &[u8]) -> Result<Vec<u8>, ChainRefusal> {
-        let request = SimulateRequest::decode(data).unwrap_or_default();
-        let checked = self.check(&request.tx_bytes, false)?;
+        let request = SimulateRequest::decode(data)
+            .map_err(|error| SDK_INVALID_REQUEST.wrap(error.to_string()).of_query())?;
 
-        let gas_used =
-            SIMULATED_GAS_BASE + SIMULATED_GAS_PER_MESSAGE * checked.messages.len() as u64;
+        let checked = self
+            .check(&request.tx_bytes, Execution::Simulation)
+            .map_err(|failure| failure.of_simulation(SIMULATED_GAS_BASE))?;
+        let scripted = self.state.borrow_mut().scripted_gas.pop_front();
+        let gas_used = scripted.unwrap_or_else(|| gas_of(&checked));
+        self.run_messages(&checked, Execution::Simulation)
+            .map_err(|failure| failure.of_simulation(gas_used))?;
 
         Ok(SimulateResponse {
             gas_info: Some(GasInfo {
@@ -304,31 +549,37 @@ impl SubstituteNode {
         .encode_to_vec())
     }
 
-    /// Checks a transaction as `check_tx` does; with `signed`, its signature too.
-    fn check(&self, tx_bytes: &[u8], signed: bool) -> Result<CheckedTx, ChainRefusal> {
-        let refuse = |code: u32, log: String| ChainRefusal {
-            codespace: SDK_CODESPACE.to_owned(),
-            code,
-            log,
-        };
+    /// Checks a transaction as `check_tx` does: its decoding, each message's `ValidateBasic`,
+    /// the account and its sequence, and, but in a simulation, its signature.
+    fn check(&self, tx_bytes: &[u8], execution: Execution) -> Result<CheckedTx, TxFailure> {
+        let refuse = |error: NodeError, message: String| TxFailure::of(&error.wrap(message));
 
-        let raw = TxRaw::decode(tx_bytes)
-            .map_err(|error| refuse(2, format!("tx parse error: {error}")))?;
+        let raw =
+            TxRaw::decode(tx_bytes).map_err(|error| refuse(SDK_TX_DECODE, error.to_string()))?;
         let body = TxBody::decode(raw.body_bytes.as_ref())
-            .map_err(|error| refuse(2, format!("tx body parse error: {error}")))?;
+            .map_err(|error| refuse(SDK_TX_DECODE, error.to_string()))?;
         let auth_info = AuthInfo::decode(raw.auth_info_bytes.as_ref())
-            .map_err(|error| refuse(2, format!("auth info parse error: {error}")))?;
+            .map_err(|error| refuse(SDK_TX_DECODE, error.to_string()))?;
+
+        for message in &body.messages {
+            let handlers = self.state.borrow().messages.get(&message.type_url).cloned();
+            let handlers = handlers.ok_or_else(|| {
+                refuse(
+                    SDK_UNKNOWN_REQUEST,
+                    format!("no message handler found for {}", message.type_url),
+                )
+            })?;
+            (handlers.validate)(message).map_err(|refusal| TxFailure::of(&refusal))?;
+        }
 
         let signer_info = auth_info
             .signer_infos
             .first()
             .ok_or_else(|| refuse(SDK_UNAUTHORIZED, "no signer".to_owned()))?;
-        let key_any = signer_info
+        let key = signer_info
             .public_key
             .as_ref()
-            .ok_or_else(|| refuse(SDK_UNAUTHORIZED, "no public key".to_owned()))?;
-        let key = PubKey::decode(key_any.value.as_ref())
-            .ok()
+            .and_then(|key| PubKey::decode(key.value.as_ref()).ok())
             .and_then(|key| PublicKey::from_bytes(&key.key).ok())
             .ok_or_else(|| {
                 refuse(
@@ -339,22 +590,24 @@ impl SubstituteNode {
         let signer = key.address();
 
         let state = self.state.borrow();
-        let account = state
-            .accounts
-            .get(signer.as_str())
-            .ok_or_else(|| refuse(SDK_KEY_NOT_FOUND, format!("account {signer} not found")))?;
+        let account = state.accounts.get(signer.as_str()).ok_or_else(|| {
+            refuse(
+                SDK_UNKNOWN_ADDRESS,
+                format!("account {signer} does not exist"),
+            )
+        })?;
 
         if signer_info.sequence != account.sequence {
             return Err(refuse(
                 SDK_WRONG_SEQUENCE,
                 format!(
-                    "account sequence mismatch, expected {}, got {}: incorrect account sequence",
+                    "account sequence mismatch, expected {}, got {}",
                     account.sequence, signer_info.sequence
                 ),
             ));
         }
 
-        if signed {
+        if execution == Execution::Block {
             let sign_doc = SignDoc {
                 body_bytes: raw.body_bytes.clone(),
                 auth_info_bytes: raw.auth_info_bytes.clone(),
@@ -376,18 +629,39 @@ impl SubstituteNode {
             if !verified {
                 return Err(refuse(
                     SDK_UNAUTHORIZED,
-                    "signature verification failed; please verify account number and chain-id: unauthorized".to_owned(),
+                    format!(
+                        "signature verification failed; please verify account number ({}) and \
+                         chain-id ({})",
+                        account.account_number, state.chain_id
+                    ),
                 ));
             }
         }
 
-        let gas_limit = auth_info.fee.map(|fee| fee.gas_limit).unwrap_or_default();
-
         Ok(CheckedTx {
             signer,
             messages: body.messages,
-            gas_limit,
+            fee: auth_info.fee.unwrap_or_default(),
         })
+    }
+
+    /// Runs the messages in order; the first refusal is the transaction's.
+    fn run_messages(
+        &self,
+        checked: &CheckedTx,
+        execution: Execution,
+    ) -> Result<Vec<Any>, TxFailure> {
+        let mut responses = Vec::new();
+
+        for (index, message) in checked.messages.iter().enumerate() {
+            let handlers = self.state.borrow().messages.get(&message.type_url).cloned();
+            let handlers = handlers.expect("the check found a handler of every message");
+            let response = (handlers.deliver)(&checked.signer, message, execution)
+                .map_err(|refusal| TxFailure::of_message(index, &refusal))?;
+            responses.push(response);
+        }
+
+        Ok(responses)
     }
 
     fn broadcast_tx_sync(&self, params: &Value) -> Value {
@@ -396,9 +670,11 @@ impl SubstituteNode {
             .unwrap_or_default();
         let hash = hex::encode_upper(Sha256::digest(&tx));
 
-        let checked = match self.check(&tx, true) {
+        let checked = match self.check(&tx, Execution::Block) {
             Ok(checked) => checked,
-            Err(refusal) => {
+            Err(failure) => {
+                let refusal = failure.of_transaction();
+
                 return json!({
                     "code": refusal.code, "data": "", "log": refusal.log,
                     "codespace": refusal.codespace, "hash": hash,
@@ -420,47 +696,29 @@ impl SubstituteNode {
             if let Some(account) = state.accounts.get_mut(checked.signer.as_str()) {
                 account.sequence += 1;
             }
+            state.delivered_fees.push(checked.fee.clone());
 
             (state.height, state.looks_before_inclusion)
         };
 
-        let gas_used =
-            SIMULATED_GAS_BASE + SIMULATED_GAS_PER_MESSAGE * checked.messages.len() as u64;
-        let mut responses = Vec::new();
-        let mut refused = None;
-
-        for message in &checked.messages {
-            let handler = self.state.borrow().messages.get(&message.type_url).cloned();
-            let outcome = match handler {
-                Some(handler) => handler(&checked.signer, message),
-                None => Err(ChainRefusal {
-                    codespace: SDK_CODESPACE.to_owned(),
-                    code: SDK_UNKNOWN_REQUEST,
-                    log: format!("unrecognized message type {}", message.type_url),
-                }),
-            };
-
-            match outcome {
-                Ok(response) => responses.push(response),
-                Err(refusal) => {
-                    refused = Some(refusal);
-                    break;
-                }
-            }
-        }
-
-        let result = match refused {
-            None => json!({
+        let gas_used = gas_of(&checked);
+        let result = match self.run_messages(&checked, Execution::Block) {
+            Ok(responses) => json!({
                 "code": 0,
                 "data": BASE64.encode(TxMsgData { msg_responses: responses, ..Default::default() }.encode_to_vec()),
-                "log": "", "codespace": "",
-                "gas_wanted": checked.gas_limit.to_string(), "gas_used": gas_used.to_string(),
+                "log": "", "info": "", "codespace": "",
+                "gas_wanted": checked.fee.gas_limit.to_string(), "gas_used": gas_used.to_string(),
             }),
-            Some(refusal) => json!({
-                "code": refusal.code, "data": null, "log": refusal.log,
-                "codespace": refusal.codespace,
-                "gas_wanted": checked.gas_limit.to_string(), "gas_used": gas_used.to_string(),
-            }),
+            Err(failure) => {
+                let refusal = failure.of_transaction();
+
+                json!({
+                    "code": refusal.code, "data": null, "log": refusal.log, "info": "",
+                    "codespace": refusal.codespace,
+                    "gas_wanted": checked.fee.gas_limit.to_string(),
+                    "gas_used": gas_used.to_string(),
+                })
+            }
         };
 
         self.state.borrow_mut().txs.insert(
@@ -500,11 +758,92 @@ impl SubstituteNode {
     }
 }
 
+impl NodeRefusal {
+    /// The refusal of an error of the SDK itself as a query answers it: its own codespace and
+    /// code, the log its text.
+    fn of_query_as_is(&self) -> ChainRefusal {
+        ChainRefusal {
+            codespace: self.error.registered.codespace.to_owned(),
+            code: self.error.registered.code,
+            log: self.text(),
+        }
+    }
+}
+
+/// The gas a transaction uses.
+fn gas_of(checked: &CheckedTx) -> u64 {
+    SIMULATED_GAS_BASE + SIMULATED_GAS_PER_MESSAGE * checked.messages.len() as u64
+}
+
+/// The auth module's `Any` of an account of the node, of its type.
+fn any_of_account(address: &str, account: &NodeAccount) -> Any {
+    let base = BaseAccount {
+        address: address.to_owned(),
+        pub_key: None,
+        account_number: account.account_number,
+        sequence: account.sequence,
+    };
+    let vesting = || {
+        Some(BaseVestingAccount {
+            base_account: Some(base.clone()),
+            ..Default::default()
+        })
+    };
+    let any = |type_url: String, value: Vec<u8>| Any {
+        type_url,
+        value: value.into(),
+    };
+
+    match account.account_type {
+        AccountType::Base => any(BaseAccount::type_url(), base.encode_to_vec()),
+        AccountType::Module => any(
+            ModuleAccount::type_url(),
+            ModuleAccount {
+                base_account: Some(base.clone()),
+                name: "fee_collector".to_owned(),
+                permissions: Vec::new(),
+            }
+            .encode_to_vec(),
+        ),
+        AccountType::ContinuousVesting => any(
+            ContinuousVestingAccount::type_url(),
+            ContinuousVestingAccount {
+                base_vesting_account: vesting(),
+                start_time: 0,
+            }
+            .encode_to_vec(),
+        ),
+        AccountType::DelayedVesting => any(
+            DelayedVestingAccount::type_url(),
+            DelayedVestingAccount {
+                base_vesting_account: vesting(),
+            }
+            .encode_to_vec(),
+        ),
+        AccountType::PeriodicVesting => any(
+            PeriodicVestingAccount::type_url(),
+            PeriodicVestingAccount {
+                base_vesting_account: vesting(),
+                start_time: 0,
+                vesting_periods: Vec::new(),
+            }
+            .encode_to_vec(),
+        ),
+        AccountType::PermanentLocked => any(
+            PermanentLockedAccount::type_url(),
+            PermanentLockedAccount {
+                base_vesting_account: vesting(),
+            }
+            .encode_to_vec(),
+        ),
+    }
+}
+
 /// A transaction that passed the check.
 struct CheckedTx {
     signer: Address,
     messages: Vec<Any>,
-    gas_limit: u64,
+    fee: Fee,
 }
 
 impl SubstituteServer for SubstituteNode {

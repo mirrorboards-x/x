@@ -9,22 +9,69 @@ use aura_chain_sdk::aura::identity::v1 as identity;
 use aura_chain_sdk::aura::service::v1 as service;
 use aura_chain_sdk::cosmos::base::v1beta1::Coin as ChainCoin;
 use x_core::Address;
-use x_ports::chain::{
-    ChainRefusal, QueryMethod, SDK_CODESPACE, SDK_INVALID_REQUEST, SDK_KEY_NOT_FOUND,
-};
+use x_ports::chain::{QueryMethod, RegisteredError};
 
-use crate::chain_node::SubstituteNode;
+use crate::chain_node::{Execution, GrpcCode, NodeError, NodeRefusal, SubstituteNode, page_of};
 
-/// The codespace of the identity module and its codes `x` meets.
-pub const IDENTITY_CODESPACE: &str = "identity";
-pub const IDENTITY_NAME_TAKEN: u32 = 4;
-pub const IDENTITY_KEY_IN_USE: u32 = 5;
-pub const IDENTITY_NOT_ALLOWED: u32 = 6;
+/// An error of a module of Aura, as its `types/errors.go` registers it.
+const fn module_error(
+    codespace: &'static str,
+    code: u32,
+    description: &'static str,
+    grpc: GrpcCode,
+) -> NodeError {
+    NodeError {
+        registered: RegisteredError {
+            codespace,
+            code,
+            description,
+        },
+        grpc,
+    }
+}
 
-/// The codespace of the service module and its codes `x` meets.
-pub const SERVICE_CODESPACE: &str = "service";
-pub const SERVICE_NAME_TAKEN: u32 = 4;
-pub const SERVICE_NOT_ALLOWED: u32 = 7;
+/// The errors of the identity module the substitute refuses with.
+pub const IDENTITY_NOT_FOUND: NodeError =
+    module_error("identity", 2, "identity not found", GrpcCode::NotFound);
+pub const IDENTITY_INVALID_NAME: NodeError =
+    module_error("identity", 3, "invalid name", GrpcCode::InvalidArgument);
+pub const IDENTITY_NAME_TAKEN: NodeError =
+    module_error("identity", 4, "name taken", GrpcCode::AlreadyExists);
+pub const IDENTITY_KEY_IN_USE: NodeError =
+    module_error("identity", 5, "key in use", GrpcCode::AlreadyExists);
+pub const IDENTITY_DISABLED: NodeError = module_error(
+    "identity",
+    9,
+    "identity disabled",
+    GrpcCode::FailedPrecondition,
+);
+
+/// The errors of the service module the substitute refuses with.
+pub const SERVICE_NOT_FOUND: NodeError =
+    module_error("service", 2, "service not found", GrpcCode::NotFound);
+pub const SERVICE_INVALID_NAME: NodeError = module_error(
+    "service",
+    3,
+    "invalid service name or address",
+    GrpcCode::InvalidArgument,
+);
+pub const SERVICE_NAME_TAKEN: NodeError =
+    module_error("service", 4, "service name taken", GrpcCode::AlreadyExists);
+pub const SERVICE_INVALID_KIND: NodeError = module_error(
+    "service",
+    5,
+    "invalid service kind",
+    GrpcCode::InvalidArgument,
+);
+pub const SERVICE_INVALID_CAPABILITIES_HASH: NodeError = module_error(
+    "service",
+    6,
+    "invalid capabilities hash",
+    GrpcCode::InvalidArgument,
+);
+
+/// The kinds of a public service (SV-33), in byte order.
+pub const SERVICE_KINDS: [&str; 4] = ["xagent", "xautomation", "xmcp", "xserver"];
 
 const IDENTITY_BY_NAME: QueryMethod<
     identity::QueryIdentityByNameRequest,
@@ -77,20 +124,32 @@ fn coin(amount: u128) -> ChainCoin {
     }
 }
 
-fn refusal(codespace: &str, code: u32, log: String) -> ChainRefusal {
-    ChainRefusal {
-        codespace: codespace.to_owned(),
-        code,
-        log,
-    }
+/// Whether `text` is a label of ID-25: 1 to 32 characters `a-z`, `0-9` and `-`, starting with a
+/// letter, not ending with `-` and without `--`.
+pub fn is_label(text: &str) -> bool {
+    let bytes = text.as_bytes();
+
+    (1..=32).contains(&bytes.len())
+        && bytes[0].is_ascii_lowercase()
+        && bytes[bytes.len() - 1] != b'-'
+        && !text.contains("--")
+        && bytes
+            .iter()
+            .all(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit() || *byte == b'-')
 }
 
-fn not_found(log: String) -> ChainRefusal {
-    refusal(
-        SDK_CODESPACE,
-        SDK_KEY_NOT_FOUND,
-        format!("{log}: key not found"),
-    )
+/// Whether `name` is a top-level name: one label of 3 to 32 characters (ID-25).
+pub fn is_top_level_name(name: &str) -> bool {
+    name.len() >= 3 && is_label(name)
+}
+
+/// `ErrInvalidName` unless `name` is a top-level name, as `ValidateTopLevelName` refuses.
+fn validate_top_level_name(name: &str) -> Result<(), NodeRefusal> {
+    if !is_top_level_name(name) {
+        return Err(IDENTITY_INVALID_NAME.wrap(format!("{name:?} is not a top-level name")));
+    }
+
+    Ok(())
 }
 
 /// The price of `name`.
@@ -116,6 +175,14 @@ impl Registry {
         self.identities
             .iter()
             .find(|identity| identity.name == name)
+    }
+
+    /// The identity whose active key is `address`, as `identityByActiveKey` finds it.
+    fn identity_acting_as(&self, address: &str) -> Result<&identity::Identity, NodeRefusal> {
+        self.identities
+            .iter()
+            .find(|identity| identity.active_key == address)
+            .ok_or_else(|| IDENTITY_NOT_FOUND.wrap(format!("{address} is not an active key")))
     }
 }
 
@@ -189,7 +256,7 @@ impl SubstituteAura {
             let found = registry
                 .identity_named(&request.name)
                 .cloned()
-                .ok_or_else(|| not_found(format!("name {:?}: identity not found", request.name)))?;
+                .ok_or_else(|| IDENTITY_NOT_FOUND.wrap(format!("name {:?}", request.name)))?;
 
             Ok(identity::QueryIdentityByNameResponse {
                 identity: Some(found),
@@ -199,17 +266,7 @@ impl SubstituteAura {
         let registry = self.registry.clone();
         node.answer_query(IDENTITY_BY_ACTIVE_KEY, move |request| {
             let registry = registry.borrow();
-            let found = registry
-                .identities
-                .iter()
-                .find(|identity| identity.active_key == request.address)
-                .cloned()
-                .ok_or_else(|| {
-                    not_found(format!(
-                        "{} is not an active key: identity not found",
-                        request.address
-                    ))
-                })?;
+            let found = registry.identity_acting_as(&request.address)?.clone();
 
             Ok(identity::QueryIdentityByActiveKeyResponse {
                 identity: Some(found),
@@ -218,21 +275,24 @@ impl SubstituteAura {
 
         let registry = self.registry.clone();
         node.answer_query(IDENTITIES_BY_CONTROL_KEY, move |request| {
-            let identities = registry
+            let identities: Vec<_> = registry
                 .borrow()
                 .identities
                 .iter()
                 .filter(|identity| identity.control_key == request.address)
                 .cloned()
                 .collect();
+            let (identities, page) = page_of(&identities, request.pagination.as_ref())?;
 
             Ok(identity::QueryIdentitiesByControlKeyResponse {
                 identities,
-                pagination: None,
+                pagination: Some(page),
             })
         });
 
         node.answer_query(NAME_PRICE, move |request| {
+            validate_top_level_name(&request.name)?;
+
             Ok(identity::QueryNamePriceResponse {
                 price: Some(coin(name_price(&request.name))),
                 deposit: Some(coin(TOP_LEVEL_DEPOSIT)),
@@ -241,22 +301,11 @@ impl SubstituteAura {
 
         let registry = self.registry.clone();
         node.answer_message(
-            move |signer: &Address, message: identity::MsgCreateIdentity| {
-                if message.control_key != signer.as_str() {
-                    return Err(refusal(
-                        IDENTITY_CODESPACE,
-                        IDENTITY_NOT_ALLOWED,
-                        "the control key signs the creation: not allowed".to_owned(),
-                    ));
-                }
-
+            |message: &identity::MsgCreateIdentity| validate_top_level_name(&message.name),
+            move |signer: &Address, message: identity::MsgCreateIdentity, execution| {
                 let mut registry = registry.borrow_mut();
                 if registry.identity_named(&message.name).is_some() {
-                    return Err(refusal(
-                        IDENTITY_CODESPACE,
-                        IDENTITY_NAME_TAKEN,
-                        format!("name {:?}: name taken", message.name),
-                    ));
+                    return Err(IDENTITY_NAME_TAKEN.wrap(format!("{:?}", message.name)));
                 }
 
                 let is_in_use = registry
@@ -264,17 +313,18 @@ impl SubstituteAura {
                     .iter()
                     .any(|identity| identity.active_key == message.active_key);
                 if is_in_use {
-                    return Err(refusal(
-                        IDENTITY_CODESPACE,
-                        IDENTITY_KEY_IN_USE,
-                        format!("{} is an active key: key in use", message.active_key),
-                    ));
+                    return Err(IDENTITY_KEY_IN_USE
+                        .wrap(format!("{} is an active key", message.active_key)));
+                }
+
+                let id = registry.identities.len() as u64 + 1;
+                if execution == Execution::Simulation {
+                    return Ok(identity::MsgCreateIdentityResponse { identity_id: id });
                 }
 
                 // ID-47: an active key equal to the signer is accepted at once; another one waits
                 // for its owner to accept it.
                 let accepted_at_once = message.active_key == signer.as_str();
-                let id = registry.identities.len() as u64 + 1;
                 registry.identities.push(identity::Identity {
                     id,
                     name: message.name,
@@ -302,29 +352,28 @@ impl SubstituteAura {
     fn mount_service(&self, node: &SubstituteNode) {
         let registry = self.registry.clone();
         node.answer_query(SERVICE_BY_ADDRESS, move |request| {
-            let Some((identity_name, name)) = request.address.split_once(':') else {
-                return Err(refusal(
-                    SDK_CODESPACE,
-                    SDK_INVALID_REQUEST,
-                    format!(
-                        "{:?} is not a service address: invalid request",
-                        request.address
-                    ),
-                ));
+            let not_an_address = || {
+                SERVICE_INVALID_NAME.wrap(format!("{:?} is not a service address", request.address))
             };
+            let (identity_name, name) =
+                request.address.split_once(':').ok_or_else(not_an_address)?;
+            if identity_name.is_empty() || !is_label(name) {
+                return Err(not_an_address());
+            }
 
             let registry = registry.borrow();
             let identity_id = registry
                 .identity_named(identity_name)
-                .map(|identity| identity.id);
+                .map(|identity| identity.id)
+                .ok_or_else(|| {
+                    SERVICE_NOT_FOUND.wrap(format!("identity {identity_name:?} does not exist"))
+                })?;
             let found = registry
                 .services
                 .iter()
-                .find(|service| Some(service.identity_id) == identity_id && service.name == name)
+                .find(|service| service.identity_id == identity_id && service.name == name)
                 .cloned()
-                .ok_or_else(|| {
-                    not_found(format!("address {:?}: service not found", request.address))
-                })?;
+                .ok_or_else(|| SERVICE_NOT_FOUND.wrap(format!("address {:?}", request.address)))?;
 
             Ok(service::QueryServiceByAddressResponse {
                 service: Some(found),
@@ -333,17 +382,18 @@ impl SubstituteAura {
 
         let registry = self.registry.clone();
         node.answer_query(SERVICES_BY_IDENTITY, move |request| {
-            let services = registry
+            let services: Vec<_> = registry
                 .borrow()
                 .services
                 .iter()
                 .filter(|service| service.identity_id == request.identity_id)
                 .cloned()
                 .collect();
+            let (services, page) = page_of(&services, request.pagination.as_ref())?;
 
             Ok(service::QueryServicesByIdentityResponse {
                 services,
-                pagination: None,
+                pagination: Some(page),
             })
         });
 
@@ -359,34 +409,31 @@ impl SubstituteAura {
 
         let registry = self.registry.clone();
         node.answer_message(
-            move |signer: &Address, message: service::MsgCreateService| {
+            validate_create_service,
+            move |signer: &Address, message: service::MsgCreateService, execution| {
                 let mut registry = registry.borrow_mut();
 
-                let identity_id = registry
-                    .identities
-                    .iter()
-                    .find(|identity| identity.active_key == signer.as_str())
-                    .map(|identity| identity.id)
-                    .ok_or_else(|| {
-                        refusal(
-                            SERVICE_CODESPACE,
-                            SERVICE_NOT_ALLOWED,
-                            format!("{signer} is the active key of no identity: not allowed"),
-                        )
-                    })?;
+                let identity = registry.identity_acting_as(signer.as_str())?;
+                if identity.status == identity::IdentityStatus::Disabled as i32 {
+                    return Err(IDENTITY_DISABLED.wrap(format!("identity {}", identity.id)));
+                }
+                let identity_id = identity.id;
 
                 let is_taken = registry.services.iter().any(|service| {
                     service.identity_id == identity_id && service.name == message.name
                 });
                 if is_taken {
-                    return Err(refusal(
-                        SERVICE_CODESPACE,
-                        SERVICE_NAME_TAKEN,
-                        format!("name {:?}: service name taken", message.name),
-                    ));
+                    return Err(SERVICE_NAME_TAKEN.wrap(format!(
+                        "identity {identity_id} has service {:?}",
+                        message.name
+                    )));
                 }
 
                 let id = registry.services.len() as u64 + 1;
+                if execution == Execution::Simulation {
+                    return Ok(service::MsgCreateServiceResponse { service_id: id });
+                }
+
                 registry.services.push(service::Service {
                     id,
                     identity_id,
@@ -401,4 +448,30 @@ impl SubstituteAura {
             },
         );
     }
+}
+
+/// `ValidateBasic` of `MsgCreateService`: a label for a name, and for a public service a kind of
+/// SV-33 and a capabilities hash of 32 bytes.
+fn validate_create_service(message: &service::MsgCreateService) -> Result<(), NodeRefusal> {
+    if !is_label(&message.name) {
+        return Err(SERVICE_INVALID_NAME.wrap(format!("{:?} is not a label", message.name)));
+    }
+    if message.sealed {
+        return Ok(());
+    }
+    if !SERVICE_KINDS.contains(&message.kind.as_str()) {
+        return Err(SERVICE_INVALID_KIND.wrap(format!(
+            "{:?} is not one of [{}]",
+            message.kind,
+            SERVICE_KINDS.join(" ")
+        )));
+    }
+    if message.capabilities_hash.len() != 32 {
+        return Err(SERVICE_INVALID_CAPABILITIES_HASH.wrap(format!(
+            "the capabilities hash has {} bytes, not 32",
+            message.capabilities_hash.len()
+        )));
+    }
+
+    Ok(())
 }

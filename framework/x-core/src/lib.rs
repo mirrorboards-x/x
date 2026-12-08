@@ -24,6 +24,7 @@ pub mod effect;
 pub mod failures;
 pub mod key;
 pub mod network;
+pub mod plan;
 
 pub use actor::Actor;
 pub use cancellation::Cancellation;

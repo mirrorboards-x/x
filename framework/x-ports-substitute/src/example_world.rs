@@ -54,19 +54,11 @@ impl ExampleWorld {
         let bob = substitute_public_key("bob").address();
         node.set_account(
             &alice,
-            NodeAccount {
-                account_number: 7,
-                sequence: 3,
-                balances: vec![("uakt".to_owned(), 1_000_000_000)],
-            },
+            NodeAccount::base(7, 3, vec![("uakt".to_owned(), 1_000_000_000)]),
         );
         node.set_account(
             &bob,
-            NodeAccount {
-                account_number: 8,
-                sequence: 0,
-                balances: vec![("uakt".to_owned(), 2_500_000)],
-            },
+            NodeAccount::base(8, 0, vec![("uakt".to_owned(), 2_500_000)]),
         );
 
         let aura = SubstituteAura::mount_on(&node);

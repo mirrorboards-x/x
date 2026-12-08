@@ -519,7 +519,7 @@
   "paths": {
     "/command/create": {
       "post": {
-        "description": "Creates a public service of an identity: its active key, the acting key, signs `MsgCreateService` and pays the deposit and the fee.",
+        "description": "Creates a public service of an identity: its active key, the acting key, signs `MsgCreateService` and pays the deposit and the fee. The command computes its plan as the plan query does and signs the fee that plan shows; with the digest of the plan the person saw, a plan that changed since is `plan_changed` and nothing is signed.",
         "operationId": "service.command.create",
         "parameters": [
           {
@@ -600,7 +600,7 @@
     },
     "/query/create": {
       "post": {
-        "description": "The plan of `service create`: the identity's active key is the acting key, the address is free, the deposit, and the fee of a simulated transaction.",
+        "description": "The plan of `service create`: the identity's active key is the acting key, the address is free, the deposit, and the fee of a simulated transaction, which the command signs.",
         "operationId": "service.query.create",
         "parameters": [
           {
@@ -692,7 +692,7 @@
     },
     "/query/list": {
       "post": {
-        "description": "The services of an identity, in the order of the chain.",
+        "description": "The services of an identity, every page of them, in the order of the chain.",
         "operationId": "service.query.list",
         "requestBody": {
           "content": {

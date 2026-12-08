@@ -31,7 +31,7 @@ pub enum Error {
     AddressInvalid { reason: String },
 }
 
-/// The identities a key controls, in the order of the chain.
+/// The identities a key controls, every page of them, in the order of the chain.
 #[operation(
     summary = "List the identities of a control key",
     identity = "none",
@@ -44,18 +44,20 @@ pub async fn handler(
 ) -> Result<Response, Refused<Error>> {
     let control_key =
         Address::parse(&request.control_key).map_err(|reason| Error::AddressInvalid { reason })?;
-    let query = QueryIdentitiesByControlKeyRequest {
-        address: control_key.to_string(),
-        pagination: None,
-    };
-
     let found = ports
         .chain
-        .query(context, IDENTITIES_BY_CONTROL_KEY, &query)
+        .query_every_page(
+            context,
+            IDENTITIES_BY_CONTROL_KEY,
+            |pagination| QueryIdentitiesByControlKeyRequest {
+                address: control_key.to_string(),
+                pagination: Some(pagination),
+            },
+            |response| (response.identities, response.pagination),
+        )
         .await
         .map_err(Failure::from)?;
     let identities = found
-        .identities
         .into_iter()
         .map(Identity::of_chain)
         .collect::<Result<Vec<_>, Failure>>()?;

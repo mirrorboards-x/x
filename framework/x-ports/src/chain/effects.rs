@@ -6,7 +6,7 @@ use x_core::{EffectKind, PortName};
 pub const TX_BROADCAST: EffectKind = EffectKind {
     port: PortName::Chain,
     kind: "tx_broadcast",
-    description: "A transaction passed the node's check and waits for a block, or is in one.",
+    description: "A transaction reached the node, or may have: it may wait for a block or be in one, and its hash finds it.",
 };
 
 /// Every kind above.

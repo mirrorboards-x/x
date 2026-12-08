@@ -1,4 +1,5 @@
 address: aura1dp3qa77cvdc6rzytlu96aftw7exzp0ekrzz07u
+type: base
 account_number: 7
 sequence: 3
 

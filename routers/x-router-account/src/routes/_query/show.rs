@@ -28,6 +28,10 @@ pub struct Request {
 pub struct Response {
     /// The account's address, `aura1…`.
     pub address: String,
+    /// The account's type: `base`, `module` (a module's, which no key signs for),
+    /// `continuous_vesting`, `delayed_vesting`, `periodic_vesting` or `permanent_locked`.
+    #[serde(rename = "type")]
+    pub account_type: String,
     /// The account's number, which its signatures name.
     pub account_number: DecimalString,
     /// The number of transactions the account signed so far.
@@ -47,9 +51,10 @@ pub enum Error {
     AccountNotFound { address: String },
 }
 
-/// The account's number and sequence from the auth module and its balances from the bank.
+/// The account's type, number and sequence from the auth module, of any type it stores, and its
+/// balances from the bank, every page of them.
 #[operation(
-    summary = "Show an account: its number, sequence and balances",
+    summary = "Show an account: its type, number, sequence and balances",
     identity = "none",
     presentation(list = "balances", name = "denom")
 )]
@@ -68,16 +73,20 @@ pub async fn handler(
         .into());
     };
 
-    let balances_request = QueryAllBalancesRequest {
-        address: address.to_string(),
-        ..Default::default()
-    };
     let balances = ports
         .chain
-        .query(context, ALL_BALANCES, &balances_request)
+        .query_every_page(
+            context,
+            ALL_BALANCES,
+            |pagination| QueryAllBalancesRequest {
+                address: address.to_string(),
+                pagination: Some(pagination),
+                ..Default::default()
+            },
+            |response| (response.balances, response.pagination),
+        )
         .await
         .map_err(Failure::from)?
-        .balances
         .into_iter()
         .map(|coin| {
             let amount = DecimalString::parse(&coin.amount)
@@ -92,6 +101,7 @@ pub async fn handler(
 
     Ok(Response {
         address: address.to_string(),
+        account_type: account.account_type.name().to_owned(),
         account_number: DecimalString::from(account.account_number),
         sequence: DecimalString::from(account.sequence),
         balances,

@@ -5,14 +5,16 @@ use aura_chain_sdk::aura::identity::v1::{
 use korea_core::neutral::{OperationError, OperationRequest, PlanDigest, Refused, operation};
 use serde::{Deserialize, Serialize};
 use utoipa::ToSchema;
+use x_core::plan::refuse_a_changed_plan;
 use x_core::{Address, CallContext, DecimalString, Failure, Transaction};
-use x_ports::chain::{ChainError, ChainRead, ChainRefusal, TxMessage};
+use x_ports::chain::{ChainError, ChainRead, TxMessage};
 
 use crate::ports::IdentityPorts;
 use crate::queries::{
-    CODESPACE, IDENTITY_BY_ACTIVE_KEY, IDENTITY_BY_NAME, INVALID_NAME, KEY_IN_USE, NAME_TAKEN,
+    ERRORS, IDENTITY_BY_ACTIVE_KEY, IDENTITY_BY_NAME, INVALID_NAME, KEY_IN_USE, NAME_TAKEN,
     is_identity_not_found,
 };
+use crate::routes::_query::create::planned;
 
 /// The command and its plan take this request.
 #[derive(Debug, Deserialize, ToSchema, OperationRequest)]
@@ -58,9 +60,9 @@ pub enum Error {
     #[refusal(
         conflict,
         code = "active_key_in_use",
-        message = "{active_key} is the active key of {identity} already, and a key acts for one identity"
+        message = "{active_key} is the active key of another identity already, and a key acts for one identity"
     )]
-    ActiveKeyInUse { active_key: String, identity: String },
+    ActiveKeyInUse { active_key: String },
 }
 
 /// The message of a request: the acting key is the control key, and the active key the one
@@ -104,9 +106,8 @@ pub(crate) async fn refuse_what_is_taken(
         address: message.active_key.clone(),
     };
     match chain.query(context, IDENTITY_BY_ACTIVE_KEY, &query).await {
-        Ok(found) => Err(Error::ActiveKeyInUse {
+        Ok(_) => Err(Error::ActiveKeyInUse {
             active_key: message.active_key.clone(),
-            identity: found.identity.map(|identity| identity.name).unwrap_or_default(),
         }
         .into()),
         Err(ChainError::Refused(refusal)) if is_identity_not_found(&refusal) => Ok(()),
@@ -114,50 +115,55 @@ pub(crate) async fn refuse_what_is_taken(
     }
 }
 
-/// The module's refusals of a creation as the router's own codes; any other stays
-/// `chain_refused`.
+/// The module's refusals of a creation as the router's own codes, through the module's table of
+/// errors; any other stays `chain_refused`.
 pub(crate) fn refusal_of(error: ChainError, message: &MsgCreateIdentity) -> Refused<Error> {
-    let name = message.name.as_str();
+    let ChainError::Refused(refusal) = error else {
+        return Failure::from(error).into();
+    };
 
-    match error {
-        ChainError::Refused(ChainRefusal { codespace, code, .. })
-            if codespace == CODESPACE && code == KEY_IN_USE =>
-        {
-            Error::ActiveKeyInUse {
-                active_key: message.active_key.clone(),
-                identity: String::new(),
-            }
-            .into()
+    match refusal.registered_in(ERRORS) {
+        Some(&KEY_IN_USE) => Error::ActiveKeyInUse {
+            active_key: message.active_key.clone(),
         }
-        ChainError::Refused(ChainRefusal { codespace, code, .. })
-            if codespace == CODESPACE && code == NAME_TAKEN =>
-        {
-            Error::NameTaken { name: name.to_owned() }.into()
+        .into(),
+        Some(&NAME_TAKEN) => Error::NameTaken {
+            name: message.name.clone(),
         }
-        ChainError::Refused(ChainRefusal { codespace, code, log }) if codespace == CODESPACE && code == INVALID_NAME => {
-            Error::NameInvalid { name: name.to_owned(), log }.into()
+        .into(),
+        Some(&INVALID_NAME) => Error::NameInvalid {
+            name: message.name.clone(),
+            log: refusal.log,
         }
-        error => Failure::from(error).into(),
+        .into(),
+        _ => Failure::from(ChainError::Refused(refusal)).into(),
     }
 }
 
 /// Creates a top-level identity: the acting key signs `MsgCreateIdentity` as its control key
-/// and pays the name's price, the deposit and the fee. With an active key of its own address
-/// the identity can act at once; another active key waits for its owner to accept it.
+/// and pays the name's price, the deposit and the fee. The command computes its plan as the
+/// plan query does and signs the fee that plan shows; with the digest of the plan the person
+/// saw, a plan that changed since is `plan_changed` and nothing is signed. With an active key
+/// of its own address the identity can act at once; another active key waits for its owner to
+/// accept it.
 #[operation(summary = "Create an identity controlled by the acting key", identity = "required")]
 pub async fn handler(
     context: &CallContext,
     ports: &IdentityPorts,
     request: Request,
 ) -> Result<Response, Refused<Error>> {
-    let message = message_of(context, &request)?;
-    refuse_what_is_taken(context, &ports.chain.reading(), &message).await?;
+    let planned = planned(context, &ports.chain.reading(), &request).await?;
+    refuse_a_changed_plan(&planned.plan, request.plan_digest.as_ref())?;
 
     let submitted = ports
         .chain
-        .submit(context, vec![TxMessage::of(&message)])
+        .submit(
+            context,
+            vec![TxMessage::of(&planned.message)],
+            &planned.estimate,
+        )
         .await
-        .map_err(|error| refusal_of(error, &message))?;
+        .map_err(|error| refusal_of(error, &planned.message))?;
     let created: MsgCreateIdentityResponse = submitted.response(0)?;
 
     Ok(Response {

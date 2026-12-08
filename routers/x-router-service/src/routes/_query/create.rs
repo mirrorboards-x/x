@@ -1,9 +1,9 @@
-use aura_chain_sdk::aura::service::v1::QueryParamsRequest;
+use aura_chain_sdk::aura::service::v1::{MsgCreateService, QueryParamsRequest};
 use korea_core::neutral::{PlanWithConsent, Refused, operation};
 use serde::Serialize;
 use utoipa::ToSchema;
 use x_core::{CallContext, Coin, Failure, SafeInteger};
-use x_ports::chain::TxMessage;
+use x_ports::chain::{ChainRead, Estimate, TxMessage};
 use x_ports::chain::failures::NODE_ANSWER_UNREADABLE;
 
 use crate::ports::ServicePortsRead;
@@ -31,18 +31,23 @@ pub struct Response {
     pub fee: Coin,
 }
 
-/// The plan of `service create`: the identity's active key is the acting key, the address is
-/// free, the deposit, and the fee of a simulated transaction.
-#[operation(summary = "Plan the creation of a service", identity = "required")]
-pub async fn handler(
-    context: &CallContext,
-    ports: &ServicePortsRead,
-    request: Request,
-) -> Result<Response, Refused<Error>> {
-    let message = checked_message(context, &ports.chain, &request).await?;
+/// The plan of a request and what its command signs: the message and the gas and fee the plan
+/// shows.
+pub(crate) struct Planned {
+    pub plan: Response,
+    pub message: MsgCreateService,
+    pub estimate: Estimate,
+}
 
-    let params = ports
-        .chain
+/// The plan of a request, the one function of the plan query and of its command.
+pub(crate) async fn planned(
+    context: &CallContext,
+    chain: &ChainRead,
+    request: &Request,
+) -> Result<Planned, Refused<Error>> {
+    let message = checked_message(context, chain, request).await?;
+
+    let params = chain
         .query(context, PARAMS, &QueryParamsRequest {})
         .await
         .map_err(Failure::from)?
@@ -50,11 +55,10 @@ pub async fn handler(
         .ok_or_else(|| NODE_ANSWER_UNREADABLE.failure("the chain answered no service parameters"))?;
     let deposit = coin_of(params.service_deposit)?;
 
-    let estimate = ports
-        .chain
+    let estimate = chain
         .estimate(context, &[TxMessage::of(&message)])
         .await
-        .map_err(|error| refusal_of(error, &request))?;
+        .map_err(|error| refusal_of(error, request, &message))?;
     let gas = SafeInteger::try_from(estimate.gas_wanted)?;
 
     let steps = vec![
@@ -70,14 +74,31 @@ pub async fn handler(
         ),
     ];
 
-    Ok(Response {
+    let plan = Response {
         plan: PlanWithConsent::new(steps),
-        address: request.address,
-        kind: message.kind,
-        capabilities_hash: request.capabilities_hash,
-        signer: message.signer,
+        address: request.address.clone(),
+        kind: message.kind.clone(),
+        capabilities_hash: request.capabilities_hash.clone(),
+        signer: message.signer.clone(),
         deposit,
         gas,
-        fee: estimate.fee,
+        fee: estimate.fee.clone(),
+    };
+
+    Ok(Planned {
+        plan,
+        message,
+        estimate,
     })
+}
+
+/// The plan of `service create`: the identity's active key is the acting key, the address is
+/// free, the deposit, and the fee of a simulated transaction, which the command signs.
+#[operation(summary = "Plan the creation of a service", identity = "required")]
+pub async fn handler(
+    context: &CallContext,
+    ports: &ServicePortsRead,
+    request: Request,
+) -> Result<Response, Refused<Error>> {
+    Ok(planned(context, &ports.chain, &request).await?.plan)
 }

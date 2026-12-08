@@ -5,15 +5,17 @@ use aura_chain_sdk::aura::service::v1::{
 use korea_core::neutral::{OperationError, OperationRequest, PlanDigest, Refused, operation};
 use serde::{Deserialize, Serialize};
 use utoipa::ToSchema;
+use x_core::plan::refuse_a_changed_plan;
 use x_core::{CallContext, DecimalString, Failure, Transaction};
 use x_ports::chain::failures::NODE_ANSWER_UNREADABLE;
-use x_ports::chain::{ChainError, ChainRead, ChainRefusal, TxMessage};
+use x_ports::chain::{ChainError, ChainRead, TxMessage};
 
 use crate::ports::ServicePorts;
 use crate::queries::{
-    CODESPACE, IDENTITY_BY_NAME, INVALID_KIND, NAME_TAKEN, NOT_ALLOWED, SERVICE_BY_ADDRESS,
-    is_not_found,
+    ERRORS, IDENTITY_BY_NAME, IDENTITY_NOT_FOUND, INVALID_CAPABILITIES_HASH, INVALID_NAME,
+    INVALID_SERVICE_KIND, SERVICE_BY_ADDRESS, SERVICE_NAME_TAKEN, is_not_found,
 };
+use crate::routes::_query::create::planned;
 use crate::service::split_address;
 
 /// The bytes of a capabilities hash: a SHA-256.
@@ -143,59 +145,68 @@ pub(crate) async fn checked_message(
     })
 }
 
-/// The module's refusals of a creation as the router's own codes; any other stays
-/// `chain_refused`.
-pub(crate) fn refusal_of(error: ChainError, request: &Request) -> Refused<Error> {
-    match error {
-        ChainError::Refused(ChainRefusal { codespace, code, .. })
-            if codespace == CODESPACE && code == NAME_TAKEN =>
-        {
-            Error::ServiceNameTaken {
-                address: request.address.clone(),
-            }
-            .into()
-        }
-        ChainError::Refused(ChainRefusal { codespace, code, log })
-            if codespace == CODESPACE && code == INVALID_KIND =>
-        {
-            Error::KindInvalid {
-                kind: request.kind.clone(),
-                log,
-            }
-            .into()
-        }
-        ChainError::Refused(ChainRefusal { codespace, code, .. })
-            if codespace == CODESPACE && code == NOT_ALLOWED =>
-        {
-            let identity = split_address(&request.address)
-                .map(|(identity, _)| identity.to_owned())
-                .unwrap_or_default();
+/// The module's refusals of a creation as the router's own codes, through the table of the
+/// errors the service module refuses with; any other stays `chain_refused`.
+pub(crate) fn refusal_of(
+    error: ChainError,
+    request: &Request,
+    message: &MsgCreateService,
+) -> Refused<Error> {
+    let ChainError::Refused(refusal) = error else {
+        return Failure::from(error).into();
+    };
+    let identity = || {
+        split_address(&request.address)
+            .map(|(identity, _)| identity.to_owned())
+            .unwrap_or_else(|_| request.address.clone())
+    };
 
-            Error::NotActiveKey {
-                identity,
-                key: String::new(),
-            }
-            .into()
+    match refusal.registered_in(ERRORS) {
+        Some(&SERVICE_NAME_TAKEN) => Error::ServiceNameTaken {
+            address: request.address.clone(),
         }
-        error => Failure::from(error).into(),
+        .into(),
+        Some(&INVALID_SERVICE_KIND) => Error::KindInvalid {
+            kind: request.kind.clone(),
+            log: refusal.log,
+        }
+        .into(),
+        Some(&INVALID_NAME) => Error::ServiceAddressInvalid { reason: refusal.log }.into(),
+        Some(&INVALID_CAPABILITIES_HASH) => {
+            Error::CapabilitiesHashInvalid { reason: refusal.log }.into()
+        }
+        // The signer is the active key of no identity: the identity module's error.
+        Some(&IDENTITY_NOT_FOUND) => Error::NotActiveKey {
+            identity: identity(),
+            key: message.signer.clone(),
+        }
+        .into(),
+        _ => Failure::from(ChainError::Refused(refusal)).into(),
     }
 }
 
 /// Creates a public service of an identity: its active key, the acting key, signs
-/// `MsgCreateService` and pays the deposit and the fee.
+/// `MsgCreateService` and pays the deposit and the fee. The command computes its plan as the
+/// plan query does and signs the fee that plan shows; with the digest of the plan the person
+/// saw, a plan that changed since is `plan_changed` and nothing is signed.
 #[operation(summary = "Create a public service of an identity", identity = "required")]
 pub async fn handler(
     context: &CallContext,
     ports: &ServicePorts,
     request: Request,
 ) -> Result<Response, Refused<Error>> {
-    let message = checked_message(context, &ports.chain.reading(), &request).await?;
+    let planned = planned(context, &ports.chain.reading(), &request).await?;
+    refuse_a_changed_plan(&planned.plan, request.plan_digest.as_ref())?;
 
     let submitted = ports
         .chain
-        .submit(context, vec![TxMessage::of(&message)])
+        .submit(
+            context,
+            vec![TxMessage::of(&planned.message)],
+            &planned.estimate,
+        )
         .await
-        .map_err(|error| refusal_of(error, &request))?;
+        .map_err(|error| refusal_of(error, &request, &planned.message))?;
     let created: MsgCreateServiceResponse = submitted.response(0)?;
 
     Ok(Response {

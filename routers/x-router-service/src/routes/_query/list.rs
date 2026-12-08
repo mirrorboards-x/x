@@ -35,7 +35,7 @@ pub enum Error {
     IdentityNotFound { identity: String },
 }
 
-/// The services of an identity, in the order of the chain.
+/// The services of an identity, every page of them, in the order of the chain.
 #[operation(
     summary = "List the services of an identity",
     identity = "none",
@@ -61,16 +61,19 @@ pub async fn handler(
         .map(|identity| identity.id)
         .ok_or_else(|| NODE_ANSWER_UNREADABLE.failure("the chain answered no identity"))?;
 
-    let query = QueryServicesByIdentityRequest {
-        identity_id,
-        pagination: None,
-    };
     let services = ports
         .chain
-        .query(context, SERVICES_BY_IDENTITY, &query)
+        .query_every_page(
+            context,
+            SERVICES_BY_IDENTITY,
+            |pagination| QueryServicesByIdentityRequest {
+                identity_id,
+                pagination: Some(pagination),
+            },
+            |response| (response.services, response.pagination),
+        )
         .await
         .map_err(Failure::from)?
-        .services
         .into_iter()
         .map(|service| Service::of_chain(&request.identity, service))
         .collect::<Result<Vec<_>, Failure>>()?;

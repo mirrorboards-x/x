@@ -6,13 +6,19 @@ use x_core::{ErrorCode, ErrorKind};
 pub const CHAIN_ID_MISMATCH: ErrorCode = ErrorCode {
     code: "chain_id_mismatch",
     kind: ErrorKind::Conflict,
-    description: "The node serves another chain than the network names; nothing was signed.",
+    description: "The node serves another chain than the network names; x neither reads from it nor signs for it.",
 };
 
 pub const ACCOUNT_NOT_FOUND: ErrorCode = ErrorCode {
     code: "account_not_found",
     kind: ErrorKind::NotFound,
     description: "The chain has no account of this address: it never received anything.",
+};
+
+pub const ACCOUNT_CANNOT_SIGN: ErrorCode = ErrorCode {
+    code: "account_cannot_sign",
+    kind: ErrorKind::Forbidden,
+    description: "The acting key's address is the account of a module, which no key signs for.",
 };
 
 pub const CHAIN_REFUSED: ErrorCode = ErrorCode {
@@ -24,7 +30,7 @@ pub const CHAIN_REFUSED: ErrorCode = ErrorCode {
 pub const TX_NOT_INCLUDED: ErrorCode = ErrorCode {
     code: "tx_not_included",
     kind: ErrorKind::Conflict,
-    description: "The transaction was sent, and no block took it within the host's limit.",
+    description: "The transaction was sent, and no block took it within the host's limit; its hash is in the effect tx_broadcast.",
 };
 
 pub const NODE_CALL_FAILED: ErrorCode = ErrorCode {
@@ -49,6 +55,7 @@ pub const FEE_NOT_COMPUTABLE: ErrorCode = ErrorCode {
 pub const ALL: &[ErrorCode] = &[
     CHAIN_ID_MISMATCH,
     ACCOUNT_NOT_FOUND,
+    ACCOUNT_CANNOT_SIGN,
     CHAIN_REFUSED,
     TX_NOT_INCLUDED,
     NODE_CALL_FAILED,

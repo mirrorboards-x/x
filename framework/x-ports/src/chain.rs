@@ -8,45 +8,63 @@
 //! |------|-----------------|
 //! | [`ChainRead::status`] | `status` |
 //! | [`ChainRead::query`] | `abci_query` with the gRPC path and the protobuf request |
+//! | [`ChainRead::query_every_page`] | `abci_query`, once per page, until `next_key` is empty |
 //! | [`ChainRead::account`] | `abci_query` `/cosmos.auth.v1beta1.Query/Account` |
 //! | [`ChainRead::estimate`] | `abci_query` `/cosmos.tx.v1beta1.Service/Simulate` |
 //! | [`Chain::submit`] | `broadcast_tx_sync`, then `tx?hash=…` after short pauses |
 //!
+//! Before its first call to a node of any kind, a read included, the port compares the node's
+//! chain id with the network's, once per port set, and refuses a node of another chain with
+//! `chain_id_mismatch`. It reads the node's answers strictly: a field it needs that is missing
+//! or of another type is `node_answer_unreadable`, never a default.
+//!
 //! A refusal of the chain (a code other than 0 in `abci_query`, in `check_tx` or in the block)
-//! is a [`ChainRefusal`] with the node's codespace, code and log; a router turns the refusals
-//! of its own module into its own codes and lets the rest become `chain_refused`.
+//! is a [`ChainRefusal`] with the node's codespace, code and log. A router turns the refusals
+//! of its own module into its own codes through the module's table of [`RegisteredError`]s
+//! ([`ChainRefusal::registered_in`]) and lets the rest become `chain_refused`.
 
 pub mod effects;
 pub mod failures;
 mod rpc;
 mod transaction;
 
+use std::cell::RefCell;
+use std::collections::BTreeMap;
 use std::marker::PhantomData;
 use std::rc::Rc;
 use std::sync::Arc;
 use std::time::Duration;
 
 use aura_chain_sdk::cosmos::auth::v1beta1::{
-    BaseAccount, QueryAccountRequest, QueryAccountResponse,
+    BaseAccount, ModuleAccount, QueryAccountRequest, QueryAccountResponse,
 };
+use aura_chain_sdk::cosmos::base::query::v1beta1::{PageRequest, PageResponse};
 use aura_chain_sdk::cosmos::tx::v1beta1::{SimulateRequest, SimulateResponse};
+use aura_chain_sdk::cosmos::vesting::v1beta1::{
+    BaseVestingAccount, ContinuousVestingAccount, DelayedVestingAccount, PeriodicVestingAccount,
+    PermanentLockedAccount,
+};
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD as BASE64;
 use pbjson_types::Any;
 use prost::{Message, Name};
 use serde_json::{Value, json};
-use x_core::{Address, CallContext, Coin, DecimalString, Failure, SafeInteger, Transaction};
+use x_core::{
+    Address, CallContext, Coin, DecimalString, Failure, Network, SafeInteger, Transaction,
+};
 
 use self::effects::{TX_BROADCAST, TxBroadcast};
 use self::failures::{
-    ACCOUNT_NOT_FOUND, CHAIN_ID_MISMATCH, CHAIN_REFUSED, FEE_NOT_COMPUTABLE,
+    ACCOUNT_CANNOT_SIGN, ACCOUNT_NOT_FOUND, CHAIN_ID_MISMATCH, CHAIN_REFUSED, FEE_NOT_COMPUTABLE,
     NODE_ANSWER_UNREADABLE, TX_NOT_INCLUDED,
 };
 use self::rpc::{RpcAnswer, number_at, text_at};
 pub use self::transaction::TxMessage;
 use self::transaction::{UnsignedTx, hash_of};
 use crate::clock::Clock;
-use crate::network::{Network, NetworkRead};
+use crate::network::effects::COMMAND_SENT;
+use crate::network::failures::{CONNECTION_FAILED, REQUEST_FAILED, REQUEST_TIMED_OUT};
+use crate::network::{Network as NetworkPort, NetworkRead};
 use crate::signer::{Approval, Signer};
 
 /// The codespace of the Cosmos SDK's own errors.
@@ -116,6 +134,16 @@ pub const ACCOUNT: QueryMethod<QueryAccountRequest, QueryAccountResponse> =
 pub const SIMULATE: QueryMethod<SimulateRequest, SimulateResponse> =
     QueryMethod::new("/cosmos.tx.v1beta1.Service/Simulate");
 
+/// An error a module of the chain registered (`errorsmod.Register`): its codespace, its code and
+/// its description, the text a refusal of it ends with. A router lists its module's errors in
+/// one table of these.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct RegisteredError {
+    pub codespace: &'static str,
+    pub code: u32,
+    pub description: &'static str,
+}
+
 /// A refusal of the chain: the node's codespace, code and log.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ChainRefusal {
@@ -133,6 +161,44 @@ impl ChainRefusal {
     pub fn is_not_found(&self) -> bool {
         self.is(SDK_CODESPACE, SDK_KEY_NOT_FOUND)
     }
+
+    /// The error of `table` this refusal is. The chain gives a module's error in two ways:
+    ///
+    /// - with the module's codespace and code, in `check_tx` and in the block; then the
+    ///   codespace and the code decide;
+    /// - wrapped in an error of the SDK, in a query (`sdk` 22 or 18) and in a simulation
+    ///   (`sdk` 6); then the log decides: it holds the module's description, after `: ` or at
+    ///   its start and before `:`, ` [` or its end. The last description of the table the log
+    ///   holds is the module's error, since a wrapper writes its own text before the error it
+    ///   wraps and the SDK's own description after it.
+    pub fn registered_in<'a>(&self, table: &'a [RegisteredError]) -> Option<&'a RegisteredError> {
+        if self.codespace != SDK_CODESPACE {
+            return table
+                .iter()
+                .find(|error| self.is(error.codespace, error.code));
+        }
+
+        table
+            .iter()
+            .filter_map(|error| {
+                last_bounded(&self.log, error.description).map(|position| (position, error))
+            })
+            .max_by_key(|(position, _)| *position)
+            .map(|(_, error)| error)
+    }
+}
+
+/// Where the last occurrence of `description` in `log` ends, counting only one that stands as
+/// an error's text: after `: ` or at the start, and before `:`, ` [` or the end.
+fn last_bounded(log: &str, description: &str) -> Option<usize> {
+    log.match_indices(description)
+        .filter(|(start, _)| *start == 0 || log[..*start].ends_with(": "))
+        .map(|(start, _)| start + description.len())
+        .filter(|end| {
+            let after = &log[*end..];
+            after.is_empty() || after.starts_with(':') || after.starts_with(" [")
+        })
+        .last()
 }
 
 /// What a chain call ends with when it does not answer: the chain's refusal, which a router
@@ -174,15 +240,128 @@ pub struct NodeStatus {
     pub node_version: String,
 }
 
-/// An account's number and sequence.
+/// The type of an account, as the auth module stores it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AccountType {
+    /// `BaseAccount`: the account of a key.
+    Base,
+    /// `ModuleAccount`: the account of a module, which no key signs for.
+    Module,
+    /// `ContinuousVestingAccount`: a key's account whose coins vest over time.
+    ContinuousVesting,
+    /// `DelayedVestingAccount`: a key's account whose coins vest at once at its end.
+    DelayedVesting,
+    /// `PeriodicVestingAccount`: a key's account whose coins vest period by period.
+    PeriodicVesting,
+    /// `PermanentLockedAccount`: a key's account whose coins never vest.
+    PermanentLocked,
+}
+
+impl AccountType {
+    /// The name a contract shows, e.g. `continuous_vesting`.
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Base => "base",
+            Self::Module => "module",
+            Self::ContinuousVesting => "continuous_vesting",
+            Self::DelayedVesting => "delayed_vesting",
+            Self::PeriodicVesting => "periodic_vesting",
+            Self::PermanentLocked => "permanent_locked",
+        }
+    }
+}
+
+/// An account: its type, number and sequence, read from the `BaseAccount` every type holds.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Account {
     pub address: Address,
+    pub account_type: AccountType,
     pub account_number: u64,
     pub sequence: u64,
 }
 
-/// What a transaction of the acting key would use: gas and fee.
+impl Account {
+    /// The account in the auth module's `any` of `address`.
+    fn of_any(address: &Address, any: &Any) -> Result<Self, Failure> {
+        let unreadable = |problem: String| {
+            NODE_ANSWER_UNREADABLE.failure(format!("the account of {address} {problem}"))
+        };
+        let decode_error =
+            |name: &str, error: prost::DecodeError| unreadable(format!("is no {name}: {error}"));
+        let of_vesting = |vesting: Option<BaseVestingAccount>| {
+            vesting
+                .and_then(|vesting| vesting.base_account)
+                .ok_or_else(|| {
+                    unreadable("has no BaseAccount in its BaseVestingAccount".to_owned())
+                })
+        };
+        let value = any.value.as_ref();
+
+        let (account_type, base) = match any.type_url.as_str() {
+            url if url == BaseAccount::type_url() => (
+                AccountType::Base,
+                BaseAccount::decode(value)
+                    .map_err(|error| decode_error(BaseAccount::NAME, error))?,
+            ),
+            url if url == ModuleAccount::type_url() => {
+                let module = ModuleAccount::decode(value)
+                    .map_err(|error| decode_error(ModuleAccount::NAME, error))?;
+                let base = module.base_account.ok_or_else(|| {
+                    unreadable("has no BaseAccount in its ModuleAccount".to_owned())
+                })?;
+
+                (AccountType::Module, base)
+            }
+            url if url == ContinuousVestingAccount::type_url() => {
+                let vesting = ContinuousVestingAccount::decode(value)
+                    .map_err(|error| decode_error(ContinuousVestingAccount::NAME, error))?;
+
+                (
+                    AccountType::ContinuousVesting,
+                    of_vesting(vesting.base_vesting_account)?,
+                )
+            }
+            url if url == DelayedVestingAccount::type_url() => {
+                let vesting = DelayedVestingAccount::decode(value)
+                    .map_err(|error| decode_error(DelayedVestingAccount::NAME, error))?;
+
+                (
+                    AccountType::DelayedVesting,
+                    of_vesting(vesting.base_vesting_account)?,
+                )
+            }
+            url if url == PeriodicVestingAccount::type_url() => {
+                let vesting = PeriodicVestingAccount::decode(value)
+                    .map_err(|error| decode_error(PeriodicVestingAccount::NAME, error))?;
+
+                (
+                    AccountType::PeriodicVesting,
+                    of_vesting(vesting.base_vesting_account)?,
+                )
+            }
+            url if url == PermanentLockedAccount::type_url() => {
+                let vesting = PermanentLockedAccount::decode(value)
+                    .map_err(|error| decode_error(PermanentLockedAccount::NAME, error))?;
+
+                (
+                    AccountType::PermanentLocked,
+                    of_vesting(vesting.base_vesting_account)?,
+                )
+            }
+            other => return Err(unreadable(format!("is a {other}, a type x does not know"))),
+        };
+
+        Ok(Self {
+            address: address.clone(),
+            account_type,
+            account_number: base.account_number,
+            sequence: base.sequence,
+        })
+    }
+}
+
+/// What a transaction of the acting key uses: gas and fee. The plan of a command shows it, and
+/// [`Chain::submit`] signs the same.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Estimate {
     /// The gas a simulation used.
@@ -248,6 +427,8 @@ pub struct ChainRead {
     network: Rc<dyn NetworkRead>,
     clock: Arc<dyn Clock>,
     limits: ChainLimits,
+    /// The chain id each node answered with, by the node's RPC address: read once per port set.
+    node_chain_ids: RefCell<BTreeMap<String, String>>,
 }
 
 impl ChainRead {
@@ -256,11 +437,24 @@ impl ChainRead {
             network,
             clock,
             limits,
+            node_chain_ids: RefCell::new(BTreeMap::new()),
         }
     }
 
-    /// The node's status: `chain_id`, height, block time and version.
+    /// The node's status: `chain_id`, height, block time and version. A node of another chain
+    /// than the network names is `chain_id_mismatch`.
     pub async fn status(&self, context: &CallContext) -> Result<NodeStatus, Failure> {
+        let network = context.required_network()?;
+        let status = self.node_status(context).await?;
+        self.node_chain_ids
+            .borrow_mut()
+            .insert(network.rpc.clone(), status.chain_id.clone());
+        refuse_another_chain(network, &status.chain_id)?;
+
+        Ok(status)
+    }
+
+    async fn node_status(&self, context: &CallContext) -> Result<NodeStatus, Failure> {
         let method = "status";
         let result = rpc::read(self.network.as_ref(), context, method, json!({}))
             .await?
@@ -272,6 +466,27 @@ impl ChainRead {
             block_time: text_at(&result, "/sync_info/latest_block_time", method)?.to_owned(),
             node_version: text_at(&result, "/node_info/version", method)?.to_owned(),
         })
+    }
+
+    /// Refuses a node of another chain than the context's network names, with
+    /// `chain_id_mismatch`; asks the node its chain id once per port set and remembers it.
+    async fn check_chain_id(&self, context: &CallContext) -> Result<(), Failure> {
+        let network = context.required_network()?;
+        let remembered = self.node_chain_ids.borrow().get(&network.rpc).cloned();
+
+        let node_chain_id = match remembered {
+            Some(chain_id) => chain_id,
+            None => {
+                let chain_id = self.node_status(context).await?.chain_id;
+                self.node_chain_ids
+                    .borrow_mut()
+                    .insert(network.rpc.clone(), chain_id.clone());
+
+                chain_id
+            }
+        };
+
+        refuse_another_chain(network, &node_chain_id)
     }
 
     /// The typed query `method` with `request`.
@@ -297,12 +512,54 @@ impl ChainRead {
         })
     }
 
+    /// The paginated query `method`, every page: `request_of` makes the request of a page,
+    /// `page_of` takes a response apart into its items and its page. The pages follow
+    /// `next_key` until it is empty; a node that gives one key twice is
+    /// `node_answer_unreadable`.
+    pub async fn query_every_page<Request, Response, Item>(
+        &self,
+        context: &CallContext,
+        method: QueryMethod<Request, Response>,
+        request_of: impl Fn(PageRequest) -> Request,
+        page_of: impl Fn(Response) -> (Vec<Item>, Option<PageResponse>),
+    ) -> Result<Vec<Item>, ChainError>
+    where
+        Request: Message,
+        Response: Message + Default,
+    {
+        let mut items = Vec::new();
+        let mut key = Vec::new();
+
+        loop {
+            let request = request_of(PageRequest {
+                key: key.clone().into(),
+                ..Default::default()
+            });
+            let (page_items, page) = page_of(self.query(context, method, &request).await?);
+            items.extend(page_items);
+
+            let next_key = page.map(|page| page.next_key.to_vec()).unwrap_or_default();
+            if next_key.is_empty() {
+                return Ok(items);
+            }
+            if next_key == key {
+                return Err(ChainError::Failed(NODE_ANSWER_UNREADABLE.failure(format!(
+                    "the node answered {} with the same page key twice",
+                    method.path()
+                ))));
+            }
+            key = next_key;
+        }
+    }
+
     async fn query_bytes(
         &self,
         context: &CallContext,
         path: &str,
         data: Vec<u8>,
     ) -> Result<Vec<u8>, ChainError> {
+        self.check_chain_id(context).await?;
+
         let method = "abci_query";
         let params =
             json!({"path": path, "data": hex::encode(data), "height": "0", "prove": false});
@@ -310,15 +567,21 @@ impl ChainRead {
             .await?
             .into_result(method)?;
 
-        let response = result.get("response").cloned().unwrap_or(Value::Null);
-        let code = number_at(&response, "/code", method).unwrap_or_default();
-
+        let response = result.get("response").ok_or_else(|| {
+            NODE_ANSWER_UNREADABLE.failure(format!("the answer to {path} has no response"))
+        })?;
+        let code = number_at(response, "/code", method)?;
         if code != 0 {
-            return Err(ChainError::Refused(refusal_in(&response, code)));
+            return Err(ChainError::Refused(refusal_in(response, code, method)?));
         }
 
         match response.get("value") {
-            None | Some(Value::Null) => Ok(Vec::new()),
+            None => Err(ChainError::Failed(
+                NODE_ANSWER_UNREADABLE.failure(format!("the answer to {path} has no value")),
+            )),
+            // CometBFT writes empty bytes, the protobuf of a response whose every field is at
+            // its default, as null.
+            Some(Value::Null) => Ok(Vec::new()),
             Some(Value::String(value)) => BASE64.decode(value).map_err(|error| {
                 ChainError::Failed(NODE_ANSWER_UNREADABLE.failure(format!(
                     "the value of the answer to {path} is no base64: {error}"
@@ -330,7 +593,8 @@ impl ChainRead {
         }
     }
 
-    /// The account of `address`, or `None` when the chain has none.
+    /// The account of `address`, of any type the auth module stores, or `None` when the chain
+    /// has none.
     pub async fn account(
         &self,
         context: &CallContext,
@@ -346,57 +610,43 @@ impl ChainRead {
             Err(error) => return Err(error.into()),
         };
 
-        let unreadable = |problem: &str| NODE_ANSWER_UNREADABLE.failure(problem.to_owned());
-        let any = answer
-            .account
-            .ok_or_else(|| unreadable("the account query answered no account"))?;
-        if any.type_url != BaseAccount::type_url() {
-            return Err(unreadable(&format!(
-                "the account of {address} is a {}, which x does not sign for",
-                any.type_url
-            )));
-        }
-        let account = BaseAccount::decode(any.value.as_ref())
-            .map_err(|_| unreadable("the account is no BaseAccount"))?;
+        let any = answer.account.ok_or_else(|| {
+            NODE_ANSWER_UNREADABLE.failure("the account query answered no account")
+        })?;
 
-        Ok(Some(Account {
-            address: address.clone(),
-            account_number: account.account_number,
-            sequence: account.sequence,
-        }))
+        Account::of_any(address, &any).map(Some)
     }
 
-    /// The account of the acting key; `account_not_found` without one.
+    /// The account of the acting key: `account_not_found` without one, `account_cannot_sign`
+    /// for a module's account.
     async fn acting_account(&self, context: &CallContext) -> Result<Account, Failure> {
         let address = context.required_actor()?.address();
 
-        self.account(context, &address).await?.ok_or_else(|| {
+        let account = self.account(context, &address).await?.ok_or_else(|| {
             ACCOUNT_NOT_FOUND.failure(format!(
                 "the chain has no account {address}: the key never received anything"
             ))
-        })
+        })?;
+        if account.account_type == AccountType::Module {
+            return Err(ACCOUNT_CANNOT_SIGN.failure(format!(
+                "{address} is the account of a module, which no key signs for"
+            )));
+        }
+
+        Ok(account)
     }
 
-    /// What a transaction of `messages` signed by the acting key would use: it is simulated
-    /// with an empty signature, and its gas and fee follow the network's adjustment and price.
+    /// What a transaction of `messages` signed by the acting key uses: it is simulated with an
+    /// empty signature, and its gas and fee follow the network's adjustment and price. A
+    /// command's plan shows it, and the command signs it ([`Chain::submit`]).
     pub async fn estimate(
         &self,
         context: &CallContext,
         messages: &[TxMessage],
     ) -> Result<Estimate, ChainError> {
-        let account = self.acting_account(context).await?;
-
-        self.estimate_for(context, &account, messages).await
-    }
-
-    async fn estimate_for(
-        &self,
-        context: &CallContext,
-        account: &Account,
-        messages: &[TxMessage],
-    ) -> Result<Estimate, ChainError> {
         let network = context.required_network()?;
         let actor = context.required_actor()?;
+        let account = self.acting_account(context).await?;
 
         let unsigned = UnsignedTx::new(messages, &actor.public_key, account.sequence, None);
         let request = SimulateRequest {
@@ -431,17 +681,21 @@ impl ChainRead {
     }
 
     /// Looks for the transaction `hash` after short pauses until a block took it or the
-    /// host's limit passed.
+    /// host's limit passed. A look that failed on the way (no connection, no answer in time, a
+    /// broken answer) is tried again at the next pause; at the limit the wait ends with
+    /// `tx_not_included`.
     async fn wait_for_block(&self, context: &CallContext, hash: &str) -> Result<Value, Failure> {
         let method = "tx";
         let hash_bytes = hex::decode(hash).expect("the hash is the hex of a SHA-256");
         let started = self.clock.monotonic();
+        let mut last_look = "no block took it yet".to_owned();
 
         loop {
             let waited = self.clock.monotonic().saturating_sub(started);
             if waited >= self.limits.block_wait {
                 return Err(TX_NOT_INCLUDED.failure(format!(
-                    "the transaction {hash} was sent but no block took it within {} s",
+                    "the transaction {hash} was sent but no block took it within {} s; the last \
+                     look: {last_look}",
                     self.limits.block_wait.as_secs()
                 )));
             }
@@ -454,24 +708,48 @@ impl ChainRead {
                 .await?;
 
             let params = json!({"hash": BASE64.encode(&hash_bytes), "prove": false});
-            match rpc::read(self.network.as_ref(), context, method, params).await? {
-                RpcAnswer::Result(result) => return Ok(result),
-                RpcAnswer::Error { data, .. } if data.contains("not found") => continue,
-                error => return Err(error.into_result(method).unwrap_err()),
+            match rpc::read(self.network.as_ref(), context, method, params).await {
+                Ok(RpcAnswer::Result(result)) => return Ok(result),
+                Ok(RpcAnswer::Error { data, .. }) if data.contains("not found") => {
+                    "no block took it yet".clone_into(&mut last_look);
+                }
+                Ok(error) => return Err(error.into_result(method).unwrap_err()),
+                Err(failure) if is_transient(&failure) => last_look = failure.message,
+                Err(failure) => return Err(failure),
             }
         }
     }
 }
 
+/// A failure of the network after which a look for a transaction is tried again.
+fn is_transient(failure: &Failure) -> bool {
+    [CONNECTION_FAILED, REQUEST_TIMED_OUT, REQUEST_FAILED]
+        .iter()
+        .any(|code| code.code == failure.code)
+}
+
+/// `chain_id_mismatch` when the node of `network` serves `node_chain_id`, another chain.
+fn refuse_another_chain(network: &Network, node_chain_id: &str) -> Result<(), Failure> {
+    if node_chain_id == network.chain_id {
+        return Ok(());
+    }
+
+    Err(CHAIN_ID_MISMATCH.failure(format!(
+        "the node of {} at {} serves the chain {node_chain_id}, and the network names {}; x \
+         neither reads from it nor signs for it",
+        network.name, network.rpc, network.chain_id
+    )))
+}
+
 /// The chain port, full: the reading port, the network's changing call and the signer.
 pub struct Chain {
     read: Rc<ChainRead>,
-    network: Rc<dyn Network>,
+    network: Rc<dyn NetworkPort>,
     signer: Rc<dyn Signer>,
 }
 
 impl Chain {
-    pub fn new(read: Rc<ChainRead>, network: Rc<dyn Network>, signer: Rc<dyn Signer>) -> Self {
+    pub fn new(read: Rc<ChainRead>, network: Rc<dyn NetworkPort>, signer: Rc<dyn Signer>) -> Self {
         Self {
             read,
             network,
@@ -484,33 +762,30 @@ impl Chain {
         self.read.clone()
     }
 
-    /// Sends a transaction of `messages`, signed by the acting key, and waits for its block:
+    /// Sends a transaction of `messages`, signed by the acting key, with the gas and fee of
+    /// `estimate`, the one its plan showed, and waits for its block. It never simulates again,
+    /// so the fee signed is the fee shown:
     ///
     /// 1. checks the node's `chain_id` against the network's, `chain_id_mismatch` before
     ///    anything is signed;
-    /// 2. reads the acting key's account, `account_not_found` without one;
-    /// 3. simulates the transaction for its gas and fee ([`ChainRead::estimate`]);
-    /// 4. asks the signer to approve the `SignDoc` (decision X-12);
-    /// 5. broadcasts the `TxRaw` with `broadcast_tx_sync` and reports `tx_broadcast`;
-    /// 6. waits for the block and gives the hash, height, gas, fee and message responses.
+    /// 2. reads the acting key's account, `account_not_found` without one and
+    ///    `account_cannot_sign` for a module's;
+    /// 3. asks the signer to approve the `SignDoc` (decision X-12);
+    /// 4. broadcasts the `TxRaw` with `broadcast_tx_sync`; every outcome but a readable refusal
+    ///    of `check_tx` reports `tx_broadcast` with the transaction's hash, once the network
+    ///    reported that the call may have reached the node;
+    /// 5. waits for the block and gives the hash, height, gas, fee and message responses.
     pub async fn submit(
         &self,
         context: &CallContext,
         messages: Vec<TxMessage>,
+        estimate: &Estimate,
     ) -> Result<Submitted, ChainError> {
         let network = context.required_network()?.clone();
         let actor = context.required_actor()?.clone();
 
-        let status = self.read.status(context).await?;
-        if status.chain_id != network.chain_id {
-            return Err(ChainError::Failed(CHAIN_ID_MISMATCH.failure(format!(
-                "the node of {} serves the chain {}, and the network names {}; nothing was signed",
-                network.name, status.chain_id, network.chain_id
-            ))));
-        }
-
+        self.read.check_chain_id(context).await?;
         let account = self.read.acting_account(context).await?;
-        let estimate = self.read.estimate_for(context, &account, &messages).await?;
 
         let unsigned = UnsignedTx::new(
             &messages,
@@ -529,37 +804,24 @@ impl Chain {
         let tx_bytes = unsigned.signed(&approved.signature);
         let hash = hash_of(&tx_bytes);
 
-        let method = "broadcast_tx_sync";
-        let params = json!({"tx": BASE64.encode(&tx_bytes)});
-        let checked = rpc::command(self.network.as_ref(), context, method, params)
-            .await?
-            .into_result(method)?;
-
-        let check_code = number_at(&checked, "/code", method)?;
-        if check_code != 0 {
-            return Err(ChainError::Refused(refusal_in(&checked, check_code)));
-        }
-
-        context.report_effect(TX_BROADCAST.effect(&TxBroadcast {
-            network: &network.name,
-            hash: &hash,
-        }));
+        self.broadcast(context, &network, &tx_bytes, &hash).await?;
 
         let included = self.read.wait_for_block(context, &hash).await?;
         let method = "tx";
-        let result = included.get("tx_result").cloned().unwrap_or(Value::Null);
-        let block_code = number_at(&result, "/code", method).unwrap_or_default();
+        let result = included.get("tx_result").ok_or_else(|| {
+            NODE_ANSWER_UNREADABLE
+                .failure(format!("the node's answer to `{method}` has no tx_result"))
+        })?;
+        let block_code = number_at(result, "/code", method)?;
         if block_code != 0 {
-            return Err(ChainError::Refused(refusal_in(&result, block_code)));
+            return Err(ChainError::Refused(refusal_in(result, block_code, method)?));
         }
 
-        let data = match result.get("data").and_then(Value::as_str) {
-            Some(data) => BASE64.decode(data).map_err(|error| {
-                NODE_ANSWER_UNREADABLE
-                    .failure(format!("the data of the transaction is no base64: {error}"))
-            })?,
-            None => Vec::new(),
-        };
+        let data = text_at(result, "/data", method)?;
+        let data = BASE64.decode(data).map_err(|error| {
+            NODE_ANSWER_UNREADABLE
+                .failure(format!("the data of the transaction is no base64: {error}"))
+        })?;
         let msg_data =
             aura_chain_sdk::cosmos::base::abci::v1beta1::TxMsgData::decode(data.as_slice())
                 .map_err(|error| {
@@ -571,27 +833,163 @@ impl Chain {
         Ok(Submitted {
             hash,
             height: number_at(&included, "/height", method)?,
-            gas_wanted: number_at(&result, "/gas_wanted", method)?,
-            gas_used: number_at(&result, "/gas_used", method)?,
-            fee: estimate.fee,
+            gas_wanted: number_at(result, "/gas_wanted", method)?,
+            gas_used: number_at(result, "/gas_used", method)?,
+            fee: estimate.fee.clone(),
             msg_responses: msg_data.msg_responses,
         })
     }
+
+    /// Sends `tx_bytes` with `broadcast_tx_sync`. Every outcome after which the transaction may
+    /// be in the node's mempool reports `tx_broadcast` with `hash`: an accepting `check_tx`, a
+    /// JSON-RPC error (e.g. "tx already exists in cache"), an answer that cannot be read, and a
+    /// failure of the network once it reported that the call may have reached the node (e.g.
+    /// a timeout). Only a readable refusal of `check_tx` reports none: the node took nothing.
+    async fn broadcast(
+        &self,
+        context: &CallContext,
+        network: &Network,
+        tx_bytes: &[u8],
+        hash: &str,
+    ) -> Result<(), ChainError> {
+        let method = "broadcast_tx_sync";
+        let params = json!({"tx": BASE64.encode(tx_bytes)});
+        let effects_before = context.effects().len();
+        let report = || {
+            context.report_effect(TX_BROADCAST.effect(&TxBroadcast {
+                network: &network.name,
+                hash,
+            }));
+        };
+
+        let checked = match rpc::command(self.network.as_ref(), context, method, params).await {
+            Ok(RpcAnswer::Result(checked)) => checked,
+            Ok(error) => {
+                report();
+                return Err(error.into_result(method).unwrap_err().into());
+            }
+            Err(failure) => {
+                let may_have_arrived = context.effects()[effects_before..]
+                    .iter()
+                    .any(|effect| effect.kind == COMMAND_SENT.kind);
+                if may_have_arrived {
+                    report();
+                }
+                return Err(failure.into());
+            }
+        };
+
+        let refusal = number_at(&checked, "/code", method).and_then(|code| match code {
+            0 => Ok(None),
+            code => refusal_in(&checked, code, method).map(Some),
+        });
+        match refusal {
+            Ok(None) => {
+                report();
+                Ok(())
+            }
+            Ok(Some(refusal)) => Err(ChainError::Refused(refusal)),
+            Err(unreadable) => {
+                report();
+                Err(unreadable.into())
+            }
+        }
+    }
 }
 
-/// The refusal in a node's `response` or `tx_result` with the code `code`.
-fn refusal_in(answer: &Value, code: u64) -> ChainRefusal {
-    let text = |key: &str| {
-        answer
-            .get(key)
-            .and_then(Value::as_str)
-            .unwrap_or_default()
-            .to_owned()
-    };
+/// The refusal in a node's `response`, `check_tx` answer or `tx_result` with the code `code`:
+/// its codespace and log, both texts.
+fn refusal_in(answer: &Value, code: u64, method: &str) -> Result<ChainRefusal, Failure> {
+    let code = u32::try_from(code).map_err(|_| {
+        NODE_ANSWER_UNREADABLE.failure(format!(
+            "the node's answer to `{method}` has the code {code}, past the codes of the chain"
+        ))
+    })?;
 
-    ChainRefusal {
-        codespace: text("codespace"),
-        code: u32::try_from(code).unwrap_or(u32::MAX),
-        log: text("log"),
+    Ok(ChainRefusal {
+        codespace: text_at(answer, "/codespace", method)?.to_owned(),
+        code,
+        log: text_at(answer, "/log", method)?.to_owned(),
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const IDENTITY: &[RegisteredError] = &[
+        RegisteredError {
+            codespace: "identity",
+            code: 2,
+            description: "identity not found",
+        },
+        RegisteredError {
+            codespace: "identity",
+            code: 3,
+            description: "invalid name",
+        },
+        RegisteredError {
+            codespace: "identity",
+            code: 4,
+            description: "name taken",
+        },
+    ];
+
+    fn refusal(codespace: &str, code: u32, log: &str) -> ChainRefusal {
+        ChainRefusal {
+            codespace: codespace.to_owned(),
+            code,
+            log: log.to_owned(),
+        }
+    }
+
+    fn code_of(refusal: &ChainRefusal) -> Option<u32> {
+        refusal.registered_in(IDENTITY).map(|error| error.code)
+    }
+
+    /// The logs as the localnet wrote them (aura-local-1, read-only queries and simulations).
+    #[test]
+    fn a_module_error_is_found_as_the_chain_gives_it() {
+        let missing = refusal(
+            "sdk",
+            22,
+            "name \"zz-no-such-name\": identity not found: key not found",
+        );
+        let invalid = refusal(
+            "sdk",
+            18,
+            "\"BAD NAME\" is not a top-level name: invalid name: invalid request",
+        );
+        let simulated = refusal(
+            "sdk",
+            6,
+            "rpc error: code = Unknown desc = failed to execute message; message index: 0: \
+             \"c-5fb121\": name taken [mirrorboards-aura/aura-node-modules@v0.0.0-20261208124415-\
+             9004968fee21/identity/keeper/msg_server.go:610] with gas used: '31884': unknown \
+             request",
+        );
+        let in_the_block = refusal(
+            "identity",
+            4,
+            "failed to execute message; message index: 0: \"c-5fb121\": name taken",
+        );
+
+        assert_eq!(code_of(&missing), Some(2));
+        assert_eq!(code_of(&invalid), Some(3));
+        assert_eq!(code_of(&simulated), Some(4));
+        assert_eq!(code_of(&in_the_block), Some(4));
+    }
+
+    #[test]
+    fn a_description_counts_only_as_an_error_s_text() {
+        let another_module = refusal("service", 4, "\"public\": service name taken");
+        let inside_a_word = refusal("sdk", 6, "x: service name taken: unknown request");
+        let not_at_an_end = refusal("sdk", 6, "x: name taken twice: unknown request");
+        let only_the_sdk = refusal("sdk", 22, "account aura1x not found: key not found");
+
+        assert_eq!(code_of(&another_module), None);
+        assert_eq!(code_of(&inside_a_word), None);
+        assert_eq!(code_of(&not_at_an_end), None);
+        assert_eq!(code_of(&only_the_sdk), None);
     }
 }
