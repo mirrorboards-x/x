@@ -1,0 +1,45 @@
+#!/bin/sh
+# Every check of x, for a person and for CI (x-spec, chapter "Testy, CI i wydania"), in the
+# order of the levels: rules (fmt, clippy, cargo-deny, the wasm32 build of the framework and the
+# routers), native tests, then the scenarios as WASM.
+#
+# Usage: bin/check-all.sh
+# Needs the pinned toolchain (rust-toolchain.toml), cargo-deny, wasm-pack and Node.
+set -eu
+
+ROOT="$(cd "$(dirname "$0")/.." && pwd)"
+cd "$ROOT"
+
+# The crates of a layer, as `-p` arguments.
+packages_of() {
+  for MANIFEST in "$@"; do
+    printf -- '-p %s ' "$(basename "$(dirname "$MANIFEST")")"
+  done
+}
+
+echo "== rustfmt"
+cargo fmt --all -- --check
+
+echo "== clippy"
+cargo clippy --workspace --all-targets -- -D warnings
+cargo clippy -p x-host-terminal --all-targets --features localnet-keys -- -D warnings
+
+echo "== cargo-deny"
+cargo deny check
+
+echo "== the framework and the routers for wasm32-unknown-unknown"
+# shellcheck disable=SC2046
+cargo build --target wasm32-unknown-unknown $(packages_of framework/*/Cargo.toml routers/*/Cargo.toml)
+
+echo "== tests natively"
+cargo test --workspace
+cargo test -p x-host-terminal --features localnet-keys
+
+echo "== scenarios natively and as WASM"
+bin/test-scenarios.sh framework/x-ports chain
+bin/test-scenarios.sh framework/x-ports-substitute conformance
+for ROUTER in routers/*/; do
+  bin/test-scenarios.sh "${ROUTER%/}"
+done
+
+echo "== every check passed"

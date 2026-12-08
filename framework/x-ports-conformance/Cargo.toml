@@ -17,7 +17,7 @@ async-trait = "0.1"
 # The signer's suite builds a `SignDoc`.
 aura-chain-sdk = { path = "../../../../mirrorboards-aura/aura-chain-sdk/rs" }
 # The signer's suite checks a signature as the chain does.
-k256 = { version = "0.13", default-features = false, features = ["ecdsa", "sha256"] }
+k256 = { version = "0.14", default-features = false, features = ["ecdsa", "sha256"] }
 prost = "0.13"
 serde_json = "1"
 x-core = { path = "../x-core" }

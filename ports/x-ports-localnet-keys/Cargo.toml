@@ -15,7 +15,7 @@ workspace = true
 async-trait = "0.1"
 hex = "0.4"
 # secp256k1 over SHA-256, RFC 6979, low s: the signature of decision X-12.
-k256 = { version = "0.13", default-features = false, features = ["ecdsa", "sha256"] }
+k256 = { version = "0.14", default-features = false, features = ["ecdsa", "sha256"] }
 x-core = { path = "../../framework/x-core" }
 x-ports = { path = "../../framework/x-ports" }
 

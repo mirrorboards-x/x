@@ -148,10 +148,7 @@ pub fn write_error(out: &mut dyn Write, error: &CallError, format: OutputFormat)
             if !error.effects.is_empty() {
                 text.push_str("effects:\n");
                 for effect in &error.effects {
-                    let lines = effect
-                        .as_object()
-                        .map(simple_lines)
-                        .unwrap_or_default();
+                    let lines = effect.as_object().map(simple_lines).unwrap_or_default();
                     text.push_str(&record_text(&lines, "  "));
                 }
             }

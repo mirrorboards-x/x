@@ -367,7 +367,7 @@ impl SubstituteNode {
                 .and_then(|signature| EcdsaSignature::from_slice(signature).ok())
                 .zip(VerifyingKey::from_sec1_bytes(key.as_bytes()).ok())
                 .is_some_and(|(signature, verifying)| {
-                    signature.normalize_s().is_none()
+                    signature.normalize_s() == signature
                         && verifying
                             .verify(&sign_doc.encode_to_vec(), &signature)
                             .is_ok()

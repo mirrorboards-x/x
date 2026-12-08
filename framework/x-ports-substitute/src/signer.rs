@@ -15,7 +15,7 @@ use x_ports::signer::{Approval, Approved, KeyInfo, Signature, Signer, SignerRead
 fn signing_key_of(label: &str) -> SigningKey {
     let secret = Sha256::digest(format!("x substitute key {label}"));
 
-    SigningKey::from_bytes(&secret).expect("a SHA-256 is a secp256k1 private key")
+    SigningKey::from_slice(&secret).expect("a SHA-256 is a secp256k1 private key")
 }
 
 /// The public key of the test key `label`.
@@ -24,7 +24,7 @@ pub fn substitute_public_key(label: &str) -> PublicKey {
 }
 
 fn public_key_of(key: &SigningKey) -> PublicKey {
-    let point = key.verifying_key().to_encoded_point(true);
+    let point = key.verifying_key().to_sec1_point(true);
 
     PublicKey::from_bytes(point.as_bytes()).expect("a compressed point is a public key")
 }
@@ -92,7 +92,7 @@ impl Signer for SubstituteSigner {
             })?;
 
         let signature: EcdsaSignature = key.sign(&approval.signed_bytes());
-        let signature = signature.normalize_s().unwrap_or(signature);
+        let signature = signature.normalize_s();
 
         Ok(Approved {
             signature: Signature(signature.to_bytes().into()),

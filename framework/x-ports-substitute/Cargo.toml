@@ -19,7 +19,7 @@ aura-chain-sdk = { path = "../../../../mirrorboards-aura/aura-chain-sdk/rs" }
 base64 = "0.22"
 hex = "0.4"
 # The test keys sign as the real signer does: secp256k1, RFC 6979, low s; the node checks it.
-k256 = { version = "0.13", default-features = false, features = ["ecdsa", "sha256"] }
+k256 = { version = "0.14", default-features = false, features = ["ecdsa", "sha256"] }
 pbjson-types = "0.7"
 prost = "0.13"
 serde_json = "1"

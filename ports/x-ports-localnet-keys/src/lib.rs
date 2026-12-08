@@ -98,7 +98,7 @@ fn read_key(path: &Path) -> Result<SigningKey, Failure> {
 }
 
 fn public_key_of(key: &SigningKey) -> PublicKey {
-    let point = key.verifying_key().to_encoded_point(true);
+    let point = key.verifying_key().to_sec1_point(true);
 
     PublicKey::from_bytes(point.as_bytes()).expect("a compressed point is a public key")
 }
@@ -149,7 +149,7 @@ impl Signer for LocalnetKeys {
             .ok_or_else(|| KEY_NOT_FOUND.failure(format!("no localnet key is {public_key}")))?;
 
         let signature: EcdsaSignature = key.sign(&approval.signed_bytes());
-        let signature = signature.normalize_s().unwrap_or(signature);
+        let signature = signature.normalize_s();
 
         Ok(Approved {
             signature: Signature(signature.to_bytes().into()),

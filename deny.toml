@@ -1,0 +1,49 @@
+# cargo-deny of x (x-spec, "Styl"): licenses, banned crates and security advisories.
+# `cargo deny check` from the root of the repository.
+
+[graph]
+all-features = true
+
+[advisories]
+version = 2
+ignore = [
+    # chrono is unmaintained; it comes only through aura-chain-sdk's pbjson types, which x
+    # takes as they are (X-22). Revisit when aura-chain-sdk leaves it.
+    { id = "RUSTSEC-2026-0543", reason = "chrono comes only through aura-chain-sdk's pbjson types" },
+]
+
+[licenses]
+version = 2
+# The licenses x may ship: permissive ones only.
+allow = [
+    "Apache-2.0",
+    "Apache-2.0 WITH LLVM-exception",
+    "BSD-3-Clause",
+    "CDLA-Permissive-2.0",
+    "ISC",
+    "MIT",
+    "Unicode-3.0",
+    "Zlib",
+]
+confidence-threshold = 0.9
+
+[licenses.private]
+# The crates of the mirror (x, Korea, aura-chain-sdk) are not published.
+ignore = true
+
+[bans]
+multiple-versions = "allow"
+wildcards = "allow"
+# Decision X-22 (rule R-18): the chain's types only from aura-chain-sdk; no generator of
+# protobuf types, no gRPC client and no other Cosmos SDK in x.
+deny = [
+    # pbjson-types, the well-known types aura-chain-sdk uses, builds its own with it.
+    { crate = "prost-build", wrappers = ["pbjson-types"], reason = "x generates no chain types (X-22)" },
+    { crate = "tonic", reason = "x talks to the chain through CometBFT RPC, not gRPC (X-9)" },
+    { crate = "cosmos-sdk-proto", reason = "the chain's types come only from aura-chain-sdk (X-22)" },
+    { crate = "cosmrs", reason = "the chain's types come only from aura-chain-sdk (X-22)" },
+]
+
+[sources]
+unknown-registry = "deny"
+unknown-git = "deny"

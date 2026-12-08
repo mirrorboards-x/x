@@ -124,7 +124,7 @@ pub async fn a_transaction_is_signed_over_the_sha256_of_its_sign_doc(
 
     expect_equal("the approving key", approved.public_key, key.public_key)?;
     expect(
-        signature.normalize_s().is_none(),
+        signature.normalize_s() == signature,
         "the signature has a low s",
     )?;
     expect(
