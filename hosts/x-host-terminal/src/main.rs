@@ -105,5 +105,5 @@ fn signer_of(data_directory: &std::path::Path, networks: &[x_core::Network]) -> 
 /// Without the localnet keys this x holds no key.
 #[cfg(not(feature = "localnet-keys"))]
 fn signer_of(_data_directory: &std::path::Path, _networks: &[x_core::Network]) -> Rc<dyn Signer> {
-    Rc::new(x_host_terminal::no_signer::NoSigner)
+    Rc::new(x_ports::signer::NoSigner)
 }

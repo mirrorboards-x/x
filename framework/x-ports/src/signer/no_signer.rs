@@ -1,10 +1,13 @@
-//! The signer of an `x` built without a signer: it holds no key. The skeleton's only signer is
-//! the localnet keys (cargo feature `localnet-keys`); the vault comes later as another signer.
+//! The signer of a host that holds no key: the browser and Flutter until the vault comes, and
+//! the terminal without the localnet keys (cargo feature `localnet-keys`). It lists no key and
+//! refuses every label and approval with `key_not_found`, so a query runs and a command that
+//! acts with a key ends before anything is signed.
 
 use async_trait::async_trait;
 use x_core::{Failure, KeyLabel};
-use x_ports::signer::failures::KEY_NOT_FOUND;
-use x_ports::signer::{Approval, Approved, KeyInfo, Signer, SignerRead};
+
+use crate::signer::failures::KEY_NOT_FOUND;
+use crate::signer::{Approval, Approved, KeyInfo, Signer, SignerRead};
 
 /// A signer that holds no key.
 pub struct NoSigner;
@@ -17,8 +20,8 @@ impl SignerRead for NoSigner {
 
     async fn key(&self, label: &KeyLabel) -> Result<KeyInfo, Failure> {
         Err(KEY_NOT_FOUND.failure(format!(
-            "this x holds no key, so it has no `{label}`; the localnet keys come with the cargo \
-             feature localnet-keys"
+            "this x holds no key, so it has no `{label}`; only the terminal signs yet, with the \
+             localnet keys of its cargo feature localnet-keys"
         )))
     }
 }

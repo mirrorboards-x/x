@@ -14,7 +14,6 @@
 pub mod command_line;
 pub mod contract;
 pub mod networks;
-pub mod no_signer;
 pub mod program;
 pub mod program_commands;
 pub mod show;

@@ -8,9 +8,12 @@
 //!
 //! The port finds a key by its public key; a label only lets a person point at it. A signer may
 //! hold two labels, but never two keys with one public key. The port's failures are in
-//! [`failures`].
+//! [`failures`]; [`NoSigner`] is the signer of a host that holds no key.
 
 pub mod failures;
+mod no_signer;
+
+pub use no_signer::NoSigner;
 
 use std::fmt;
 
