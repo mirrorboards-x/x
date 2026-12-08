@@ -166,6 +166,17 @@ pub const TEST_CRATES: &[&str] = &[
 /// The release workflow, which builds the terminal for a tag (decision X-24).
 pub const RELEASE_WORKFLOW: &str = ".github/workflows/release.yml";
 
+/// The pinned sources of a release (decision X-25): a configuration of mctl that pins every
+/// repository of x's closure in the mirror but x itself to a commit.
+pub const RELEASE_PINS: &str = "release/mirror.toml";
+
+/// Where x lies in the mirror (decision X-4): the mirror's root is this many directories above.
+pub const X_IN_MIRROR: &str = "mirrorboards/mirrorboards-x/x";
+
+/// The configuration of mctl at the mirror's root, with the files it includes: the repository of
+/// every path of the mirror.
+pub const MIRROR_CONFIGURATION: &str = "mirror.toml";
+
 /// The crates that make or carry chain types besides aura-chain-sdk (decision X-22) or talk gRPC
 /// (decision X-9).
 pub const CHAIN_TYPE_CRATES: &[&str] = &["prost-build", "tonic", "cosmos-sdk-proto", "cosmrs"];

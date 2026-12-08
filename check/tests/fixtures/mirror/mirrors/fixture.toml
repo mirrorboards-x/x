@@ -1,0 +1,19 @@
+[[repositories]]
+git = "git@github.com:fixture/korea.git"
+path = "lib/korea"
+
+[[repositories]]
+git = "git@github.com:fixture/korea-build.git"
+path = "lib/korea-build"
+
+[[repositories]]
+git = "git@github.com:fixture/korea-macros.git"
+path = "lib/korea-macros"
+
+[[repositories]]
+git = "git@github.com:fixture/aura-chain-sdk.git"
+path = "chain/aura-chain-sdk"
+
+[[repositories]]
+git = "git@github.com:fixture/x.git"
+path = "mirrorboards/mirrorboards-x/x"

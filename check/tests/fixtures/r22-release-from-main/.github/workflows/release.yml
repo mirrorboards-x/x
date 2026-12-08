@@ -1,0 +1,13 @@
+name: Release
+on:
+  push:
+    tags:
+      - "v*"
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      # The mirror of main, not of release/mirror.toml.
+      - run: mctl hydrate mirrorboards/mirrorboards-x/x
+      # Without `--features`: the default features of the terminal are none.
+      - run: cargo build --release --locked -p x-host-terminal --bin x

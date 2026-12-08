@@ -13,8 +13,8 @@
 
 use crate::checks::{
     call_context, chain_types, clippy_lists, conformance, examples, layers, layout,
-    port_interfaces, release, request_fields, router_dependencies, router_list, router_state,
-    system_randomness, terminal_commands,
+    port_interfaces, release, release_pins, request_fields, router_dependencies, router_list,
+    router_state, system_randomness, terminal_commands,
 };
 use crate::context::Context;
 use crate::report::{Finding, ToolError};
@@ -283,6 +283,19 @@ pub const RULES: &[Rule] = &[
         fix: "remove the dependency: the framework and the routers take no randomness of the \
               system; one needs a decision of x-spec and an exception in check/src/rules.rs (X-8)",
         check: Check::Tool(system_randomness::check),
+    },
+    Rule {
+        number: 22,
+        sentence: "Wydanie buduje się z przypiętych źródeł: każde repozytorium lustra, które \
+                   czyta budowa `x` (zależność ścieżkowa spoza `x`, zależności ścieżkowe tej \
+                   zależności i workspace, po którym dziedziczy), ma w `release/mirror.toml` \
+                   wpis z pełnym commitem (`rev`), plik nie przypina `x` ani repozytorium, \
+                   którego `x` nie bierze, a `release.yml` układa lustro z tego pliku.",
+        decisions: &["X-25"],
+        fix: "pin every repository of x's closure but x itself in release/mirror.toml: a new one \
+              with `mctl add --config release/mirror.toml --rev <commit>`, then all with \
+              bin/pin-release.sh (X-25)",
+        check: Check::Tool(release_pins::check),
     },
 ];
 

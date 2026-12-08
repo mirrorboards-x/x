@@ -7,13 +7,14 @@ edition.workspace = true
 workspace = true
 
 [dependencies]
-korea-core = { path = "../../vendor/korea-core" }
+aura-chain-sdk = { path = "../../../../../chain/aura-chain-sdk/rs" }
+korea-core = { path = "../../../../../lib/korea/core" }
 serde = "1"
 x-core = { path = "../../framework/x-core" }
 x-ports = { path = "../../framework/x-ports" }
 
 [build-dependencies]
-korea-build = { path = "../../vendor/korea-build" }
+korea-build = { path = "../../../../../lib/korea-build" }
 
 [dev-dependencies]
 x-flow = { path = "../../framework/x-flow" }

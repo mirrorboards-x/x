@@ -7,4 +7,4 @@ edition.workspace = true
 workspace = true
 
 [dependencies]
-korea-core = { path = "../../vendor/korea-core" }
+korea-core = { path = "../../../../../lib/korea/core" }

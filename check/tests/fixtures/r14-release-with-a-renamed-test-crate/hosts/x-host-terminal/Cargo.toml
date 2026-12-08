@@ -17,7 +17,7 @@ localnet-keys = []
 
 [dependencies]
 clap = "4"
-korea-core = { path = "../../vendor/korea-core" }
+korea-core = { path = "../../../../../lib/korea/core" }
 x-core = { path = "../../framework/x-core" }
 x-flow = { path = "../../framework/x-flow" }
 x-ports = { path = "../../framework/x-ports" }

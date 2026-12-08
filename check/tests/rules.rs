@@ -1,8 +1,9 @@
 //! Every rule this tool checks, against fixture trees: the good tree keeps every rule, and each
 //! overlay breaks one. An overlay holds only what differs from the good tree;
 //! `fixture-removes.txt` lists the files it takes away. The tree is put together in a temporary
-//! directory and the real binary runs on it with every rule it checks itself, the lists' own
-//! rules R-15 and R-16 aside: they compare this repository with x-spec, and run in CI on both.
+//! mirror, `fixtures/mirror` with the tree at x's place in it, and the real binary runs on it with
+//! every rule it checks itself, the lists' own rules R-15 and R-16 aside: they compare this
+//! repository with x-spec, and run in CI on both.
 
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -10,9 +11,13 @@ use std::process::Command;
 
 const FIXTURES: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures");
 const REMOVALS: &str = "fixture-removes.txt";
+/// The mirror around the tree: the stand-ins of x's dependencies and the mirror's configuration.
+const MIRROR: &str = "mirror";
+/// Where the tree lies in the mirror, as x lies in the real one.
+const X_IN_MIRROR: &str = "mirrorboards/mirrorboards-x/x";
 
 /// The rules a fixture tree can keep: every rule the tool checks but its lists' own.
-const TREE_RULES: &[u16] = &[2, 3, 4, 7, 9, 10, 11, 12, 13, 14, 17, 18, 19, 20, 21];
+const TREE_RULES: &[u16] = &[2, 3, 4, 7, 9, 10, 11, 12, 13, 14, 17, 18, 19, 20, 21, 22];
 
 struct Run {
     findings: Vec<String>,
@@ -35,15 +40,22 @@ fn copy_tree(from: &Path, to: &Path) {
     }
 }
 
-/// The good tree with the overlay laid over it, in a directory of its own.
-fn assemble(overlay: Option<&str>) -> PathBuf {
+/// A mirror of its own, and in it the good tree with the overlay laid over it.
+struct Assembled {
+    mirror: PathBuf,
+    tree: PathBuf,
+}
+
+fn assemble(overlay: Option<&str>) -> Assembled {
     let name = overlay.unwrap_or("good");
-    let tree = std::env::temp_dir().join(format!("x-check-{name}-{}", std::process::id()));
-    if tree.exists() {
-        fs::remove_dir_all(&tree).expect("an old copy is removed");
+    let mirror = std::env::temp_dir().join(format!("x-check-{name}-{}", std::process::id()));
+    if mirror.exists() {
+        fs::remove_dir_all(&mirror).expect("an old copy is removed");
     }
 
     let fixtures = Path::new(FIXTURES);
+    copy_tree(&fixtures.join(MIRROR), &mirror);
+    let tree = mirror.join(X_IN_MIRROR);
     copy_tree(&fixtures.join("good"), &tree);
 
     if let Some(overlay) = overlay {
@@ -56,7 +68,7 @@ fn assemble(overlay: Option<&str>) -> PathBuf {
         }
     }
 
-    tree
+    Assembled { mirror, tree }
 }
 
 fn run_on(tree: &Path) -> Run {
@@ -87,11 +99,11 @@ fn run_on(tree: &Path) -> Run {
 /// The findings of the overlay, after `prepare` changed the assembled tree; every one must be
 /// of `rule`, and each of `expected` must be in one.
 fn refuses(overlay: &str, rule: u16, expected: &[&str], prepare: impl FnOnce(&Path)) {
-    let tree = assemble(Some(overlay));
-    prepare(&tree);
+    let assembled = assemble(Some(overlay));
+    prepare(&assembled.tree);
 
-    let run = run_on(&tree);
-    let _ = fs::remove_dir_all(&tree);
+    let run = run_on(&assembled.tree);
+    let _ = fs::remove_dir_all(&assembled.mirror);
 
     assert_eq!(run.exit_code, Some(1), "{overlay}:\n{}", run.output);
     for finding in &run.findings {
@@ -112,9 +124,9 @@ fn refuses(overlay: &str, rule: u16, expected: &[&str], prepare: impl FnOnce(&Pa
 
 #[test]
 fn the_good_tree_keeps_every_rule() {
-    let tree = assemble(None);
-    let run = run_on(&tree);
-    let _ = fs::remove_dir_all(&tree);
+    let assembled = assemble(None);
+    let run = run_on(&assembled.tree);
+    let _ = fs::remove_dir_all(&assembled.mirror);
 
     assert_eq!(run.exit_code, Some(0), "{}", run.output);
     assert!(run.findings.is_empty(), "{}", run.output);
@@ -357,6 +369,58 @@ fn r21_refuses_the_systems_randomness_in_the_framework() {
     );
 }
 
+#[test]
+fn r22_refuses_a_repository_of_the_closure_the_pins_miss() {
+    refuses(
+        "r22-release-pins-missing-a-repository",
+        22,
+        &[
+            "`korea-macros` (`lib/korea-macros`), which `korea-core` takes by path, lies in \
+             `lib/korea-macros`, which release/mirror.toml does not pin",
+            "the workspace of `korea-core` (`Cargo.toml`) lies in `.`, which \
+             release/mirror.toml does not pin",
+        ],
+        |_| {},
+    );
+}
+
+#[test]
+fn r22_refuses_an_entry_without_a_full_commit() {
+    refuses(
+        "r22-release-pins-without-a-rev",
+        22,
+        &[
+            "release/mirror.toml:15: the entry `lib/korea-build` has no rev",
+            "release/mirror.toml:24: the rev `5555555` of the entry `chain/aura-chain-sdk` is \
+             no full commit",
+        ],
+        |_| {},
+    );
+}
+
+#[test]
+fn r22_refuses_pins_of_x_itself_and_of_a_repository_x_does_not_take() {
+    refuses(
+        "r22-release-pins-beyond-the-closure",
+        22,
+        &[
+            "the entry `mirrorboards/mirrorboards-x/x` pins x itself",
+            "the entry `lib/notes` pins a repository x does not take",
+        ],
+        |_| {},
+    );
+}
+
+#[test]
+fn r22_refuses_a_release_laid_out_from_main() {
+    refuses(
+        "r22-release-from-main",
+        22,
+        &["the release does not lay the mirror out from release/mirror.toml"],
+        |_| {},
+    );
+}
+
 /// An x-spec with every decision the lists name, enforced by the tool and naming nothing, and
 /// `broken`, a chapter that breaks the lists.
 fn spec_with(broken: &str) -> PathBuf {
@@ -365,7 +429,7 @@ fn spec_with(broken: &str) -> PathBuf {
     fs::create_dir_all(&chapters).expect("the chapters' directory is created");
 
     let mut decisions = String::new();
-    for number in 1..=24 {
+    for number in 1..=25 {
         decisions.push_str(&format!(
             "#decision(\n  \"X-{number}\",\n  [Decyzja],\n  status: accepted-by-owner(\"2026-12-08\"),\n  enforced-by: [narzędzie. Sprawdzarka.],\n)[Treść.]\n\n"
         ));
@@ -379,7 +443,7 @@ fn spec_with(broken: &str) -> PathBuf {
 #[test]
 fn r15_and_r16_refuse_a_spec_that_differs_from_the_lists() {
     let spec = spec_with(
-        "#decision(\n  \"X-25\",\n  [Decyzja bez testu z listy],\n  status: accepted-by-owner(\"2026-12-08\"),\n  enforced-by: [konstrukcja i test. Test sprawdza to (T-99), a sprawdzarka R-7.],\n)[Treść, która wspomina R-99.]\n",
+        "#decision(\n  \"X-26\",\n  [Decyzja bez testu z listy],\n  status: accepted-by-owner(\"2026-12-08\"),\n  enforced-by: [konstrukcja i test. Test sprawdza to (T-99), a sprawdzarka R-7.],\n)[Treść, która wspomina R-99.]\n",
     );
     let repository = concat!(env!("CARGO_MANIFEST_DIR"), "/..");
 
@@ -396,8 +460,8 @@ fn r15_and_r16_refuse_a_spec_that_differs_from_the_lists() {
     assert_eq!(output.status.code(), Some(1), "{stdout}");
     for expected in [
         "R-15 x-spec/chapters/02-zlamane.typ:6: x-spec names R-99, which is not on the list",
-        "R-15 check/src/rules.rs: `X-25` names R-7, which does not list it",
-        "R-16 x-spec/chapters/02-zlamane.typ:1: a test enforces `X-25`, and it names no test of the list",
+        "R-15 check/src/rules.rs: `X-26` names R-7, which does not list it",
+        "R-16 x-spec/chapters/02-zlamane.typ:1: a test enforces `X-26`, and it names no test of the list",
         "R-16 x-spec/chapters/02-zlamane.typ:5: x-spec names T-99, which is not on the list",
     ] {
         assert!(stdout.contains(expected), "no `{expected}`:\n{stdout}");

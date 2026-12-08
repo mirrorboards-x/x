@@ -10,6 +10,7 @@ pub mod layers;
 pub mod layout;
 pub mod port_interfaces;
 pub mod release;
+pub mod release_pins;
 pub mod request_fields;
 pub mod router_dependencies;
 pub mod router_list;

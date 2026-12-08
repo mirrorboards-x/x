@@ -1,0 +1,16 @@
+# The pinned sources of the good tree's release: every repository of its closure but x itself.
+
+[[repositories]]
+git = "git@github.com:fixture/korea.git"
+path = "lib/korea"
+rev = "2222222222222222222222222222222222222222"
+
+[[repositories]]
+git = "git@github.com:fixture/korea-build.git"
+path = "lib/korea-build"
+rev = "3333333333333333333333333333333333333333"
+
+[[repositories]]
+git = "git@github.com:fixture/aura-chain-sdk.git"
+path = "chain/aura-chain-sdk"
+rev = "5555555555555555555555555555555555555555"
