@@ -21,11 +21,13 @@ pub const APPROVAL_INVALID: ErrorCode = ErrorCode {
     description: "The approval's SignDoc does not name the approving key as its one signer in SIGN_MODE_DIRECT; nothing was signed.",
 };
 
-/// The localnet keys sign only for a network of the kind `local` (decision X-13).
-pub const LOCALNET_KEY_ELSEWHERE: ErrorCode = ErrorCode {
-    code: "localnet_key_elsewhere",
+/// The key signs only for another chain than the approval's `SignDoc` names: a localnet key
+/// for the chain of a network of the kind `local` (decision X-13), a vault's key for the chain
+/// it was made for.
+pub const KEY_FOR_ANOTHER_CHAIN: ErrorCode = ErrorCode {
+    code: "key_for_another_chain",
     kind: ErrorKind::Forbidden,
-    description: "A localnet key signs only for a chain of a network of the kind `local`.",
+    description: "The key signs only for another chain than the SignDoc names: a localnet key for a chain of a network of the kind `local`, a vault's key for the chain it was made for; nothing was signed.",
 };
 
 /// Every code above.
@@ -33,5 +35,5 @@ pub const ALL: &[ErrorCode] = &[
     KEY_NOT_FOUND,
     KEY_UNREADABLE,
     APPROVAL_INVALID,
-    LOCALNET_KEY_ELSEWHERE,
+    KEY_FOR_ANOTHER_CHAIN,
 ];

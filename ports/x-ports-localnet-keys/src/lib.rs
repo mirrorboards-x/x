@@ -1,7 +1,7 @@
 //! The localnet keys (decision X-13): a signer port whose keys are unencrypted secp256k1
 //! private keys, written as hex in `<directory>/<label>.key` with the permissions `0600`. It
 //! approves a transaction only for a chain of a network of the kind `local`, the chain the
-//! `SignDoc` itself names, and refuses every other with `localnet_key_elsewhere`.
+//! `SignDoc` itself names, and refuses every other with `key_for_another_chain`.
 //!
 //! A key file it cannot take (open to others, no hex, no secp256k1 key) makes that key alone
 //! unusable: the list leaves it out and asking for its label is `key_unreadable`; the other
@@ -16,7 +16,7 @@ use async_trait::async_trait;
 use k256::ecdsa::signature::Signer as _;
 use k256::ecdsa::{Signature as EcdsaSignature, SigningKey};
 use x_core::{Failure, KeyLabel, PublicKey};
-use x_ports::signer::failures::{KEY_NOT_FOUND, KEY_UNREADABLE, LOCALNET_KEY_ELSEWHERE};
+use x_ports::signer::failures::{KEY_FOR_ANOTHER_CHAIN, KEY_NOT_FOUND, KEY_UNREADABLE};
 use x_ports::signer::{Approval, Approved, KeyInfo, Signature, Signer, SignerRead};
 use zeroize::Zeroizing;
 
@@ -151,7 +151,7 @@ impl Signer for LocalnetKeys {
         let bytes = approval.bytes_to_sign()?;
         let chain_id = approval.chain_id();
         if !self.local_chain_ids.iter().any(|local| local == chain_id) {
-            return Err(LOCALNET_KEY_ELSEWHERE.failure(format!(
+            return Err(KEY_FOR_ANOTHER_CHAIN.failure(format!(
                 "a localnet key signs only for a local network, and {chain_id} is none"
             )));
         }

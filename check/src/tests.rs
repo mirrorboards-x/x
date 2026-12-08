@@ -233,7 +233,7 @@ pub const TESTS: &[ListedTest] = &[
     ListedTest {
         number: 8,
         sentence: "Klucze localnetu odmawiają transakcji sieci innej niż lokalna kodem \
-                   `localnet_key_elsewhere`.",
+                   `key_for_another_chain`.",
         level: 2,
         decisions: &["X-13"],
         places: &[Place::Test {

@@ -76,7 +76,7 @@ fn a_chain_of_a_network_that_is_not_local_is_refused() {
     }))
     .unwrap_err();
 
-    assert_eq!(refused.code, "localnet_key_elsewhere");
+    assert_eq!(refused.code, "key_for_another_chain");
 }
 
 #[test]
