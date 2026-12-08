@@ -1,0 +1,48 @@
+# The browser host of x (x-spec, "Silnik przeglądarki i Fluttera", decision X-23): x-engine
+# compiled to WASM and wrapped in wasm-bindgen, on the browser's ports, with the routers of the
+# terminal. A page gives it the network descriptions at the start and calls it with the
+# engine's JSON messages; it adds nothing to a call.
+[package]
+name = "x-host-browser"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[lib]
+name = "x_host_browser"
+path = "src/lib.rs"
+# cdylib: the WASM module a page or Node loads; rlib: the tests and x-host-flutter's shape test.
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+js-sys = "0.3"
+wasm-bindgen = "0.2"
+# A call's future becomes the page's promise.
+wasm-bindgen-futures = "0.4"
+x-core = { path = "../../framework/x-core" }
+x-engine = { path = "../../framework/x-engine" }
+x-flow = { path = "../../framework/x-flow" }
+x-ports = { path = "../../framework/x-ports" }
+x-ports-browser = { path = "../../ports/x-ports-browser" }
+# The routers this host mounts, one line each, the terminal's.
+x-router-account = { path = "../../routers/x-router-account" }
+x-router-chain = { path = "../../routers/x-router-chain" }
+x-router-identity = { path = "../../routers/x-router-identity" }
+x-router-key = { path = "../../routers/x-router-key" }
+x-router-service = { path = "../../routers/x-router-service" }
+
+# The engine of the browser on substitute ports, natively and as WASM:
+# `bin/test-scenarios.sh hosts/x-host-browser engine`.
+[dev-dependencies]
+async-trait = "0.1"
+futures = { version = "0.3", default-features = false, features = ["std", "executor"] }
+serde_json = "1"
+x-ports-substitute = { path = "../../framework/x-ports-substitute" }
+x-scenario = { path = "../../framework/x-scenario" }
+
+[target.'cfg(target_arch = "wasm32")'.dev-dependencies]
+wasm-bindgen-test = "0.3"

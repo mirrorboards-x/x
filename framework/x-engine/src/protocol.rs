@@ -6,6 +6,7 @@ use korea_core::neutral::CallError;
 use serde::{Deserialize, Deserializer, Serialize};
 use serde_json::Value;
 use x_core::SafeInteger;
+use x_flow::ExampleCall;
 
 use crate::failures::MESSAGE_INVALID;
 
@@ -82,6 +83,22 @@ pub enum Outcome {
 impl Reply {
     pub fn to_json(&self) -> String {
         serde_json::to_string(self).expect("a reply is JSON")
+    }
+}
+
+impl Call {
+    /// The call of `example` with the id `id`, on the network `network` and with the key `key`
+    /// where the operation takes them, consent given (decision X-19): how a host's tests run
+    /// every example through the engine.
+    pub fn of_example(example: &ExampleCall, id: SafeInteger, network: &str, key: &str) -> Self {
+        Self {
+            id,
+            operation: example.operation_id.clone(),
+            network: example.reaches_a_network.then(|| network.to_owned()),
+            key: example.takes_a_key.then(|| key.to_owned()),
+            consent: ConsentInCall::Given,
+            request: example.request.clone(),
+        }
     }
 }
 

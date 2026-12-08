@@ -26,14 +26,14 @@ echo "== clippy"
 cargo clippy --workspace --all-targets -- -D warnings
 cargo clippy -p x-host-terminal --all-targets --features localnet-keys -- -D warnings
 # The browser's crates have code and tests for wasm32 only.
-cargo clippy --target wasm32-unknown-unknown -p x-ports-browser --all-targets -- -D warnings
+cargo clippy --target wasm32-unknown-unknown -p x-ports-browser -p x-host-browser --all-targets -- -D warnings
 
 echo "== cargo-deny"
 cargo deny check
 
 echo "== the framework, the routers and the browser's crates for wasm32-unknown-unknown"
 # shellcheck disable=SC2046
-cargo build --target wasm32-unknown-unknown $(packages_of framework/*/Cargo.toml routers/*/Cargo.toml) -p x-ports-browser
+cargo build --target wasm32-unknown-unknown $(packages_of framework/*/Cargo.toml routers/*/Cargo.toml) -p x-ports-browser -p x-host-browser
 
 echo "== tests natively"
 cargo test --workspace
@@ -43,6 +43,7 @@ echo "== scenarios natively and as WASM"
 bin/test-scenarios.sh framework/x-ports chain
 bin/test-scenarios.sh framework/x-ports-substitute conformance
 bin/test-scenarios.sh framework/x-engine protocol
+bin/test-scenarios.sh hosts/x-host-browser engine
 for ROUTER in routers/*/; do
   bin/test-scenarios.sh "${ROUTER%/}"
 done

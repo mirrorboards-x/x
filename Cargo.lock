@@ -2293,6 +2293,31 @@ dependencies = [
 ]
 
 [[package]]
+name = "x-host-browser"
+version = "0.1.0"
+dependencies = [
+ "async-trait",
+ "futures",
+ "js-sys",
+ "serde_json",
+ "wasm-bindgen",
+ "wasm-bindgen-futures",
+ "wasm-bindgen-test",
+ "x-core",
+ "x-engine",
+ "x-flow",
+ "x-ports",
+ "x-ports-browser",
+ "x-ports-substitute",
+ "x-router-account",
+ "x-router-chain",
+ "x-router-identity",
+ "x-router-key",
+ "x-router-service",
+ "x-scenario",
+]
+
+[[package]]
 name = "x-host-terminal"
 version = "0.1.0"
 dependencies = [
