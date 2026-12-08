@@ -1,0 +1,31 @@
+# The sources of a release of x (x-spec, decision X-25): every repository of x's closure in the
+# mirror but x itself, each pinned to a commit. release.yml lays the mirror out from this file of
+# the tagged commit; x itself is checked out at the tag. Before a tag, bin/pin-release.sh pins
+# every entry to its checkout's commit on origin's main (`mctl pin`); a new repository joins with
+# `mctl add --config release/mirror.toml --rev <commit>`. The rule checker refuses a repository
+# of the closure missing here and an entry without a full commit (R-22).
+
+[[repositories]]
+git = "git@github.com:mirrorboards-aura/workspace.git"
+path = "."
+rev = "20ccce0c1bd4b388b8810d9105d1b258413c5c94"
+
+[[repositories]]
+git = "git@github.com:mirrorboards-korea/korea.git"
+path = "mirrorboards-lib/mirrorboards-korea/korea"
+rev = "4cfdb103dc2ad5689a0c565b01edc138b0e16f80"
+
+[[repositories]]
+git = "git@github.com:mirrorboards-korea/korea-build.git"
+path = "mirrorboards-lib/mirrorboards-korea/korea-build"
+rev = "5ddb88ef5fa2314100bfee85d36f078150d769c1"
+
+[[repositories]]
+git = "git@github.com:mirrorboards-korea/korea-macros.git"
+path = "mirrorboards-lib/mirrorboards-korea/korea-macros"
+rev = "30dd785111a8bfa91328bec4d145bb113122b551"
+
+[[repositories]]
+git = "git@github.com:mirrorboards-aura/aura-chain-sdk.git"
+path = "mirrorboards/mirrorboards-aura/aura-chain-sdk"
+rev = "16ed9c5bfeac8d4a994827aadb67ec6269f9f209"
