@@ -14,11 +14,13 @@ use sha2::{Digest, Sha256};
 /// The prefix of every account address of Aura, one for all its networks (A-9).
 pub const ADDRESS_PREFIX: &str = "aura";
 
-/// The most characters of a key's label.
-pub const LABEL_MOST_CHARACTERS: usize = 64;
+/// The most characters of a key's label: room for a vault's label of an identity's key,
+/// `<identity name with / replaced by _>_<role>`, e.g. `acme_agent_active`.
+pub const LABEL_MOST_CHARACTERS: usize = 72;
 
 /// The label of a key: what a person types after `--key`. Lower-case letters, digits, `-` and
-/// `_`, starting with a letter, at most 64 characters, so it is also a file name.
+/// `_`, starting with a letter, at most [`LABEL_MOST_CHARACTERS`] characters, so it is also a
+/// file name.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct KeyLabel(String);
 
@@ -201,6 +203,18 @@ mod tests {
         assert!(KeyLabel::parse("2key").is_err());
         assert!(KeyLabel::parse("").is_err());
         assert!(KeyLabel::parse("../etc").is_err());
+    }
+
+    #[test]
+    fn a_label_has_at_most_72_characters() {
+        let longest = format!("a{}", "b".repeat(LABEL_MOST_CHARACTERS - 1));
+        let too_long = format!("{longest}c");
+
+        assert_eq!(LABEL_MOST_CHARACTERS, 72);
+        assert!(KeyLabel::parse(&longest).is_ok());
+        assert!(KeyLabel::parse("acme_agent_active").is_ok());
+        let refused = KeyLabel::parse(&too_long).unwrap_err();
+        assert!(refused.contains("at most 72 characters"), "{refused}");
     }
 
     #[test]
