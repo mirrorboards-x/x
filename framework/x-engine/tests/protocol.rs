@@ -93,6 +93,53 @@ async fn an_id_beyond_the_safe_integers_is_refused_without_an_id() {
 }
 
 #[scenario]
+async fn an_id_of_the_smallest_i64_is_refused_without_an_id() {
+    for id in [
+        "-9223372036854775808",
+        "-9007199254740992",
+        "9223372036854775807",
+    ] {
+        let message = format!(
+            "{{\"call\": {{\"id\": {id}, \"operation\": \"chain.query.status\", \
+             \"network\": null, \"key\": null, \"consent\": \"none\", \"request\": {{}}}}}}"
+        );
+
+        let reply = json_of(&engine().call(&message).await);
+
+        assert_eq!(reply["id"], Value::Null, "{id}");
+        assert_eq!(reply["error"]["code"], "message_invalid", "{id}");
+        let message = reply["error"]["message"].as_str().unwrap();
+        assert!(message.contains("2^53"), "{id}: {message}");
+    }
+}
+
+#[scenario]
+async fn the_smallest_safe_id_is_taken() {
+    let message = json!({"call": {
+        "id": -9_007_199_254_740_991_i64,
+        "operation": "chain.query.status",
+        "network": "localnet",
+        "key": null,
+        "consent": "none",
+        "request": {}
+    }});
+
+    let reply = json_of(&engine().call(&message.to_string()).await);
+
+    assert_eq!(reply["id"], -9_007_199_254_740_991_i64);
+    assert_eq!(reply["error"]["code"], "unknown_operation");
+}
+
+#[scenario]
+fn a_cancel_of_the_smallest_i64_is_refused_without_an_id() {
+    let refused = engine().cancel("{\"cancel\": {\"id\": -9223372036854775808}}");
+
+    let reply = json_of(&refused.unwrap());
+    assert_eq!(reply["id"], Value::Null);
+    assert_eq!(reply["error"]["code"], "message_invalid");
+}
+
+#[scenario]
 fn a_cancel_of_no_running_call_gets_no_reply() {
     assert_eq!(engine().cancel("{\"cancel\": {\"id\": 7}}"), None);
 }

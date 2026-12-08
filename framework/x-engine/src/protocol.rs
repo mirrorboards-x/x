@@ -1,8 +1,13 @@
 //! The messages of the engine's protocol (x-spec, "Silnik przeglądarki i Fluttera"): a `call`
 //! and a `cancel` in, a reply out. Every field is required, `null` included, and no other field
 //! is taken, so a page and an app write the one shape.
+//!
+//! An id is checked here, a whole number within ±(2^53 − 1), before it becomes Korea's
+//! [`SafeInteger`]: a message from a page or an app is the engine's to refuse, and no number in
+//! it reaches Korea unchecked.
 
 use korea_core::neutral::CallError;
+use serde::de::Error as _;
 use serde::{Deserialize, Deserializer, Serialize};
 use serde_json::Value;
 use x_core::{Failure, SafeInteger};
@@ -22,6 +27,7 @@ pub struct CallMessage {
 #[serde(deny_unknown_fields)]
 pub struct Call {
     /// The caller's number of the call; its reply and its cancel carry it.
+    #[serde(deserialize_with = "message_id")]
     pub id: SafeInteger,
     /// The operation's id in the contract, e.g. `identity.query.show`.
     pub operation: String,
@@ -57,6 +63,7 @@ pub struct CancelMessage {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Cancel {
+    #[serde(deserialize_with = "message_id")]
     pub id: SafeInteger,
 }
 
@@ -65,7 +72,7 @@ pub struct Cancel {
 #[serde(deny_unknown_fields)]
 pub struct Reply {
     /// The call's id; `null` only for a message whose id cannot be read.
-    #[serde(deserialize_with = "required")]
+    #[serde(deserialize_with = "optional_message_id")]
     pub id: Option<SafeInteger>,
     #[serde(flatten)]
     pub outcome: Outcome,
@@ -146,12 +153,45 @@ where
 fn refusal(text: &str, kind: &str, failure: Failure) -> Reply {
     let id = serde_json::from_str::<Value>(text)
         .ok()
-        .and_then(|message| serde_json::from_value(message[kind]["id"].clone()).ok());
+        .and_then(|message| message[kind]["id"].as_i64())
+        .and_then(|id| id_of(id).ok());
 
     Reply {
         id,
         outcome: Outcome::Error(CallError::from(failure)),
     }
+}
+
+/// The largest id, and the smallest negated: 2^53 − 1, which every host reads exactly.
+const LARGEST_ID: i64 = (1 << 53) - 1;
+
+/// The id `value`, or why it is none: one beyond ±(2^53 − 1) never reaches Korea.
+fn id_of(value: i64) -> Result<SafeInteger, String> {
+    if !(-LARGEST_ID..=LARGEST_ID).contains(&value) {
+        return Err(format!("the id {value} is beyond ±(2^53 − 1)"));
+    }
+
+    SafeInteger::new(value).map_err(|failure| failure.message)
+}
+
+/// An id of a message: a whole number within ±(2^53 − 1).
+fn message_id<'de, D>(deserializer: D) -> Result<SafeInteger, D::Error>
+where
+    D: Deserializer<'de>,
+{
+    let value = i64::deserialize(deserializer)?;
+
+    id_of(value).map_err(D::Error::custom)
+}
+
+/// The id of a reply: an id of a message, or `null`, which must be written.
+fn optional_message_id<'de, D>(deserializer: D) -> Result<Option<SafeInteger>, D::Error>
+where
+    D: Deserializer<'de>,
+{
+    Option::<i64>::deserialize(deserializer)?
+        .map(|value| id_of(value).map_err(D::Error::custom))
+        .transpose()
 }
 
 /// A field that must be written, `null` or not: an `Option` that serde would let be left out.
