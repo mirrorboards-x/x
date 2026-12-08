@@ -64,7 +64,7 @@ fn the_localnet_keys_conform() {
 /// The chain the localnet keys check is the one the `SignDoc` names, the one its signature
 /// covers.
 #[test]
-fn a_sign_doc_of_a_chain_that_is_not_local_is_refused() {
+fn a_chain_of_a_network_that_is_not_local_is_refused() {
     let directory = tempfile::tempdir().unwrap();
     write_key(directory.path(), "tenant", 0o600);
     let keys = LocalnetKeys::new(directory.path().to_owned(), vec![LOCAL_CHAIN.to_owned()]);
