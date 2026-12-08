@@ -204,6 +204,13 @@ fn default_request() -> Vec<String> {
 
 /// The optional dependencies the requested features of a package enable, through features that
 /// name features.
+///
+/// ```text
+/// [features]                                   requested ["default"] enables
+/// default = ["keys"]                           x-ports-localnet-keys (through `keys`),
+/// keys = ["dep:x-ports-localnet-keys"]         tokio (through `tokio/time`),
+/// time = ["tokio/time", "reqwest?/json"]       not reqwest (a weak feature)
+/// ```
 pub fn enabled_dependencies(package: &Package, requested: &[String]) -> BTreeSet<String> {
     let features = enabled_features(package, requested);
     let mut dependencies = BTreeSet::new();
@@ -219,10 +226,13 @@ pub fn enabled_dependencies(package: &Package, requested: &[String]) -> BTreeSet
         }
 
         for entry in package.features.get(feature).into_iter().flatten() {
+            // `dep:name` and `name/feature` enable the dependency; a weak `name?/feature` does
+            // not.
             let named = entry.strip_prefix("dep:").or_else(|| {
                 entry
                     .split_once('/')
-                    .map(|(name, _)| name.trim_end_matches('?'))
+                    .map(|(name, _)| name)
+                    .filter(|name| !name.ends_with('?'))
             });
             if let Some(name) = named {
                 dependencies.insert(name.to_owned());
@@ -256,4 +266,54 @@ pub fn enabled_features(package: &Package, requested: &[String]) -> BTreeSet<Str
 
 fn canonical(path: &Path) -> PathBuf {
     fs::canonicalize(path).unwrap_or_else(|_| path.to_owned())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn optional(name: &str) -> Dependency {
+        Dependency {
+            name: name.to_owned(),
+            kind: DependencyKind::Normal,
+            optional: true,
+            uses_default_features: true,
+            features: Vec::new(),
+            path: None,
+        }
+    }
+
+    #[test]
+    fn a_feature_enables_what_it_names_and_a_weak_feature_nothing() {
+        let package = Package {
+            name: "x-host-terminal".to_owned(),
+            manifest_path: PathBuf::new(),
+            dependencies: vec![
+                optional("x-ports-localnet-keys"),
+                optional("tokio"),
+                optional("reqwest"),
+            ],
+            features: BTreeMap::from([
+                (
+                    "default".to_owned(),
+                    vec!["keys".to_owned(), "time".to_owned()],
+                ),
+                (
+                    "keys".to_owned(),
+                    vec!["dep:x-ports-localnet-keys".to_owned()],
+                ),
+                (
+                    "time".to_owned(),
+                    vec!["tokio/time".to_owned(), "reqwest?/json".to_owned()],
+                ),
+            ]),
+        };
+
+        let enabled = enabled_dependencies(&package, &["default".to_owned()]);
+
+        assert_eq!(
+            enabled,
+            BTreeSet::from(["tokio".to_owned(), "x-ports-localnet-keys".to_owned()])
+        );
+    }
 }
