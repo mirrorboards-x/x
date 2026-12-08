@@ -52,7 +52,7 @@ pub(crate) async fn planned(
         .collect();
 
     let estimate = chain
-        .estimate(context, &acting.label, &messages)
+        .estimate(&acting.label, &messages)
         .await
         .map_err(|error| refusal_of(error, request, &key))?;
     let gas = SafeInteger::try_from(estimate.gas_wanted())?;

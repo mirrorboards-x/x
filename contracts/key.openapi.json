@@ -17,23 +17,15 @@
             "type": "string"
           },
           "signs_for": {
-            "description": "Where the key signs: `every_chain`, `local_networks` (the chains of networks of the kind\n`local`, as the localnet keys do) or `chain` (only the chain `chain_id`, as a vault's\nkey does). The call flow refuses a key for another chain before anything is sent.",
-            "type": "string"
-          },
-          "chain_id": {
-            "description": "The one chain of a key that signs for `chain`; `null` for the other bindings.",
-            "type": [
-              "string",
-              "null"
-            ]
+            "$ref": "#/components/schemas/KeySignsFor",
+            "description": "Where the key signs. The call flow refuses a key for another chain before anything is\nsent."
           }
         },
         "required": [
           "label",
           "public_key",
           "address",
-          "signs_for",
-          "chain_id"
+          "signs_for"
         ],
         "type": "object"
       },
@@ -88,6 +80,60 @@
           "list": "keys",
           "name": "label"
         }
+      },
+      "KeySignsFor": {
+        "description": "Where a key signs, one of three kinds.",
+        "oneOf": [
+          {
+            "description": "Every chain.",
+            "properties": {
+              "kind": {
+                "enum": [
+                  "every_chain"
+                ],
+                "type": "string"
+              }
+            },
+            "required": [
+              "kind"
+            ],
+            "type": "object"
+          },
+          {
+            "description": "The chains of networks of the kind `local` only, as the localnet keys do.",
+            "properties": {
+              "kind": {
+                "enum": [
+                  "local_networks"
+                ],
+                "type": "string"
+              }
+            },
+            "required": [
+              "kind"
+            ],
+            "type": "object"
+          },
+          {
+            "description": "The chain `chain_id` only, as a vault's key does.",
+            "properties": {
+              "chain_id": {
+                "type": "string"
+              },
+              "kind": {
+                "enum": [
+                  "chain"
+                ],
+                "type": "string"
+              }
+            },
+            "required": [
+              "chain_id",
+              "kind"
+            ],
+            "type": "object"
+          }
+        ]
       },
       "KoreaErrorKind": {
         "description": "Rodzaj błędu: dziesięć rodzajów standardu Korea i przerwanie, jedyne bez statusu HTTP.",
@@ -146,15 +192,17 @@
                           "label": "alice",
                           "public_key": "031b7a4a14fc326bfd9d058e43153cf1327b069ba6fda3e8dca8958c567b320ba7",
                           "address": "aura1dp3qa77cvdc6rzytlu96aftw7exzp0ekrzz07u",
-                          "signs_for": "every_chain",
-                          "chain_id": null
+                          "signs_for": {
+                            "kind": "every_chain"
+                          }
                         },
                         {
                           "label": "bob",
                           "public_key": "0378ebb3fa90fdccade9e947d899a0eb38d884160ef473f6df74791063d258c109",
                           "address": "aura1lm34hgxcg0pmxhvghyg65axhhqj4u3kxqczcd4",
-                          "signs_for": "every_chain",
-                          "chain_id": null
+                          "signs_for": {
+                            "kind": "every_chain"
+                          }
                         }
                       ]
                     }

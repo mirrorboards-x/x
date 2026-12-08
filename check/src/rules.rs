@@ -12,9 +12,9 @@
 //! finding is itself a finding of R-15.
 
 use crate::checks::{
-    call_context, chain_types, clippy_lists, conformance, examples, layers, layout,
-    port_interfaces, release, release_pins, request_fields, router_dependencies, router_list,
-    router_state, system_randomness, terminal_commands,
+    call_flow, chain_types, clippy_lists, conformance, examples, layers, layout, port_interfaces,
+    release, release_pins, request_fields, router_dependencies, router_list, router_state,
+    system_randomness, terminal_commands,
 };
 use crate::context::Context;
 use crate::report::{Finding, ToolError};
@@ -182,11 +182,14 @@ pub const RULES: &[Rule] = &[
     },
     Rule {
         number: 11,
-        sentence: "Router nie ma `static`, `static mut`, `thread_local!` ani `unsafe`, a każda \
-                   kratka frameworka, routera i implementacji portów zakazuje `unsafe_code`.",
+        sentence: "Router nie ma `static`, `static mut`, `thread_local!` ani `unsafe` i kompiluje \
+                   tylko pliki `.rs` swoich stałych miejsc: bez `include!`, `include_str!`, \
+                   `include_bytes!`, `#[path]` i celów manifestu pod inną ścieżką. Każda kratka \
+                   frameworka, routera i implementacji portów zakazuje `unsafe_code`.",
         decisions: &["X-8"],
-        fix: "keep state in the ports, never in the router, and take `[lints] workspace = true` \
-              or write `#![forbid(unsafe_code)]` (X-8)",
+        fix: "keep state in the ports, never in the router, compile only the router's own .rs \
+              files in their places, and take `[lints] workspace = true` or write \
+              `#![forbid(unsafe_code)]` (X-8)",
         check: Check::Tool(router_state::check),
     },
     Rule {
@@ -239,13 +242,12 @@ pub const RULES: &[Rule] = &[
     },
     Rule {
         number: 17,
-        sentence: "Kontekst wywołania buduje tylko `x-flow`, a host sięga do operacji tylko \
-                   przez `x-flow` albo `x-engine`, nigdy przez rejestr Korei ani funkcję \
-                   `handler`.",
-        decisions: &["X-14", "X-11"],
-        fix: "hand the call to the call flow, x-flow, which builds the context and calls the \
-              operation through Korea's registry (X-14)",
-        check: Check::Tool(call_context::check),
+        sentence: "Host sięga do operacji tylko przez `x-flow` albo `x-engine`, nigdy przez \
+                   rejestr Korei ani funkcję `handler`.",
+        decisions: &["X-14"],
+        fix: "hand the call to the call flow, x-flow, which builds the call's context and ports \
+              and calls the operation through Korea's registry (X-14)",
+        check: Check::Tool(call_flow::check),
     },
     Rule {
         number: 18,
@@ -324,15 +326,6 @@ pub const EXCEPTIONS: &[Exception] = &[
                  the vault reaches them): it holds no key and reaches no surroundings, so the \
                  signer's suite, whose promises are about a key the signer holds, has nothing to \
                  run on",
-    },
-    Exception {
-        rule: 17,
-        path: "framework/x-ports-conformance/src/network.rs",
-        about: "builds a call context",
-        decision: "X-18",
-        reason: "the network's suite reaches only the port (X-18), and the port's changing call \
-                 takes a context to report its effect; the suite gives it one without a network \
-                 or a key, never to an operation",
     },
     Exception {
         rule: 19,

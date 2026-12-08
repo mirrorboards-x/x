@@ -98,7 +98,6 @@ pub(crate) struct Offers {
 /// must be (ID-51): the control key of a top-level identity, the active key of the owner of an
 /// owned one.
 async fn controller_of(
-    context: &CallContext,
     chain: &ChainRead,
     identity: &ChainIdentity,
 ) -> Result<String, Failure> {
@@ -110,7 +109,7 @@ async fn controller_of(
         identity_id: identity.owner_id,
     };
     let owner = chain
-        .query(context, IDENTITY, &query)
+        .query(IDENTITY, &query)
         .await?
         .identity
         .ok_or_else(|| NODE_ANSWER_UNREADABLE.failure("the chain answered no owner"))?;
@@ -135,7 +134,7 @@ pub(crate) async fn checked_offers(
     let query = QueryIdentityByNameRequest {
         name: request.name.clone(),
     };
-    let identity: ChainIdentity = match chain.query(context, IDENTITY_BY_NAME, &query).await {
+    let identity: ChainIdentity = match chain.query(IDENTITY_BY_NAME, &query).await {
         Ok(found) => found
             .identity
             .ok_or_else(|| NODE_ANSWER_UNREADABLE.failure("the chain answered no identity"))?,
@@ -147,7 +146,7 @@ pub(crate) async fn checked_offers(
         }
         Err(error) => return Err(Failure::from(error).into()),
     };
-    let controller = controller_of(context, chain, &identity).await?;
+    let controller = controller_of(chain, &identity).await?;
 
     let mut offers = Offers {
         accepted: Vec::new(),
@@ -182,7 +181,7 @@ pub(crate) async fn checked_offers(
             continue;
         }
         if role == KeyRole::Active
-            && let Some(other) = identity_acting_as(context, chain, &key).await?
+            && let Some(other) = identity_acting_as(chain, &key).await?
         {
             offers.skipped.push(Skipped {
                 role: name.to_owned(),
@@ -227,7 +226,6 @@ pub(crate) async fn checked_offers(
 /// The name of the identity whose active key is `key`, or `None` when it is the active key of
 /// none.
 async fn identity_acting_as(
-    context: &CallContext,
     chain: &ChainRead,
     key: &str,
 ) -> Result<Option<String>, Failure> {
@@ -235,7 +233,7 @@ async fn identity_acting_as(
         address: key.to_owned(),
     };
 
-    match chain.query(context, IDENTITY_BY_ACTIVE_KEY, &query).await {
+    match chain.query(IDENTITY_BY_ACTIVE_KEY, &query).await {
         Ok(found) => Ok(Some(
             found
                 .identity
@@ -292,9 +290,7 @@ pub async fn handler(
 
     let submitted = ports
         .chain
-        .submit(
-            context,
-            &acting.label,
+        .submit(&acting.label,
             planned.messages,
             &planned.estimate,
         )

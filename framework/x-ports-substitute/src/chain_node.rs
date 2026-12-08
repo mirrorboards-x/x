@@ -13,18 +13,27 @@
 //! The ante handler runs in the SDK's order (`x/auth/ante/ante.go`): one signature for each
 //! signer of the messages, in their order, each once (`MsgSend`'s is its sender, a module
 //! message's is what its handler names); the fee taken from the first signer, the fee payer,
-//! unless it is zero; the signer infos, one per signer, each with the public key of its signer;
-//! the sequence; the signature; then the sequence moves on. A failure of any step writes
-//! nothing. A transaction is atomic, as on the chain: a refusal of one message puts back the
-//! state of every message before it, the node's accounts and every module's state
-//! ([`SubstituteNode::keep_module_state`]); only what the ante handler wrote, the sequence and
-//! the fee, stays.
+//! unless it is zero; the signer infos, one per signer, and for every signer first its public
+//! key and its account (`SetPubKeyDecorator`), then for every signer its sequence and its
+//! signature (`SigVerificationDecorator`); its gas within the transaction's limit; then the
+//! sequences move on. A failure of any step writes nothing. A transaction is atomic, as on the
+//! chain: a refusal of one message puts back the state of every message before it, the node's
+//! accounts and every module's state ([`SubstituteNode::keep_module_state`]); only what the ante
+//! handler wrote, the sequence and the fee, stays.
 //!
 //! A transaction uses [`GAS_BASE`] and [`GAS_PER_MESSAGE`] for each message, in a simulation and
 //! in its block, but a simulation without a fee uses [`GAS_OF_THE_FEE_DEDUCTION`] less: the ante
-//! handler takes no zero fee. A block whose transaction uses more gas than its limit refuses it
-//! with the SDK's `out of gas` after the ante handler: the fee is kept, the messages change
-//! nothing.
+//! handler takes no zero fee. Of [`GAS_BASE`], the ante handler uses [`GAS_OF_THE_ANTE_HANDLER`].
+//! A transaction whose limit the ante handler's gas passes is refused with the SDK's `out of gas`
+//! by the ante handler, at `check_tx` as on the chain, and nothing is written. One whose limit
+//! only its messages pass is refused in its block with `out of gas` after the ante handler: the
+//! fee is kept, the messages change nothing.
+//!
+//! The `tx_result` of a transaction the ante handler took in the block carries the ante
+//! handler's events as the SDK emits them, whether its messages were then refused or not: the
+//! fee's transfer to the fee collector, `tx` with `fee` and `fee_payer`, and `tx` with each
+//! signer's `acc_seq` and `signature`. A refusal of the ante handler itself in the block carries
+//! none (`baseapp.runTx`). The messages emit no events of their own.
 //!
 //! The auth module's `Account`, the bank's `AllBalances` and `MsgSend` and the tx service's
 //! `Simulate` are built in; a test answers any other query and message with typed handlers
@@ -79,6 +88,14 @@ pub const GAS_PER_MESSAGE: u64 = 40_000;
 /// The part of [`GAS_BASE`] the ante handler uses to take a fee, which a transaction with a zero
 /// fee does not use, as on the chain, where it is about 15000.
 pub const GAS_OF_THE_FEE_DEDUCTION: u64 = 15_000;
+
+/// The part of [`GAS_BASE`] the ante handler uses, [`GAS_OF_THE_FEE_DEDUCTION`] included. On
+/// `aura-local-1` it stays below 55000 for a `MsgSend` (a limit of 55000 ran out of gas only in
+/// the message, 2026-12-09).
+pub const GAS_OF_THE_ANTE_HANDLER: u64 = 30_000;
+
+/// The fee collector's module account on every Aura chain, where the ante handler sends a fee.
+pub const FEE_COLLECTOR: &str = "aura17xpfvakm2amg962yls6f84z3kell8c5lt05zfy";
 
 /// Where an out-of-gas refusal says the gas ran out; the chain names a store's call there.
 const OUT_OF_GAS_LOCATION: &str = "WriteFlat";
@@ -713,8 +730,11 @@ impl SubstituteNode {
                 ),
             ));
         }
-        let signed = auth_info.signer_infos.iter().zip(&signers).enumerate();
-        for (index, (signer_info, signer)) in signed {
+        // SetPubKeyDecorator: every signer's public key, and its account.
+        let mut keys = Vec::new();
+        for (index, (signer_info, signer)) in
+            auth_info.signer_infos.iter().zip(&signers).enumerate()
+        {
             let key = signer_info
                 .public_key
                 .as_ref()
@@ -734,13 +754,21 @@ impl SubstituteNode {
                     ),
                 ));
             }
-            let account = accounts.get(signer).ok_or_else(|| {
-                refuse(
+            if !accounts.contains_key(signer) {
+                return Err(refuse(
                     SDK_UNKNOWN_ADDRESS,
                     format!("account {signer} does not exist"),
-                )
-            })?;
+                ));
+            }
+            keys.push(key);
+        }
 
+        // SigVerificationDecorator: every signer's sequence, and its signature outside a
+        // simulation.
+        let mut events = fee_events(payer, &fee);
+        let signed = auth_info.signer_infos.iter().zip(&signers).zip(&keys);
+        for (index, ((signer_info, signer), key)) in signed.enumerate() {
+            let account = &accounts[signer];
             if signer_info.sequence != account.sequence {
                 return Err(refuse(
                     SDK_WRONG_SEQUENCE,
@@ -750,6 +778,7 @@ impl SubstituteNode {
                     ),
                 ));
             }
+            let signature = raw.signatures.get(index).cloned().unwrap_or_default();
             if execution == Execution::Block {
                 let sign_doc = SignDoc {
                     body_bytes: raw.body_bytes.clone(),
@@ -757,10 +786,8 @@ impl SubstituteNode {
                     chain_id: state.chain_id.clone(),
                     account_number: account.account_number,
                 };
-                let verified = raw
-                    .signatures
-                    .get(index)
-                    .and_then(|signature| EcdsaSignature::from_slice(signature).ok())
+                let verified = EcdsaSignature::from_slice(&signature)
+                    .ok()
                     .zip(VerifyingKey::from_sec1_bytes(key.as_bytes()).ok())
                     .is_some_and(|(signature, verifying)| {
                         signature.normalize_s() == signature
@@ -780,6 +807,28 @@ impl SubstituteNode {
                     ));
                 }
             }
+            events.push(tx_event(
+                "acc_seq",
+                &format!("{signer}/{}", account.sequence),
+            ));
+            events.push(tx_event("signature", &BASE64.encode(&signature)));
+        }
+
+        // The ante handler's gas within the transaction's limit; a simulation has none.
+        let ante_gas = if pays_a_fee(&fee) {
+            GAS_OF_THE_ANTE_HANDLER
+        } else {
+            GAS_OF_THE_ANTE_HANDLER - GAS_OF_THE_FEE_DEDUCTION
+        };
+        if execution == Execution::Block && ante_gas > fee.gas_limit {
+            return Err(refuse(
+                SDK_OUT_OF_GAS,
+                format!(
+                    "out of gas in location: {OUT_OF_GAS_LOCATION}; gasWanted: {}, gasUsed: \
+                     {ante_gas}",
+                    fee.gas_limit
+                ),
+            ));
         }
 
         // IncrementSequenceDecorator.
@@ -793,6 +842,7 @@ impl SubstituteNode {
             messages: body.messages,
             fee,
             accounts,
+            events,
         })
     }
 
@@ -933,8 +983,9 @@ impl SubstituteNode {
             (state.height, state.looks_before_inclusion)
         };
 
+        // A refusal of the ante handler in the block writes nothing and keeps none of its events.
         let result = match self.ante(&tx, Execution::Block) {
-            Err(failure) => refused_in_block(&failure, 0, 0),
+            Err(failure) => refused_in_block(&failure, 0, 0, &[]),
             Ok(checked) => {
                 {
                     let mut state = self.state.borrow_mut();
@@ -967,7 +1018,7 @@ impl SubstituteNode {
                  gasUsed: {gas_used}"
             )));
 
-            return refused_in_block(&failure, gas_wanted, gas_used);
+            return refused_in_block(&failure, gas_wanted, gas_used, &checked.events);
         }
 
         let saved = self.save_state();
@@ -977,11 +1028,12 @@ impl SubstituteNode {
                 "data": BASE64.encode(TxMsgData { msg_responses: responses, ..Default::default() }.encode_to_vec()),
                 "log": "", "info": "", "codespace": "",
                 "gas_wanted": gas_wanted.to_string(), "gas_used": gas_used.to_string(),
+                "events": checked.events,
             }),
             Err(failure) => {
                 self.restore_state(saved);
 
-                refused_in_block(&failure, gas_wanted, gas_used)
+                refused_in_block(&failure, gas_wanted, gas_used, &checked.events)
             }
         }
     }
@@ -1077,26 +1129,86 @@ fn amount_of(coin: &ChainCoin) -> u128 {
         .expect("the check took only whole amounts")
 }
 
-/// The `tx_result` of a transaction the block refused with `failure`.
-fn refused_in_block(failure: &TxFailure, gas_wanted: u64, gas_used: u64) -> Value {
+/// The `tx_result` of a transaction the block refused with `failure`, with the ante handler's
+/// `events` when it passed, none when it refused.
+fn refused_in_block(
+    failure: &TxFailure,
+    gas_wanted: u64,
+    gas_used: u64,
+    events: &[Value],
+) -> Value {
     let refusal = failure.of_transaction();
 
     json!({
         "code": refusal.code, "data": null, "log": refusal.log, "info": "",
         "codespace": refusal.codespace,
         "gas_wanted": gas_wanted.to_string(), "gas_used": gas_used.to_string(),
+        "events": events,
     })
+}
+
+/// Whether `fee` is more than nothing.
+fn pays_a_fee(fee: &Fee) -> bool {
+    fee.amount
+        .iter()
+        .any(|coin| coin.amount.parse::<u128>().is_ok_and(|amount| amount > 0))
+}
+
+/// An event as CometBFT writes it: its type and its attributes, each indexed.
+fn event(kind: &str, attributes: &[(&str, &str)]) -> Value {
+    let attributes: Vec<Value> = attributes
+        .iter()
+        .map(|(key, value)| json!({"key": key, "value": value, "index": true}))
+        .collect();
+
+    json!({"type": kind, "attributes": attributes})
+}
+
+/// The ante handler's `tx` event of one attribute.
+fn tx_event(key: &str, value: &str) -> Value {
+    event("tx", &[(key, value)])
+}
+
+/// The events of the fee decorator (`x/auth/ante/fee.go`): the fee's transfer from `payer` to
+/// the fee collector when it is not zero, then always `tx` with `fee` and `fee_payer`.
+fn fee_events(payer: &str, fee: &Fee) -> Vec<Value> {
+    let amount = fee
+        .amount
+        .iter()
+        .filter(|coin| coin.amount.parse::<u128>().is_ok_and(|amount| amount > 0))
+        .map(|coin| format!("{}{}", coin.amount, coin.denom))
+        .collect::<Vec<_>>()
+        .join(",");
+    let mut events = Vec::new();
+
+    if pays_a_fee(fee) {
+        events.push(event(
+            "coin_spent",
+            &[("spender", payer), ("amount", &amount)],
+        ));
+        events.push(event(
+            "coin_received",
+            &[("receiver", FEE_COLLECTOR), ("amount", &amount)],
+        ));
+        events.push(event(
+            "transfer",
+            &[
+                ("recipient", FEE_COLLECTOR),
+                ("sender", payer),
+                ("amount", &amount),
+            ],
+        ));
+        events.push(event("message", &[("sender", payer)]));
+    }
+    events.push(event("tx", &[("fee", &amount), ("fee_payer", payer)]));
+
+    events
 }
 
 /// The gas a transaction uses: [`GAS_BASE`] and [`GAS_PER_MESSAGE`] for each message, less
 /// [`GAS_OF_THE_FEE_DEDUCTION`] when its fee is zero.
 fn gas_of(checked: &CheckedTx) -> u64 {
-    let pays_a_fee = checked
-        .fee
-        .amount
-        .iter()
-        .any(|coin| coin.amount.parse::<u128>().is_ok_and(|amount| amount > 0));
-    let fee_deduction = if pays_a_fee {
+    let fee_deduction = if pays_a_fee(&checked.fee) {
         0
     } else {
         GAS_OF_THE_FEE_DEDUCTION
@@ -1169,11 +1281,12 @@ fn any_of_account(address: &str, account: &NodeAccount) -> Any {
     }
 }
 
-/// A transaction the ante handler took, and the accounts as it leaves them.
+/// A transaction the ante handler took, the accounts as it leaves them and its events.
 struct CheckedTx {
     messages: Vec<Any>,
     fee: Fee,
     accounts: BTreeMap<String, NodeAccount>,
+    events: Vec<Value>,
 }
 
 impl SubstituteServer for SubstituteNode {

@@ -59,14 +59,14 @@ pub enum Error {
     presentation(list = "balances", name = "denom")
 )]
 pub async fn handler(
-    context: &CallContext,
+    _context: &CallContext,
     ports: &AccountPortsRead,
     request: Request,
 ) -> Result<Response, Refused<Error>> {
     let address =
         Address::parse(&request.address).map_err(|reason| Error::AddressInvalid { reason })?;
 
-    let Some(account) = ports.chain.account(context, &address).await? else {
+    let Some(account) = ports.chain.account(&address).await? else {
         return Err(Error::AccountNotFound {
             address: address.to_string(),
         }
@@ -75,9 +75,7 @@ pub async fn handler(
 
     let balances = ports
         .chain
-        .query_every_page(
-            context,
-            ALL_BALANCES,
+        .query_every_page(ALL_BALANCES,
             |pagination| QueryAllBalancesRequest {
                 address: address.to_string(),
                 pagination: Some(pagination),

@@ -41,7 +41,7 @@ pub enum Error {
 /// The service of an address, as the registry holds it.
 #[operation(summary = "Show the service of an address", identity = "none")]
 pub async fn handler(
-    context: &CallContext,
+    _context: &CallContext,
     ports: &ServicePortsRead,
     request: Request,
 ) -> Result<Response, Refused<Error>> {
@@ -51,7 +51,7 @@ pub async fn handler(
         address: request.address.clone(),
     };
 
-    let found = match ports.chain.query(context, SERVICE_BY_ADDRESS, &query).await {
+    let found = match ports.chain.query(SERVICE_BY_ADDRESS, &query).await {
         Ok(found) => found,
         Err(ChainError::Refused(refusal)) if is_not_found(&refusal) => {
             return Err(Error::ServiceNotFound { address: request.address }.into());

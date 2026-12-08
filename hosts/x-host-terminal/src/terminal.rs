@@ -3,8 +3,9 @@
 //!
 //! A question waits for its answer without blocking the run: the line is read on a thread of
 //! its own, so Ctrl-C ends the wait like any other (the call ends with `cancelled`) and the run
-//! ends with its error. Ctrl-C is caught from the start of the run ([`cancel_on_interrupt`]):
-//! `x` never dies of the signal.
+//! ends with its error. Ctrl-C is caught from the start of the run ([`cancel_on_interrupt`]),
+//! on a thread of its own that cancels the call at once: `x` never dies of the signal, and a
+//! check of the cancellation sees it without the run having to wait first.
 
 use std::cell::RefCell;
 use std::future::Future;
@@ -60,27 +61,76 @@ impl Terminal {
     }
 }
 
-/// Cancels `cancellation` at Ctrl-C (SIGINT; Ctrl-C on Windows). The handler is installed now,
-/// before this returns, so the signal never ends the process; the runtime's task that turns it
-/// into the cancellation runs whenever the run waits.
-pub fn cancel_on_interrupt(
-    runtime: &tokio::runtime::Runtime,
-    cancellation: Cancellation,
-) -> std::io::Result<()> {
-    let _inside = runtime.enter();
+/// Cancels `cancellation` at Ctrl-C (SIGINT; Ctrl-C on Windows), at once, from a thread of its
+/// own with a runtime of its own. The run's runtime has one thread, which runs its tasks only
+/// when the run waits; a task there would see the signal only at the run's next wait, e.g. after
+/// a signer that signs without waiting and after the transaction left. The thread sets the
+/// cancellation as the signal comes, so the run's next check sees it, the network port's check
+/// right before a request leaves included. The handler is installed before this returns, so the
+/// signal never ends the process.
+pub fn cancel_on_interrupt(cancellation: Cancellation) -> std::io::Result<()> {
+    let (installed, was_installed) = std::sync::mpsc::channel();
 
+    std::thread::Builder::new()
+        .name("x-interrupt".to_owned())
+        .spawn(move || {
+            let caught = tokio::runtime::Builder::new_current_thread()
+                .enable_io()
+                .build()
+                .and_then(|runtime| {
+                    let interrupts = {
+                        let _inside = runtime.enter();
+                        Interrupts::catch()?
+                    };
+
+                    Ok((runtime, interrupts))
+                });
+            let (runtime, mut interrupts) = match caught {
+                Ok(caught) => caught,
+                Err(error) => {
+                    let _ = installed.send(Err(error));
+                    return;
+                }
+            };
+            let _ = installed.send(Ok(()));
+
+            runtime.block_on(async move {
+                while interrupts.next().await {
+                    cancellation.cancel();
+                }
+            });
+        })?;
+
+    was_installed.recv().unwrap_or_else(|_| {
+        Err(std::io::Error::other(
+            "the thread that catches Ctrl-C ended before it caught it",
+        ))
+    })
+}
+
+/// The Ctrl-C signals of the process, once caught.
+struct Interrupts {
     #[cfg(unix)]
-    let mut interrupts = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::interrupt())?;
+    signals: tokio::signal::unix::Signal,
     #[cfg(windows)]
-    let mut interrupts = tokio::signal::windows::ctrl_c()?;
+    signals: tokio::signal::windows::CtrlC,
+}
 
-    runtime.spawn(async move {
-        if interrupts.recv().await.is_some() {
-            cancellation.cancel();
-        }
-    });
+impl Interrupts {
+    /// Catches Ctrl-C from now on; inside a runtime with its input and output driver.
+    fn catch() -> std::io::Result<Self> {
+        #[cfg(unix)]
+        let signals = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::interrupt())?;
+        #[cfg(windows)]
+        let signals = tokio::signal::windows::ctrl_c()?;
 
-    Ok(())
+        Ok(Self { signals })
+    }
+
+    /// Waits for the next Ctrl-C; `false` once no more can come.
+    async fn next(&mut self) -> bool {
+        self.signals.recv().await.is_some()
+    }
 }
 
 /// The person who types on this process's standard input.

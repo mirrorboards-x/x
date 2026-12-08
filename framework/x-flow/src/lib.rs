@@ -15,12 +15,12 @@
 //! | Step | What the flow does |
 //! |------|--------------------|
 //! | 1. Operation | finds it among the mounted routers and checks the request, its fields that name keys first (`key_label_invalid`) |
-//! | 2. Network | `network_required` without one, `network_unknown` for a name the host does not know |
+//! | 2. Network | `network_required` without one, `network_unknown` for a name the host does not know, `network_not_taken` when the operation reaches none |
 //! | 3. Keys | `key_required` without one, `key_not_taken` when the operation takes none; the signer resolves the acting key and every key a field of the request of the type `KeyLabel` names (`key_not_found`), and a key whose listing excludes the network's chain is `key_for_another_chain` |
-//! | 4. Ports and context | derives the ports of the call from the host's, bound to its network and keys ([`CallPorts`](x_ports::port_set::CallPorts)), builds the [`CallContext`](x_core::CallContext) with the keys and shows who acts |
+//! | 4. Context and ports | builds the [`CallContext`](x_core::CallContext) with the keys, the cancellation and the sink of effects, derives the ports of the call from the host's, bound to its network and to that context ([`CallPorts`](x_ports::port_set::CallPorts)), holds the call's life until the call returns, and shows who acts |
 //! | 5. Plan | for a command whose plan needs consent: the plan, then the person, or `consent_required` |
 //! | 6. Call | the operation through Korea's registry, a query on the call's reading ports, a command on its full ones |
-//! | 7. Result | the response, or the error with the effects the ports reported |
+//! | 7. Result | the response, or the error with the effects the ports reported; the call ends, and its ports refuse every operation from then on (`call_ended`) |
 //!
 //! Operation futures are not `Send`: an operation runs on one thread on every host.
 

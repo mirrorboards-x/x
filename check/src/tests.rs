@@ -276,18 +276,33 @@ pub const TESTS: &[ListedTest] = &[
     },
     ListedTest {
         number: 11,
-        sentence: "Port łańcucha wywołania podpisuje tylko kluczem ze swojego wiązania i tylko \
-                   dla łańcucha sieci wiązania, przez jej węzeł, jakikolwiek kontekst dostanie.",
+        sentence: "Port łańcucha wywołania podpisuje tylko kluczem, który wskazało wywołanie, \
+                   i tylko dla łańcucha sieci wiązania, przez jej węzeł. Po końcu wywołania \
+                   każde wywołanie jego portów, także odczyt, kończy się kodem `call_ended`, \
+                   zanim cokolwiek dotrze do węzła, więc port zachowany przez operację nic nie \
+                   podpisuje w późniejszym wywołaniu.",
         level: 1,
         decisions: &["X-11"],
         places: &[
             Place::Scenario {
                 file: "framework/x-ports/tests/chain.rs",
-                name: "a_context_an_operation_builds_signs_with_no_other_key",
+                name: "a_transaction_is_signed_by_the_named_key_the_operation_passes",
             },
             Place::Scenario {
                 file: "framework/x-ports/tests/chain.rs",
-                name: "the_bound_network_decides_the_node_and_the_chain_whatever_the_context",
+                name: "a_key_the_call_does_not_name_signs_nothing",
+            },
+            Place::Scenario {
+                file: "framework/x-ports/tests/chain.rs",
+                name: "the_bound_network_decides_the_node_and_the_chain",
+            },
+            Place::Scenario {
+                file: "framework/x-ports/tests/chain.rs",
+                name: "every_operation_of_an_ended_call_is_call_ended",
+            },
+            Place::Scenario {
+                file: "framework/x-ports/tests/chain.rs",
+                name: "a_chain_port_kept_from_an_earlier_call_signs_nothing_in_a_later_one",
             },
         ],
     },
@@ -367,6 +382,38 @@ pub const TESTS: &[ListedTest] = &[
             Place::Test {
                 file: "ports/x-ports-xvault/tests/two_sources.rs",
                 name: "an_approval_goes_to_the_source_that_holds_its_key",
+            },
+        ],
+    },
+    ListedTest {
+        number: 15,
+        sentence: "Przerwanie przed wyjściem żądania nic nie wysyła: port sieci (systemowy, \
+                   przeglądarki i zastępczy) odmawia polecenia przerwanego wywołania kodem \
+                   `cancelled` bez `command_sent`, port łańcucha przerwany po podpisie nie \
+                   wysyła transakcji, a przerwany w trakcie zatwierdzania kończy się od razu \
+                   i porzuca pytanie podpisu.",
+        level: 2,
+        decisions: &["X-16", "X-18"],
+        places: &[
+            Place::Test {
+                file: "ports/x-ports-system/tests/conformance.rs",
+                name: "the_system_network_conforms",
+            },
+            Place::Test {
+                file: "ports/x-ports-browser/tests/conformance_in_window.rs",
+                name: "the_browser_network_conforms_in_a_window",
+            },
+            Place::Scenario {
+                file: "framework/x-ports-substitute/tests/conformance.rs",
+                name: "the_substitute_network_conforms",
+            },
+            Place::Scenario {
+                file: "framework/x-ports/tests/chain.rs",
+                name: "a_call_cancelled_before_the_transaction_leaves_broadcasts_nothing",
+            },
+            Place::Scenario {
+                file: "framework/x-ports/tests/chain.rs",
+                name: "a_call_cancelled_while_the_signer_is_asked_ends_at_once_and_broadcasts_nothing",
             },
         ],
     },

@@ -3,7 +3,8 @@
 //! whose future is dropped (a cancelled call), is aborted through its `AbortController`.
 //!
 //! A reading call that failed before an answer came is tried again, at most [`READ_ATTEMPTS`]
-//! times, as the system's port does; a changing call is sent once. A browser reports every
+//! times, as the system's port does; a changing call is sent once, unless the call was cancelled
+//! before `fetch`. A browser reports every
 //! failed `fetch` as the same `TypeError`, so it cannot tell a server that was never reached
 //! from a connection that broke after the call went out: such a failure is `connection_failed`,
 //! and a command that ends with it reports its effect without a status, because it may have
@@ -330,6 +331,12 @@ impl Network for BrowserNetwork {
         context: &CallContext,
         request: HttpCommand,
     ) -> Result<HttpAnswer, Failure> {
+        // Ctrl-C up to here sends nothing: the call's cancellation is checked right before
+        // `fetch` is called, with no wait between.
+        if context.cancellation().is_cancelled() {
+            return Err(Failure::cancelled());
+        }
+
         let call = Call {
             method: HttpMethod::Post.name(),
             address: &request.address,

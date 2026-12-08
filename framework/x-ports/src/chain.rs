@@ -4,16 +4,20 @@
 //! [`Chain`] extends it with [`Chain::submit`], which signs through the signer port, broadcasts
 //! and waits for the block.
 //!
-//! The port of a call is bound to the call's network and to the keys it names
+//! The port of a call is bound to the call's network and to the call's own context
 //! ([`CallBinding`]), and the call flow builds it so for every call ([`PortSet::for_call`]). The
 //! network's RPC, chain id, fee denomination, gas price and gas adjustment come from the binding
-//! and from nowhere else; the [`CallContext`] a call passes carries only its cancellation and the
-//! effects it reports. The key that signs is an argument of [`ChainRead::estimate`] and
-//! [`Chain::submit`]: the label of a bound key, the acting key or a key a field of the request
-//! points at, e.g. the active key that accepts its offer in `identity create`. Any other label
-//! is `key_not_named` before anything is simulated or signed (decision X-11). Nothing reachable
-//! from the port widens or rebinds the binding, so an operation signs only with a key its call
-//! names and only for its call's chain, whatever context it passes.
+//! and from nowhere else. No call of the port takes a context: the cancellation it reacts to and
+//! the effects it reports are the bound context's, the call's own. The key that signs is an
+//! argument of [`ChainRead::estimate`] and [`Chain::submit`]: the label of a key the call names,
+//! the acting key or a key a field of the request points at, e.g. the active key that accepts
+//! its offer in `identity create`. Any other label is `key_not_named` before anything is
+//! simulated or signed (decision X-11). Nothing reachable from the port widens or rebinds the
+//! binding, so an operation signs only with a key its call names and only for its call's chain.
+//!
+//! Every call of the port first asks whether its call still runs: once the call has ended, it is
+//! `call_ended` before anything is read, simulated, signed or sent, so a port an operation kept
+//! signs nothing in a later call.
 //!
 //! | Call | Way to the node |
 //! |------|-----------------|
@@ -60,10 +64,9 @@ use base64::engine::general_purpose::STANDARD as BASE64;
 use pbjson_types::Any;
 use prost::{Message, Name};
 use serde_json::{Value, json};
-use x_core::failures::{KEY_NOT_NAMED, NETWORK_REQUIRED};
 use x_core::{
-    Address, CallContext, Coin, DecimalString, Failure, KeyLabel, NamedKey, Network, PublicKey,
-    SafeInteger, Transaction,
+    Address, CallContext, Coin, DecimalString, Failure, KeyLabel, Network, PublicKey, SafeInteger,
+    Transaction,
 };
 
 use self::effects::{TX_BROADCAST, TxBroadcast};
@@ -78,9 +81,9 @@ use crate::clock::Clock;
 use crate::network::effects::COMMAND_SENT;
 use crate::network::failures::{CONNECTION_FAILED, REQUEST_FAILED, REQUEST_TIMED_OUT};
 use crate::network::{Network as NetworkPort, NetworkRead};
-use crate::port_set::CallBinding;
+use crate::port_set::BoundCall;
 #[cfg(doc)]
-use crate::port_set::PortSet;
+use crate::port_set::{CallBinding, PortSet};
 use crate::signer::{Approval, Signer};
 
 /// The codespace of the Cosmos SDK's own errors.
@@ -226,7 +229,10 @@ fn last_bounded(log: &str, description: &str) -> Option<usize> {
 /// - [`ChainError::Refused`]: the chain refused in a query, a simulation or `check_tx`; a
 ///   transaction it refused there reached no block and changed nothing;
 /// - [`ChainError::RefusedInBlock`]: a block took the transaction and refused it: its messages
-///   changed nothing, and the block kept its fee, which its signer paid;
+///   changed nothing. Whether its signer paid its fee says `fee_taken`: the SDK's ante handler
+///   writes the fee and the sequence only when it passed (`baseapp.runTx`), so a refusal of the
+///   messages, e.g. `out of gas` while they ran, keeps the fee, and a refusal of the ante
+///   handler itself writes nothing at all;
 /// - [`ChainError::Failed`]: any other failure before a transaction was broadcast, so nothing
 ///   of it reached the chain, `cancelled` included;
 /// - [`ChainError::OutcomeUnknown`]: a failure after a transaction was broadcast, a refusal in
@@ -241,6 +247,10 @@ pub enum ChainError {
         /// The hash of the transaction, as its `tx_broadcast` effect names it.
         hash: String,
         refusal: ChainRefusal,
+        /// Whether the block took the transaction's fee and moved its signer's sequence on: the
+        /// ante handler passed and the messages were refused. `false` when the ante handler
+        /// itself refused in the block, which writes nothing.
+        fee_taken: bool,
     },
     Failed(Failure),
     OutcomeUnknown {
@@ -277,11 +287,22 @@ impl From<ChainError> for Failure {
                 "the chain refused: codespace {}, code {}: {}",
                 refusal.codespace, refusal.code, refusal.log
             )),
-            ChainError::RefusedInBlock { hash, refusal } => CHAIN_REFUSED.failure(format!(
-                "the block refused the transaction {hash}, which changed nothing but paid its \
-                 fee: codespace {}, code {}: {}",
-                refusal.codespace, refusal.code, refusal.log
-            )),
+            ChainError::RefusedInBlock {
+                hash,
+                refusal,
+                fee_taken,
+            } => {
+                let paid = if fee_taken {
+                    "which changed nothing but paid its fee"
+                } else {
+                    "whose ante handler refused it, so it changed nothing and paid no fee"
+                };
+
+                CHAIN_REFUSED.failure(format!(
+                    "the block refused the transaction {hash}, {paid}: codespace {}, code {}: {}",
+                    refusal.codespace, refusal.code, refusal.log
+                ))
+            }
         }
     }
 }
@@ -524,60 +545,52 @@ impl Submitted {
 }
 
 /// The chain port of a call, reading: built by the port set for the call, bound to its network
-/// and keys ([`CallBinding`]).
+/// and its context ([`CallBinding`]).
 pub struct ChainRead {
     network: Rc<dyn NetworkRead>,
     clock: Arc<dyn Clock>,
     limits: ChainLimits,
     /// The chain id each node answered with, by the node's RPC address: read once per port set.
     node_chain_ids: Rc<RefCell<BTreeMap<String, String>>>,
-    binding: CallBinding,
+    call: Rc<BoundCall>,
 }
 
 impl ChainRead {
-    /// The port bound to `binding`; only the port set builds one ([`PortSet::for_call`]).
+    /// The port of the call `call`; only the port set builds one ([`PortSet::for_call`]).
     pub(crate) fn bound(
         network: Rc<dyn NetworkRead>,
         clock: Arc<dyn Clock>,
         limits: ChainLimits,
         node_chain_ids: Rc<RefCell<BTreeMap<String, String>>>,
-        binding: CallBinding,
+        call: Rc<BoundCall>,
     ) -> Self {
         Self {
             network,
             clock,
             limits,
             node_chain_ids,
-            binding,
+            call,
         }
     }
 
-    /// The network the port is bound to: `network_required` for the port of a call that
-    /// reaches none.
-    pub fn network(&self) -> Result<&Network, Failure> {
-        self.binding.network.as_ref().ok_or_else(|| {
-            NETWORK_REQUIRED.failure("this call reaches a network, and none was named")
-        })
+    /// The call's own context: its cancellation and the sink of its effects.
+    fn context(&self) -> &CallContext {
+        self.call.context()
     }
 
-    /// The bound key of `label`: `key_not_named` for a label the call does not name.
-    fn bound_key(&self, label: &KeyLabel) -> Result<&NamedKey, Failure> {
-        self.binding
-            .keys
-            .iter()
-            .find(|key| key.label == *label)
-            .ok_or_else(|| {
-                KEY_NOT_NAMED.failure(format!(
-                    "the call names no key `{label}`: neither --key nor a field of its request                      points at it, so nothing is signed with it"
-                ))
-            })
+    /// The network the port is bound to: `call_ended` once the call ended, `network_required`
+    /// for the port of a call that reaches none.
+    pub fn network(&self) -> Result<&Network, Failure> {
+        self.call.refuse_an_ended_call()?;
+
+        self.call.network()
     }
 
     /// The node's status: `chain_id`, height, block time and version. A node of another chain
     /// than the network names is `chain_id_mismatch`.
-    pub async fn status(&self, context: &CallContext) -> Result<NodeStatus, Failure> {
+    pub async fn status(&self) -> Result<NodeStatus, Failure> {
         let network = self.network()?;
-        let status = self.node_status(context, network).await?;
+        let status = self.node_status(self.context(), network).await?;
         self.node_chain_ids
             .borrow_mut()
             .insert(network.rpc.clone(), status.chain_id.clone());
@@ -606,8 +619,9 @@ impl ChainRead {
 
     /// Refuses a node of another chain than the bound network names, with `chain_id_mismatch`;
     /// asks the node its chain id once per port set and remembers it.
-    async fn check_chain_id(&self, context: &CallContext) -> Result<(), Failure> {
+    async fn check_chain_id(&self) -> Result<(), Failure> {
         let network = self.network()?;
+        let context = self.context();
         let remembered = self.node_chain_ids.borrow().get(&network.rpc).cloned();
 
         let node_chain_id = match remembered {
@@ -628,7 +642,6 @@ impl ChainRead {
     /// The typed query `method` with `request`.
     pub async fn query<Request, Response>(
         &self,
-        context: &CallContext,
         method: QueryMethod<Request, Response>,
         request: &Request,
     ) -> Result<Response, ChainError>
@@ -636,8 +649,9 @@ impl ChainRead {
         Request: Message,
         Response: Message + Default,
     {
+        self.call.refuse_an_ended_call()?;
         let bytes = self
-            .query_bytes(context, method.path(), request.encode_to_vec())
+            .query_bytes(method.path(), request.encode_to_vec())
             .await?;
 
         Response::decode(bytes.as_slice()).map_err(|error| {
@@ -654,7 +668,6 @@ impl ChainRead {
     /// `node_answer_unreadable`.
     pub async fn query_every_page<Request, Response, Item>(
         &self,
-        context: &CallContext,
         method: QueryMethod<Request, Response>,
         request_of: impl Fn(PageRequest) -> Request,
         page_of: impl Fn(Response) -> (Vec<Item>, Option<PageResponse>),
@@ -671,7 +684,7 @@ impl ChainRead {
                 key: key.clone().into(),
                 ..Default::default()
             });
-            let (page_items, page) = page_of(self.query(context, method, &request).await?);
+            let (page_items, page) = page_of(self.query(method, &request).await?);
             items.extend(page_items);
 
             let next_key = page.map(|page| page.next_key.to_vec()).unwrap_or_default();
@@ -688,13 +701,8 @@ impl ChainRead {
         }
     }
 
-    async fn query_bytes(
-        &self,
-        context: &CallContext,
-        path: &str,
-        data: Vec<u8>,
-    ) -> Result<Vec<u8>, ChainError> {
-        self.check_chain_id(context).await?;
+    async fn query_bytes(&self, path: &str, data: Vec<u8>) -> Result<Vec<u8>, ChainError> {
+        self.check_chain_id().await?;
 
         let method = "abci_query";
         let params =
@@ -702,7 +710,7 @@ impl ChainRead {
         let result = rpc::read(
             self.network.as_ref(),
             self.network()?,
-            context,
+            self.context(),
             method,
             params,
         )
@@ -737,16 +745,13 @@ impl ChainRead {
 
     /// The account of `address`, of any type the auth module stores, or `None` when the chain
     /// has none.
-    pub async fn account(
-        &self,
-        context: &CallContext,
-        address: &Address,
-    ) -> Result<Option<Account>, Failure> {
+    pub async fn account(&self, address: &Address) -> Result<Option<Account>, Failure> {
+        self.call.refuse_an_ended_call()?;
         let request = QueryAccountRequest {
             address: address.as_str().to_owned(),
         };
 
-        let answer = match self.query(context, ACCOUNT, &request).await {
+        let answer = match self.query(ACCOUNT, &request).await {
             Ok(answer) => answer,
             Err(ChainError::Refused(refusal)) if refusal.is_not_found() => return Ok(None),
             Err(error) => return Err(error.into()),
@@ -761,14 +766,10 @@ impl ChainRead {
 
     /// The account of the key that signs: `account_not_found` without one,
     /// `account_cannot_sign` for a module's account.
-    async fn signing_account(
-        &self,
-        context: &CallContext,
-        signing_key: &PublicKey,
-    ) -> Result<Account, Failure> {
+    async fn signing_account(&self, signing_key: &PublicKey) -> Result<Account, Failure> {
         let address = signing_key.address();
 
-        let account = self.account(context, &address).await?.ok_or_else(|| {
+        let account = self.account(&address).await?.ok_or_else(|| {
             ACCOUNT_NOT_FOUND.failure(format!(
                 "the chain has no account {address}: the key never received anything"
             ))
@@ -793,13 +794,12 @@ impl ChainRead {
     /// every block uses, and a transaction that asks for its simulated gas runs out of it.
     pub async fn estimate(
         &self,
-        context: &CallContext,
         signer: &KeyLabel,
         messages: &[TxMessage],
     ) -> Result<Estimate, ChainError> {
         let network = self.network()?;
-        let signing_key = self.bound_key(signer)?.public_key;
-        let account = self.signing_account(context, &signing_key).await?;
+        let signing_key = self.call.key(signer)?.public_key;
+        let account = self.signing_account(&signing_key).await?;
 
         let fee = Coin {
             denom: network.fee_denom.clone(),
@@ -811,7 +811,7 @@ impl ChainRead {
             ..Default::default()
         };
 
-        let simulated = self.query(context, SIMULATE, &request).await?;
+        let simulated = self.query(SIMULATE, &request).await?;
         let gas_used = simulated
             .gas_info
             .map(|gas| gas.gas_used)
@@ -830,7 +830,8 @@ impl ChainRead {
     /// host's limit passed. A look that failed on the way (no connection, no answer in time, a
     /// broken answer) is tried again at the next pause; at the limit the wait ends with
     /// `tx_not_included`.
-    async fn wait_for_block(&self, context: &CallContext, hash: &str) -> Result<Value, Failure> {
+    async fn wait_for_block(&self, hash: &str) -> Result<Value, Failure> {
+        let context = self.context();
         let method = "tx";
         let hash_bytes = hex::decode(hash).expect("the hash is the hex of a SHA-256");
         let started = self.clock.monotonic();
@@ -927,18 +928,20 @@ impl Chain {
     /// of `estimate`, the one its plan showed, and waits for its block. It never simulates
     /// again, so the fee signed is the fee shown:
     ///
-    /// 1. finds the key among the bound keys, `key_not_named` for a key the call does not name
-    ///    (the acting key or a key a field of the request points at, decision X-11), and checks
-    ///    the node's `chain_id` against the bound network's, `chain_id_mismatch`, before
-    ///    anything is signed;
+    /// 1. refuses an ended call, `call_ended`, finds the key among the keys the call names,
+    ///    `key_not_named` for any other (the acting key or a key a field of the request points
+    ///    at, decision X-11), and checks the node's `chain_id` against the bound network's,
+    ///    `chain_id_mismatch`, before anything is signed;
     /// 2. reads the signing key's account, `account_not_found` without one and
     ///    `account_cannot_sign` for a module's;
-    /// 3. asks the signer to approve the `SignDoc` (decision X-12); a call cancelled before the
-    ///    approval or while the signer was asked ends here with `cancelled`, and nothing is
-    ///    broadcast;
-    /// 4. broadcasts the `TxRaw` with `broadcast_tx_sync`; every outcome but a readable refusal
-    ///    of `check_tx` reports `tx_broadcast` with the transaction's hash, once the network
-    ///    reported that the call may have reached the node;
+    /// 3. asks the signer to approve the `SignDoc` (decision X-12) until the call is cancelled:
+    ///    a call cancelled before the approval or while the signer is asked ends here with
+    ///    `cancelled` at once, the signer's question is dropped (the vault closes its window),
+    ///    and nothing is broadcast;
+    /// 4. broadcasts the `TxRaw` with `broadcast_tx_sync`, through the network port, which
+    ///    checks the cancellation right before the request leaves; every outcome but a readable
+    ///    refusal of `check_tx` and a request that never left reports `tx_broadcast` with the
+    ///    transaction's hash, once the network reported that the call may have reached the node;
     /// 5. waits for the block and gives the hash, height, gas, fee and message responses; a
     ///    refusal in the block is [`ChainError::RefusedInBlock`].
     ///
@@ -947,16 +950,16 @@ impl Chain {
     /// not.
     pub async fn submit(
         &self,
-        context: &CallContext,
         signer: &KeyLabel,
         messages: Vec<TxMessage>,
         estimate: &Estimate,
     ) -> Result<Submitted, ChainError> {
         let network = self.read.network()?.clone();
-        let signing_key = self.read.bound_key(signer)?.public_key;
+        let signing_key = self.read.call.key(signer)?.public_key;
+        let context = self.read.context();
 
-        self.read.check_chain_id(context).await?;
-        let account = self.read.signing_account(context, &signing_key).await?;
+        self.read.check_chain_id().await?;
+        let account = self.read.signing_account(&signing_key).await?;
 
         let unsigned = UnsignedTx::new(
             &messages,
@@ -966,31 +969,25 @@ impl Chain {
             estimate.gas_wanted,
         );
         let sign_doc = unsigned.sign_doc(&network.chain_id, account.account_number);
-        refuse_a_cancelled_call(context)?;
-        let approved = self
-            .signer
-            .approve(Approval::Transaction {
+        // Ctrl-C before or while the signer is asked ends the question at once: its future is
+        // dropped, so the signer gives no signature, and nothing is broadcast.
+        let approved = context
+            .until_cancelled(self.signer.approve(Approval::Transaction {
                 public_key: signing_key,
                 sign_doc,
-            })
+            }))
             .await?;
-        // Ctrl-C while the signer was asked: the signature is dropped, never broadcast.
-        refuse_a_cancelled_call(context)?;
         let tx_bytes = unsigned.signed(&approved.signature);
         let hash = hash_of(&tx_bytes);
 
         self.broadcast(context, &network, &tx_bytes, &hash).await?;
 
-        self.included(context, &hash, estimate)
+        self.included(&hash, estimate)
             .await
             .map_err(|error| match error {
                 ChainError::Failed(failure) => ChainError::OutcomeUnknown {
                     hash: hash.clone(),
                     failure,
-                },
-                ChainError::Refused(refusal) => ChainError::RefusedInBlock {
-                    hash: hash.clone(),
-                    refusal,
                 },
                 known => known,
             })
@@ -998,13 +995,8 @@ impl Chain {
 
     /// The broadcast transaction `hash` once a block took it: its refusal in the block, or
     /// what it gave. Every failure here comes after the broadcast; the caller tells so.
-    async fn included(
-        &self,
-        context: &CallContext,
-        hash: &str,
-        estimate: &Estimate,
-    ) -> Result<Submitted, ChainError> {
-        let included = self.read.wait_for_block(context, hash).await?;
+    async fn included(&self, hash: &str, estimate: &Estimate) -> Result<Submitted, ChainError> {
+        let included = self.read.wait_for_block(hash).await?;
         let method = "tx";
         let result = included.get("tx_result").ok_or_else(|| {
             NODE_ANSWER_UNREADABLE
@@ -1012,7 +1004,11 @@ impl Chain {
         })?;
         let block_code = number_at(result, "/code", method)?;
         if block_code != 0 {
-            return Err(ChainError::Refused(refusal_in(result, block_code, method)?));
+            return Err(ChainError::RefusedInBlock {
+                hash: hash.to_owned(),
+                refusal: refusal_in(result, block_code, method)?,
+                fee_taken: ante_handler_passed(result, method)?,
+            });
         }
 
         let data = text_at(result, "/data", method)?;
@@ -1102,13 +1098,37 @@ impl Chain {
     }
 }
 
-/// `cancelled` when the caller cancelled the call, before anything is broadcast.
-fn refuse_a_cancelled_call(context: &CallContext) -> Result<(), ChainError> {
-    if context.cancellation().is_cancelled() {
-        return Err(ChainError::Failed(Failure::cancelled()));
+/// Whether the ante handler passed in the block whose `tx_result` is `result`: the SDK keeps the
+/// ante handler's events only when it passed (`baseapp.runTx`), and its fee decorator always
+/// emits a `tx` event with `fee` and `fee_payer` (`x/auth/ante/fee.go`). A refusal in the block
+/// with that event took the fee and moved the sequence on; one without it wrote nothing.
+/// `node_answer_unreadable` when `events` is no list of events with their attributes.
+fn ante_handler_passed(result: &Value, method: &str) -> Result<bool, Failure> {
+    let unreadable = || {
+        NODE_ANSWER_UNREADABLE.failure(format!(
+            "the node's answer to `{method}` has no list of events with their attributes in its \
+             tx_result"
+        ))
+    };
+    let events = result
+        .get("events")
+        .and_then(Value::as_array)
+        .ok_or_else(unreadable)?;
+
+    let mut passed = false;
+    for event in events {
+        let kind = event.get("type").and_then(Value::as_str);
+        let attributes = event
+            .get("attributes")
+            .and_then(Value::as_array)
+            .ok_or_else(unreadable)?;
+        let names_the_fee_payer = attributes
+            .iter()
+            .any(|attribute| attribute.get("key").and_then(Value::as_str) == Some("fee_payer"));
+        passed |= kind == Some("tx") && names_the_fee_payer;
     }
 
-    Ok(())
+    Ok(passed)
 }
 
 /// The refusal in a node's `response`, `check_tx` answer or `tx_result` with the code `code`:

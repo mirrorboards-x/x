@@ -1,0 +1,25 @@
+[package]
+name = "x-router-chain"
+version.workspace = true
+edition.workspace = true
+build = "generate.rs"
+
+[lints]
+workspace = true
+
+[dependencies]
+korea-core = { path = "../../../../../lib/korea/core" }
+serde = "1"
+x-core = { path = "../../framework/x-core" }
+x-ports = { path = "../../framework/x-ports" }
+
+[build-dependencies]
+korea-build = { path = "../../../../../lib/korea-build" }
+
+[dev-dependencies]
+x-flow = { path = "../../framework/x-flow" }
+x-ports-substitute = { path = "../../framework/x-ports-substitute" }
+x-scenario = { path = "../../framework/x-scenario" }
+
+[lib]
+path = "src/lib.rs"

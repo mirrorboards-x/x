@@ -78,7 +78,8 @@ pub(crate) async fn command(
         body: body_of(method, params),
     };
 
-    // A sent change is awaited to its end, so its effect is known: no cancellation here.
+    // The network port checks the call's cancellation right before the request leaves; once it
+    // left, the change is awaited to its end, so its effect is known.
     let answer = port.command(context, request).await?;
 
     answer_of(method, answer.status, &answer.body)

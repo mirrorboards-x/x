@@ -3,9 +3,16 @@
 //! `lazy_static! { static ref … }`); and every crate of the framework, the routers and the port
 //! implementations forbids `unsafe_code`, by the workspace's lint or by `#![forbid(unsafe_code)]`
 //! in each of its roots.
+//!
+//! The check reads every file a router compiles, so a router compiles only the `.rs` files of
+//! its fixed places (`src/`, `tests/`, `examples/`, `benches/` and `build.rs`): it has no
+//! `include!`, `include_str!` or `include_bytes!`, no `#[path]` (also under `cfg_attr` and in
+//! a macro's body) and no target or build script of its manifest at another path. A file pulled
+//! in any of these ways would compile unread.
 
 use std::path::Path;
 
+use proc_macro2::TokenTree;
 use syn::visit::{self, Visit};
 
 use crate::context::Context;
@@ -17,6 +24,15 @@ use crate::rust_source::{line_of, parse_rust_file, token_keywords};
 const RULE: u16 = 11;
 
 const UNSAFE_CODE: &str = "unsafe_code";
+
+/// The attribute that compiles a module from another path.
+const PATH_ATTRIBUTE: &str = "path";
+
+/// The tables of a manifest's targets, each of which may name its root's path.
+const TARGET_TABLES: &[&str] = &["lib", "bin", "test", "example", "bench"];
+
+/// The build script of a router, its only one.
+const BUILD_SCRIPT: &str = "build.rs";
 
 pub fn check(context: &Context) -> Result<Vec<Finding>, ToolError> {
     let mut findings = Vec::new();
@@ -35,6 +51,16 @@ pub fn check(context: &Context) -> Result<Vec<Finding>, ToolError> {
                     format!("a router has {what}"),
                 ));
             }
+        }
+
+        let manifest_path = router.join("Cargo.toml");
+        for what in paths_elsewhere(&parse_manifest(&manifest_path)?) {
+            findings.push(Finding::new(
+                RULE,
+                context.display(&manifest_path),
+                None,
+                format!("a router compiles {what}"),
+            ));
         }
     }
 
@@ -112,6 +138,100 @@ fn crate_roots(crate_directory: &Path) -> Result<Vec<std::path::PathBuf>, ToolEr
     Ok(roots)
 }
 
+/// What a router's manifest compiles from a path of its own choosing: a target's root at
+/// `path`, or a build script other than `build.rs`.
+fn paths_elsewhere(manifest: &toml::Table) -> Vec<String> {
+    let mut found = Vec::new();
+
+    for table in TARGET_TABLES {
+        let targets: Vec<&toml::Value> = match manifest.get(*table) {
+            Some(toml::Value::Array(targets)) => targets.iter().collect(),
+            Some(target) => vec![target],
+            None => Vec::new(),
+        };
+        for target in targets {
+            if let Some(path) = target.get("path").and_then(toml::Value::as_str) {
+                found.push(format!("the `[{table}]` target at its own `path` {path:?}"));
+            }
+        }
+    }
+
+    let build = manifest
+        .get("package")
+        .and_then(|package| package.get("build"));
+    match build {
+        None => {}
+        Some(toml::Value::String(script)) if script == BUILD_SCRIPT => {}
+        Some(other) => found.push(format!(
+            "the build script {other} instead of `{BUILD_SCRIPT}`"
+        )),
+    }
+
+    found
+}
+
+/// Whether an attribute's path and its tokens compile a module from another path: `#[path =
+/// …]`, or `path = …` in a `cfg_attr`.
+fn names_another_path(name: &syn::Path, tokens: &proc_macro2::TokenStream) -> bool {
+    name.is_ident(PATH_ATTRIBUTE) || (name.is_ident("cfg_attr") && sets_path(tokens.clone()))
+}
+
+/// Whether `tokens` hold `path` followed by `=`, at any depth.
+fn sets_path(tokens: proc_macro2::TokenStream) -> bool {
+    let trees: Vec<TokenTree> = tokens.into_iter().collect();
+
+    trees.iter().enumerate().any(|(index, tree)| match tree {
+        TokenTree::Group(group) => sets_path(group.stream()),
+        TokenTree::Ident(ident) => {
+            ident == PATH_ATTRIBUTE
+                && matches!(trees.get(index + 1), Some(TokenTree::Punct(punct)) if punct.as_char() == '=')
+        }
+        _ => false,
+    })
+}
+
+/// The includes and attributes with another path in the tokens of a macro's body, e.g. a
+/// `macro_rules!` that expands to `include!(…)` or `#[path = …] mod …;`, with their lines.
+fn other_files_in_tokens(tokens: proc_macro2::TokenStream, found: &mut Vec<(usize, &'static str)>) {
+    let trees: Vec<TokenTree> = tokens.into_iter().collect();
+
+    for (index, tree) in trees.iter().enumerate() {
+        match tree {
+            TokenTree::Group(group) => {
+                let is_attribute = group.delimiter() == proc_macro2::Delimiter::Bracket
+                    && matches!(index.checked_sub(1).and_then(|before| trees.get(before)), Some(TokenTree::Punct(punct)) if punct.as_char() == '#');
+                let named = group.stream().into_iter().next();
+                let is_path_attribute = matches!(&named, Some(TokenTree::Ident(ident)) if ident == PATH_ATTRIBUTE)
+                    || (matches!(&named, Some(TokenTree::Ident(ident)) if ident == "cfg_attr")
+                        && sets_path(group.stream()));
+                if is_attribute && is_path_attribute {
+                    found.push((line_of(group.span()), "a `#[path]` inside a macro call"));
+                } else {
+                    other_files_in_tokens(group.stream(), found);
+                }
+            }
+            TokenTree::Ident(ident) => {
+                let word = ident.to_string();
+                let is_called = matches!(trees.get(index + 1), Some(TokenTree::Punct(punct)) if punct.as_char() == '!');
+                if is_called && let Some(include) = include_named(&word) {
+                    found.push((line_of(ident.span()), include));
+                }
+            }
+            _ => {}
+        }
+    }
+}
+
+/// The finding of the include macro `word`, `None` for any other word.
+fn include_named(word: &str) -> Option<&'static str> {
+    match word {
+        "include" => Some("an `include!`"),
+        "include_str" => Some("an `include_str!`"),
+        "include_bytes" => Some("an `include_bytes!`"),
+        _ => None,
+    }
+}
+
 /// `#![forbid(unsafe_code)]` among the file's inner attributes.
 fn forbids_unsafe_code(file: &syn::File) -> bool {
     file.attrs.iter().any(|attribute| {
@@ -152,6 +272,12 @@ impl<'ast> Visit<'ast> for State {
             self.found
                 .push((line_of(name.ident.span()), "a `thread_local!`"));
         }
+        if let Some(name) = invocation.path.segments.last()
+            && let Some(include) = include_named(&name.ident.to_string())
+        {
+            self.found.push((line_of(name.ident.span()), include));
+        }
+        other_files_in_tokens(invocation.tokens.clone(), &mut self.found);
 
         for (line, keyword) in token_keywords(&invocation.tokens, &["static", "unsafe"]) {
             let what = if keyword == "static" {
@@ -163,6 +289,20 @@ impl<'ast> Visit<'ast> for State {
         }
 
         visit::visit_macro(self, invocation);
+    }
+
+    fn visit_attribute(&mut self, attribute: &'ast syn::Attribute) {
+        let tokens = match &attribute.meta {
+            syn::Meta::Path(_) => proc_macro2::TokenStream::new(),
+            syn::Meta::List(list) => list.tokens.clone(),
+            syn::Meta::NameValue(_) => proc_macro2::TokenStream::new(),
+        };
+        if names_another_path(attribute.path(), &tokens) {
+            self.found
+                .push((line_of(attribute.pound_token.span), "a `#[path]`"));
+        }
+
+        visit::visit_attribute(self, attribute);
     }
 
     fn visit_expr_unsafe(&mut self, block: &'ast syn::ExprUnsafe) {

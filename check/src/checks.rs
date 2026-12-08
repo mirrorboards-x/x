@@ -1,7 +1,7 @@
 //! The checks of this tool, one module per rule. Each reads the repository through the
 //! [`Context`](crate::context::Context) and gives its findings; none writes.
 
-pub mod call_context;
+pub mod call_flow;
 pub mod chain_types;
 pub mod clippy_lists;
 pub mod conformance;

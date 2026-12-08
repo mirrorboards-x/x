@@ -212,7 +212,7 @@ fn r10_refuses_routers_outside_the_list_and_misnamed() {
 }
 
 #[test]
-fn r11_refuses_state_and_unsafe_in_a_router_and_a_crate_that_allows_unsafe() {
+fn r11_refuses_state_unsafe_and_unread_files_in_a_router_and_a_crate_that_allows_unsafe() {
     refuses(
         "r11-state-and-unsafe",
         11,
@@ -223,6 +223,15 @@ fn r11_refuses_state_and_unsafe_in_a_router_and_a_crate_that_allows_unsafe() {
             "a router has an `unsafe` block",
             "show.rs:11: a router has a `static` inside a macro call",
             "show.rs:17: a router has `unsafe` inside a macro call",
+            "show.rs:21: a router has an `include!`",
+            "show.rs:23: a router has a `#[path]`",
+            "show.rs:26: a router has a `#[path]`",
+            "show.rs:31: a router has a `#[path]` inside a macro call",
+            "show.rs:33: a router has an `include_str!`",
+            "routers/x-router-chain/Cargo.toml: a router compiles the `[lib]` target at its own \
+             `path` \"src/lib.rs\"",
+            "routers/x-router-chain/Cargo.toml: a router compiles the build script \
+             \"generate.rs\" instead of `build.rs`",
             "ports/x-ports-system/src/lib.rs: the crate does not forbid `unsafe_code`",
         ],
         |_| {},
@@ -292,11 +301,10 @@ fn r17_refuses_a_host_past_the_call_flow() {
         "r17-host-past-the-flow",
         17,
         &[
-            "builds a call context (`CallContext::new`)",
-            "builds a call context (a `CallContextOptions` literal)",
-            "`korea_core::neutral::query`",
-            "`korea_core::neutral::command`",
-            "reach.rs:15: builds a call context (`CallContext::new`)",
+            "reach.rs:3: the host reaches an operation past the call flow: \
+             `korea_core::neutral::query`",
+            "reach.rs:12: the host reaches an operation past the call flow: \
+             `korea_core::neutral::command`",
             "`x_router_chain::routes::_query::show::handler`",
         ],
         |_| {},

@@ -7,14 +7,24 @@
 //! limits and the largest answer in one place; the port itself retries a reading call that
 //! failed transiently, so a router writes no retry loop. A changing call is sent once and never
 //! repeated, and it reports its effect ([`effects`]). The port's failures are in [`failures`].
+//!
+//! A router never gets the host's port. It gets the network port of its call, [`CallNetworkRead`]
+//! and [`CallNetwork`], which the port set builds for the call
+//! ([`PortSet::for_call`](crate::port_set::PortSet::for_call)): a call to it takes no context and
+//! goes to the host's port with the call's own, so it reacts to the call's cancellation and
+//! reports its effect to the call. It cannot pause: only the chain port waits for time. Once the
+//! call has ended, it is `call_ended` before anything is sent.
 
 pub mod effects;
 pub mod failures;
 
+use std::rc::Rc;
 use std::time::Duration;
 
 use async_trait::async_trait;
 use x_core::{CallContext, Failure};
+
+use crate::port_set::BoundCall;
 
 /// The HTTP method of a reading call.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -75,12 +85,67 @@ pub trait NetworkRead {
 
 #[async_trait(?Send)]
 pub trait Network: NetworkRead {
-    /// One changing HTTP call; sent once, never retried. Reports [`effects::COMMAND_SENT`] to
-    /// `context` once the call may have reached the server: with its status when an answer
-    /// came, without one when the answer never came.
+    /// One changing HTTP call; sent once, never retried. Checks the cancellation of `context`
+    /// right before the request leaves, with no wait between: a call cancelled by then sends
+    /// nothing, reports nothing and ends with `cancelled`; once the request left, it is not
+    /// aborted. Reports [`effects::COMMAND_SENT`] to `context` once the call may have reached
+    /// the server: with its status when an answer came, without one when the answer never came.
     async fn command(
         &self,
         context: &CallContext,
         request: HttpCommand,
     ) -> Result<HttpAnswer, Failure>;
+}
+
+/// The network port of a call, reading: the host's port with the call's context.
+pub struct CallNetworkRead {
+    network: Rc<dyn NetworkRead>,
+    call: Rc<BoundCall>,
+}
+
+impl CallNetworkRead {
+    /// The port of the call `call`; only the port set builds one.
+    pub(crate) fn bound(network: Rc<dyn NetworkRead>, call: Rc<BoundCall>) -> Self {
+        Self { network, call }
+    }
+
+    /// One reading HTTP call ([`NetworkRead::read`]): `call_ended` once the call ended, and
+    /// `cancelled` as soon as the call is cancelled.
+    pub async fn read(&self, request: HttpRead) -> Result<HttpAnswer, Failure> {
+        self.call.refuse_an_ended_call()?;
+
+        self.call
+            .context()
+            .until_cancelled(self.network.read(request))
+            .await
+    }
+}
+
+/// The network port of a call, full: the reading port and the host's changing call, with the
+/// call's context.
+pub struct CallNetwork {
+    read: Rc<CallNetworkRead>,
+    network: Rc<dyn Network>,
+}
+
+impl CallNetwork {
+    /// The port on the reading port `read`, whose call it shares; only the port set builds one.
+    pub(crate) fn bound(read: Rc<CallNetworkRead>, network: Rc<dyn Network>) -> Self {
+        Self { read, network }
+    }
+
+    /// The reading port this one is built on.
+    pub fn reading(&self) -> Rc<CallNetworkRead> {
+        self.read.clone()
+    }
+
+    /// One changing HTTP call ([`Network::command`]) with the call's context, which gets its
+    /// effect and whose cancellation the host's port checks before the call leaves:
+    /// `call_ended` once the call ended, before anything is sent.
+    pub async fn command(&self, request: HttpCommand) -> Result<HttpAnswer, Failure> {
+        let call = &self.read.call;
+        call.refuse_an_ended_call()?;
+
+        self.network.command(call.context(), request).await
+    }
 }

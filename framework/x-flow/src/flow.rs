@@ -1,8 +1,15 @@
 //! The seven steps of one call (x-spec, "Jeden przebieg wywołania").
 //!
-//! Cancellation is cooperative: the flow hands the caller's signal to the operation in the
-//! context, and every wait of a port reacts to it. The flow's own wait, the person's answer on
-//! a plan, ends at the signal itself.
+//! Cancellation is cooperative: the flow puts the caller's signal in the call's context, to
+//! which the ports of the call are bound, and every wait of a port reacts to it. The flow's own
+//! wait, the person's answer on a plan, ends at the signal itself.
+//!
+//! A call ends when [`CallFlow::call`] returns: the flow holds the call's life
+//! ([`CallLife`](x_ports::port_set::CallLife)) for the whole call and drops it on every way out,
+//! an early return and a panic included, so the ports of the call refuse every operation from
+//! then on (`call_ended`).
+
+use std::rc::Rc;
 
 use korea_core::neutral::{
     CallError, Identity, NetworkNeed, NeutralRouter, PLAN_DIGEST_FIELD, PLAN_FIELD, PlanConsent,
@@ -133,8 +140,9 @@ impl CallFlow {
         let acting_key = acting_key.map(named_key_of);
         let named_keys: Vec<NamedKey> = named_keys.into_iter().map(named_key_of).collect();
 
-        // 4. The ports of the call, bound to its network and keys, the context, and who acts
-        // shown once.
+        // 4. The context, the ports of the call, bound to its network and its context, and who
+        // acts shown once. The call lives while `_life` does: on every way out of this function
+        // it is dropped, and the call's ports refuse every operation from then on.
         let PersonAtHost {
             show_who_acts,
             consent,
@@ -147,14 +155,14 @@ impl CallFlow {
                 chain_id: network.as_ref().map(|network| network.chain_id.clone()),
             });
         }
-        let ports = self.ports.for_call(CallBinding {
-            network,
-            keys: acting_key.iter().chain(&named_keys).cloned().collect(),
-        });
-        let context = CallContext::new(CallContextOptions {
+        let context = Rc::new(CallContext::new(CallContextOptions {
             acting_key,
             named_keys,
             cancellation: options.cancellation,
+        }));
+        let (ports, _life) = self.ports.for_call(CallBinding {
+            network,
+            context: context.clone(),
         });
         let call = Call {
             router,

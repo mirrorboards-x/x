@@ -1,11 +1,12 @@
-//! The call context an operation and the composed chain port receive (x-spec, "Kontekst
-//! wywołania"). Only the call flow builds it (decision X-14).
+//! The call context (x-spec, "Kontekst wywołania"): the call flow builds one for each call,
+//! hands it to the operation and binds the call's ports to it (decision X-14,
+//! `x_ports::port_set::CallBinding`).
 //!
-//! The context gives no authority. The ports the call flow derives for a call are bound to the
-//! call's network and to the keys it names (`x_ports::port_set::CallPorts`); the chain port
-//! signs and talks to a node only by that binding. The context carries what an operation reads:
-//! the keys the call names, the cancellation signal and the effects the changing port calls
-//! reported. A context an operation builds itself changes nowhere a port signs or talks to.
+//! It names who acts and which other keys the call names, which the operation reads, and it
+//! carries the call's cancellation signal and the effects the changing port calls reported. The
+//! ports of the call take no context from the operation: their chain port signs only with a key
+//! this context names, and every port reacts to this context's cancellation and reports its
+//! effects here. A context built anywhere else reaches no port of a call and grants nothing.
 
 use std::cell::RefCell;
 use std::future::Future;
@@ -62,6 +63,12 @@ impl CallContext {
         self.acting_key
             .as_ref()
             .ok_or_else(|| KEY_REQUIRED.failure("this call acts with a key, and none was named"))
+    }
+
+    /// Every key the call names but the acting key, one for each field of its request that
+    /// names one.
+    pub fn named_keys(&self) -> &[NamedKey] {
+        &self.named_keys
     }
 
     /// The key of `label` the call names: the acting key or a key a field of the request

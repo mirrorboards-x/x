@@ -1,6 +1,7 @@
 //! The network port over reqwest with rustls. The host sets the time limits and the largest
 //! answer here, in one place ([`SystemNetworkOptions`]). A reading call that failed before an
-//! answer came is tried again, at most [`READ_ATTEMPTS`] times; a changing call is sent once.
+//! answer came is tried again, at most [`READ_ATTEMPTS`] times; a changing call is sent once,
+//! unless the call was cancelled before it left.
 
 use std::time::Duration;
 
@@ -195,6 +196,12 @@ impl Network for SystemNetwork {
         context: &CallContext,
         request: HttpCommand,
     ) -> Result<HttpAnswer, Failure> {
+        // Ctrl-C up to here sends nothing: the call's cancellation is checked right before the
+        // connection is made and the request leaves, with no wait between.
+        if context.cancellation().is_cancelled() {
+            return Err(Failure::cancelled());
+        }
+
         let call = Call {
             method: Method::POST,
             address: &request.address,

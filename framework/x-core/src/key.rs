@@ -12,7 +12,7 @@ use ripemd::Ripemd160;
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use sha2::{Digest, Sha256};
 use utoipa::openapi::RefOr;
-use utoipa::openapi::schema::{ObjectBuilder, Schema, Type};
+use utoipa::openapi::schema::{ObjectBuilder, Schema, SchemaFormat, Type};
 use utoipa::{PartialSchema, ToSchema};
 
 /// The prefix of every account address of Aura, one for all its networks (A-9).
@@ -27,7 +27,8 @@ pub const LABEL_MOST_CHARACTERS: usize = 72;
 /// file name.
 ///
 /// A field of a request of this type names a key of the signer: the call flow finds such a
-/// field by the label's schema in the contract ([`KeyLabel::SCHEMA_NAME`]) and resolves its key
+/// field by the label's schema in the contract, a reference to [`KeyLabel::SCHEMA_NAME`] or,
+/// where the schema is inlined, its format [`KeyLabel::SCHEMA_FORMAT`], and resolves its key
 /// before the operation runs (decision X-11).
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct KeyLabel(String);
@@ -35,6 +36,10 @@ pub struct KeyLabel(String);
 impl KeyLabel {
     /// The name of the label's schema in a contract.
     pub const SCHEMA_NAME: &'static str = "KeyLabel";
+
+    /// The format of the label's schema: the mark that stays on every copy of it, so a schema
+    /// inlined where a field is declared (a tuple, `#[schema(inline)]`) is still a key label.
+    pub const SCHEMA_FORMAT: &'static str = "key-label";
 
     pub fn parse(text: &str) -> Result<Self, String> {
         let starts_with_a_letter = text
@@ -87,6 +92,7 @@ impl PartialSchema for KeyLabel {
     fn schema() -> RefOr<Schema> {
         let schema = ObjectBuilder::new()
             .schema_type(Type::String)
+            .format(Some(SchemaFormat::Custom(Self::SCHEMA_FORMAT.to_owned())))
             .pattern(Some(format!(
                 "^[a-z][a-z0-9_-]{{0,{}}}$",
                 LABEL_MOST_CHARACTERS - 1

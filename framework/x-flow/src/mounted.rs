@@ -201,14 +201,20 @@ fn mounted_operations<R: NeutralRouter>() -> Vec<MountedOperation> {
 }
 
 /// The fields of a request that name a key of the signer, found in the whole request schema:
-/// a top-level property whose schema is the key label's (`KeyLabel`) or the key label's or
-/// `null` (`Option<KeyLabel>`). They follow from the request's types, so no router lists them.
+/// a top-level property whose schema is the key label's (`KeyLabel`), the key label's or `null`
+/// (`Option<KeyLabel>`), or the key label's as its one alternative. They follow from the
+/// request's types, so no router lists them.
 ///
-/// The scan resolves every `$ref` through the contract's `components` and descends into
-/// `properties`, `items`, `allOf`, `oneOf`, `anyOf` and `additionalProperties`, once per schema,
-/// so a recursive schema ends. A key label anywhere else, e.g. in a nested object
-/// (`Option<Nested>` with `Nested { key: KeyLabel }`), in a list (`Vec<KeyLabel>`), in a
-/// flattened struct (`allOf`) or in another alternative (`oneOf`), is a mistake of the router
+/// A schema is the key label's by a reference to its component or, where utoipa inlined it (a
+/// tuple, `#[schema(inline)]`), by its format, [`KeyLabel::SCHEMA_FORMAT`]. A request that is a
+/// reference is the schema it points at. The scan resolves every `$ref` through the contract's
+/// `components`, a reference to a component the contract lacks panics, and descends into
+/// `properties`, `items`, `prefixItems`, `allOf`, `oneOf`, `anyOf` and `additionalProperties`,
+/// once per component, so a recursive schema ends; the request itself is a component like any
+/// other, so a request that holds itself is walked below its top level too. A key label
+/// anywhere else, e.g. in a nested object (`Option<Nested>` with `Nested { key: KeyLabel }`), in
+/// a list (`Vec<KeyLabel>`), in a tuple (`(KeyLabel, u8)`), in a flattened struct (`allOf`), in
+/// another alternative (`oneOf`) or in a request below its top level, is a mistake of the router
 /// the flow cannot resolve, so mounting it panics: the flow fails closed rather than let an
 /// operation sign with a key it did not resolve (decision X-11).
 fn key_fields_of(
@@ -217,30 +223,34 @@ fn key_fields_of(
     components: &serde_json::Map<String, Value>,
 ) -> Vec<String> {
     let reference = format!("{COMPONENTS}{}", KeyLabel::SCHEMA_NAME);
-    let is_label = |schema: &Value| schema.get("$ref").and_then(Value::as_str) == Some(&reference);
-    let is_null = |schema: &Value| schema.get("type").and_then(Value::as_str) == Some("null");
-    let names_a_key = |schema: &Value| {
-        let alternatives = schema.get("oneOf").and_then(Value::as_array);
-
-        is_label(schema)
-            || matches!(
-                alternatives.map(Vec::as_slice),
-                Some([first, second])
-                    if (is_null(first) && is_label(second)) || (is_label(first) && is_null(second))
-            )
-    };
     let mut scan = LabelScan {
         operation_id,
         reference: &reference,
         components,
-        visited: BTreeSet::from([request.to_owned()]),
+        visited: BTreeSet::new(),
+    };
+    let is_null = |schema: &Value| schema.get("type").and_then(Value::as_str) == Some("null");
+    let names_a_key = |schema: &Value| {
+        let alternatives = schema.get("oneOf").and_then(Value::as_array);
+
+        scan.is_label(schema)
+            || match alternatives.map(Vec::as_slice) {
+                Some([only]) => scan.is_label(only),
+                Some([first, second]) => {
+                    (is_null(first) && scan.is_label(second))
+                        || (scan.is_label(first) && is_null(second))
+                }
+                _ => false,
+            }
     };
 
-    let schema = components.get(request).cloned().unwrap_or(Value::Null);
+    let schema = scan.request_schema(request);
     let mut key_fields = Vec::new();
+    let mut other_fields = Vec::new();
+    let mut other_keywords = Vec::new();
     for (keyword, value) in schema.as_object().into_iter().flatten() {
         if keyword != "properties" {
-            scan.refuse_labels_in(keyword, value, &format!("its `{keyword}`"));
+            other_keywords.push((keyword, value));
             continue;
         }
 
@@ -248,9 +258,16 @@ fn key_fields_of(
             if names_a_key(field) {
                 key_fields.push(name.clone());
             } else {
-                scan.refuse_labels_in_schema(field, &format!("its field `{name}`"));
+                other_fields.push((name, field));
             }
         }
+    }
+
+    for (keyword, value) in other_keywords {
+        scan.refuse_labels_in(keyword, value, &format!("its `{keyword}`"));
+    }
+    for (name, field) in other_fields {
+        scan.refuse_labels_in_schema(field, &format!("its field `{name}`"));
     }
 
     key_fields
@@ -269,7 +286,48 @@ struct LabelScan<'a> {
     visited: BTreeSet<String>,
 }
 
-impl LabelScan<'_> {
+impl<'a> LabelScan<'a> {
+    /// Whether `schema` is the key label's: a reference to its component, or a copy of it,
+    /// which its format marks.
+    fn is_label(&self, schema: &Value) -> bool {
+        schema.get("$ref").and_then(Value::as_str) == Some(self.reference)
+            || schema.get("format").and_then(Value::as_str) == Some(KeyLabel::SCHEMA_FORMAT)
+    }
+
+    /// The component `target` refers to; a reference the contract does not resolve panics.
+    fn component(&self, target: &str) -> (String, &'a Value) {
+        let name = target.strip_prefix(COMPONENTS).unwrap_or(target);
+        let components = self.components;
+        let component = components.get(name).unwrap_or_else(|| {
+            panic!(
+                "the request of {} refers to `{target}`, which the contract's components lack; \
+                 the call flow cannot tell which keys it names (decision X-11)",
+                self.operation_id
+            )
+        });
+
+        (name.to_owned(), component)
+    }
+
+    /// The schema of the request component `request`, its references followed: a request that
+    /// is a reference is the schema it points at.
+    fn request_schema(&self, request: &str) -> Value {
+        let (_, mut schema) = self.component(&format!("{COMPONENTS}{request}"));
+        let mut followed = BTreeSet::from([request.to_owned()]);
+
+        while let Some(target) = schema.get("$ref").and_then(Value::as_str) {
+            let (name, component) = self.component(target);
+            assert!(
+                followed.insert(name),
+                "the request of {} is a reference that leads back to itself",
+                self.operation_id
+            );
+            schema = component;
+        }
+
+        schema.clone()
+    }
+
     /// The keyword `keyword` of a schema, with `value`, reached through `place` of the request:
     /// the keywords that hold schemas are walked; the others hold none.
     fn refuse_labels_in(&mut self, keyword: &str, value: &Value, place: &str) {
@@ -283,7 +341,7 @@ impl LabelScan<'_> {
                     self.refuse_labels_in_schema(schema, place);
                 }
             }
-            "allOf" | "oneOf" | "anyOf" => {
+            "allOf" | "oneOf" | "anyOf" | "prefixItems" => {
                 for schema in value.as_array().into_iter().flatten() {
                     self.refuse_labels_in_schema(schema, place);
                 }
@@ -295,19 +353,17 @@ impl LabelScan<'_> {
 
     /// Panics at a key label in `schema`, reached through `place` of the request.
     fn refuse_labels_in_schema(&mut self, schema: &Value, place: &str) {
+        assert!(
+            !self.is_label(schema),
+            "the request of {} holds a key label in {place}, a shape the call flow does not \
+             resolve; a key label is a top-level field of the request, `KeyLabel` or \
+             `Option<KeyLabel>` (decision X-11)",
+            self.operation_id
+        );
+
         if let Some(target) = schema.get("$ref").and_then(Value::as_str) {
-            assert!(
-                target != self.reference,
-                "the request of {} holds a key label in {place}, a shape the call flow does not \
-                 resolve; a key label is a top-level field of the request, `KeyLabel` or \
-                 `Option<KeyLabel>` (decision X-11)",
-                self.operation_id
-            );
-            let name = target.strip_prefix(COMPONENTS).unwrap_or(target);
-            let components = self.components;
-            if self.visited.insert(name.to_owned())
-                && let Some(component) = components.get(name)
-            {
+            let (name, component) = self.component(target);
+            if self.visited.insert(name) {
                 self.refuse_labels_in_schema(component, place);
             }
         }
@@ -337,10 +393,15 @@ mod tests {
 
     use super::key_fields_of;
 
+    /// The key label's schema as utoipa copies it where it inlines it: its format marks it.
+    fn inlined_label() -> Value {
+        json!({"type": "string", "format": "key-label", "pattern": "^[a-z][a-z0-9_-]{0,71}$"})
+    }
+
     /// The components of a contract: `schemas`, and the key label's own schema.
     fn components(schemas: Value) -> Map<String, Value> {
         let mut components = schemas.as_object().unwrap().clone();
-        components.insert("KeyLabel".to_owned(), json!({"type": "string"}));
+        components.insert("KeyLabel".to_owned(), inlined_label());
 
         components
     }
@@ -451,5 +512,70 @@ mod tests {
             }},
             "Owner": {"type": "object", "properties": {"key": label()}},
         }));
+    }
+
+    /// An inlined label (`#[schema(inline)]`), optional or as utoipa wraps a required one, the
+    /// one alternative of a `oneOf`, is a key field like a referenced one.
+    #[test]
+    fn an_inlined_label_is_a_key_field() {
+        let fields = scan(json!({"Request": {"type": "object", "properties": {
+            "optional": optional(inlined_label()),
+            "required": {"oneOf": [inlined_label()]},
+        }}}));
+
+        assert_eq!(fields, ["optional", "required"]);
+    }
+
+    #[test]
+    #[should_panic(expected = "a key label in its field `pair`")]
+    fn a_label_in_a_tuple_panics() {
+        scan(json!({"Request": {"type": "object", "properties": {
+            "pair": {
+                "type": ["array", "null"],
+                "prefixItems": [inlined_label(), {"type": "integer"}],
+                "items": false,
+            },
+        }}}));
+    }
+
+    #[test]
+    #[should_panic(expected = "a key label in its field `children`")]
+    fn a_label_below_the_top_level_of_a_request_that_holds_itself_panics() {
+        scan(json!({
+            "Request": {"type": "object", "properties": {
+                "key": label(),
+                "children": {"type": "array", "items": reference("Request")},
+            }},
+        }));
+    }
+
+    #[test]
+    fn a_request_that_is_a_reference_is_the_schema_it_points_at() {
+        let fields = scan(json!({
+            "Request": reference("Inner"),
+            "Inner": {"type": "object", "properties": {"key": label()}},
+        }));
+
+        assert_eq!(fields, ["key"]);
+    }
+
+    #[test]
+    #[should_panic(
+        expected = "refers to `#/components/schemas/Request`, which the contract's \
+                               components lack"
+    )]
+    fn a_request_the_components_lack_panics() {
+        scan(json!({"Other": {"type": "object"}}));
+    }
+
+    #[test]
+    #[should_panic(
+        expected = "refers to `#/components/schemas/Missing`, which the contract's \
+                               components lack"
+    )]
+    fn a_reference_the_components_lack_panics() {
+        scan(json!({"Request": {"type": "object", "properties": {
+            "nested": optional(reference("Missing")),
+        }}}));
     }
 }

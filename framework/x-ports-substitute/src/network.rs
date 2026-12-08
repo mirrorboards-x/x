@@ -229,6 +229,12 @@ impl Network for SubstituteNetwork {
         context: &CallContext,
         request: HttpCommand,
     ) -> Result<HttpAnswer, Failure> {
+        // Ctrl-C up to here sends nothing: the call's cancellation is checked right before the
+        // request leaves.
+        if context.cancellation().is_cancelled() {
+            return Err(Failure::cancelled());
+        }
+
         let call = ReceivedCall {
             method: "POST".to_owned(),
             address: request.address.clone(),

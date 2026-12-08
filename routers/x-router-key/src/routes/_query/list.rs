@@ -28,12 +28,34 @@ pub struct Key {
     pub public_key: String,
     /// The account address of the key, `aura1…`.
     pub address: String,
-    /// Where the key signs: `every_chain`, `local_networks` (the chains of networks of the kind
-    /// `local`, as the localnet keys do) or `chain` (only the chain `chain_id`, as a vault's
-    /// key does). The call flow refuses a key for another chain before anything is sent.
-    pub signs_for: String,
-    /// The one chain of a key that signs for `chain`; `null` for the other bindings.
-    pub chain_id: Option<String>,
+    /// Where the key signs. The call flow refuses a key for another chain before anything is
+    /// sent.
+    pub signs_for: SignsFor,
+}
+
+/// Where a key signs, one of three kinds.
+#[derive(Debug, Serialize, ToSchema)]
+#[schema(as = KeySignsFor)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum SignsFor {
+    /// Every chain.
+    EveryChain,
+    /// The chains of networks of the kind `local` only, as the localnet keys do.
+    LocalNetworks,
+    /// The chain `chain_id` only, as a vault's key does.
+    Chain { chain_id: String },
+}
+
+impl From<&x_ports::signer::SignsFor> for SignsFor {
+    fn from(signs_for: &x_ports::signer::SignsFor) -> Self {
+        match signs_for {
+            x_ports::signer::SignsFor::EveryChain => Self::EveryChain,
+            x_ports::signer::SignsFor::LocalNetworks => Self::LocalNetworks,
+            x_ports::signer::SignsFor::Chain(chain_id) => Self::Chain {
+                chain_id: chain_id.clone(),
+            },
+        }
+    }
 }
 
 #[derive(Debug, OperationError)]
@@ -61,8 +83,7 @@ pub async fn handler(
             label: key.label.to_string(),
             public_key: key.public_key.to_hex(),
             address: key.public_key.address().to_string(),
-            signs_for: key.signs_for.name().to_owned(),
-            chain_id: key.signs_for.chain_id().map(str::to_owned),
+            signs_for: SignsFor::from(&key.signs_for),
         })
         .collect();
 

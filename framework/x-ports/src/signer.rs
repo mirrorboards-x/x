@@ -70,24 +70,6 @@ impl SignsFor {
         }
     }
 
-    /// The binding's name, as `x key list` shows it: `every_chain`, `local_networks` or
-    /// `chain`.
-    pub fn name(&self) -> &'static str {
-        match self {
-            Self::EveryChain => "every_chain",
-            Self::LocalNetworks => "local_networks",
-            Self::Chain(_) => "chain",
-        }
-    }
-
-    /// The one chain a key bound to one chain signs for; `None` for the other bindings.
-    pub fn chain_id(&self) -> Option<&str> {
-        match self {
-            Self::Chain(chain_id) => Some(chain_id),
-            Self::EveryChain | Self::LocalNetworks => None,
-        }
-    }
-
     /// The chains, as a refusal names them.
     pub fn describe(&self) -> String {
         match self {

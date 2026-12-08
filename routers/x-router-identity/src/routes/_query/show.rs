@@ -37,7 +37,7 @@ pub enum Error {
 /// The identity of a name, as the registry holds it.
 #[operation(summary = "Show the identity of a name", identity = "none")]
 pub async fn handler(
-    context: &CallContext,
+    _context: &CallContext,
     ports: &IdentityPortsRead,
     request: Request,
 ) -> Result<Response, Refused<Error>> {
@@ -45,7 +45,7 @@ pub async fn handler(
         name: request.name.clone(),
     };
 
-    let found = match ports.chain.query(context, IDENTITY_BY_NAME, &query).await {
+    let found = match ports.chain.query(IDENTITY_BY_NAME, &query).await {
         Ok(found) => found,
         Err(ChainError::Refused(refusal)) if is_identity_not_found(&refusal) => {
             return Err(Error::IdentityNotFound { name: request.name }.into());

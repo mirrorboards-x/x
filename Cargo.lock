@@ -3223,6 +3223,7 @@ dependencies = [
 name = "xvault-ports-ctap"
 version = "0.1.0"
 dependencies = [
+ "ciborium",
  "xvault-core",
  "xvault-format",
  "xvault-ports",

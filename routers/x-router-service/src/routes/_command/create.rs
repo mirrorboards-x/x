@@ -103,7 +103,7 @@ pub(crate) async fn checked_message(
     let query = QueryIdentityByNameRequest {
         name: identity.to_owned(),
     };
-    let found = match chain.query(context, IDENTITY_BY_NAME, &query).await {
+    let found = match chain.query(IDENTITY_BY_NAME, &query).await {
         Ok(found) => found,
         Err(ChainError::Refused(refusal)) if is_not_found(&refusal) => {
             return Err(Error::IdentityNotFound { identity: identity.to_owned() }.into());
@@ -125,7 +125,7 @@ pub(crate) async fn checked_message(
     let query = QueryServiceByAddressRequest {
         address: request.address.clone(),
     };
-    match chain.query(context, SERVICE_BY_ADDRESS, &query).await {
+    match chain.query(SERVICE_BY_ADDRESS, &query).await {
         Ok(_) => {
             return Err(Error::ServiceNameTaken {
                 address: request.address.clone(),
@@ -200,9 +200,7 @@ pub async fn handler(
 
     let submitted = ports
         .chain
-        .submit(
-            context,
-            &context.required_acting_key()?.label,
+        .submit(&context.required_acting_key()?.label,
             vec![TxMessage::of(&planned.message)],
             &planned.estimate,
         )

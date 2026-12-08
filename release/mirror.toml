@@ -33,4 +33,4 @@ rev = "856c3952a91ce63424743613ebd4fea48f9c70ef"
 [[repositories]]
 git = "git@github.com:mirrorboards-xvault/xvault.git"
 path = "mirrorboards/mirrorboards-xvault/xvault"
-rev = "5fe84897f6d3bdc598983881adc1a94bfce92d04"
+rev = "6493c120766728fcee3d6c45280320c068865cf9"

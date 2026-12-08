@@ -4,10 +4,18 @@
 //! A host builds [`PortSet`] once from the simple ports it implements, [`SimplePorts`]. The set
 //! holds the signer and gives it out only to read, through [`PortSet::signer`]: no value outside
 //! this crate can approve with it. The call flow derives the ports of each call from the set,
-//! [`PortSet::for_call`], bound to the call's network and to the keys it names
-//! ([`CallBinding`]). Their chain port signs only with a bound key, for the bound network's
-//! chain, through the bound network's node; nothing reachable from them widens or rebinds the
-//! binding, and no operation gets a value from which a chain port could be built again.
+//! [`PortSet::for_call`], bound to the call's network and to its own context ([`CallBinding`]):
+//! the keys the call names, its cancellation and the sink of its effects. Their chain port signs
+//! only with a key the context names, for the bound network's chain, through the bound network's
+//! node; their network port sends through the host's with the call's context. No port of a call
+//! takes a context from the operation, so the cancellation it reacts to and the effects it
+//! reports are always the call's, and nothing reachable from the ports widens or rebinds the
+//! binding.
+//!
+//! A call ends: [`PortSet::for_call`] gives the call's life ([`CallLife`]) beside its ports, and
+//! when the flow drops it, the call has ended. From then on every operation of the call's chain
+//! and network ports is `call_ended` ([`failures::CALL_ENDED`]) before anything is read,
+//! simulated, signed or sent, so ports an operation kept are worth nothing in a later call.
 //!
 //! [`CallPorts`] holds the full versions, and [`CallPorts::read`] gives [`CallPortsRead`], the
 //! same ports in their reading versions only (decision X-7). The signer is in both only to read:
@@ -16,17 +24,21 @@
 //! `<Scope>Ports`, filled from [`CallPorts`] ([`FromCallPorts`]). A router without commands has
 //! none, and Korea's `NoCommandPorts` stands in for it.
 
-use std::cell::RefCell;
+pub mod failures;
+
+use std::cell::{Cell, RefCell};
 use std::collections::BTreeMap;
 use std::rc::Rc;
 use std::sync::Arc;
 
 use korea_core::neutral::NoCommandPorts;
-use x_core::{NamedKey, Network as NetworkDescription};
+use x_core::failures::{KEY_NOT_NAMED, NETWORK_REQUIRED};
+use x_core::{CallContext, Failure, KeyLabel, NamedKey, Network as NetworkDescription};
 
+use self::failures::CALL_ENDED;
 use crate::chain::{Chain, ChainLimits, ChainRead};
 use crate::clock::Clock;
-use crate::network::{Network, NetworkRead};
+use crate::network::{CallNetwork, CallNetworkRead, Network, NetworkRead};
 use crate::signer::{Signer, SignerRead};
 
 /// What a host implements, in the full versions; the reading ones are the same values.
@@ -49,18 +61,84 @@ pub struct PortSet {
 }
 
 /// What the ports of one call are bound to: the network the call talks to, `None` for a call
-/// that reaches none, and every key the call names, the acting key and each key a field of its
-/// request points at (decision X-11).
-#[derive(Debug, Clone, PartialEq, Eq)]
+/// that reaches none, and the call's own context, which the operation gets too. The context
+/// names every key the call names, the acting key and each key a field of its request points at
+/// (decision X-11), and carries the call's cancellation and the sink of its effects.
 pub struct CallBinding {
     pub network: Option<NetworkDescription>,
-    pub keys: Vec<NamedKey>,
+    pub context: Rc<CallContext>,
+}
+
+/// The life of one call: the call runs while this value lives, and has ended once it is
+/// dropped. The call flow holds it for the whole call and drops it when the call returns, also
+/// on an early return and on a panic. Only [`PortSet::for_call`] makes one, and no port of the
+/// call holds it.
+#[must_use = "the call ends, and its ports refuse every operation, once its life is dropped"]
+pub struct CallLife {
+    call: Rc<BoundCall>,
+}
+
+impl Drop for CallLife {
+    fn drop(&mut self) {
+        self.call.live.set(false);
+    }
+}
+
+/// One call as its ports see it: the binding and whether the call still runs. The chain and
+/// network ports of the call share it.
+pub(crate) struct BoundCall {
+    network: Option<NetworkDescription>,
+    context: Rc<CallContext>,
+    live: Cell<bool>,
+}
+
+impl BoundCall {
+    /// `call_ended` once the call ended: every operation of a port of the call asks first.
+    pub(crate) fn refuse_an_ended_call(&self) -> Result<(), Failure> {
+        if self.live.get() {
+            return Ok(());
+        }
+
+        Err(CALL_ENDED.failure(
+            "the operation used a port of a call that has ended; nothing was read, simulated, \
+             signed or sent",
+        ))
+    }
+
+    /// The call's own context: its cancellation, and the sink of the effects its ports report.
+    pub(crate) fn context(&self) -> &CallContext {
+        &self.context
+    }
+
+    /// The bound network: `network_required` for a call that reaches none.
+    pub(crate) fn network(&self) -> Result<&NetworkDescription, Failure> {
+        self.network.as_ref().ok_or_else(|| {
+            NETWORK_REQUIRED.failure("this call reaches a network, and none was named")
+        })
+    }
+
+    /// The key of `label` the call names: `key_not_named` for any other label.
+    pub(crate) fn key(&self, label: &KeyLabel) -> Result<&NamedKey, Failure> {
+        let context = &self.context;
+
+        context
+            .acting_key()
+            .into_iter()
+            .chain(context.named_keys())
+            .find(|key| key.label == *label)
+            .ok_or_else(|| {
+                KEY_NOT_NAMED.failure(format!(
+                    "the call names no key `{label}`: neither --key nor a field of its request \
+                     points at it, so nothing is signed with it"
+                ))
+            })
+    }
 }
 
 /// The ports of one call in the full versions: the ports of commands. A clone shares them.
 #[derive(Clone)]
 pub struct CallPorts {
-    pub network: Rc<dyn Network>,
+    pub network: Rc<CallNetwork>,
     pub clock: Arc<dyn Clock>,
     pub signer: Rc<dyn SignerRead>,
     pub chain: Rc<Chain>,
@@ -70,7 +148,7 @@ pub struct CallPorts {
 /// that changes anything.
 #[derive(Clone)]
 pub struct CallPortsRead {
-    pub network: Rc<dyn NetworkRead>,
+    pub network: Rc<CallNetworkRead>,
     pub clock: Arc<dyn Clock>,
     pub signer: Rc<dyn SignerRead>,
     pub chain: Rc<ChainRead>,
@@ -98,25 +176,39 @@ impl PortSet {
         self.signer.clone()
     }
 
-    /// The ports of one call, bound to `binding`. The chain port, built here and nowhere else,
-    /// signs only with a key of `binding.keys`, for the chain of `binding.network`.
-    pub fn for_call(&self, binding: CallBinding) -> CallPorts {
-        let network: Rc<dyn NetworkRead> = self.network.clone();
+    /// The ports of one call, bound to `binding`, and the call's life: once it is dropped, the
+    /// call has ended and its ports refuse every operation with `call_ended`. The chain port,
+    /// built here and nowhere else, signs only with a key the binding's context names, for the
+    /// chain of `binding.network`.
+    pub fn for_call(&self, binding: CallBinding) -> (CallPorts, CallLife) {
+        let call = Rc::new(BoundCall {
+            network: binding.network,
+            context: binding.context,
+            live: Cell::new(true),
+        });
+
+        let network_read: Rc<dyn NetworkRead> = self.network.clone();
         let chain_read = Rc::new(ChainRead::bound(
-            network,
+            network_read.clone(),
             self.clock.clone(),
             self.limits,
             self.node_chain_ids.clone(),
-            binding,
+            call.clone(),
         ));
         let chain = Chain::bound(chain_read, self.network.clone(), self.signer.clone());
+        let network = CallNetwork::bound(
+            Rc::new(CallNetworkRead::bound(network_read, call.clone())),
+            self.network.clone(),
+        );
 
-        CallPorts {
-            network: self.network.clone(),
+        let ports = CallPorts {
+            network: Rc::new(network),
             clock: self.clock.clone(),
             signer: self.signer(),
             chain: Rc::new(chain),
-        }
+        };
+
+        (ports, CallLife { call })
     }
 }
 
@@ -124,7 +216,7 @@ impl CallPorts {
     /// The same ports in their reading versions.
     pub fn read(&self) -> CallPortsRead {
         CallPortsRead {
-            network: self.network.clone(),
+            network: self.network.reading(),
             clock: self.clock.clone(),
             signer: self.signer.clone(),
             chain: self.chain.reading(),

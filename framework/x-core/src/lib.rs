@@ -6,7 +6,7 @@
 //! request names by a field of the type [`KeyLabel`]; it also carries the cancellation signal
 //! ([`Cancellation`]) and the list of effects the changing port calls reported ([`Effect`]). It
 //! gives no access to the surroundings and no authority: the ports of a call are bound to the
-//! call's network ([`Network`]) and keys, and they are what reaches the surroundings.
+//! call's network ([`Network`]) and to its context, and they are what reaches the surroundings.
 //!
 //! Every failure is Korea's neutral [`Failure`] with a kind from [`ErrorKind`] (decision X-16);
 //! the framework's own codes are listed in [`failures`].

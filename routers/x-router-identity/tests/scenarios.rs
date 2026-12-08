@@ -854,8 +854,9 @@ async fn a_first_transaction_whose_send_fails_in_the_block_creates_no_identity()
 #[scenario]
 async fn a_first_transaction_that_runs_out_of_gas_creates_no_identity() {
     let world = ExampleWorld::new();
-    // The simulation answers far less gas than the block uses.
-    world.node.script_simulated_gas(vec![10_000]);
+    // The simulation answers far less gas than the block uses, and more than its ante handler
+    // uses: the ante handler passes in the block and takes the fee, and the messages run out.
+    world.node.script_simulated_gas(vec![30_000]);
     let signer = Watched::new(|_| {});
     let flow = flow_with(&world, signer.clone(), world.networks());
     let alice = substitute_public_key("alice").address();
@@ -868,10 +869,10 @@ async fn a_first_transaction_that_runs_out_of_gas_creates_no_identity() {
     assert_eq!(refused.code, "chain_refused");
     for text in [
         "codespace sdk, code 11: out of gas in location",
-        "gasWanted: 15000",
+        "gasWanted: 45000",
         "the identity beta-team does not exist, and the acting key paid the fee of the refused \
          transaction",
-        "375 uakt",
+        "1125 uakt",
     ] {
         assert!(refused.message.contains(text), "{refused:?}");
     }
@@ -880,8 +881,75 @@ async fn a_first_transaction_that_runs_out_of_gas_creates_no_identity() {
     assert_eq!(shown.code, "identity_not_found");
     assert_eq!(
         world.node.account(&alice).unwrap().balances,
-        vec![("uakt".to_owned(), 1_000_000_000 - 375)]
+        vec![("uakt".to_owned(), 1_000_000_000 - 1_125)]
     );
+}
+
+/// The node behind a server that takes every broadcast at `check_tx` and answers its block as
+/// a chain whose ante handler refused it there answers: a sequence another transaction of the
+/// block used first, and no event, so no fee was taken. The node never sees the transaction.
+struct AnteRefusesInTheBlock {
+    node: Rc<SubstituteNode>,
+}
+
+impl SubstituteServer for AnteRefusesInTheBlock {
+    fn answer(&self, call: &ReceivedCall) -> ServerAnswer {
+        let request: Value = serde_json::from_slice(&call.body).unwrap();
+        let result = match request["method"].as_str() {
+            Some("broadcast_tx_sync") => {
+                json!({"code": 0, "data": "", "log": "", "codespace": "", "hash": ""})
+            }
+            Some("tx") => json!({"hash": "", "height": "1201", "index": 0, "tx_result": {
+                "code": 32, "data": null, "codespace": "sdk", "info": "",
+                "log": "account sequence mismatch, expected 1, got 0: incorrect account sequence",
+                "gas_wanted": "150000", "gas_used": "0", "events": [],
+            }}),
+            _ => return self.node.answer(call),
+        };
+        let body = json!({"jsonrpc": "2.0", "id": 1, "result": result});
+
+        ServerAnswer::Answer(HttpAnswer {
+            status: 200,
+            body: serde_json::to_vec(&body).unwrap(),
+        })
+    }
+}
+
+/// A first transaction the chain's ante handler refuses in the block wrote nothing: the error
+/// says the identity does not exist and that the refused transaction paid no fee, and the
+/// acting key's balance and sequence are whole.
+#[scenario]
+async fn a_first_transaction_the_ante_handler_refuses_in_the_block_pays_no_fee() {
+    let world = ExampleWorld::new();
+    world.network.place(
+        &Network::built_in(LOCALNET).unwrap().rpc,
+        Rc::new(AnteRefusesInTheBlock {
+            node: world.node.clone(),
+        }),
+    );
+    let flow = flow_on(&world);
+    let bob = substitute_public_key("bob").address();
+
+    let refused = flow
+        .call(create("beta-team", Some("bob"), Consent::GivenInAdvance))
+        .await
+        .unwrap_err();
+
+    assert_eq!(refused.code, "chain_refused");
+    for text in [
+        "whose ante handler refused it, so it changed nothing and paid no fee",
+        "the identity beta-team does not exist, and the refused transaction",
+        "paid no fee, since the chain's ante handler refused it",
+    ] {
+        assert!(refused.message.contains(text), "{refused:?}");
+    }
+    assert!(!refused.message.contains("paid the fee"), "{refused:?}");
+    let account = world.node.account(&bob).unwrap();
+    assert_eq!(
+        (account.sequence, account.balances),
+        (0, vec![("uakt".to_owned(), 25_000_000)])
+    );
+    assert!(world.node.delivered_fees().is_empty());
 }
 
 /// The plan's simulation runs the messages in order on a copy of the state: a transfer the

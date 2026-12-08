@@ -42,14 +42,14 @@ pub enum Error {
     presentation(list = "services", name = "address")
 )]
 pub async fn handler(
-    context: &CallContext,
+    _context: &CallContext,
     ports: &ServicePortsRead,
     request: Request,
 ) -> Result<Response, Refused<Error>> {
     let query = QueryIdentityByNameRequest {
         name: request.identity.clone(),
     };
-    let found = match ports.chain.query(context, IDENTITY_BY_NAME, &query).await {
+    let found = match ports.chain.query(IDENTITY_BY_NAME, &query).await {
         Ok(found) => found,
         Err(ChainError::Refused(refusal)) if is_not_found(&refusal) => {
             return Err(Error::IdentityNotFound { identity: request.identity }.into());
@@ -63,9 +63,7 @@ pub async fn handler(
 
     let services = ports
         .chain
-        .query_every_page(
-            context,
-            SERVICES_BY_IDENTITY,
+        .query_every_page(SERVICES_BY_IDENTITY,
             |pagination| QueryServicesByIdentityRequest {
                 identity_id,
                 pagination: Some(pagination),

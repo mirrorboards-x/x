@@ -98,6 +98,10 @@ pub async fn check_network(under_test: &mut dyn NetworkUnderTest) -> Result<(), 
         a_command_is_sent_once_and_reports_its_effect(under_test).await,
     );
     suite.record(
+        "a_command_of_a_cancelled_call_is_not_sent",
+        a_command_of_a_cancelled_call_is_not_sent(under_test).await,
+    );
+    suite.record(
         "a_command_without_an_answer_is_not_repeated",
         a_command_without_an_answer_is_not_repeated(under_test).await,
     );
@@ -284,6 +288,45 @@ pub async fn a_command_is_sent_once_and_reports_its_effect(
         context.effects_as_json(),
         vec![json!({"kind": "command_sent", "address": address, "status": 200})],
     )
+}
+
+/// The port checks the call's cancellation right before the request leaves: a command of a
+/// cancelled call reaches nothing, reports no effect and ends with `cancelled`.
+pub async fn a_command_of_a_cancelled_call_is_not_sent(
+    under_test: &mut dyn NetworkUnderTest,
+) -> Result<(), Broken> {
+    let network = under_test.network();
+    let address = under_test
+        .endpoint(TestEndpoint::Answer {
+            status: 200,
+            body: b"done".to_vec(),
+        })
+        .await;
+    let cancellation = Cancellation::new();
+    cancellation.cancel();
+    let context = CallContext::new(CallContextOptions {
+        acting_key: None,
+        named_keys: Vec::new(),
+        cancellation,
+    });
+
+    let outcome = network.command(&context, command_to(&address)).await;
+
+    match outcome {
+        Ok(answer) => {
+            return Err(Broken::new(format!(
+                "a cancelled command was sent and answered {}",
+                answer.status
+            )));
+        }
+        Err(failure) => expect_equal("the code", failure.code.as_str(), "cancelled")?,
+    }
+    expect_equal(
+        "the calls received",
+        under_test.received(&address).await.len(),
+        0,
+    )?;
+    expect_equal("the effects", context.effects_as_json(), Vec::new())
 }
 
 pub async fn a_command_without_an_answer_is_not_repeated(

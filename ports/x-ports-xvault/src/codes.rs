@@ -112,6 +112,7 @@ mod tests {
             Code::IdentityExists,
             Code::VaultExists,
             Code::HardwareKeyFull,
+            Code::HardwareKeyCredProtectUnsupported,
         ];
 
         for code in unknown {

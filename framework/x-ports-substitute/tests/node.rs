@@ -2,8 +2,10 @@
 //! the ante handler in the SDK's order, which writes nothing when it fails; a `MsgSend` its
 //! sender does not sign refused by the ante handler, never in the block; a simulation without a
 //! fee that uses less gas than the block; a transaction past its gas limit refused in the block
-//! with the SDK's `out of gas`, its fee kept and its messages undone; and a deleted identity that
-//! refuses an acceptance with the module's `identity deleted`. Natively and as WASM:
+//! with the SDK's `out of gas`, its fee kept, the ante handler's events in its result and its
+//! messages undone, unless its ante handler itself runs out of gas, which writes nothing; the
+//! public keys of every signer checked before any sequence; and a deleted identity that refuses
+//! an acceptance with the module's `identity deleted`. Natively and as WASM:
 //! `bin/test-scenarios.sh framework/x-ports-substitute node`.
 
 use aura_chain_sdk::aura::identity::v1::{KeyRole, MsgAcceptKey, MsgCreateIdentity};
@@ -23,7 +25,9 @@ use prost::{Message, Name};
 use serde_json::{Value, json};
 use x_ports::network::HttpAnswer;
 use x_ports::signer::{Approval, Signer as _};
-use x_ports_substitute::chain_node::{GAS_OF_THE_FEE_DEDUCTION, NodeAccount};
+use x_ports_substitute::chain_node::{
+    GAS_OF_THE_ANTE_HANDLER, GAS_OF_THE_FEE_DEDUCTION, NodeAccount,
+};
 use x_ports_substitute::network::{ReceivedCall, ServerAnswer, SubstituteServer as _};
 use x_ports_substitute::signer::substitute_public_key;
 use x_ports_substitute::{ExampleWorld, SubstituteSigner};
@@ -306,9 +310,9 @@ async fn a_simulation_without_a_fee_uses_less_gas_than_one_with_a_fee() {
     assert_eq!(with - without, GAS_OF_THE_FEE_DEDUCTION);
 }
 
-/// A transaction that uses more gas than its limit is refused in the block with the SDK's
-/// `out of gas`: the block keeps its fee and moves its sequence on, and its messages change
-/// nothing.
+/// A transaction whose messages use more gas than its limit, past the ante handler's, is
+/// refused in the block with the SDK's `out of gas`: the block keeps its fee and moves its
+/// sequence on, its result holds the ante handler's events, and its messages change nothing.
 #[scenario]
 async fn a_transaction_past_its_gas_limit_runs_out_of_gas_in_the_block() {
     let world = ExampleWorld::new();
@@ -317,7 +321,12 @@ async fn a_transaction_past_its_gas_limit_runs_out_of_gas_in_the_block() {
 
     let checked = broadcast(
         &world,
-        &tx_bytes(&bobs("3750", 1_000), vec![send_one("bob", "alice")], true).await,
+        &tx_bytes(
+            &bobs("3750", GAS_OF_THE_ANTE_HANDLER),
+            vec![send_one("bob", "alice")],
+            true,
+        )
+        .await,
     );
     let result = tx_result(&world, &checked);
 
@@ -330,9 +339,28 @@ async fn a_transaction_past_its_gas_limit_runs_out_of_gas_in_the_block() {
         result["log"]
             .as_str()
             .unwrap()
-            .starts_with("out of gas in location: WriteFlat; gasWanted: 1000, gasUsed: 100000"),
+            .starts_with("out of gas in location: WriteFlat; gasWanted: 30000, gasUsed: 100000"),
         "{result}"
     );
+    let ante_events: Vec<Value> = result["events"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|event| event["type"] == "tx")
+        .map(|event| event["attributes"][0]["key"].clone())
+        .collect();
+    assert_eq!(
+        ante_events,
+        [json!("fee"), json!("acc_seq"), json!("signature")]
+    );
+    let fee_payer = result["events"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .flat_map(|event| event["attributes"].as_array().unwrap())
+        .find(|attribute| attribute["key"] == "fee_payer")
+        .map(|attribute| attribute["value"].clone());
+    assert_eq!(fee_payer, Some(json!(bob.to_string())), "{result}");
     let account = world.node.account(&bob).unwrap();
     assert_eq!(
         (account.sequence, account.balances),
@@ -343,6 +371,107 @@ async fn a_transaction_past_its_gas_limit_runs_out_of_gas_in_the_block() {
         vec![("uakt".to_owned(), 1_000_000_000)]
     );
     assert_eq!(world.node.delivered_fees().len(), 1);
+}
+
+/// A transaction whose limit even its ante handler's gas passes is refused by the ante handler
+/// with the SDK's `out of gas`, at `check_tx` as on the chain: nothing is written, no fee and
+/// no sequence, and nothing reaches a block.
+#[scenario]
+async fn an_ante_handler_past_the_gas_limit_writes_nothing() {
+    let world = ExampleWorld::new();
+    let bob = substitute_public_key("bob").address();
+
+    let checked = broadcast(
+        &world,
+        &tx_bytes(
+            &bobs("3750", GAS_OF_THE_ANTE_HANDLER - 1),
+            vec![send_one("bob", "alice")],
+            true,
+        )
+        .await,
+    );
+
+    assert_eq!(
+        (checked["codespace"].clone(), checked["code"].clone()),
+        (json!("sdk"), json!(11))
+    );
+    assert!(
+        checked["log"]
+            .as_str()
+            .unwrap()
+            .starts_with("out of gas in location: WriteFlat; gasWanted: 29999, gasUsed: 30000"),
+        "{checked}"
+    );
+    let account = world.node.account(&bob).unwrap();
+    assert_eq!(
+        (account.sequence, account.balances),
+        (0, vec![("uakt".to_owned(), 25_000_000)])
+    );
+    assert!(world.node.delivered_fees().is_empty());
+}
+
+/// The ante handler checks the public key of every signer before the sequence of any, as the
+/// SDK's `SetPubKeyDecorator` runs before its `SigVerificationDecorator`: a transaction whose
+/// first signer is at a wrong sequence and whose second signer's info holds another key is
+/// refused for the key.
+#[scenario]
+async fn the_public_keys_of_every_signer_are_checked_before_any_sequence() {
+    let world = ExampleWorld::new();
+    let bob = substitute_public_key("bob").address();
+    let create = any_of(&MsgCreateIdentity {
+        control_key: bob.to_string(),
+        name: "beta-team".to_owned(),
+        active_key: bob.to_string(),
+    });
+    let signer_info = |key: &str, sequence: u64| SignerInfo {
+        public_key: Some(any_of(&PubKey {
+            key: substitute_public_key(key).as_bytes().to_vec().into(),
+        })),
+        mode_info: Some(ModeInfo {
+            sum: Some(Sum::Single(Single {
+                mode: SignMode::Direct as i32,
+            })),
+        }),
+        sequence,
+    };
+    let tx = TxRaw {
+        body_bytes: TxBody {
+            messages: vec![create, send_one("alice", "bob")],
+            ..Default::default()
+        }
+        .encode_to_vec()
+        .into(),
+        auth_info_bytes: AuthInfo {
+            // `bob` at a wrong sequence, and `carol`'s key in `alice`'s place.
+            signer_infos: vec![signer_info("bob", 5), signer_info("carol", 3)],
+            fee: Some(Fee {
+                amount: vec![Coin {
+                    denom: "uakt".to_owned(),
+                    amount: "3750".to_owned(),
+                }],
+                gas_limit: 300_000,
+                ..Default::default()
+            }),
+            ..Default::default()
+        }
+        .encode_to_vec()
+        .into(),
+        signatures: vec![vec![1; 64].into(), vec![1; 64].into()],
+    };
+
+    let checked = broadcast(&world, &tx.encode_to_vec());
+
+    assert_eq!(
+        (checked["codespace"].clone(), checked["code"].clone()),
+        (json!("sdk"), json!(8))
+    );
+    assert!(
+        checked["log"]
+            .as_str()
+            .unwrap()
+            .contains("with signer index: 1"),
+        "{checked}"
+    );
 }
 
 /// A deleted identity is a tombstone: an acceptance of a role of it is refused in the block with

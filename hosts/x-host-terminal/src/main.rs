@@ -30,10 +30,11 @@ fn main() -> ExitCode {
         }
     };
 
-    // Ctrl-C cancels the call from here on: every wait, a question to the person included,
-    // ends with `cancelled`.
+    // Ctrl-C cancels the call from here on, at once, from a thread of its own: every wait, a
+    // question to the person and the signer's question included, ends with `cancelled`, and a
+    // request about to leave is not sent.
     let cancellation = Cancellation::new();
-    if let Err(error) = cancel_on_interrupt(&runtime, cancellation.clone()) {
+    if let Err(error) = cancel_on_interrupt(cancellation.clone()) {
         terminal.tell(&format!("x: Ctrl-C cannot be caught: {error}\n"));
         return ExitStatus::Error.into();
     }

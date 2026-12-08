@@ -17,3 +17,19 @@ pub async fn handler(_request: Request) -> u64 {
     let _ = std::convert::identity!(unsafe { LAST });
     unsafe { LAST }
 }
+
+include!("stash.txt");
+
+#[path = "elsewhere.txt"]
+mod elsewhere;
+
+#[cfg_attr(test, path = "other.txt")]
+mod other;
+
+macro_rules! hidden {
+    () => {
+        #[path = "hidden.txt"]
+        mod hidden;
+        const _: &str = core::include_str!("secret.txt");
+    };
+}

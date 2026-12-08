@@ -48,7 +48,7 @@ pub(crate) async fn planned(
     let message = checked_message(context, chain, request).await?;
 
     let params = chain
-        .query(context, PARAMS, &QueryParamsRequest {})
+        .query(PARAMS, &QueryParamsRequest {})
         .await
         .map_err(Failure::from)?
         .params
@@ -56,7 +56,7 @@ pub(crate) async fn planned(
     let deposit = coin_of(params.service_deposit)?;
 
     let estimate = chain
-        .estimate(context, &context.required_acting_key()?.label, &[TxMessage::of(&message)])
+        .estimate(&context.required_acting_key()?.label, &[TxMessage::of(&message)])
         .await
         .map_err(|error| refusal_of(error, request, &message))?;
     let gas = SafeInteger::try_from(estimate.gas_wanted())?;

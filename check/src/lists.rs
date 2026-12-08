@@ -183,12 +183,6 @@ pub const MIRROR_CONFIGURATION: &str = "mirror.toml";
 /// (decision X-9).
 pub const CHAIN_TYPE_CRATES: &[&str] = &["prost-build", "tonic", "cosmos-sdk-proto", "cosmrs"];
 
-/// The one crate that builds a call context (decision X-14).
-pub const CALL_FLOW: &str = "x-flow";
-
-/// The types whose value is a call context, built by a call or a struct literal.
-pub const CALL_CONTEXT_TYPES: &[&str] = &["CallContext", "CallContextOptions"];
-
 /// Korea's registry: what calls an operation's handler. Only x-flow reaches it (decision X-14).
 pub const KOREA_REGISTRY: &[&str] = &[
     "korea_core::neutral::query",

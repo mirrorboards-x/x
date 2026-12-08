@@ -32,11 +32,11 @@ pub enum Error {}
 /// The node's own status, read with CometBFT's `status`.
 #[operation(summary = "Show the node of the network: chain, height and version", identity = "none")]
 pub async fn handler(
-    context: &CallContext,
+    _context: &CallContext,
     ports: &ChainPortsRead,
     _request: Request,
 ) -> Result<Response, Refused<Error>> {
-    let status = ports.chain.status(context).await?;
+    let status = ports.chain.status().await?;
     let height = SafeInteger::try_from(status.height)
         .map_err(|failure| NODE_ANSWER_UNREADABLE.failure(failure.message))?;
 

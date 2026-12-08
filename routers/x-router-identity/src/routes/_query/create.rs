@@ -88,13 +88,13 @@ pub(crate) async fn planned(
     let other_key = other_active_key(context, request)?;
     let funds = active_key_funds_of(request, other_key)?;
     let message = message_of(context, request, other_key)?;
-    refuse_what_is_taken(context, chain, &message).await?;
+    refuse_what_is_taken(chain, &message).await?;
 
     let price_query = QueryNamePriceRequest {
         name: request.name.clone(),
     };
     let price = chain
-        .query(context, NAME_PRICE, &price_query)
+        .query(NAME_PRICE, &price_query)
         .await
         .map_err(|error| refusal_of(error, &message))?;
     let name_price = coin_of(price.price)?;
@@ -139,7 +139,7 @@ pub(crate) async fn planned(
     };
 
     let estimate = chain
-        .estimate(context, &acting.label, &messages)
+        .estimate(&acting.label, &messages)
         .await
         .map_err(|error| refusal_of(error, &message))?;
     let gas = SafeInteger::try_from(estimate.gas_wanted())?;

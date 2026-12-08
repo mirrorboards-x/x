@@ -199,14 +199,13 @@ pub(crate) fn acceptance_of(message: &MsgCreateIdentity) -> MsgAcceptKey {
 /// Refuses a name another identity has and an active key another identity acts with, before
 /// anything is signed.
 pub(crate) async fn refuse_what_is_taken(
-    context: &CallContext,
     chain: &ChainRead,
     message: &MsgCreateIdentity,
 ) -> Result<(), Refused<Error>> {
     let query = QueryIdentityByNameRequest {
         name: message.name.clone(),
     };
-    match chain.query(context, IDENTITY_BY_NAME, &query).await {
+    match chain.query(IDENTITY_BY_NAME, &query).await {
         Ok(_) => {
             return Err(Error::NameTaken {
                 name: message.name.clone(),
@@ -220,7 +219,7 @@ pub(crate) async fn refuse_what_is_taken(
     let query = QueryIdentityByActiveKeyRequest {
         address: message.active_key.clone(),
     };
-    match chain.query(context, IDENTITY_BY_ACTIVE_KEY, &query).await {
+    match chain.query(IDENTITY_BY_ACTIVE_KEY, &query).await {
         Ok(_) => Err(Error::ActiveKeyInUse {
             active_key: message.active_key.clone(),
         }
@@ -292,15 +291,26 @@ impl AfterCreation<'_> {
     }
 
     /// The first transaction `hash` refused in its block: the identity does not exist, and the
-    /// acting key paid the transaction's `fee`. Nothing offers the active key anything.
-    fn not_created(&self, failure: Failure, hash: &str, fee: &Coin) -> Failure {
+    /// acting key paid the transaction's fee, `paid`, or, when the chain's ante handler refused
+    /// it in the block, nothing. Nothing offers the active key anything.
+    fn not_created(&self, failure: Failure, hash: &str, paid: Option<&Coin>) -> Failure {
         let name = self.name;
+        let fee = match paid {
+            Some(fee) => format!(
+                "the acting key paid the fee of the refused transaction {hash}, {} {}",
+                fee.amount, fee.denom
+            ),
+            None => format!(
+                "the refused transaction {hash} paid no fee, since the chain's ante handler \
+                 refused it"
+            ),
+        };
 
         Failure {
             message: format!(
-                "{}; the identity {name} does not exist, and the acting key paid the fee of the \
-                 refused transaction {hash}, {} {}: `x identity show {name}` tells",
-                failure.message, fee.amount, fee.denom
+                "{}; the identity {name} does not exist, and {fee}: `x identity show {name}` \
+                 tells",
+                failure.message
             ),
             ..failure
         }
@@ -375,22 +385,20 @@ pub async fn handler(
 
     let submitted = ports
         .chain
-        .submit(
-            context,
-            &acting.label,
-            planned.messages,
-            &planned.estimate,
-        )
+        .submit(&acting.label, planned.messages, &planned.estimate)
         .await
         .map_err(|error| match error {
             ChainError::OutcomeUnknown { hash, failure } => after.may_exist(failure, &hash).into(),
-            ChainError::RefusedInBlock { ref hash, .. } => {
+            ChainError::RefusedInBlock {
+                ref hash,
+                fee_taken,
+                ..
+            } => {
                 let hash = hash.clone();
                 let failure = failure_of(refusal_of(error, &planned.message));
+                let paid = fee_taken.then(|| planned.estimate.fee());
 
-                after
-                    .not_created(failure, &hash, planned.estimate.fee())
-                    .into()
+                after.not_created(failure, &hash, paid).into()
             }
             known => refusal_of(known, &planned.message),
         })?;
@@ -404,7 +412,7 @@ pub async fn handler(
         .map_err(|failure| after.exists(failure))?;
 
     let acceptance = match &planned.acceptance {
-        Some(second) => Some(accept(context, &ports.chain, &after, second).await?),
+        Some(second) => Some(accept(&ports.chain, &after, second).await?),
         None => None,
     };
 
@@ -422,11 +430,11 @@ pub async fn handler(
 /// simulation uses more gas than the plan assumed, the key signs nothing. The code of a failure
 /// says what is known of the acceptance: `active_key_not_accepted` when it is known not to have
 /// accepted, `cancelled` for Ctrl-C before its broadcast, and the failure's own code when it was
-/// broadcast and its block is not known. A refusal in the block took the acceptance's fee from
-/// the key, which may then hold too little for `x identity key accept`, and the message says so.
+/// broadcast and its block is not known. A refusal of the messages in the block took the
+/// acceptance's fee from the key, which may then hold too little for `x identity key accept`; a
+/// refusal of the chain's ante handler took nothing; the message says which.
 /// Every message says what is known of the identity and how to finish it.
 async fn accept(
-    context: &CallContext,
     chain: &Chain,
     after: &AfterCreation<'_>,
     second: &PlannedAcceptance,
@@ -444,14 +452,11 @@ async fn accept(
         }
         .into()
     };
-    if context.cancellation().is_cancelled() {
-        return Err(after.exists(Failure::cancelled()).into());
-    }
     let messages = vec![TxMessage::of(&second.message)];
 
     let simulated = chain
         .reading()
-        .estimate(context, label, &messages)
+        .estimate(label, &messages)
         .await
         .map_err(|error| not_accepted(error.into()))?;
     if simulated.gas_used() > ACCEPTANCE_GAS_EXPECTED {
@@ -466,25 +471,32 @@ async fn accept(
     }
 
     let submitted = chain
-        .submit(context, label, messages, &second.estimate)
+        .submit(label, messages, &second.estimate)
         .await
         .map_err(|error| match error {
             ChainError::OutcomeUnknown { hash, failure } => {
                 after.may_be_accepted(failure, &hash).into()
             }
-            ChainError::RefusedInBlock { .. } => {
+            ChainError::RefusedInBlock { fee_taken, .. } => {
                 let fee = second.estimate.fee();
                 let failure = Failure::from(error);
+                let paid = if fee_taken {
+                    format!(
+                        "that fee, {} {}, came from `{label}`, so the key may hold too little now \
+                         for `x identity key accept`, whose transaction pays its own fee",
+                        fee.amount, fee.denom
+                    )
+                } else {
+                    format!(
+                        "`{label}` paid no fee, so it still holds what the first transaction sent \
+                         it"
+                    )
+                };
 
                 Error::ActiveKeyNotAccepted {
                     name: after.name.to_owned(),
                     label: label.to_string(),
-                    cause: format!(
-                        "{}: {}; that fee, {} {}, came from `{label}`, so the key may hold too \
-                         little now for `x identity key accept`, whose transaction pays its own \
-                         fee",
-                        failure.code, failure.message, fee.amount, fee.denom
-                    ),
+                    cause: format!("{}: {}; {paid}", failure.code, failure.message),
                 }
                 .into()
             }

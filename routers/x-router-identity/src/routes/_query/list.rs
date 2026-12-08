@@ -38,7 +38,7 @@ pub enum Error {
     presentation(list = "identities", name = "name")
 )]
 pub async fn handler(
-    context: &CallContext,
+    _context: &CallContext,
     ports: &IdentityPortsRead,
     request: Request,
 ) -> Result<Response, Refused<Error>> {
@@ -46,9 +46,7 @@ pub async fn handler(
         Address::parse(&request.control_key).map_err(|reason| Error::AddressInvalid { reason })?;
     let found = ports
         .chain
-        .query_every_page(
-            context,
-            IDENTITIES_BY_CONTROL_KEY,
+        .query_every_page(IDENTITIES_BY_CONTROL_KEY,
             |pagination| QueryIdentitiesByControlKeyRequest {
                 address: control_key.to_string(),
                 pagination: Some(pagination),

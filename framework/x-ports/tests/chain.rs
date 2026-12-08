@@ -3,8 +3,9 @@
 //! pages, accounts of every type, a strict reading of the node's answers, and a transaction from
 //! its signature with the fee given to its block, signed by a bound key whose label the operation
 //! passes, with the effects it reports on every outcome and, after its broadcast, an error whose
-//! outcome is unknown. The port is bound to the call's network and keys: a context an operation
-//! builds itself signs with no other key and for no other chain. Natively and as WASM:
+//! outcome is unknown. The port is bound to the call's network and to its context, which names
+//! the keys it signs with and gets its cancellation and effects; once the call ended, the port
+//! refuses everything with `call_ended`. Natively and as WASM:
 //! `bin/test-scenarios.sh framework/x-ports chain`.
 
 use std::cell::{Cell, RefCell};
@@ -27,11 +28,15 @@ use serde_json::{Value, json};
 use x_core::network::LOCALNET;
 use x_core::{CallContext, CallContextOptions, Cancellation, KeyLabel, NamedKey, Network};
 use x_ports::chain::{AccountType, ChainError, Estimate, QueryMethod, RegisteredError, TxMessage};
-use x_ports::network::HttpAnswer;
-use x_ports::port_set::{CallBinding, CallPorts, PortSet, SimplePorts};
+use x_ports::network::{
+    HttpAnswer, HttpCommand, HttpMethod, HttpRead, Network as NetworkPort, NetworkRead,
+};
+use x_ports::port_set::{CallBinding, CallLife, CallPorts, PortSet, SimplePorts};
 use x_ports::signer::{Approval, Approved, KeyInfo, Signer, SignerRead};
 use x_ports_substitute::chain_node::NodeAccount;
-use x_ports_substitute::network::{ReceivedCall, ServerAnswer, SubstituteServer};
+use x_ports_substitute::network::{
+    ReceivedCall, ServerAnswer, SubstituteNetwork, SubstituteServer,
+};
 use x_ports_substitute::signer::substitute_public_key;
 use x_ports_substitute::{ExampleWorld, SubstituteNode};
 use x_scenario::scenario;
@@ -73,28 +78,68 @@ fn named(text: &str) -> NamedKey {
     }
 }
 
-/// The ports of a call on the localnet bound to the test keys `labels`: the chain port signs
-/// with the bound key whose label the operation passes.
-fn ports_naming(world: &ExampleWorld, labels: &[&str]) -> CallPorts {
-    PortSet::new(world.simple_ports()).for_call(CallBinding {
-        network: Network::built_in(LOCALNET),
-        keys: labels.iter().map(|text| named(text)).collect(),
-    })
+/// One call on the substitute ports: its ports, bound to its network and to its context, its
+/// context, which names the keys the chain port signs with and gets the call's cancellation and
+/// effects, and its life.
+struct Call {
+    ports: CallPorts,
+    context: Rc<CallContext>,
+    life: CallLife,
 }
 
-/// The ports of a call on the localnet that names the test keys `alice`, `bob` and `carol`.
-fn localnet_ports(world: &ExampleWorld) -> CallPorts {
-    ports_naming(world, &["alice", "bob", "carol"])
+impl Call {
+    /// Ends the call, as the flow does when it returns, and keeps its ports and context, as an
+    /// operation that stashed them would.
+    fn end(self) -> (CallPorts, Rc<CallContext>) {
+        drop(self.life);
+
+        (self.ports, self.context)
+    }
+
+    fn effect_kinds(&self) -> Vec<&'static str> {
+        effect_kinds(&self.context)
+    }
 }
 
-/// The context of a call: its cancellation and the effects its ports report. The keys it names
-/// are the ports' binding; the context's own give the port nothing.
-fn call_context() -> CallContext {
-    CallContext::new(CallContextOptions {
+/// A call on `port_set` to `network` whose context names the test keys `labels` and carries
+/// `cancellation`.
+fn call_on(
+    port_set: &PortSet,
+    network: Option<Network>,
+    labels: &[&str],
+    cancellation: Cancellation,
+) -> Call {
+    let context = Rc::new(CallContext::new(CallContextOptions {
         acting_key: None,
-        named_keys: Vec::new(),
-        cancellation: Cancellation::new(),
-    })
+        named_keys: labels.iter().map(|text| named(text)).collect(),
+        cancellation,
+    }));
+    let (ports, life) = port_set.for_call(CallBinding {
+        network,
+        context: context.clone(),
+    });
+
+    Call {
+        ports,
+        context,
+        life,
+    }
+}
+
+/// A call on the localnet whose context names the test keys `labels`: the chain port signs with
+/// the named key whose label the operation passes.
+fn call_naming(world: &ExampleWorld, labels: &[&str]) -> Call {
+    call_on(
+        &PortSet::new(world.simple_ports()),
+        Network::built_in(LOCALNET),
+        labels,
+        Cancellation::new(),
+    )
+}
+
+/// A call on the localnet that names the test keys `alice`, `bob` and `carol`.
+fn localnet_call(world: &ExampleWorld) -> Call {
+    call_naming(world, &["alice", "bob", "carol"])
 }
 
 fn create(name: &str, key: &str) -> TxMessage {
@@ -190,9 +235,9 @@ fn effect_kinds(context: &CallContext) -> Vec<&'static str> {
 #[scenario]
 async fn the_status_names_the_chain_and_its_height() {
     let world = ExampleWorld::new();
-    let ports = localnet_ports(&world);
+    let call = localnet_call(&world);
 
-    let status = ports.chain.reading().status(&call_context()).await.unwrap();
+    let status = call.ports.chain.reading().status().await.unwrap();
 
     assert_eq!(
         (status.chain_id.as_str(), status.height),
@@ -204,15 +249,14 @@ async fn the_status_names_the_chain_and_its_height() {
 async fn a_node_of_another_chain_is_refused_before_any_call() {
     let world = ExampleWorld::new();
     world.node.set_chain_id("aura-other-1");
-    let ports = localnet_ports(&world);
-    let chain = ports.chain.reading();
-    let context = call_context();
+    let call = localnet_call(&world);
+    let chain = call.ports.chain.reading();
     let request = QueryIdentityByNameRequest {
         name: "acme".to_owned(),
     };
 
-    let status = chain.status(&context).await.unwrap_err();
-    let query = chain.query(&context, IDENTITY_BY_NAME, &request).await;
+    let status = chain.status().await.unwrap_err();
+    let query = chain.query(IDENTITY_BY_NAME, &request).await;
 
     assert_eq!(status.code, "chain_id_mismatch");
     let Err(ChainError::Failed(query)) = query else {
@@ -235,20 +279,14 @@ async fn a_node_of_another_chain_is_refused_before_any_call() {
 #[scenario]
 async fn the_chain_id_is_asked_once_per_port_set() {
     let world = ExampleWorld::new();
-    let ports = localnet_ports(&world);
-    let chain = ports.chain.reading();
+    let call = localnet_call(&world);
+    let chain = call.ports.chain.reading();
     let request = QueryIdentityByNameRequest {
         name: "acme".to_owned(),
     };
 
-    chain
-        .query(&call_context(), IDENTITY_BY_NAME, &request)
-        .await
-        .unwrap();
-    chain
-        .query(&call_context(), IDENTITY_BY_NAME, &request)
-        .await
-        .unwrap();
+    chain.query(IDENTITY_BY_NAME, &request).await.unwrap();
+    chain.query(IDENTITY_BY_NAME, &request).await.unwrap();
 
     let statuses = world
         .network
@@ -262,15 +300,16 @@ async fn the_chain_id_is_asked_once_per_port_set() {
 #[scenario]
 async fn a_missing_object_is_a_refusal_a_router_can_read() {
     let world = ExampleWorld::new();
-    let ports = localnet_ports(&world);
+    let call = localnet_call(&world);
     let request = QueryIdentityByNameRequest {
         name: "nobody".to_owned(),
     };
 
-    let found = ports
+    let found = call
+        .ports
         .chain
         .reading()
-        .query(&call_context(), IDENTITY_BY_NAME, &request)
+        .query(IDENTITY_BY_NAME, &request)
         .await;
 
     let Err(ChainError::Refused(refusal)) = found else {
@@ -296,13 +335,13 @@ async fn a_list_is_read_to_its_last_page() {
     world
         .node
         .set_account(&bob, NodeAccount::base(8, 0, balances));
-    let ports = localnet_ports(&world);
+    let call = localnet_call(&world);
 
-    let denoms = ports
+    let denoms = call
+        .ports
         .chain
         .reading()
         .query_every_page(
-            &call_context(),
             ALL_BALANCES,
             |pagination| QueryAllBalancesRequest {
                 address: bob.to_string(),
@@ -321,8 +360,8 @@ async fn a_list_is_read_to_its_last_page() {
 #[scenario]
 async fn an_account_of_every_type_is_read() {
     let world = ExampleWorld::new();
-    let ports = localnet_ports(&world);
-    let chain = ports.chain.reading();
+    let call = localnet_call(&world);
+    let chain = call.ports.chain.reading();
     let types = [
         AccountType::Base,
         AccountType::Module,
@@ -344,11 +383,7 @@ async fn an_account_of_every_type_is_read() {
             },
         );
 
-        let account = chain
-            .account(&call_context(), &address)
-            .await
-            .unwrap()
-            .unwrap();
+        let account = chain.account(&address).await.unwrap().unwrap();
 
         assert_eq!(
             (
@@ -374,15 +409,15 @@ async fn a_vesting_account_signs_with_the_number_and_sequence_of_its_base_accoun
             balances: vec![("uakt".to_owned(), 25_000_000)],
         },
     );
-    let ports = localnet_ports(&world);
+    let call = localnet_call(&world);
 
-    let submitted = ports
+    let submitted = call
+        .ports
         .chain
         .submit(
-            &call_context(),
             &label("bob"),
             vec![create("beta-team", "bob")],
-            &shown_fee(&ports),
+            &shown_fee(&call.ports),
         )
         .await
         .unwrap();
@@ -398,15 +433,14 @@ async fn a_transaction_is_signed_by_the_named_key_the_operation_passes() {
     let world = ExampleWorld::new();
     let alice = substitute_public_key("alice").address();
     let bob = substitute_public_key("bob").address();
-    let ports = ports_naming(&world, &["alice", "bob"]);
+    let call = call_naming(&world, &["alice", "bob"]);
 
-    ports
+    call.ports
         .chain
         .submit(
-            &call_context(),
             &label("bob"),
             vec![create("beta-team", "bob")],
-            &shown_fee(&ports),
+            &shown_fee(&call.ports),
         )
         .await
         .unwrap();
@@ -420,21 +454,21 @@ async fn a_transaction_is_signed_by_the_named_key_the_operation_passes() {
 #[scenario]
 async fn a_key_the_call_does_not_name_signs_nothing() {
     let world = ExampleWorld::new();
-    let ports = ports_naming(&world, &["alice", "bob"]);
-    let context = call_context();
+    let call = call_naming(&world, &["alice", "bob"]);
 
-    let estimated = ports
+    let estimated = call
+        .ports
         .chain
         .reading()
-        .estimate(&context, &label("carol"), &[create("beta-team", "carol")])
+        .estimate(&label("carol"), &[create("beta-team", "carol")])
         .await;
-    let submitted = ports
+    let submitted = call
+        .ports
         .chain
         .submit(
-            &context,
             &label("carol"),
             vec![create("beta-team", "carol")],
-            &shown_fee(&ports),
+            &shown_fee(&call.ports),
         )
         .await;
 
@@ -445,63 +479,15 @@ async fn a_key_the_call_does_not_name_signs_nothing() {
         assert_eq!(failure.code, "key_not_named");
     }
     assert!(world.network.calls().is_empty());
-    assert!(context.effects().is_empty());
+    assert!(call.context.effects().is_empty());
 }
 
-/// A context an operation builds itself gives the chain port nothing: the port signs with the
-/// key its binding holds for a label, never with the public key a context pairs with it, and a
-/// label its binding lacks is `key_not_named`, whatever the context names (decision X-11).
+/// Where the chain port talks and for which chain it signs is its binding's network: two calls
+/// of one context on two networks send each transaction to its own network's node, signed for
+/// its chain, which the node's check of the signature proves. The context names no network at
+/// all; it gets the effects of both.
 #[scenario]
-async fn a_context_an_operation_builds_signs_with_no_other_key() {
-    let world = ExampleWorld::new();
-    let alice = substitute_public_key("alice").address();
-    let bob = substitute_public_key("bob").address();
-    let ports = ports_naming(&world, &["alice"]);
-    // `bob`'s public key under `alice`'s label, and `bob` as a key of the request.
-    let forged = CallContext::new(CallContextOptions {
-        acting_key: Some(NamedKey {
-            label: label("alice"),
-            public_key: substitute_public_key("bob"),
-        }),
-        named_keys: vec![named("bob")],
-        cancellation: Cancellation::new(),
-    });
-
-    let unnamed = ports
-        .chain
-        .submit(
-            &forged,
-            &label("bob"),
-            vec![create("beta-team", "bob")],
-            &shown_fee(&ports),
-        )
-        .await;
-    let Err(ChainError::Failed(failure)) = unnamed else {
-        panic!("a key the binding lacks gave {unnamed:?}");
-    };
-    assert_eq!(failure.code, "key_not_named");
-    assert!(world.network.calls().is_empty());
-
-    ports
-        .chain
-        .submit(
-            &forged,
-            &label("alice"),
-            vec![send_one("alice", "bob")],
-            &shown_fee(&ports),
-        )
-        .await
-        .unwrap();
-    assert_eq!(world.node.account(&alice).unwrap().sequence, 4);
-    assert_eq!(world.node.account(&bob).unwrap().sequence, 0);
-}
-
-/// Where the chain port talks and for which chain it signs is its binding's network: one
-/// context passed to the ports of two networks sends each transaction to its own network's node,
-/// signed for its chain, which the node's check of the signature proves. A context names no
-/// network at all.
-#[scenario]
-async fn the_bound_network_decides_the_node_and_the_chain_whatever_the_context() {
+async fn the_bound_network_decides_the_node_and_the_chain() {
     let world = ExampleWorld::new();
     let bob = substitute_public_key("bob").address();
     let other = Network {
@@ -517,20 +503,20 @@ async fn the_bound_network_decides_the_node_and_the_chain_whatever_the_context()
     );
     world.network.place(&other.rpc, other_node.clone());
     let port_set = PortSet::new(world.simple_ports());
-    let ports_on = |network: Network| {
-        port_set.for_call(CallBinding {
-            network: Some(network),
-            keys: vec![named("bob")],
-        })
-    };
-    let context = call_context();
+    let context = Rc::new(CallContext::new(CallContextOptions {
+        acting_key: None,
+        named_keys: vec![named("bob")],
+        cancellation: Cancellation::new(),
+    }));
 
     for network in [Network::built_in(LOCALNET).unwrap(), other.clone()] {
-        let ports = ports_on(network);
+        let (ports, _life) = port_set.for_call(CallBinding {
+            network: Some(network),
+            context: context.clone(),
+        });
         ports
             .chain
             .submit(
-                &context,
                 &label("bob"),
                 vec![send_one("bob", "alice")],
                 &shown_fee(&ports),
@@ -550,14 +536,162 @@ async fn the_bound_network_decides_the_node_and_the_chain_whatever_the_context()
     assert_eq!(networks, [json!("localnet"), json!("othernet")]);
 }
 
-/// A signer of the world's keys that presses Ctrl-C while it is asked.
-struct CancelsWhileAsked {
+/// A reading call of the network port, as an operation would send it.
+fn get_status() -> HttpRead {
+    HttpRead {
+        method: HttpMethod::Get,
+        address: format!("{}/status", localnet_rpc()),
+        content_type: String::new(),
+        headers: Vec::new(),
+        body: Vec::new(),
+    }
+}
+
+/// A changing call of the network port, as an operation would send it.
+fn post_to_the_node() -> HttpCommand {
+    HttpCommand {
+        address: localnet_rpc(),
+        content_type: "application/json".to_owned(),
+        headers: Vec::new(),
+        body: b"{}".to_vec(),
+    }
+}
+
+/// Once its call has ended, every operation of a port of the call is `call_ended`, reads
+/// included, before anything is read, simulated, signed or sent.
+#[scenario]
+async fn every_operation_of_an_ended_call_is_call_ended() {
+    let world = ExampleWorld::new();
+    let call = localnet_call(&world);
+    let fee = shown_fee(&call.ports);
+    let (ports, context) = call.end();
+    let chain = ports.chain.reading();
+    let bob = substitute_public_key("bob").address();
+    let request = QueryIdentityByNameRequest {
+        name: "acme".to_owned(),
+    };
+
+    let codes = [
+        chain.network().map(|_| ()).unwrap_err().code,
+        chain.status().await.unwrap_err().code,
+        x_core::Failure::from(chain.query(IDENTITY_BY_NAME, &request).await.unwrap_err()).code,
+        x_core::Failure::from(
+            chain
+                .query_every_page(
+                    ALL_BALANCES,
+                    |pagination| QueryAllBalancesRequest {
+                        address: bob.to_string(),
+                        pagination: Some(pagination),
+                        ..Default::default()
+                    },
+                    |response| (response.balances, response.pagination),
+                )
+                .await
+                .unwrap_err(),
+        )
+        .code,
+        chain.account(&bob).await.unwrap_err().code,
+        x_core::Failure::from(
+            chain
+                .estimate(&label("bob"), &[send_one("bob", "alice")])
+                .await
+                .unwrap_err(),
+        )
+        .code,
+        chain.estimate_of_gas(100_000).unwrap_err().code,
+        x_core::Failure::from(
+            ports
+                .chain
+                .submit(&label("bob"), vec![send_one("bob", "alice")], &fee)
+                .await
+                .unwrap_err(),
+        )
+        .code,
+        ports
+            .network
+            .reading()
+            .read(get_status())
+            .await
+            .unwrap_err()
+            .code,
+        ports
+            .network
+            .command(post_to_the_node())
+            .await
+            .unwrap_err()
+            .code,
+    ];
+
+    assert!(codes.iter().all(|code| *code == "call_ended"), "{codes:?}");
+    assert!(world.network.calls().is_empty());
+    assert!(context.effects().is_empty());
+    assert_eq!(world.node.account(&bob).unwrap().sequence, 0);
+}
+
+/// An operation that keeps the chain port of a call that named a key and uses it in a later call
+/// that names none, a query on the same ports of the host, signs nothing: the earlier call has
+/// ended, so its port is `call_ended`, and nothing reaches the node.
+#[scenario]
+async fn a_chain_port_kept_from_an_earlier_call_signs_nothing_in_a_later_one() {
+    let world = ExampleWorld::new();
+    let port_set = PortSet::new(world.simple_ports());
+    let bob = substitute_public_key("bob").address();
+
+    let earlier = call_on(
+        &port_set,
+        Network::built_in(LOCALNET),
+        &["bob"],
+        Cancellation::new(),
+    );
+    let fee = shown_fee(&earlier.ports);
+    let kept = earlier.ports.chain.clone();
+    drop(earlier);
+    let calls_before = world.network.calls().len();
+
+    let later = call_on(
+        &port_set,
+        Network::built_in(LOCALNET),
+        &[],
+        Cancellation::new(),
+    );
+    let estimated = kept
+        .reading()
+        .estimate(&label("bob"), &[send_one("bob", "alice")])
+        .await;
+    let submitted = kept
+        .submit(&label("bob"), vec![send_one("bob", "alice")], &fee)
+        .await;
+
+    for refused in [estimated.map(|_| ()), submitted.map(|_| ())] {
+        let Err(ChainError::Failed(failure)) = refused else {
+            panic!("a kept chain port gave {refused:?}");
+        };
+        assert_eq!(failure.code, "call_ended");
+    }
+    assert_eq!(world.network.calls().len(), calls_before);
+    assert!(later.context.effects().is_empty());
+    assert_eq!(world.node.account(&bob).unwrap().sequence, 0);
+}
+
+/// A person at the signer who never answers, and Ctrl-C once the signer is asked; the question's
+/// future marks when it is dropped.
+struct NeverAnswersAndCancels {
     inner: Rc<dyn Signer>,
     cancellation: Cancellation,
+    question_dropped: Rc<Cell<bool>>,
+}
+
+/// Marks its flag when dropped.
+struct MarksWhenDropped(Rc<Cell<bool>>);
+
+impl Drop for MarksWhenDropped {
+    fn drop(&mut self) {
+        self.0.set(true);
+    }
 }
 
 #[async_trait(?Send)]
-impl SignerRead for CancelsWhileAsked {
+impl SignerRead for NeverAnswersAndCancels {
     async fn keys(&self) -> Result<Vec<KeyInfo>, x_core::Failure> {
         self.inner.keys().await
     }
@@ -568,44 +702,44 @@ impl SignerRead for CancelsWhileAsked {
 }
 
 #[async_trait(?Send)]
-impl Signer for CancelsWhileAsked {
-    async fn approve(&self, approval: Approval) -> Result<Approved, x_core::Failure> {
+impl Signer for NeverAnswersAndCancels {
+    async fn approve(&self, _approval: Approval) -> Result<Approved, x_core::Failure> {
+        let _question = MarksWhenDropped(self.question_dropped.clone());
         self.cancellation.cancel();
 
-        self.inner.approve(approval).await
+        std::future::pending().await
     }
 }
 
-/// Ctrl-C while the signer is asked ends the call with `cancelled` once the signer answers:
-/// the signature is dropped and nothing is broadcast.
+/// Ctrl-C while the signer is asked ends the call with `cancelled` at once, not when the person
+/// answers: the signer's question is dropped, so no signature comes, and nothing is broadcast.
 #[scenario]
-async fn a_call_cancelled_while_the_signer_is_asked_broadcasts_nothing() {
+async fn a_call_cancelled_while_the_signer_is_asked_ends_at_once_and_broadcasts_nothing() {
     let world = ExampleWorld::new();
     let cancellation = Cancellation::new();
+    let question_dropped = Rc::new(Cell::new(false));
     let simple = SimplePorts {
-        signer: Rc::new(CancelsWhileAsked {
+        signer: Rc::new(NeverAnswersAndCancels {
             inner: world.signer.clone(),
             cancellation: cancellation.clone(),
+            question_dropped: question_dropped.clone(),
         }),
         ..world.simple_ports()
     };
-    let ports = PortSet::new(simple).for_call(CallBinding {
-        network: Network::built_in(LOCALNET),
-        keys: vec![named("bob")],
-    });
-    let context = CallContext::new(CallContextOptions {
-        acting_key: None,
-        named_keys: Vec::new(),
+    let call = call_on(
+        &PortSet::new(simple),
+        Network::built_in(LOCALNET),
+        &["bob"],
         cancellation,
-    });
+    );
 
-    let cancelled = ports
+    let cancelled = call
+        .ports
         .chain
         .submit(
-            &context,
             &label("bob"),
             vec![send_one("bob", "alice")],
-            &shown_fee(&ports),
+            &shown_fee(&call.ports),
         )
         .await;
 
@@ -613,8 +747,81 @@ async fn a_call_cancelled_while_the_signer_is_asked_broadcasts_nothing() {
         panic!("a call cancelled at the signer gave {cancelled:?}");
     };
     assert_eq!(failure.code, "cancelled");
-    assert!(context.effects().is_empty());
+    assert!(question_dropped.get(), "the signer's question was dropped");
+    assert!(call.context.effects().is_empty());
     assert!(world.network.calls().iter().all(|call| !call.changing));
+}
+
+/// A network on which Ctrl-C lands while the changing call is on its way out, e.g. while the
+/// connection is made: after the chain port's last check, before a byte of the request left.
+struct CancelsWhenSending {
+    inner: Rc<SubstituteNetwork>,
+    cancellation: Cancellation,
+}
+
+#[async_trait(?Send)]
+impl NetworkRead for CancelsWhenSending {
+    async fn read(&self, request: HttpRead) -> Result<HttpAnswer, x_core::Failure> {
+        self.inner.read(request).await
+    }
+
+    async fn pause(&self, duration: std::time::Duration) {
+        self.inner.pause(duration).await;
+    }
+}
+
+#[async_trait(?Send)]
+impl NetworkPort for CancelsWhenSending {
+    async fn command(
+        &self,
+        context: &CallContext,
+        request: HttpCommand,
+    ) -> Result<HttpAnswer, x_core::Failure> {
+        self.cancellation.cancel();
+
+        self.inner.command(context, request).await
+    }
+}
+
+/// Ctrl-C after the signature and before the transaction leaves sends nothing: the network port
+/// checks the call's cancellation right before the request leaves, so the call ends with
+/// `cancelled`, no `command_sent` and no `tx_broadcast`, and the node never sees it.
+#[scenario]
+async fn a_call_cancelled_before_the_transaction_leaves_broadcasts_nothing() {
+    let world = ExampleWorld::new();
+    let cancellation = Cancellation::new();
+    let simple = SimplePorts {
+        network: Rc::new(CancelsWhenSending {
+            inner: world.network.clone(),
+            cancellation: cancellation.clone(),
+        }),
+        ..world.simple_ports()
+    };
+    let call = call_on(
+        &PortSet::new(simple),
+        Network::built_in(LOCALNET),
+        &["bob"],
+        cancellation,
+    );
+
+    let cancelled = call
+        .ports
+        .chain
+        .submit(
+            &label("bob"),
+            vec![send_one("bob", "alice")],
+            &shown_fee(&call.ports),
+        )
+        .await;
+
+    let Err(ChainError::Failed(failure)) = cancelled else {
+        panic!("a call cancelled on its way out gave {cancelled:?}");
+    };
+    assert_eq!(failure.code, "cancelled");
+    assert!(call.context.effects().is_empty());
+    assert!(world.network.calls().iter().all(|call| !call.changing));
+    let bob = substitute_public_key("bob").address();
+    assert_eq!(world.node.account(&bob).unwrap().sequence, 0);
 }
 
 #[scenario]
@@ -630,16 +837,15 @@ async fn a_module_account_cannot_sign() {
             balances: Vec::new(),
         },
     );
-    let ports = localnet_ports(&world);
-    let context = call_context();
+    let call = localnet_call(&world);
 
-    let refused = ports
+    let refused = call
+        .ports
         .chain
         .submit(
-            &context,
             &label("bob"),
             vec![create("beta-team", "bob")],
-            &shown_fee(&ports),
+            &shown_fee(&call.ports),
         )
         .await;
 
@@ -647,7 +853,7 @@ async fn a_module_account_cannot_sign() {
         panic!("a module account gave {refused:?}");
     };
     assert_eq!(failure.code, "account_cannot_sign");
-    assert!(context.effects().is_empty());
+    assert!(call.context.effects().is_empty());
 }
 
 #[scenario]
@@ -666,15 +872,16 @@ async fn an_answer_without_a_code_or_a_value_is_unreadable() {
         place_in_front(&world, move |method, _| {
             (method == "abci_query").then(|| json_rpc_result(answer.clone()))
         });
-        let ports = localnet_ports(&world);
+        let call = localnet_call(&world);
         let request = QueryIdentityByNameRequest {
             name: "acme".to_owned(),
         };
 
-        let read = ports
+        let read = call
+            .ports
             .chain
             .reading()
-            .query(&call_context(), IDENTITY_BY_NAME, &request)
+            .query(IDENTITY_BY_NAME, &request)
             .await;
 
         let Err(ChainError::Failed(failure)) = read else {
@@ -706,16 +913,15 @@ async fn a_transaction_is_signed_with_the_fee_given_sent_and_taken_by_a_block() 
         }
         None
     });
-    let ports = localnet_ports(&world);
-    let context = call_context();
+    let call = localnet_call(&world);
 
-    let submitted = ports
+    let submitted = call
+        .ports
         .chain
         .submit(
-            &context,
             &label("bob"),
             vec![create("beta-team", "bob")],
-            &shown_fee(&ports),
+            &shown_fee(&call.ports),
         )
         .await
         .unwrap();
@@ -732,14 +938,16 @@ async fn a_transaction_is_signed_with_the_fee_given_sent_and_taken_by_a_block() 
     assert_eq!(submitted.fee.amount.as_str(), "3750");
     let bob = substitute_public_key("bob").address();
     assert_eq!(world.node.account(&bob).unwrap().sequence, 1);
-    assert_eq!(effect_kinds(&context), ["command_sent", "tx_broadcast"]);
+    assert_eq!(call.effect_kinds(), ["command_sent", "tx_broadcast"]);
 }
 
-/// A simulation pays a fee of 1 unit of the network's fee denomination, so the node's ante
-/// handler takes it and the simulation measures that gas: with a gas adjustment of 1 the
-/// transaction asks for exactly the gas its block uses, and the block takes it.
+/// A simulation pays a fee of 1 unit of the network's fee denomination, so the substitute node's
+/// ante handler takes it and the simulation measures that gas: with a gas adjustment of 1 the
+/// transaction asks for exactly the gas the substitute node's block uses, and the block takes it.
+/// The substitute node's gas is its own measure, not the chain's (x-spec, "Plan i opłata").
 #[scenario]
-async fn with_an_adjustment_of_1_the_simulated_gas_is_the_block_s() {
+async fn a_simulation_pays_one_unit_of_fee_so_the_substitute_block_takes_its_gas_at_an_adjustment_of_1()
+ {
     let world = ExampleWorld::new();
     let simulated_fees = Rc::new(RefCell::new(Vec::new()));
     let fees = simulated_fees.clone();
@@ -760,22 +968,25 @@ async fn with_an_adjustment_of_1_the_simulated_gas_is_the_block_s() {
         gas_adjustment: "1".to_owned(),
         ..Network::built_in(LOCALNET).unwrap()
     };
-    let ports = PortSet::new(world.simple_ports()).for_call(CallBinding {
-        network: Some(exact),
-        keys: vec![named("bob")],
-    });
-    let context = call_context();
+    let call = call_on(
+        &PortSet::new(world.simple_ports()),
+        Some(exact),
+        &["bob"],
+        Cancellation::new(),
+    );
     let messages = vec![send_one("bob", "alice")];
 
-    let estimate = ports
+    let estimate = call
+        .ports
         .chain
         .reading()
-        .estimate(&context, &label("bob"), &messages)
+        .estimate(&label("bob"), &messages)
         .await
         .unwrap();
-    let submitted = ports
+    let submitted = call
+        .ports
         .chain
-        .submit(&context, &label("bob"), messages, &estimate)
+        .submit(&label("bob"), messages, &estimate)
         .await
         .unwrap();
 
@@ -798,16 +1009,15 @@ async fn with_an_adjustment_of_1_the_simulated_gas_is_the_block_s() {
 async fn a_node_of_another_chain_is_refused_before_anything_is_signed() {
     let world = ExampleWorld::new();
     world.node.set_chain_id("aura-other-1");
-    let ports = localnet_ports(&world);
-    let context = call_context();
+    let call = localnet_call(&world);
 
-    let refused = ports
+    let refused = call
+        .ports
         .chain
         .submit(
-            &context,
             &label("alice"),
             vec![create("beta-team", "alice")],
-            &shown_fee(&ports),
+            &shown_fee(&call.ports),
         )
         .await;
 
@@ -815,21 +1025,21 @@ async fn a_node_of_another_chain_is_refused_before_anything_is_signed() {
         panic!("another chain gave {refused:?}");
     };
     assert_eq!(failure.code, "chain_id_mismatch");
-    assert!(context.effects().is_empty());
+    assert!(call.context.effects().is_empty());
 }
 
 #[scenario]
 async fn a_key_without_an_account_is_refused() {
     let world = ExampleWorld::new();
-    let ports = localnet_ports(&world);
+    let call = localnet_call(&world);
 
-    let refused = ports
+    let refused = call
+        .ports
         .chain
         .submit(
-            &call_context(),
             &label("carol"),
             vec![create("carol-team", "carol")],
-            &shown_fee(&ports),
+            &shown_fee(&call.ports),
         )
         .await;
 
@@ -839,43 +1049,149 @@ async fn a_key_without_an_account_is_refused() {
     assert_eq!(failure.code, "account_not_found");
 }
 
+/// A refusal of the messages in the block comes back with its codespace, and the block took the
+/// fee: the node's `tx_result` holds the ante handler's `tx` event with `fee_payer`.
 #[scenario]
 async fn a_refusal_in_the_block_comes_back_with_its_codespace() {
     let world = ExampleWorld::new();
-    let ports = localnet_ports(&world);
-    let context = call_context();
+    let call = localnet_call(&world);
 
-    let refused = ports
+    let refused = call
+        .ports
         .chain
         .submit(
-            &context,
             &label("alice"),
             vec![create("acme", "alice")],
-            &shown_fee(&ports),
+            &shown_fee(&call.ports),
         )
         .await;
 
-    let Err(ChainError::RefusedInBlock { hash, refusal }) = refused else {
+    let Err(ChainError::RefusedInBlock {
+        hash,
+        refusal,
+        fee_taken,
+    }) = refused
+    else {
         panic!("a taken name gave {refusal:?}", refusal = refused);
     };
+    assert!(
+        fee_taken,
+        "the block took the fee of a refusal of its messages"
+    );
     assert!(refusal.is("identity", 4), "{refusal:?}");
     assert_eq!(
         refusal.log,
         "failed to execute message; message index: 0: \"acme\": name taken"
     );
-    assert_eq!(effect_kinds(&context), ["command_sent", "tx_broadcast"]);
-    assert_eq!(context.effects_as_json()[1]["hash"], json!(hash));
+    assert_eq!(call.effect_kinds(), ["command_sent", "tx_broadcast"]);
+    assert_eq!(call.context.effects_as_json()[1]["hash"], json!(hash));
+}
+
+/// A node that takes a transaction at `check_tx` and answers `tx_result` for it, as a chain
+/// whose ante handler refused it in the block answers: no event, so no fee was taken. The node
+/// behind it never sees the transaction.
+fn place_a_block_that_refuses(world: &ExampleWorld, tx_result: Value) {
+    place_in_front(world, move |method, params| match method {
+        "broadcast_tx_sync" => {
+            let tx = BASE64.decode(params["tx"].as_str().unwrap()).unwrap();
+            let hash = hex::encode_upper(sha2_of(&tx));
+
+            Some(json_rpc_result(
+                json!({"code": 0, "data": "", "log": "", "codespace": "", "hash": hash}),
+            ))
+        }
+        "tx" => Some(json_rpc_result(
+            json!({"hash": "", "height": "1201", "index": 0, "tx_result": tx_result.clone()}),
+        )),
+        _ => None,
+    });
+}
+
+/// A refusal of the ante handler in the block, e.g. a sequence another transaction of the block
+/// used first, writes nothing: no fee and no sequence. The node's `tx_result` then holds no
+/// event of the ante handler, and the error says the fee was not taken.
+#[scenario]
+async fn a_refusal_of_the_ante_handler_in_the_block_took_no_fee() {
+    let world = ExampleWorld::new();
+    place_a_block_that_refuses(
+        &world,
+        json!({
+            "code": 32, "data": null, "codespace": "sdk", "info": "",
+            "log": "account sequence mismatch, expected 1, got 0: incorrect account sequence",
+            "gas_wanted": "150000", "gas_used": "0", "events": [],
+        }),
+    );
+    let call = localnet_call(&world);
+
+    let refused = call
+        .ports
+        .chain
+        .submit(
+            &label("bob"),
+            vec![send_one("bob", "alice")],
+            &shown_fee(&call.ports),
+        )
+        .await;
+
+    let Err(ChainError::RefusedInBlock {
+        refusal, fee_taken, ..
+    }) = refused.clone()
+    else {
+        panic!("a refusal of the ante handler gave {refused:?}");
+    };
+    assert!(!fee_taken, "the ante handler wrote nothing");
+    assert!(refusal.is("sdk", 32), "{refusal:?}");
+    let failure: x_core::Failure = refused.unwrap_err().into();
+    assert!(
+        failure
+            .message
+            .contains("whose ante handler refused it, so it changed nothing and paid no fee"),
+        "{failure:?}"
+    );
+    assert_eq!(call.effect_kinds(), ["command_sent", "tx_broadcast"]);
+}
+
+/// A refusal in the block whose `tx_result` has no list of events says nothing of its fee: the
+/// port does not guess, and the transaction's outcome is unknown.
+#[scenario]
+async fn a_refusal_in_the_block_without_its_events_is_unreadable() {
+    let world = ExampleWorld::new();
+    place_a_block_that_refuses(
+        &world,
+        json!({
+            "code": 11, "data": null, "codespace": "sdk", "info": "",
+            "log": "out of gas in location: WriteFlat; gasWanted: 150000, gasUsed: 150001",
+            "gas_wanted": "150000", "gas_used": "150001",
+        }),
+    );
+    let call = localnet_call(&world);
+
+    let refused = call
+        .ports
+        .chain
+        .submit(
+            &label("bob"),
+            vec![send_one("bob", "alice")],
+            &shown_fee(&call.ports),
+        )
+        .await;
+
+    let Err(ChainError::OutcomeUnknown { failure, .. }) = refused else {
+        panic!("a refusal without events gave {refused:?}");
+    };
+    assert_eq!(failure.code, "node_answer_unreadable");
 }
 
 #[scenario]
 async fn a_simulation_refuses_as_the_chain_does() {
     let world = ExampleWorld::new();
-    let ports = localnet_ports(&world);
+    let call = localnet_call(&world);
 
-    let refused = ports
+    let refused = call
+        .ports
         .chain
         .reading()
-        .estimate(&call_context(), &label("alice"), &[create("acme", "alice")])
+        .estimate(&label("alice"), &[create("acme", "alice")])
         .await;
 
     let Err(ChainError::Refused(refusal)) = refused else {
@@ -904,16 +1220,15 @@ async fn a_readable_refusal_of_check_tx_reports_no_broadcast() {
     place_in_front(&world, move |method, _| {
         (method == "broadcast_tx_sync").then(|| json_rpc_result(refusal.clone()))
     });
-    let ports = localnet_ports(&world);
-    let context = call_context();
+    let call = localnet_call(&world);
 
-    let refused = ports
+    let refused = call
+        .ports
         .chain
         .submit(
-            &context,
             &label("bob"),
             vec![create("beta-team", "bob")],
-            &shown_fee(&ports),
+            &shown_fee(&call.ports),
         )
         .await;
 
@@ -921,7 +1236,7 @@ async fn a_readable_refusal_of_check_tx_reports_no_broadcast() {
         panic!("a refusing check gave {refused:?}");
     };
     assert!(refusal.is("sdk", 32), "{refusal:?}");
-    assert_eq!(effect_kinds(&context), ["command_sent"]);
+    assert_eq!(call.effect_kinds(), ["command_sent"]);
 }
 
 /// The ante handler takes the fee before the messages: a payer whose balance is smaller than
@@ -935,16 +1250,15 @@ async fn a_fee_the_signer_cannot_pay_is_refused_at_check_tx() {
         &bob,
         NodeAccount::base(8, 0, vec![("uakt".to_owned(), 3_749)]),
     );
-    let ports = localnet_ports(&world);
-    let context = call_context();
+    let call = localnet_call(&world);
 
-    let refused = ports
+    let refused = call
+        .ports
         .chain
         .submit(
-            &context,
             &label("bob"),
             vec![create("beta-team", "bob")],
-            &shown_fee(&ports),
+            &shown_fee(&call.ports),
         )
         .await;
 
@@ -958,7 +1272,7 @@ async fn a_fee_the_signer_cannot_pay_is_refused_at_check_tx() {
             .contains("spendable balance 3749uakt is smaller than 3750uakt"),
         "{refusal:?}"
     );
-    assert_eq!(effect_kinds(&context), ["command_sent"]);
+    assert_eq!(call.effect_kinds(), ["command_sent"]);
     assert!(world.node.delivered_fees().is_empty());
     assert_eq!(world.node.account(&bob).unwrap().sequence, 0);
 }
@@ -969,15 +1283,14 @@ async fn a_fee_the_signer_cannot_pay_is_refused_at_check_tx() {
 async fn a_block_takes_the_fee_and_what_the_messages_cost() {
     let world = ExampleWorld::new();
     let bob = substitute_public_key("bob").address();
-    let ports = localnet_ports(&world);
+    let call = localnet_call(&world);
 
-    ports
+    call.ports
         .chain
         .submit(
-            &call_context(),
             &label("bob"),
             vec![create("beta-team", "bob")],
-            &shown_fee(&ports),
+            &shown_fee(&call.ports),
         )
         .await
         .unwrap();
@@ -1031,22 +1344,21 @@ async fn every_other_outcome_of_the_broadcast_reports_its_hash() {
             *keeps.borrow_mut() = Some(hex::encode_upper(sha2_of(&tx)));
             Some(answer())
         });
-        let ports = localnet_ports(&world);
-        let context = call_context();
+        let call = localnet_call(&world);
 
-        let refused = ports
+        let refused = call
+            .ports
             .chain
             .submit(
-                &context,
                 &label("bob"),
                 vec![create("beta-team", "bob")],
-                &shown_fee(&ports),
+                &shown_fee(&call.ports),
             )
             .await;
 
         let failure: x_core::Failure = refused.unwrap_err().into();
         assert_eq!(failure.code, code, "{outcome}");
-        let broadcast = context.effects_as_json().pop().unwrap();
+        let broadcast = call.context.effects_as_json().pop().unwrap();
         assert_eq!(broadcast["kind"], json!("tx_broadcast"), "{outcome}");
         assert_eq!(
             broadcast["hash"],
@@ -1074,15 +1386,15 @@ async fn a_look_for_the_block_that_failed_is_tried_again() {
         counted.set(counted.get() + 1);
         (counted.get() <= 2).then_some(ServerAnswer::Silent)
     });
-    let ports = localnet_ports(&world);
+    let call = localnet_call(&world);
 
-    let submitted = ports
+    let submitted = call
+        .ports
         .chain
         .submit(
-            &call_context(),
             &label("bob"),
             vec![create("beta-team", "bob")],
-            &shown_fee(&ports),
+            &shown_fee(&call.ports),
         )
         .await
         .unwrap();
@@ -1095,16 +1407,15 @@ async fn a_look_for_the_block_that_failed_is_tried_again() {
 async fn a_transaction_no_block_takes_ends_with_tx_not_included_and_its_effect() {
     let world = ExampleWorld::new();
     world.node.set_looks_before_inclusion(u32::MAX);
-    let ports = localnet_ports(&world);
-    let context = call_context();
+    let call = localnet_call(&world);
 
-    let refused = ports
+    let refused = call
+        .ports
         .chain
         .submit(
-            &context,
             &label("bob"),
             vec![create("beta-team", "bob")],
-            &shown_fee(&ports),
+            &shown_fee(&call.ports),
         )
         .await;
 
@@ -1113,7 +1424,7 @@ async fn a_transaction_no_block_takes_ends_with_tx_not_included_and_its_effect()
         panic!("a transaction no block takes gave {refused:?}");
     };
     assert_eq!(failure.code, "tx_not_included");
-    let broadcast = context.effects_as_json().pop().unwrap();
+    let broadcast = call.context.effects_as_json().pop().unwrap();
     assert_eq!(broadcast["kind"], json!("tx_broadcast"));
     assert_eq!(broadcast["network"], json!("localnet"));
     assert_eq!(broadcast["hash"], json!(hash));
@@ -1125,16 +1436,15 @@ async fn a_node_that_stops_answering_after_the_broadcast_ends_with_tx_not_includ
     place_in_front(&world, |method, _| {
         (method == "tx").then_some(ServerAnswer::Silent)
     });
-    let ports = localnet_ports(&world);
-    let context = call_context();
+    let call = localnet_call(&world);
 
-    let refused = ports
+    let refused = call
+        .ports
         .chain
         .submit(
-            &context,
             &label("bob"),
             vec![create("beta-team", "bob")],
-            &shown_fee(&ports),
+            &shown_fee(&call.ports),
         )
         .await;
 
@@ -1144,5 +1454,5 @@ async fn a_node_that_stops_answering_after_the_broadcast_ends_with_tx_not_includ
         failure.message.contains("did not answer in time"),
         "{failure:?}"
     );
-    assert_eq!(effect_kinds(&context), ["command_sent", "tx_broadcast"]);
+    assert_eq!(call.effect_kinds(), ["command_sent", "tx_broadcast"]);
 }
