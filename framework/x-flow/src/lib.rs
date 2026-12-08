@@ -1,0 +1,40 @@
+//! The call flow of `x`: the one way an operation is called, the same on every host (decision
+//! X-14). A host never calls an operation itself.
+//!
+//! A host builds the flow once, from the simple ports it implements, the networks it knows and
+//! the routers it mounts, one line per router:
+//!
+//! ```ignore
+//! let flow = CallFlow::new(simple_ports, networks).mount::<XIdentityRouter>();
+//! ```
+//!
+//! It asks what is mounted ([`CallFlow::operations`], [`CallFlow::contracts`]) to build its
+//! command line, and calls with [`CallFlow::call`]: the response, or Korea's
+//! [`CallError`](korea_core::neutral::CallError) with the effects that already happened.
+//!
+//! | Step | What the flow does |
+//! |------|--------------------|
+//! | 1. Operation | finds it among the mounted routers and checks the request |
+//! | 2. Network | `network_required` without one, `network_unknown` for a name the host does not know |
+//! | 3. Key | `key_required` without one, `key_not_found` from the signer, `key_not_taken` when the operation takes none |
+//! | 4. Context | builds the [`CallContext`](x_core::CallContext) and shows who acts |
+//! | 5. Plan | for a command whose plan needs consent: the plan, then the person, or `consent_required` |
+//! | 6. Call | the operation through Korea's registry, a query on reading ports, a command on full ones |
+//! | 7. Result | the response, or the error with the effects the ports reported |
+//!
+//! Operation futures are not `Send`: an operation runs on one thread on every host.
+
+#![forbid(unsafe_code)]
+
+pub mod failures;
+mod flow;
+mod mounted;
+mod person;
+mod who_acts;
+
+pub use flow::{CallFlow, CallOptions};
+pub use mounted::{CommandPlan, MountedOperation, RouterContract};
+pub use person::{
+    AskConsent, Consent, ConsentAnswer, ConsentFuture, ConsentQuestion, PersonAtHost,
+};
+pub use who_acts::{ShowWhoActs, WhoActs};

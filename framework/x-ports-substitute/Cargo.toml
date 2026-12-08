@@ -1,0 +1,36 @@
+# The substitute ports for tests (x-spec, "Porty zastępcze"): a scripted network with a
+# substitute CometBFT node behind it, a steered clock and a signer with fixed test keys. Each
+# passes the same conformance suite as the real port (decision X-18). A test-support crate:
+# routers and hosts take it as a dev-dependency only, never into a release (rule R-14).
+[package]
+name = "x-ports-substitute"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+async-trait = "0.1"
+# The chain's types: the node reads transactions and answers queries in them.
+aura-chain-sdk = { path = "../../../../mirrorboards-aura/aura-chain-sdk/rs" }
+base64 = "0.22"
+hex = "0.4"
+# The test keys sign as the real signer does: secp256k1, RFC 6979, low s; the node checks it.
+k256 = { version = "0.13", default-features = false, features = ["ecdsa", "sha256"] }
+pbjson-types = "0.7"
+prost = "0.13"
+serde_json = "1"
+sha2 = "0.10"
+x-core = { path = "../x-core" }
+x-ports = { path = "../x-ports" }
+
+[dev-dependencies]
+futures = { version = "0.3", default-features = false, features = ["std", "executor"] }
+x-ports-conformance = { path = "../x-ports-conformance" }
+x-scenario = { path = "../x-scenario" }
+
+[target.'cfg(target_arch = "wasm32")'.dev-dependencies]
+wasm-bindgen-test = "0.3"

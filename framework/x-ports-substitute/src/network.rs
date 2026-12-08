@@ -1,0 +1,214 @@
+//! A network that answers by script and records every call. A test places servers at addresses
+//! ([`SubstituteNetwork::place`]): the substitute node, or a scripted list of answers
+//! ([`SubstituteNetwork::script`]). A call to an address without a server fails as one to a
+//! server that cannot be reached. A pause moves the steered clock it was given instead of
+//! waiting.
+
+use std::cell::RefCell;
+use std::collections::VecDeque;
+use std::rc::Rc;
+use std::time::Duration;
+
+use async_trait::async_trait;
+use x_core::{CallContext, Failure};
+use x_ports::network::effects::report_command_sent;
+use x_ports::network::failures::{CONNECTION_FAILED, REQUEST_FAILED, REQUEST_TIMED_OUT};
+use x_ports::network::{HttpAnswer, HttpCommand, HttpRead, Network, NetworkRead};
+
+use crate::clock::SteeredClock;
+
+/// How many times a reading call is tried before its failure is given back, as in the system's
+/// network port.
+pub const READ_ATTEMPTS: usize = 3;
+
+/// A call as a server received it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ReceivedCall {
+    /// `GET` or `POST`.
+    pub method: String,
+    pub address: String,
+    pub content_type: String,
+    pub headers: Vec<(String, String)>,
+    pub body: Vec<u8>,
+    /// Whether the call was the network's changing call.
+    pub changing: bool,
+}
+
+/// What a server does with a call.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ServerAnswer {
+    Answer(HttpAnswer),
+    /// Takes the call and closes the connection without an answer.
+    ClosesWithoutAnswer,
+    /// Takes the call and never answers; the host's time limit ends the wait.
+    Silent,
+}
+
+/// A server on the substitute network.
+pub trait SubstituteServer {
+    fn answer(&self, call: &ReceivedCall) -> ServerAnswer;
+}
+
+/// A server that gives its answers in order and then repeats the last one.
+pub struct ScriptedServer {
+    answers: RefCell<VecDeque<ServerAnswer>>,
+}
+
+impl SubstituteServer for ScriptedServer {
+    fn answer(&self, _call: &ReceivedCall) -> ServerAnswer {
+        let mut answers = self.answers.borrow_mut();
+
+        if answers.len() > 1 {
+            return answers.pop_front().expect("more than one answer is left");
+        }
+
+        answers
+            .front()
+            .cloned()
+            .unwrap_or(ServerAnswer::ClosesWithoutAnswer)
+    }
+}
+
+/// The substitute network port.
+#[derive(Default)]
+pub struct SubstituteNetwork {
+    servers: RefCell<Vec<(String, Rc<dyn SubstituteServer>)>>,
+    calls: RefCell<Vec<ReceivedCall>>,
+    clock: Option<SteeredClock>,
+}
+
+impl SubstituteNetwork {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// The network whose pauses move `clock` forward instead of waiting.
+    pub fn with_clock(clock: SteeredClock) -> Self {
+        Self {
+            clock: Some(clock),
+            ..Self::default()
+        }
+    }
+
+    /// Places `server` at `address`; a call goes to the server whose address it starts with.
+    pub fn place(&self, address: &str, server: Rc<dyn SubstituteServer>) {
+        self.servers.borrow_mut().push((address.to_owned(), server));
+    }
+
+    /// Places at `address` a server that gives `answers` in order and then repeats the last.
+    pub fn script(&self, address: &str, answers: Vec<ServerAnswer>) {
+        let server = ScriptedServer {
+            answers: RefCell::new(answers.into()),
+        };
+
+        self.place(address, Rc::new(server));
+    }
+
+    /// Every call that reached a server, in order.
+    pub fn calls(&self) -> Vec<ReceivedCall> {
+        self.calls.borrow().clone()
+    }
+
+    /// The calls that reached the server at `address`.
+    pub fn calls_to(&self, address: &str) -> Vec<ReceivedCall> {
+        self.calls
+            .borrow()
+            .iter()
+            .filter(|call| call.address.starts_with(address))
+            .cloned()
+            .collect()
+    }
+
+    fn server_for(&self, address: &str) -> Option<Rc<dyn SubstituteServer>> {
+        self.servers
+            .borrow()
+            .iter()
+            .rev()
+            .find(|(place, _)| address.starts_with(place.as_str()))
+            .map(|(_, server)| server.clone())
+    }
+
+    /// One attempt of a call.
+    fn send(&self, call: ReceivedCall) -> Result<HttpAnswer, Failure> {
+        let Some(server) = self.server_for(&call.address) else {
+            return Err(CONNECTION_FAILED.failure(format!("{} cannot be reached", call.address)));
+        };
+
+        self.calls.borrow_mut().push(call.clone());
+
+        match server.answer(&call) {
+            ServerAnswer::Answer(answer) => Ok(answer),
+            ServerAnswer::ClosesWithoutAnswer => Err(REQUEST_FAILED.failure(format!(
+                "{} closed the connection without an answer",
+                call.address
+            ))),
+            ServerAnswer::Silent => {
+                Err(REQUEST_TIMED_OUT.failure(format!("{} did not answer in time", call.address)))
+            }
+        }
+    }
+}
+
+/// A failure after which a reading call is tried again: the server was not reached, or the
+/// connection broke before an answer came.
+fn is_transient(failure: &Failure) -> bool {
+    failure.code == CONNECTION_FAILED.code || failure.code == REQUEST_FAILED.code
+}
+
+#[async_trait(?Send)]
+impl NetworkRead for SubstituteNetwork {
+    async fn read(&self, request: HttpRead) -> Result<HttpAnswer, Failure> {
+        let call = ReceivedCall {
+            method: request.method.name().to_owned(),
+            address: request.address,
+            content_type: request.content_type,
+            headers: request.headers,
+            body: request.body,
+            changing: false,
+        };
+
+        let mut attempt = 1;
+        loop {
+            match self.send(call.clone()) {
+                Err(failure) if is_transient(&failure) && attempt < READ_ATTEMPTS => attempt += 1,
+                outcome => return outcome,
+            }
+        }
+    }
+
+    async fn pause(&self, duration: Duration) {
+        if let Some(clock) = &self.clock {
+            clock.advance(duration);
+        }
+    }
+}
+
+#[async_trait(?Send)]
+impl Network for SubstituteNetwork {
+    async fn command(
+        &self,
+        context: &CallContext,
+        request: HttpCommand,
+    ) -> Result<HttpAnswer, Failure> {
+        let call = ReceivedCall {
+            method: "POST".to_owned(),
+            address: request.address.clone(),
+            content_type: request.content_type,
+            headers: request.headers,
+            body: request.body,
+            changing: true,
+        };
+
+        let outcome = self.send(call);
+
+        match &outcome {
+            Ok(answer) => report_command_sent(context, &request.address, Some(answer.status)),
+            Err(failure) if failure.code != CONNECTION_FAILED.code => {
+                report_command_sent(context, &request.address, None);
+            }
+            Err(_) => {}
+        }
+
+        outcome
+    }
+}

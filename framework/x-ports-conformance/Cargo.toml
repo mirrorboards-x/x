@@ -1,0 +1,24 @@
+# The conformance suites of the simple ports (decision X-18): one suite per port, written once
+# against the port's interface, which every implementation passes: the system one, the
+# substitute one and the localnet keys. Each crate of an implementation runs the suite in its own
+# tests. The network's suite talks to the local test server of this crate.
+[package]
+name = "x-ports-conformance"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+async-trait = "0.1"
+# The signer's suite builds a `SignDoc`.
+aura-chain-sdk = { path = "../../../../mirrorboards-aura/aura-chain-sdk/rs" }
+# The signer's suite checks a signature as the chain does.
+k256 = { version = "0.13", default-features = false, features = ["ecdsa", "sha256"] }
+prost = "0.13"
+serde_json = "1"
+x-core = { path = "../x-core" }
+x-ports = { path = "../x-ports" }

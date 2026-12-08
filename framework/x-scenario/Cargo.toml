@@ -1,0 +1,24 @@
+# The attribute `#[scenario]`: one test source that runs natively and as WASM (decision X-19,
+# tests T-1 and T-2). A test-support crate: routers and framework crates take it as a
+# dev-dependency only, so it never reaches a release build.
+#
+# The code it writes names two crates the test crate itself depends on, so what a test runs on
+# stays visible in its manifest: `futures` with the feature `executor` (natively) and
+# `wasm-bindgen-test` (in WASM).
+[package]
+name = "x-scenario"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[lib]
+proc-macro = true
+
+[dependencies]
+proc-macro2 = "1"
+quote = "1"
+syn = { version = "2", features = ["full"] }

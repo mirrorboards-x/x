@@ -1,0 +1,335 @@
+//! The seven steps of one call (x-spec, "Jeden przebieg wywołania").
+//!
+//! Cancellation is cooperative: the flow hands the caller's signal to the operation in the
+//! context, and every wait of a port reacts to it. The flow's own wait, the person's answer on
+//! a plan, ends at the signal itself.
+
+use korea_core::neutral::{
+    CallError, Identity, NetworkNeed, NeutralRouter, PLAN_DIGEST_FIELD, PLAN_FIELD, PlanConsent,
+    Value,
+};
+use korea_core::routing::Transport;
+use x_core::failures::{KEY_REQUIRED, NETWORK_REQUIRED};
+use x_core::{Actor, CallContext, CallContextOptions, Cancellation, KeyLabel, Network};
+use x_ports::port_set::{FromPortSet, FromPortSetRead, PortSet, SimplePorts};
+
+use crate::failures::{
+    COMMAND_WITHOUT_PLAN, CONSENT_REFUSED, CONSENT_REQUIRED, KEY_NOT_TAKEN, NETWORK_NOT_TAKEN,
+    NETWORK_UNKNOWN,
+};
+use crate::mounted::{CommandPlan, MountedOperation, MountedRouter, Router, RouterContract};
+use crate::person::{Consent, ConsentAnswer, ConsentQuestion, PersonAtHost};
+use crate::who_acts::WhoActs;
+
+/// The ports of a host, the networks it knows and the routers it mounts.
+pub struct CallFlow {
+    ports: PortSet,
+    networks: Vec<Network>,
+    routers: Vec<Box<dyn MountedRouter>>,
+}
+
+/// One call, as a host gives it.
+pub struct CallOptions {
+    /// The id in the contract, e.g. `identity.query.show`.
+    pub operation_id: String,
+    /// The request as JSON.
+    pub request: Value,
+    /// The network named in the call; the flow never picks one (decision X-10).
+    pub network: Option<String>,
+    /// The label of the acting key named in the call; the flow never picks one (decision X-11).
+    pub key: Option<KeyLabel>,
+    pub cancellation: Cancellation,
+    pub person: PersonAtHost,
+}
+
+impl CallFlow {
+    /// The flow on the host's simple ports and its networks, with no router yet. The chain port
+    /// is built here, once, and lives as long as the flow.
+    pub fn new(simple: SimplePorts, networks: Vec<Network>) -> Self {
+        Self::on_ports(PortSet::new(simple), networks)
+    }
+
+    /// The flow on a port set the host built itself, e.g. with its own limits of the chain's
+    /// waits ([`PortSet::with_chain_limits`]).
+    pub fn on_ports(ports: PortSet, networks: Vec<Network>) -> Self {
+        Self {
+            ports,
+            networks,
+            routers: Vec::new(),
+        }
+    }
+
+    /// Mounts the router `R`; its two ports types are filled from the port set. Two routers
+    /// with one namespace are a mistake in the host's list, so mounting the second panics.
+    pub fn mount<R>(mut self) -> Self
+    where
+        R: NeutralRouter<Context = CallContext> + 'static,
+        R::Ports: FromPortSetRead + 'static,
+        R::CommandPorts: FromPortSet + 'static,
+    {
+        let is_mounted = self
+            .routers
+            .iter()
+            .any(|router| router.namespace() == R::NAMESPACE);
+        assert!(
+            !is_mounted,
+            "two routers have the namespace `{}`; a host mounts each router once",
+            R::NAMESPACE
+        );
+
+        self.routers.push(Box::new(Router::<R>::mount(&self.ports)));
+
+        self
+    }
+
+    /// The networks the host knows.
+    pub fn networks(&self) -> &[Network] {
+        &self.networks
+    }
+
+    /// Every mounted operation, router by router in the order they were mounted.
+    pub fn operations(&self) -> Vec<MountedOperation> {
+        self.routers
+            .iter()
+            .flat_map(|router| router.operations().iter().cloned())
+            .collect()
+    }
+
+    /// Every mounted router's contract, in the order they were mounted.
+    pub fn contracts(
+        &self,
+    ) -> Result<Vec<RouterContract>, korea_core::neutral::contract::ContractError> {
+        self.routers
+            .iter()
+            .map(|router| router.contract())
+            .collect()
+    }
+
+    /// Runs one query or command through the seven steps.
+    pub async fn call(&self, options: CallOptions) -> Result<Value, CallError> {
+        // 1. The operation, found among the mounted routers, and its request checked.
+        let (router, operation) = self.find_operation(&options.operation_id)?;
+        (operation.validate_request)(options.request.clone())?;
+
+        // 2. The network.
+        let network = self.network_for(operation, options.network.as_deref())?;
+
+        // 3. The key.
+        let actor = self.actor_for(operation, options.key.as_ref()).await?;
+
+        // 4. The context, and who acts shown once.
+        let PersonAtHost {
+            show_who_acts,
+            consent,
+        } = options.person;
+        if let (Some(actor), Some(show_who_acts)) = (&actor, show_who_acts) {
+            show_who_acts(&WhoActs {
+                label: actor.label.to_string(),
+                address: actor.address().to_string(),
+                network: network.as_ref().map(|network| network.name.clone()),
+                chain_id: network.as_ref().map(|network| network.chain_id.clone()),
+            });
+        }
+        let context = CallContext::new(CallContextOptions {
+            network,
+            actor,
+            cancellation: options.cancellation,
+        });
+
+        // 5. and 6. The plan and consent of a command, then the operation.
+        let answer = match (&operation.kind, &operation.plan) {
+            (Transport::Command, Some(plan)) => {
+                run_command(router, &context, operation, plan, options.request, consent).await
+            }
+            (Transport::Command, None) => Err(CallError::from(COMMAND_WITHOUT_PLAN.failure(
+                format!("the command {} has no plan", operation.operation_id),
+            ))),
+            (Transport::Query | Transport::Stream, _) => {
+                invoke(
+                    router,
+                    &context,
+                    &operation.operation_id,
+                    Transport::Query,
+                    options.request,
+                )
+                .await
+            }
+        };
+
+        // 7. The result: the response, or the error with the effects the ports reported.
+        answer.map_err(|error| error.with_effects(context.effects_as_json()))
+    }
+
+    fn find_operation(
+        &self,
+        operation_id: &str,
+    ) -> Result<(&dyn MountedRouter, &MountedOperation), CallError> {
+        self.routers
+            .iter()
+            .find_map(|router| {
+                router
+                    .operations()
+                    .iter()
+                    .find(|operation| operation.operation_id == operation_id)
+                    .map(|operation| (router.as_ref(), operation))
+            })
+            .ok_or_else(|| CallError::unknown_operation(operation_id))
+    }
+
+    fn network_for(
+        &self,
+        operation: &MountedOperation,
+        named: Option<&str>,
+    ) -> Result<Option<Network>, CallError> {
+        match (operation.description.network, named) {
+            (NetworkNeed::Required, None) => Err(NETWORK_REQUIRED
+                .failure(format!(
+                    "{} reaches a network; name one with --network",
+                    operation.operation_id
+                ))
+                .into()),
+            (NetworkNeed::Required, Some(name)) => self
+                .networks
+                .iter()
+                .find(|network| network.name == name)
+                .cloned()
+                .map(Some)
+                .ok_or_else(|| {
+                    NETWORK_UNKNOWN
+                        .failure(format!("the host knows no network `{name}`"))
+                        .into()
+                }),
+            (NetworkNeed::None, None) => Ok(None),
+            (NetworkNeed::None, Some(name)) => Err(NETWORK_NOT_TAKEN
+                .failure(format!(
+                    "{} never reaches a network, and `{name}` was named",
+                    operation.operation_id
+                ))
+                .into()),
+        }
+    }
+
+    async fn actor_for(
+        &self,
+        operation: &MountedOperation,
+        named: Option<&KeyLabel>,
+    ) -> Result<Option<Actor>, CallError> {
+        let label = match (operation.description.identity, named) {
+            (Identity::Required, None) => {
+                return Err(KEY_REQUIRED
+                    .failure(format!(
+                        "{} acts with a key; name one with --key",
+                        operation.operation_id
+                    ))
+                    .into());
+            }
+            (Identity::None, Some(label)) => {
+                return Err(KEY_NOT_TAKEN
+                    .failure(format!(
+                        "{} acts with no key, and `{label}` was named",
+                        operation.operation_id
+                    ))
+                    .into());
+            }
+            (Identity::None | Identity::Optional, None) => return Ok(None),
+            (Identity::Required | Identity::Optional, Some(label)) => label,
+        };
+
+        let key = self.ports.signer.key(label).await?;
+
+        Ok(Some(Actor {
+            label: key.label,
+            public_key: key.public_key,
+        }))
+    }
+}
+
+/// Steps 5 and 6 for a command. A command whose plan needs no consent and one consented to in
+/// advance run at once; for the others the flow calls the plan, asks the person and calls the
+/// command with the plan's digest, which Korea checks against the plan computed again.
+async fn run_command(
+    router: &dyn MountedRouter,
+    context: &CallContext,
+    operation: &MountedOperation,
+    plan: &CommandPlan,
+    mut request: Value,
+    consent: Consent,
+) -> Result<Value, CallError> {
+    let command_id = &operation.operation_id;
+
+    if plan.consent == PlanConsent::NotRequired {
+        return invoke(router, context, command_id, Transport::Command, request).await;
+    }
+
+    let ask = match consent {
+        Consent::GivenInAdvance => {
+            return invoke(router, context, command_id, Transport::Command, request).await;
+        }
+        Consent::NobodyToAsk => return Err(nobody_to_ask(command_id)),
+        Consent::Ask(ask) => ask,
+    };
+
+    let shown_plan = invoke(
+        router,
+        context,
+        &plan.operation_id,
+        Transport::Query,
+        request.clone(),
+    )
+    .await?;
+    let digest = shown_plan[PLAN_FIELD]["digest"].clone();
+
+    let question = ConsentQuestion {
+        command_id: command_id.clone(),
+        plan_id: plan.operation_id.clone(),
+        plan: shown_plan,
+    };
+    let answer = context
+        .until_cancelled(async { Ok(ask(question).await) })
+        .await?;
+
+    match answer {
+        ConsentAnswer::Given => {}
+        ConsentAnswer::Refused => {
+            return Err(CONSENT_REFUSED
+                .failure(format!(
+                    "the person did not consent to the plan of {command_id}; nothing was changed"
+                ))
+                .into());
+        }
+        ConsentAnswer::NobodyToAsk => return Err(nobody_to_ask(command_id)),
+    }
+
+    if let Some(fields) = request.as_object_mut() {
+        fields.insert(PLAN_DIGEST_FIELD.to_owned(), digest);
+    }
+
+    invoke(router, context, command_id, Transport::Command, request).await
+}
+
+/// Step 6 for one operation of the call. A call cancelled before the operation starts ends here.
+async fn invoke(
+    router: &dyn MountedRouter,
+    context: &CallContext,
+    operation_id: &str,
+    kind: Transport,
+    request: Value,
+) -> Result<Value, CallError> {
+    if context.cancellation().is_cancelled() {
+        return Err(x_core::Failure::cancelled().into());
+    }
+
+    match kind {
+        Transport::Command => router.command(operation_id, context, request).await,
+        Transport::Query | Transport::Stream => router.query(operation_id, context, request).await,
+    }
+}
+
+fn nobody_to_ask(command_id: &str) -> CallError {
+    CONSENT_REQUIRED
+        .failure(format!(
+            "the plan of {command_id} needs a person's consent and there is nobody to ask; \
+             nothing was changed"
+        ))
+        .into()
+}
