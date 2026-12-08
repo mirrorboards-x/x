@@ -1,0 +1,15 @@
+[package]
+name = "x-flow"
+version.workspace = true
+edition.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+x-core = { path = "../x-core" }
+x-ports = { path = "../x-ports" }
+core_rng = { package = "rand_core", version = "0.9", optional = true }
+
+[features]
+entropy = ["core_rng/os_rng"]

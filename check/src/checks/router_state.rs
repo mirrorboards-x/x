@@ -1,7 +1,8 @@
 //! R-11: a router keeps no state and no `unsafe` code (decision X-8): no `static`, `static mut`,
-//! `thread_local!` or `unsafe` in its sources; and every crate of the framework, the routers and
-//! the port implementations forbids `unsafe_code`, by the workspace's lint or by
-//! `#![forbid(unsafe_code)]` in each of its roots.
+//! `thread_local!` or `unsafe` in its sources, the bodies of macro calls included (e.g. a
+//! `lazy_static! { static ref … }`); and every crate of the framework, the routers and the port
+//! implementations forbids `unsafe_code`, by the workspace's lint or by `#![forbid(unsafe_code)]`
+//! in each of its roots.
 
 use std::path::Path;
 
@@ -11,7 +12,7 @@ use crate::context::Context;
 use crate::lists::Layer;
 use crate::report::{Finding, ToolError};
 use crate::repository::{crate_rust_files, read_text, rust_files_under};
-use crate::rust_source::{line_of, parse_rust_file};
+use crate::rust_source::{line_of, parse_rust_file, token_keywords};
 
 const RULE: u16 = 11;
 
@@ -150,6 +151,15 @@ impl<'ast> Visit<'ast> for State {
         {
             self.found
                 .push((line_of(name.ident.span()), "a `thread_local!`"));
+        }
+
+        for (line, keyword) in token_keywords(&invocation.tokens, &["static", "unsafe"]) {
+            let what = if keyword == "static" {
+                "a `static` inside a macro call"
+            } else {
+                "`unsafe` inside a macro call"
+            };
+            self.found.push((line, what));
         }
 
         visit::visit_macro(self, invocation);

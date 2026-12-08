@@ -16,6 +16,8 @@ workspace = true
 [dependencies]
 # The line of a finding in a Rust source comes from the span of the parsed tokens.
 proc-macro2 = { version = "1", features = ["span-locations"] }
+# An expression the checker cannot read is named in its finding by its tokens.
+quote = "1"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 # Rust is parsed, not matched as text, so a word in a comment or a string is never a finding.

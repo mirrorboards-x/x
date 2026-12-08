@@ -1,10 +1,18 @@
 //! Rust sources read as syntax: the paths a file names with its `use` aliases resolved, its
 //! items and attributes. Comments and string literals are never paths, so a word in them is
 //! never a finding.
+//!
+//! The body of a macro call is tokens, not syntax, so a visitor of syn does not see into it.
+//! [`macro_expressions`] reads a body as the expressions it holds when it can, and
+//! [`token_paths`] and [`token_keywords`] read any body as tokens: a path or a keyword inside a
+//! macro call is never hidden from a rule.
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
+use proc_macro2::{Spacing, TokenStream, TokenTree};
+use syn::parse::Parser as _;
+use syn::punctuated::Punctuated;
 use syn::visit::{self, Visit};
 
 use crate::report::ToolError;
@@ -83,6 +91,21 @@ impl Aliases {
                 resolved
             }
             _ => segments,
+        }
+    }
+
+    /// Segments of a path read from tokens, resolved as [`Aliases::resolve`] does.
+    pub fn resolve_segments(&self, segments: &[String], leading_colon: bool) -> Vec<String> {
+        let Some(first) = segments.first() else {
+            return segments.to_vec();
+        };
+        match self.aliases.get(first) {
+            Some(full) if !leading_colon => {
+                let mut resolved = full.clone();
+                resolved.extend(segments.iter().skip(1).cloned());
+                resolved
+            }
+            _ => segments.to_vec(),
         }
     }
 
@@ -174,6 +197,19 @@ struct PathCollector<'aliases> {
 
 impl<'ast> Visit<'ast> for PathCollector<'_> {
     fn visit_item_use(&mut self, _item: &'ast syn::ItemUse) {}
+
+    fn visit_macro(&mut self, invocation: &'ast syn::Macro) {
+        for path in token_paths(&invocation.tokens) {
+            self.paths.push(UsedPath {
+                segments: self
+                    .aliases
+                    .resolve_segments(&path.segments, path.leading_colon),
+                line: path.line,
+            });
+        }
+
+        visit::visit_macro(self, invocation);
+    }
 
     fn visit_path(&mut self, path: &'ast syn::Path) {
         let line = path
@@ -298,4 +334,128 @@ impl<'ast> Visit<'ast> for ConstantCollector<'_> {
                 .insert(item.ident.to_string(), literal.value());
         }
     }
+}
+
+/// A path read from the tokens of a macro call, as written.
+#[derive(Debug, Clone)]
+pub struct TokenPath {
+    pub segments: Vec<String>,
+    pub leading_colon: bool,
+    pub line: usize,
+}
+
+/// Every path in `tokens`, nested groups included: each run of names joined by `::`.
+pub fn token_paths(tokens: &TokenStream) -> Vec<TokenPath> {
+    let mut paths = Vec::new();
+    collect_token_paths(tokens.clone(), &mut paths);
+
+    paths
+}
+
+fn collect_token_paths(tokens: TokenStream, paths: &mut Vec<TokenPath>) {
+    let trees: Vec<TokenTree> = tokens.into_iter().collect();
+    let is_separator = |at: usize| {
+        matches!((trees.get(at), trees.get(at + 1)),
+            (Some(TokenTree::Punct(first)), Some(TokenTree::Punct(second)))
+                if first.as_char() == ':' && first.spacing() == Spacing::Joint
+                    && second.as_char() == ':')
+    };
+    let is_a_lifetime = |at: usize| {
+        at > 0 && matches!(&trees[at - 1], TokenTree::Punct(punct) if punct.as_char() == '\'')
+    };
+
+    let mut index = 0;
+    while index < trees.len() {
+        match &trees[index] {
+            TokenTree::Group(group) => {
+                collect_token_paths(group.stream(), paths);
+                index += 1;
+            }
+            TokenTree::Ident(ident) if !is_a_lifetime(index) => {
+                let mut path = TokenPath {
+                    segments: vec![ident.to_string()],
+                    leading_colon: index >= 2 && is_separator(index - 2),
+                    line: line_of(ident.span()),
+                };
+                index += 1;
+                while is_separator(index) {
+                    let Some(TokenTree::Ident(next)) = trees.get(index + 2) else {
+                        break;
+                    };
+                    path.segments.push(next.to_string());
+                    index += 3;
+                }
+                paths.push(path);
+            }
+            _ => index += 1,
+        }
+    }
+}
+
+/// The keywords `keywords` in `tokens`, nested groups included, with their lines; `'static`
+/// is a lifetime, not the keyword.
+pub fn token_keywords(tokens: &TokenStream, keywords: &[&str]) -> Vec<(usize, String)> {
+    let mut found = Vec::new();
+    collect_token_keywords(tokens.clone(), keywords, &mut found);
+
+    found
+}
+
+fn collect_token_keywords(
+    tokens: TokenStream,
+    keywords: &[&str],
+    found: &mut Vec<(usize, String)>,
+) {
+    let mut after_a_quote = false;
+
+    for tree in tokens {
+        match &tree {
+            TokenTree::Group(group) => {
+                collect_token_keywords(group.stream(), keywords, found);
+            }
+            TokenTree::Ident(ident) if !after_a_quote => {
+                let word = ident.to_string();
+                if keywords.contains(&word.as_str()) {
+                    found.push((line_of(ident.span()), word));
+                }
+            }
+            _ => {}
+        }
+        after_a_quote = matches!(&tree, TokenTree::Punct(punct) if punct.as_char() == '\'');
+    }
+}
+
+/// The expressions a macro call's body holds, when it reads as expressions apart by `,` (as
+/// `vec![…]`, `assert!(…)` and `format!(…)` do), as `<expression>; <count>` (`vec![x; n]`) or
+/// as statements; `None` when it reads as none of them.
+pub fn macro_expressions(invocation: &syn::Macro) -> Option<Vec<syn::Expr>> {
+    let tokens = invocation.tokens.clone();
+
+    if let Ok(list) =
+        Punctuated::<syn::Expr, syn::Token![,]>::parse_terminated.parse2(tokens.clone())
+    {
+        return Some(list.into_iter().collect());
+    }
+
+    let repeated = |input: syn::parse::ParseStream| {
+        let value: syn::Expr = input.parse()?;
+        let _: syn::Token![;] = input.parse()?;
+        let count: syn::Expr = input.parse()?;
+        Ok(vec![value, count])
+    };
+    if let Ok(pair) = repeated.parse2(tokens.clone()) {
+        return Some(pair);
+    }
+
+    let block = syn::Block::parse_within.parse2(tokens).ok()?;
+    let as_expression = syn::Expr::Block(syn::ExprBlock {
+        attrs: Vec::new(),
+        label: None,
+        block: syn::Block {
+            brace_token: syn::token::Brace::default(),
+            stmts: block,
+        },
+    });
+
+    Some(vec![as_expression])
 }

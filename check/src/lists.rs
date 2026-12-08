@@ -208,9 +208,11 @@ pub const CLIPPY_LISTS: &[ClippyList] = &[
             "std::time::Instant::now",
             "std::thread::spawn",
             "std::thread::sleep",
+            "std::thread::scope",
             "std::env::var",
             "std::env::var_os",
             "std::env::vars",
+            "std::env::vars_os",
             "std::env::set_var",
             "std::env::remove_var",
             "std::env::args",
@@ -231,6 +233,17 @@ pub const CLIPPY_LISTS: &[ClippyList] = &[
             "std::fs::remove_dir",
             "std::fs::remove_dir_all",
             "std::fs::metadata",
+            "std::fs::symlink_metadata",
+            "std::path::Path::exists",
+            "std::path::Path::try_exists",
+            "std::path::Path::is_file",
+            "std::path::Path::is_dir",
+            "std::path::Path::is_symlink",
+            "std::path::Path::metadata",
+            "std::path::Path::symlink_metadata",
+            "std::path::Path::read_dir",
+            "std::path::Path::read_link",
+            "std::path::Path::canonicalize",
             "std::process::exit",
             "std::process::abort",
             "std::io::stdin",
@@ -266,8 +279,36 @@ pub const CLIPPY_LISTS: &[ClippyList] = &[
     },
 ];
 
+/// The groups of clippy's lints: an `allow` of any switches the lints of the lists off with the
+/// rest (decision X-8).
+pub const CLIPPY_GROUPS: &[&str] = &[
+    "all",
+    "cargo",
+    "complexity",
+    "correctness",
+    "nursery",
+    "pedantic",
+    "perf",
+    "restriction",
+    "style",
+    "suspicious",
+];
+
+/// The group of rustc that holds every warning, clippy's included.
+pub const WARNINGS_GROUP: &str = "warnings";
+
 /// The layers whose `clippy.toml` carries the lists of decision X-8.
 pub const CLIPPY_LAYERS: &[Layer] = &[Layer::Framework, Layer::Routers];
+
+/// The crates that read the system's randomness (decision X-8): the framework and the routers
+/// take none of them.
+pub const SYSTEM_RANDOMNESS_CRATES: &[&str] = &["rand", "getrandom", "fastrand", "rand_os"];
+
+/// The core of the `rand` crates: without a feature of the system's randomness it reads none.
+pub const RANDOMNESS_CORE: &str = "rand_core";
+
+/// The features of `rand_core` that read the system's randomness.
+pub const RANDOMNESS_CORE_SYSTEM_FEATURES: &[&str] = &["getrandom", "os_rng"];
 
 /// What the operating system leaves in a directory; no rule looks at it.
 pub const IGNORED_ENTRIES: &[&str] = &[".DS_Store"];

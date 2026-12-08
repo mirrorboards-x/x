@@ -7,6 +7,9 @@
 //!   build one to test a port alone.
 //! - A host names nothing of Korea's registry (`KOREA_REGISTRY`) and no route or `handler` of a
 //!   router.
+//!
+//! Both read the bodies of macro calls too: a context built inside `vec![…]` or the registry
+//! named inside `assert!(…)` is found like any other.
 
 use std::path::PathBuf;
 
@@ -16,7 +19,9 @@ use crate::context::Context;
 use crate::lists::{CALL_CONTEXT_TYPES, CALL_FLOW, KOREA_REGISTRY, Layer};
 use crate::report::{Finding, ToolError};
 use crate::repository::{crate_rust_files, file_name, rust_files_under};
-use crate::rust_source::{Aliases, line_of, parse_rust_file, used_paths};
+use crate::rust_source::{
+    Aliases, line_of, macro_expressions, parse_rust_file, token_paths, used_paths,
+};
 
 const RULE: u16 = 17;
 
@@ -120,6 +125,34 @@ impl Builds {
 }
 
 impl<'ast> Visit<'ast> for Builds {
+    fn visit_macro(&mut self, invocation: &'ast syn::Macro) {
+        match macro_expressions(invocation) {
+            Some(expressions) => {
+                for expression in &expressions {
+                    self.visit_expr(expression);
+                }
+            }
+            // A body that is no expression: a context type's `new` in it is a build.
+            None => {
+                for path in token_paths(&invocation.tokens) {
+                    let resolved = self
+                        .aliases
+                        .resolve_segments(&path.segments, path.leading_colon);
+                    let mut from_the_end = resolved.iter().rev();
+                    let is_new = from_the_end.next().is_some_and(|last| last == "new");
+                    if let Some(type_name) = from_the_end.next()
+                        && is_new
+                        && CALL_CONTEXT_TYPES.contains(&type_name.as_str())
+                    {
+                        self.lines.push((path.line, format!("`{type_name}::new`")));
+                    }
+                }
+            }
+        }
+
+        visit::visit_macro(self, invocation);
+    }
+
     fn visit_expr_call(&mut self, call: &'ast syn::ExprCall) {
         if let syn::Expr::Path(function) = call.func.as_ref() {
             let is_new = function

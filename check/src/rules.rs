@@ -14,7 +14,7 @@
 use crate::checks::{
     call_context, chain_types, clippy_lists, conformance, examples, layers, layout,
     port_interfaces, release, request_fields, router_dependencies, router_list, router_state,
-    terminal_commands,
+    system_randomness, terminal_commands,
 };
 use crate::context::Context;
 use crate::report::{Finding, ToolError};
@@ -274,6 +274,16 @@ pub const RULES: &[Rule] = &[
               and reach the surroundings through a port instead of allowing the lint (X-8)",
         check: Check::ElsewhereAndTool(Mechanism::Clippy, clippy_lists::check),
     },
+    Rule {
+        number: 21,
+        sentence: "Framework i routery nie zależą wprost od kratek losowości systemu (`rand`, \
+                   `getrandom`, `fastrand`, `rand_os`) ani od `rand_core` z cechą `getrandom` \
+                   albo `os_rng`.",
+        decisions: &["X-8"],
+        fix: "remove the dependency: the framework and the routers take no randomness of the \
+              system; one needs a decision of x-spec and an exception in check/src/rules.rs (X-8)",
+        check: Check::Tool(system_randomness::check),
+    },
 ];
 
 /// An exception: one finding the specification allows.
@@ -294,7 +304,7 @@ pub const EXCEPTIONS: &[Exception] = &[
         rule: 13,
         path: "framework/x-ports/src/signer/no_signer.rs",
         about: "`NoSigner`",
-        decision: "X-13",
+        decision: "X-18",
         reason: "NoSigner is the framework's signer of a host that holds no key (the terminal \
                  without localnet-keys, X-13; the browser and Flutter until the vault): it holds \
                  no key and reaches no surroundings, so the signer's suite, whose promises are \
@@ -310,20 +320,42 @@ pub const EXCEPTIONS: &[Exception] = &[
                  or a key, never to an operation",
     },
     Exception {
+        rule: 19,
+        path: "hosts/x-host-terminal/src/command_line.rs",
+        about: "`node.word.clone()`",
+        decision: "X-17",
+        reason: "the commands of the contracts: the terminal builds one command for each node of \
+                 the tree of words it reads from the routers' contracts (X-17)",
+    },
+    Exception {
         rule: 20,
         path: "framework/x-ports-conformance/src/test_server.rs",
-        about: "switches off",
+        about: "`clippy::disallowed_methods` on the module `test_server`",
         decision: "X-18",
         reason: "the network's suite talks to a local test server of x-ports-conformance \
-                 (X-18), which listens on a socket and runs natively only",
+                 (X-18), which listens on a socket, spawns its threads and runs natively only",
+    },
+    Exception {
+        rule: 20,
+        path: "framework/x-ports-conformance/src/test_server.rs",
+        about: "`clippy::disallowed_types` on the module `test_server`",
+        decision: "X-18",
+        reason: "the same test server's socket and stream types (X-18)",
     },
     Exception {
         rule: 20,
         path: "framework/x-ports-conformance/src/bin/x-ports-test-server.rs",
-        about: "switches off",
+        about: "`clippy::disallowed_macros` on the program `x-ports-test-server`",
         decision: "X-18",
         reason: "the same test server as a program of its own for the browser's suite (X-18), \
                  which writes its address on standard output",
+    },
+    Exception {
+        rule: 20,
+        path: "framework/x-ports-conformance/src/bin/x-ports-test-server.rs",
+        about: "`clippy::disallowed_methods` on the program `x-ports-test-server`",
+        decision: "X-18",
+        reason: "the same program, which waits on its thread while the server serves (X-18)",
     },
 ];
 

@@ -1,0 +1,15 @@
+[package]
+name = "x-ports"
+version.workspace = true
+edition.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+x-core = { path = "../x-core" }
+x-scenario = { path = "../x-scenario", optional = true }
+
+[features]
+# Off in the terminal's own request of x-ports; another member's request turns it on.
+testing = ["dep:x-scenario"]

@@ -1,6 +1,7 @@
 //! The Cargo workspace of the repository as its manifests declare it, from
 //! `cargo metadata --no-deps`: the members, the dependencies each declares and the features. The
-//! checker never resolves or builds anything.
+//! checker builds nothing and asks Cargo for no resolution: [`Workspace::normal_build`] resolves
+//! the features of the members itself, as Cargo does, so it needs no registry and no network.
 
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::fs;
@@ -32,6 +33,9 @@ impl DependencyKind {
 pub struct Dependency {
     /// The package's name, not a rename.
     pub name: String,
+    /// The name the manifest gives it (`sub = { package = "x-ports-substitute", … }`), when it
+    /// renames the package; features name the dependency by it.
+    pub rename: Option<String>,
     pub kind: DependencyKind,
     pub optional: bool,
     pub uses_default_features: bool,
@@ -46,6 +50,14 @@ pub struct Package {
     pub manifest_path: PathBuf,
     pub dependencies: Vec<Dependency>,
     pub features: BTreeMap<String, Vec<String>>,
+}
+
+impl Dependency {
+    /// The name the manifest and its features know the dependency by: its rename, or the
+    /// package's name.
+    pub fn key(&self) -> &str {
+        self.rename.as_deref().unwrap_or(&self.name)
+    }
 }
 
 impl Package {
@@ -74,6 +86,7 @@ struct MetadataPackage {
 #[derive(Deserialize)]
 struct MetadataDependency {
     name: String,
+    rename: Option<String>,
     kind: Option<String>,
     optional: bool,
     uses_default_features: bool,
@@ -118,6 +131,7 @@ impl Workspace {
                     .into_iter()
                     .map(|dependency| Dependency {
                         name: dependency.name,
+                        rename: dependency.rename,
                         kind: match dependency.kind.as_deref() {
                             Some("dev") => DependencyKind::Development,
                             Some("build") => DependencyKind::Build,
@@ -147,42 +161,89 @@ impl Workspace {
             .find(|package| package.directory() == directory)
     }
 
-    /// Every crate in the normal build of `start` without features beyond the defaults, with
-    /// the chain of names from `start` to it. Optional dependencies count only when a feature
-    /// that the build turns on enables them; a crate from a registry is listed, not looked
-    /// through.
-    pub fn normal_build(&self, start: &Package) -> Vec<Built> {
-        let mut built = Vec::new();
-        let mut seen = BTreeSet::from([start.name.clone()]);
-        let mut queue = VecDeque::from([(start, vec![start.name.clone()], default_request())]);
+    /// Every crate in the normal build of `start` with the features `requested`, as Cargo
+    /// resolves it, with the chain of package names from `start` to it:
+    ///
+    /// - the features of a member are the union of what every member that takes it asks for, so
+    ///   one member's request turns a feature on for the whole build (feature unification);
+    /// - a feature names a dependency by the name its manifest gives it, also a rename;
+    /// - an optional dependency counts only when an enabled feature turns it on, and a weak
+    ///   `name?/feature` turns nothing on;
+    /// - a dependency of any target counts, since a release builds for several;
+    /// - dev-dependencies never count, and a crate from a registry is listed, not looked
+    ///   through: it cannot take a member of this workspace.
+    pub fn normal_build(&self, start: &Package, requested: &[String]) -> Vec<Built> {
+        let mut built: Vec<Built> = Vec::new();
+        let mut requests: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
+        requests.insert(start.name.clone(), requested.iter().cloned().collect());
+        let mut chains: BTreeMap<String, Vec<String>> =
+            BTreeMap::from([(start.name.clone(), vec![start.name.clone()])]);
+        let mut first_keys: BTreeMap<String, String> = BTreeMap::new();
 
-        while let Some((package, chain, requested)) = queue.pop_front() {
-            let enabled = enabled_dependencies(package, &requested);
+        // Until no member's features grow: each pass reads every member reached so far.
+        let mut changed = true;
+        while changed {
+            changed = false;
+            let mut queue = VecDeque::from([start]);
+            let mut visited = BTreeSet::new();
 
-            for dependency in &package.dependencies {
-                let is_built = dependency.kind == DependencyKind::Normal
-                    && (!dependency.optional || enabled.contains(&dependency.name));
-                if !is_built || !seen.insert(dependency.name.clone()) {
+            while let Some(package) = queue.pop_front() {
+                if !visited.insert(package.name.clone()) {
                     continue;
                 }
+                let asked: Vec<String> = requests
+                    .get(&package.name)
+                    .map(|features| features.iter().cloned().collect())
+                    .unwrap_or_default();
+                let activation = Activation::of(package, &asked);
+                let chain = chains.get(&package.name).cloned().unwrap_or_default();
 
-                let mut longer = chain.clone();
-                longer.push(dependency.name.clone());
-                built.push(Built {
-                    name: dependency.name.clone(),
-                    chain: longer.clone(),
-                });
-
-                let member = dependency
-                    .path
-                    .as_deref()
-                    .and_then(|path| self.package_at(path));
-                if let Some(member) = member {
-                    let mut requested = dependency.features.clone();
-                    if dependency.uses_default_features {
-                        requested.push("default".to_owned());
+                for dependency in &package.dependencies {
+                    let is_built = dependency.kind == DependencyKind::Normal
+                        && (!dependency.optional
+                            || activation.dependencies.contains(dependency.key()));
+                    if !is_built {
+                        continue;
                     }
-                    queue.push_back((member, longer, requested));
+
+                    if !chains.contains_key(&dependency.name) {
+                        let mut longer = chain.clone();
+                        longer.push(dependency.name.clone());
+                        chains.insert(dependency.name.clone(), longer.clone());
+                        let first_key = match first_keys.get(&package.name) {
+                            Some(key) => key.clone(),
+                            None => dependency.key().to_owned(),
+                        };
+                        first_keys.insert(dependency.name.clone(), first_key.clone());
+                        built.push(Built {
+                            name: dependency.name.clone(),
+                            chain: longer,
+                            first_key,
+                        });
+                    }
+
+                    let member = dependency
+                        .path
+                        .as_deref()
+                        .and_then(|path| self.package_at(path));
+                    let Some(member) = member else {
+                        continue;
+                    };
+
+                    let mut wanted: BTreeSet<String> =
+                        dependency.features.iter().cloned().collect();
+                    if dependency.uses_default_features {
+                        wanted.insert("default".to_owned());
+                    }
+                    if let Some(features) = activation.features_of.get(dependency.key()) {
+                        wanted.extend(features.iter().cloned());
+                    }
+                    let features = requests.entry(member.name.clone()).or_default();
+                    for feature in wanted {
+                        changed |= features.insert(feature);
+                    }
+
+                    queue.push_back(member);
                 }
             }
         }
@@ -191,56 +252,78 @@ impl Workspace {
     }
 }
 
-/// A crate in a build, with the chain of names that brings it in.
+/// A crate in a build, with the chain of package names that brings it in.
 pub struct Built {
     pub name: String,
     pub chain: Vec<String>,
+    /// The name the start's manifest gives the first dependency of the chain.
+    pub first_key: String,
 }
 
-/// The features a build of the package itself asks for: its defaults.
-fn default_request() -> Vec<String> {
-    vec!["default".to_owned()]
-}
-
-/// The optional dependencies the requested features of a package enable, through features that
-/// name features.
+/// What the enabled features of a package turn on: the optional dependencies, by the names the
+/// manifest gives them, and the features asked of each dependency.
 ///
 /// ```text
-/// [features]                                   requested ["default"] enables
+/// [features]                                   requested ["default"] turns on
 /// default = ["keys"]                           x-ports-localnet-keys (through `keys`),
-/// keys = ["dep:x-ports-localnet-keys"]         tokio (through `tokio/time`),
+/// keys = ["dep:x-ports-localnet-keys"]         tokio with `time` (through `tokio/time`),
 /// time = ["tokio/time", "reqwest?/json"]       not reqwest (a weak feature)
 /// ```
-pub fn enabled_dependencies(package: &Package, requested: &[String]) -> BTreeSet<String> {
-    let features = enabled_features(package, requested);
-    let mut dependencies = BTreeSet::new();
+struct Activation {
+    dependencies: BTreeSet<String>,
+    features_of: BTreeMap<String, BTreeSet<String>>,
+}
 
-    for feature in &features {
-        let is_dependency_name = !package.features.contains_key(feature)
-            && package
-                .dependencies
-                .iter()
-                .any(|dependency| dependency.optional && dependency.name == *feature);
-        if is_dependency_name {
-            dependencies.insert(feature.clone());
-        }
+impl Activation {
+    fn of(package: &Package, requested: &[String]) -> Self {
+        let features = enabled_features(package, requested);
+        let mut dependencies = BTreeSet::new();
+        let mut asked: Vec<(String, String, bool)> = Vec::new();
 
-        for entry in package.features.get(feature).into_iter().flatten() {
-            // `dep:name` and `name/feature` enable the dependency; a weak `name?/feature` does
-            // not.
-            let named = entry.strip_prefix("dep:").or_else(|| {
-                entry
-                    .split_once('/')
-                    .map(|(name, _)| name)
-                    .filter(|name| !name.ends_with('?'))
-            });
-            if let Some(name) = named {
-                dependencies.insert(name.to_owned());
+        for feature in &features {
+            // An optional dependency no `dep:` names is a feature of its own name.
+            let is_dependency_name = !package.features.contains_key(feature)
+                && package
+                    .dependencies
+                    .iter()
+                    .any(|dependency| dependency.optional && dependency.key() == feature);
+            if is_dependency_name {
+                dependencies.insert(feature.clone());
+            }
+
+            for entry in package.features.get(feature).into_iter().flatten() {
+                if let Some(name) = entry.strip_prefix("dep:") {
+                    dependencies.insert(name.to_owned());
+                } else if let Some((name, feature)) = entry.split_once('/') {
+                    match name.strip_suffix('?') {
+                        Some(weak) => asked.push((weak.to_owned(), feature.to_owned(), true)),
+                        None => {
+                            dependencies.insert(name.to_owned());
+                            asked.push((name.to_owned(), feature.to_owned(), false));
+                        }
+                    }
+                }
             }
         }
-    }
 
-    dependencies
+        let mut features_of: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
+        for (name, feature, is_weak) in asked {
+            let is_on = !is_weak
+                || dependencies.contains(&name)
+                || package
+                    .dependencies
+                    .iter()
+                    .any(|dependency| dependency.key() == name && !dependency.optional);
+            if is_on {
+                features_of.entry(name).or_default().insert(feature);
+            }
+        }
+
+        Self {
+            dependencies,
+            features_of,
+        }
+    }
 }
 
 /// The features the requested ones turn on, themselves included.
@@ -275,6 +358,7 @@ mod tests {
     fn optional(name: &str) -> Dependency {
         Dependency {
             name: name.to_owned(),
+            rename: None,
             kind: DependencyKind::Normal,
             optional: true,
             uses_default_features: true,
@@ -309,7 +393,7 @@ mod tests {
             ]),
         };
 
-        let enabled = enabled_dependencies(&package, &["default".to_owned()]);
+        let enabled = Activation::of(&package, &["default".to_owned()]).dependencies;
 
         assert_eq!(
             enabled,

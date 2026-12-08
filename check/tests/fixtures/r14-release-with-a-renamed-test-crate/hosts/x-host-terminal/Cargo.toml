@@ -1,0 +1,34 @@
+[package]
+name = "x-host-terminal"
+version.workspace = true
+edition.workspace = true
+
+[lints]
+workspace = true
+
+[[bin]]
+name = "x"
+path = "src/main.rs"
+
+[features]
+default = ["extras"]
+extras = ["dep:sub"]
+localnet-keys = []
+
+[dependencies]
+clap = "4"
+korea-core = { path = "../../vendor/korea-core" }
+x-core = { path = "../../framework/x-core" }
+x-flow = { path = "../../framework/x-flow" }
+x-ports = { path = "../../framework/x-ports" }
+x-ports-system = { path = "../../ports/x-ports-system" }
+x-router-account = { path = "../../routers/x-router-account" }
+x-router-chain = { path = "../../routers/x-router-chain" }
+x-router-identity = { path = "../../routers/x-router-identity" }
+x-router-key = { path = "../../routers/x-router-key" }
+x-router-service = { path = "../../routers/x-router-service" }
+# The substitute ports under another name, turned on by a default feature.
+sub = { package = "x-ports-substitute", path = "../../framework/x-ports-substitute", optional = true }
+
+[dev-dependencies]
+x-ports-substitute = { path = "../../framework/x-ports-substitute" }

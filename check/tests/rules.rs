@@ -12,7 +12,7 @@ const FIXTURES: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures");
 const REMOVALS: &str = "fixture-removes.txt";
 
 /// The rules a fixture tree can keep: every rule the tool checks but its lists' own.
-const TREE_RULES: &[u16] = &[2, 3, 4, 7, 9, 10, 11, 12, 13, 14, 17, 18, 19, 20];
+const TREE_RULES: &[u16] = &[2, 3, 4, 7, 9, 10, 11, 12, 13, 14, 17, 18, 19, 20, 21];
 
 struct Run {
     findings: Vec<String>,
@@ -209,6 +209,8 @@ fn r11_refuses_state_and_unsafe_in_a_router_and_a_crate_that_allows_unsafe() {
             "a router has a `static mut`",
             "a router has a `thread_local!`",
             "a router has an `unsafe` block",
+            "show.rs:11: a router has a `static` inside a macro call",
+            "show.rs:17: a router has `unsafe` inside a macro call",
             "ports/x-ports-system/src/lib.rs: the crate does not forbid `unsafe_code`",
         ],
         |_| {},
@@ -250,6 +252,29 @@ fn r14_refuses_a_release_with_test_crates_and_the_localnet_keys() {
 }
 
 #[test]
+fn r14_refuses_a_test_crate_under_a_rename() {
+    refuses(
+        "r14-release-with-a-renamed-test-crate",
+        14,
+        &[
+            "hosts/x-host-terminal/Cargo.toml:31: the release of `x-host-terminal` contains the \
+             test crate `x-ports-substitute` (x-host-terminal → x-ports-substitute)",
+        ],
+        |_| {},
+    );
+}
+
+#[test]
+fn r14_refuses_a_test_crate_a_feature_of_another_member_turns_on() {
+    refuses(
+        "r14-release-with-a-unified-feature",
+        14,
+        &["contains the test crate `x-scenario` (x-host-terminal → x-ports → x-scenario)"],
+        |_| {},
+    );
+}
+
+#[test]
 fn r17_refuses_a_host_past_the_call_flow() {
     refuses(
         "r17-host-past-the-flow",
@@ -258,6 +283,8 @@ fn r17_refuses_a_host_past_the_call_flow() {
             "builds a call context (`CallContext::new`)",
             "builds a call context (a `CallContextOptions` literal)",
             "`korea_core::neutral::query`",
+            "`korea_core::neutral::command`",
+            "reach.rs:15: builds a call context (`CallContext::new`)",
             "`x_router_chain::routes::_query::show::handler`",
         ],
         |_| {},
@@ -285,7 +312,14 @@ fn r19_refuses_a_command_outside_the_contracts() {
     refuses(
         "r19-command-outside-the-contract",
         19,
-        &["the command `vault`", "the command `add`"],
+        &[
+            "the command `vault`",
+            "the command `add`",
+            "the command `debug`",
+            "the command `plugin`",
+            "the command `doctor`",
+            "with a word this tool cannot read: `name`",
+        ],
         |_| {},
     );
 }
@@ -298,7 +332,26 @@ fn r20_refuses_incomplete_lists_hidden_lists_and_lints_switched_off() {
         &[
             "routers/clippy.toml: `disallowed-methods` lacks `std::fs::write`",
             "framework/x-core/clippy.toml",
-            "switches off `clippy::disallowed_methods`",
+            "switches off `clippy::disallowed_methods` on the crate root",
+            "switches off `clippy::style` on the function `by_a_group`",
+            "switches off `clippy::disallowed_types` on the function `inside_cfg_attr`",
+            "switches off `warnings` on the function `every_warning`",
+            "switches off `clippy::restriction` on the module `restricted`",
+        ],
+        |_| {},
+    );
+}
+
+#[test]
+fn r21_refuses_the_systems_randomness_in_the_framework() {
+    refuses(
+        "r21-system-randomness",
+        21,
+        &[
+            "framework/x-core/Cargo.toml:11: `x-core`, the framework, takes `getrandom`",
+            "framework/x-ports/Cargo.toml:11: `x-ports`, the framework, takes `rand_core` with",
+            "framework/x-flow/Cargo.toml:12: `x-flow`, the framework, takes `rand_core` with",
+            "`x-scenario`, the framework, takes `fastrand`, the system's randomness, as a dev",
         ],
         |_| {},
     );
