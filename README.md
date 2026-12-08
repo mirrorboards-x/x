@@ -22,14 +22,20 @@ This is the skeleton: it proves the architecture end to end on the `ax` localnet
 | `x service create <ADDRESS>` | `MsgCreateService` with `--kind` and `--capabilities-hash`; a plan that needs consent |
 | `x version`, `x completion <SHELL>`, `x network list` | the program's own commands |
 
-Every command takes `-o text|json|name|csv` and `-h`/`--help`; one that reaches a network takes
-`--network <NAME>`, one that acts with a key `--key <LABEL>`, a command `--preview` and `--yes`.
-No network and no key is ever a default. Standard output carries exactly the response or the
-error; the line `acting as …`, plans and questions go to standard error. Exit codes: 0 a
-response, 1 an error, 2 a command written wrongly, 3 a response that waits.
+Every command takes `-o text|json` and `-h`/`--help`; one whose response has a main list also
+`-o name|csv`, one that reaches a network `--network <NAME>`, one that acts with a key
+`--key <LABEL>`, a command `--preview`, and a command whose plan needs consent `--yes`. Help shows
+a required word as `<NAME>` and a required flag as `[required]`; at a terminal `x` asks for one
+not given. No network and no key is ever a default. Standard output carries exactly the response
+or the error; the line `acting as …`, plans and questions go to standard error. Ctrl-C ends a
+call, a question included, with the error `cancelled`. Exit codes: 0 a response, 1 an error
+(also a missing field without a terminal, `field_missing`, and a wrong `--key`,
+`key_label_invalid`), 2 what the command line itself refuses (an unknown command or flag, a value
+outside its list), 3 a response that waits.
 
 Networks: the built-in `localnet` and `[[network]]` entries of
-`$XDG_CONFIG_HOME/x/networks.toml`. Data: `$XDG_DATA_HOME/x/`.
+`$XDG_CONFIG_HOME/x/networks.toml`. Data: `$XDG_DATA_HOME/x/`. Only a call and `x network list`
+read them: help, `x version` and `x completion` work without `HOME` and with a broken file.
 
 ## Layout
 
@@ -80,12 +86,14 @@ cargo build -p x-host-terminal --features localnet-keys # with the localnet keys
 bin/check-all.sh                                        # every check
 ```
 
-`bin/check-all.sh` runs rustfmt, the rule checker `x-check` with its tables, clippy with
+`bin/check-all.sh` runs every cargo command with `--locked`: rustfmt, the rule checker `x-check`
+with its tables, clippy with
 `-D warnings` (natively, and for wasm32 on the browser's crates), cargo-deny, the wasm32 build of
 the framework, the routers and the browser's crates, the native tests, every scenario natively
 and as WASM under Node (`bin/test-scenarios.sh <crate> [<test target>…]`, through
-`wasm-pack test --node`) and the conformance suites of the browser's ports in headless Chrome.
-It needs cargo-deny, wasm-pack, Node, Google Chrome and x-spec beside x. A router's contract snapshot is written with
+`wasm-pack test --node`) and the conformance suites of the browser's ports in headless Chrome
+and under Node. It needs cargo-deny, wasm-pack, Node, Google Chrome and x-spec beside x. A
+router's contract snapshot is written with
 `UPDATE_KOREA_CONTRACT_SNAPSHOT=1 cargo test -p x-router-<scope>`, the terminal's text
 snapshots with `UPDATE_X_TERMINAL_SNAPSHOTS=1 cargo test -p x-host-terminal`.
 
@@ -133,14 +141,20 @@ engine cannot read gets an error `message_invalid`, with `id` `null` when its id
   reply's text) and `engine.cancel(message)`, on `fetch` and the browser's clock.
 - Flutter: `FlutterEngine::start(networks)`, `engine.call(message).await`,
   `engine.cancel(message).await` and `engine.stop()`, on the system's ports, the engine on a
-  thread of its own. There is no flutter_rust_bridge, Dart package or mobile build yet.
+  thread of its own. `call` and `cancel` send their message at once, so a cancel right after a
+  call reaches it; `stop` takes `&self`, so any thread stops the engine while others await their
+  calls: it cancels every call, gives them 5 s and ends the rest with `engine_stopped`. There is
+  no flutter_rust_bridge, Dart package or mobile build yet.
+
+An id beyond ±(2^53 − 1) is `message_invalid`. The browser's network port follows no redirect:
+any status 300–399, and a browser's `opaqueredirect`, is `request_failed`.
 
 The browser's ports pass their conformance suites in headless Chrome, in a window and in a
-worker; the network's suite talks to the test server of `x-ports-conformance`, started as its
-own program:
+worker, and under Node; the network's suite talks to the test server of `x-ports-conformance`,
+started as its own program:
 
 ```sh
-bin/test-browser-conformance.sh   # wasm-pack test --headless --chrome, around the test server
+bin/test-browser-conformance.sh   # wasm-pack test --headless --chrome and --node, around the test server
 ```
 
 The test T-10 (`cargo test -p x-host-flutter --test shapes`) sends the same calls through the
@@ -158,8 +172,11 @@ container `ax-aura-local-1-validator-0`):
 bin/localnet-demo.sh
 ```
 
-It builds `x` as a release with `localnet-keys`, exports the funded key `tenant` of the
-validator's `test` keyring with `bin/localnet-key.sh tenant` into
-`$XDG_DATA_HOME/x/localnet-keys/tenant.key`, reads the chain, the key and its account, creates
-the identity `demo-<suffix>` (plan first, then with `--yes`) and its service
-`demo-<suffix>:public`, and reads both back. It stops and changes nothing else.
+It builds `x` as a release with `localnet-keys` and acts with a fresh key on every run, since the
+chain lets a key be the active key of one identity only: it writes a random key `demo-<suffix>`
+into `$XDG_DATA_HOME/x/localnet-keys/`, funds its account from the validator's `tenant` with the
+node's own CLI in the validator container, reads the chain, the key and its account, creates the
+identity `demo-<suffix>` (plan first with `--preview`, then with `--yes`) and its service
+`demo-<suffix>:public`, reads both back and removes the key file. The identity and the service
+stay on the localnet; it stops nothing. `bin/localnet-key.sh <label>` exports a key of the
+validator's `test` keyring into the localnet keys by hand.
