@@ -38,6 +38,8 @@ use x_ports::network::failures::{
 };
 use x_ports::network::{HttpAnswer, HttpCommand, HttpMethod, HttpRead, Network, NetworkRead};
 
+use crate::clock::performance_now_milliseconds;
+
 #[wasm_bindgen]
 extern "C" {
     /// The global `fetch` of the window, the worker or Node this code runs in.
@@ -305,8 +307,19 @@ impl NetworkRead for BrowserNetwork {
         }
     }
 
+    /// Waits at least `duration` of the monotonic clock: Node's `setTimeout` may fire up to a
+    /// millisecond early, so the pause waits again for what is left.
     async fn pause(&self, duration: Duration) {
-        TimeoutFuture::new(milliseconds(duration)).await;
+        let start = performance_now_milliseconds();
+        let wanted = duration.as_secs_f64() * 1_000.0;
+
+        loop {
+            let left = wanted - (performance_now_milliseconds() - start);
+            if left <= 0.0 {
+                return;
+            }
+            TimeoutFuture::new(left.ceil() as u32).await;
+        }
     }
 }
 

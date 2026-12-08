@@ -47,7 +47,7 @@ impl Clock for BrowserClock {
 }
 
 /// `performance.now()` of the window, the worker or Node this code runs in.
-fn performance_now_milliseconds() -> f64 {
+pub(crate) fn performance_now_milliseconds() -> f64 {
     // Every window, worker and Node has `performance`; without it there is no monotonic time.
     js_sys::Reflect::get(&js_sys::global(), &JsValue::from_str("performance"))
         .ok()
