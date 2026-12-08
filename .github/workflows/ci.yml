@@ -1,0 +1,97 @@
+name: CI
+
+# Every check of x (decision X-21) in one job: bin/check-all.sh, the script a person runs.
+#
+# x builds only in the layout of the mirror, so the job lays it out: the root of the mirror
+# (mirrorboards-aura/workspace), the commit under test at mirrorboards/mirrorboards-x/x, and the
+# rest of x's closure (Korea, aura-chain-sdk) at its main, cloned by `mctl hydrate`.
+on:
+  push:
+    branches:
+      - main
+  pull_request:
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+env:
+  MIRROR_DIR: mirror
+  X_DIR: mirror/mirrorboards/mirrorboards-x/x
+  CARGO_INCREMENTAL: "0"
+  CARGO_TERM_COLOR: always
+
+jobs:
+  check-all:
+    name: check-all
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - name: Set up the SSH key of the mirror
+        env:
+          MCTL_SSH_KEY: ${{ secrets.MCTL_SSH_KEY }}
+        run: |
+          install -d -m 700 ~/.ssh
+          printf '%s\n' "$MCTL_SSH_KEY" > ~/.ssh/id_ed25519
+          chmod 600 ~/.ssh/id_ed25519
+          ssh-keyscan github.com >> ~/.ssh/known_hosts
+
+      - name: Check out the root of the mirror
+        uses: actions/checkout@v4
+        with:
+          repository: mirrorboards-aura/workspace
+          ssh-key: ${{ secrets.MCTL_SSH_KEY }}
+          path: ${{ env.MIRROR_DIR }}
+
+      - name: Check out x at the commit under test
+        uses: actions/checkout@v4
+        with:
+          path: ${{ env.X_DIR }}
+
+      - name: Install mctl
+        run: |
+          git clone --depth 1 --branch dist git@github.com:mirrorboards-cli/mirrorboards-mctl.git "$RUNNER_TEMP/mctl-dist"
+          (cd "$RUNNER_TEMP/mctl-dist" && sha256sum -c mctl-linux-amd64.sha256)
+          sudo install -m 0755 "$RUNNER_TEMP/mctl-dist/mctl-linux-amd64" /usr/local/bin/mctl
+          mctl --version
+
+      - name: Hydrate the closure of x
+        # Clones what x reaches by path and leaves the checkout of x as it is.
+        working-directory: ${{ env.MIRROR_DIR }}
+        run: mctl hydrate mirrorboards/mirrorboards-x/x
+
+      - name: Install the pinned Rust toolchain
+        # rust-toolchain.toml of x: the channel, rustfmt, clippy and wasm32-unknown-unknown.
+        working-directory: ${{ env.X_DIR }}
+        run: |
+          rustup show active-toolchain || rustup toolchain install
+          rustc --version
+
+      - name: Cache the Rust build
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: ${{ env.X_DIR }}
+          cache-on-failure: true
+
+      - name: Install cargo-deny and wasm-pack
+        uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-deny,wasm-pack
+
+      - name: Set up Node.js
+        # wasm-pack runs the WASM scenarios under Node.
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      - name: Use the runner's Chrome and chromedriver
+        run: |
+          echo "CHROMEDRIVER=$CHROMEWEBDRIVER/chromedriver" >> "$GITHUB_ENV"
+          echo "CHROMIUM=$(command -v google-chrome)" >> "$GITHUB_ENV"
+
+      - name: Run bin/check-all.sh
+        working-directory: ${{ env.X_DIR }}
+        run: bin/check-all.sh
