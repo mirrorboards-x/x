@@ -14,7 +14,8 @@ name: Release
 # The release builds from pinned sources (decision X-25): x at the tag, and every other repository
 # of its closure, the root of the mirror included, at the commit `release/mirror.toml` of the
 # tagged commit pins (bin/pin-release.sh writes it), never at its main. So the same tag always
-# gives the same sources. CI (ci.yml) follows main.
+# gives the same sources. `mctl sync` lays them out and ends non-zero unless every checkout is at
+# its pin, so the layout is checked by the one tool that makes it. CI (ci.yml) follows main.
 #
 # The Linux targets are built with cargo-zigbuild: Zig is the C compiler and linker of the musl
 # targets, which the network port's rustls needs (it uses `ring`, which compiles C and assembly).
@@ -55,7 +56,7 @@ jobs:
 
       - name: Install mctl
         run: |
-          git clone --depth 1 --branch dist git@github.com:mirrorboards-cli/mirrorboards-mctl.git "$RUNNER_TEMP/mctl-dist"
+          git clone --depth 1 --branch dist git@github.com:mirrorboards-dev/dev-cli-mctl.git "$RUNNER_TEMP/mctl-dist"
           (cd "$RUNNER_TEMP/mctl-dist" && sha256sum -c mctl-linux-amd64.sha256)
           sudo install -m 0755 "$RUNNER_TEMP/mctl-dist/mctl-linux-amd64" /usr/local/bin/mctl
           mctl --version
@@ -89,27 +90,11 @@ jobs:
           exit "$UNPINNED"
 
       - name: Lay the mirror out from the pins
-        # mctl resolves the paths of a configuration from its directory, so the pins are read from
-        # the root of the mirror and removed after. `mctl sync` clones the root into it and every
-        # other repository to its path, each checked out at its rev; it ends with 0 even when a
-        # clone or checkout failed, so the next step compares every checkout with its pin.
-        run: |
-          cp "$PINS" mirror/release-mirror.toml
-          (cd mirror && mctl sync --config release-mirror.toml)
-          rm mirror/release-mirror.toml
-
-      - name: Check every checkout against its pin
-        run: |
-          MOVED=0
-          while read -r ENTRY REV; do
-            HEAD="$(git -C "mirror/$ENTRY" rev-parse HEAD)"
-            echo "$ENTRY $HEAD"
-            if [ "$HEAD" != "$REV" ]; then
-              echo "$ENTRY is at $HEAD, not at its pin $REV" >&2
-              MOVED=1
-            fi
-          done < "$RUNNER_TEMP/pins.txt"
-          exit "$MOVED"
+        # The paths of release/mirror.toml are taken relative to the root of the mirror
+        # (`--into`). `mctl sync` clones the root into it and every other repository to its path,
+        # checks each out at its rev and verifies HEAD is that commit; a repository that fails
+        # fails the step, named with the reason.
+        run: mctl sync --config "$PINS" --into mirror
 
       - name: Remove the SSH key of the mirror
         # The layout is complete; nothing after this step reaches a repository over SSH.

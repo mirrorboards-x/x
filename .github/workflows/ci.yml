@@ -66,7 +66,7 @@ jobs:
 
       - name: Install mctl
         run: |
-          git clone --depth 1 --branch dist git@github.com:mirrorboards-cli/mirrorboards-mctl.git "$RUNNER_TEMP/mctl-dist"
+          git clone --depth 1 --branch dist git@github.com:mirrorboards-dev/dev-cli-mctl.git "$RUNNER_TEMP/mctl-dist"
           (cd "$RUNNER_TEMP/mctl-dist" && sha256sum -c mctl-linux-amd64.sha256)
           sudo install -m 0755 "$RUNNER_TEMP/mctl-dist/mctl-linux-amd64" /usr/local/bin/mctl
           mctl --version
