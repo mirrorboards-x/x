@@ -1,5 +1,6 @@
-//! The browser's ports under the conformance suites (decision X-18), shared by the test in a
-//! window and the test in a worker. The network's suite talks to the test server of
+//! The browser's ports under the conformance suites (decision X-18), shared by the tests in a
+//! window, in a worker and in Node, and beside them the one promise of the browser's network
+//! alone: no redirect is followed. The network's tests talk to the test server of
 //! `x-ports-conformance`, which `bin/test-browser-conformance.sh` starts as a program before
 //! the browser and whose address it gives this build in `X_PORTS_TEST_SERVER`.
 
@@ -9,7 +10,8 @@ use std::time::Duration;
 
 use async_trait::async_trait;
 use x_ports::clock::Clock;
-use x_ports::network::Network;
+use x_ports::network::failures::REQUEST_FAILED;
+use x_ports::network::{HttpMethod, HttpRead, Network, NetworkRead};
 use x_ports_browser::{BrowserClock, BrowserNetwork, BrowserNetworkOptions};
 use x_ports_conformance::clock::{ClockUnderTest, check_clock};
 use x_ports_conformance::network::{NetworkUnderTest, ReceivedCall, TestEndpoint, check_network};
@@ -73,15 +75,48 @@ impl NetworkUnderTest for BrowserNetworkUnderTest {
     }
 }
 
-pub async fn the_browser_network_conforms() {
+/// The control of the test server, through a port of its own, not the one under test.
+fn test_server_control() -> TestServerControl {
     let server = TEST_SERVER
         .expect("X_PORTS_TEST_SERVER names the test server; run bin/test-browser-conformance.sh");
-    // The control goes through a port of its own, not the one under test.
     let control_network = Rc::new(BrowserNetwork::new(BrowserNetworkOptions::default()));
+
+    TestServerControl::new(server, control_network)
+}
+
+pub async fn the_browser_network_conforms() {
     let mut under_test = BrowserNetworkUnderTest {
-        control: TestServerControl::new(server, control_network),
+        control: test_server_control(),
         stopwatch: BrowserClock::new(),
     };
 
     check_network(&mut under_test).await.unwrap();
+}
+
+/// Every answer with a redirect's status is `request_failed`: a browser shows one without a
+/// `Location` as it is, and Node shows every one as it is.
+pub async fn the_browser_network_follows_no_redirect() {
+    let control = test_server_control();
+    let network = BrowserNetwork::new(BrowserNetworkOptions::default());
+
+    for status in [300, 301, 302, 303, 304, 307, 308, 399] {
+        let endpoint = TestEndpoint::Answer {
+            status,
+            body: b"moved".to_vec(),
+        };
+        let address = control.endpoint(&endpoint).await;
+
+        let outcome = network
+            .read(HttpRead {
+                method: HttpMethod::Get,
+                address,
+                content_type: String::new(),
+                headers: Vec::new(),
+                body: Vec::new(),
+            })
+            .await;
+
+        let failure = outcome.expect_err(&format!("the status {status} is no answer"));
+        assert_eq!(failure.code, REQUEST_FAILED.code, "{status}: {failure}");
+    }
 }

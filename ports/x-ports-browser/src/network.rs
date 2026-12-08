@@ -11,7 +11,9 @@
 //!
 //! The browser decides more than a native client: a server answers a page only if it allows
 //! the page's origin (CORS; the chain node's RPC allows every origin), a call carries no cookie
-//! of the page, nothing is cached, and a redirect is not followed.
+//! of the page, nothing is cached, and a redirect is not followed: any answer with a status
+//! 300–399, and a browser's `opaqueredirect`, is `request_failed`. A browser hides a redirect's
+//! status behind `opaqueredirect`; Node's `fetch` shows it as it is.
 
 use std::future::Future;
 use std::pin::pin;
@@ -125,13 +127,13 @@ impl BrowserNetwork {
             })?
             .unchecked_into();
 
-        if response.type_() == ResponseType::Opaqueredirect {
+        let status = response.status();
+        if response.type_() == ResponseType::Opaqueredirect || is_a_redirect(status) {
             return Err(REQUEST_FAILED.failure(format!(
                 "{address} answered with a redirect, which x does not follow"
             )));
         }
 
-        let status = response.status();
         let body = self.body_of(address, &response).await?;
         drop(abort);
 
@@ -236,6 +238,11 @@ impl Drop for AbortOnDrop {
         // Aborting a call whose answer was read changes nothing.
         self.0.abort();
     }
+}
+
+/// A status of the redirects, 300–399.
+fn is_a_redirect(status: u16) -> bool {
+    (300..400).contains(&status)
 }
 
 /// A failure after which a reading call is tried again.

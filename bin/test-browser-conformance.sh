@@ -1,6 +1,6 @@
 #!/bin/sh
-# The conformance suites of the browser's ports in headless Chrome, in a window and in a worker
-# (decision X-18, test T-4). The network's suite talks to the test server of
+# The conformance suites of the browser's ports in headless Chrome, in a window and in a worker,
+# and under Node (decision X-18, test T-4). The network's suite talks to the test server of
 # x-ports-conformance: this script starts it as the program x-ports-test-server, gives its
 # address to the wasm build in X_PORTS_TEST_SERVER, runs the tests and stops the server.
 #
@@ -44,5 +44,8 @@ for TARGET in conformance_in_window conformance_in_worker; do
   echo "== $TARGET in headless Chrome"
   wasm-pack test --headless --chrome ports/x-ports-browser --test "$TARGET" --locked
 done
+
+echo "== conformance_in_node under Node"
+wasm-pack test --node ports/x-ports-browser --test conformance_in_node --locked
 
 echo "== the browser's ports conform"
