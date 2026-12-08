@@ -7,7 +7,8 @@
 //! failed `fetch` as the same `TypeError`, so it cannot tell a server that was never reached
 //! from a connection that broke after the call went out: such a failure is `connection_failed`,
 //! and a command that ends with it reports its effect without a status, because it may have
-//! reached the server.
+//! reached the server. A command whose answer's status arrived reports that status, also when
+//! its body then broke off, passed the limit or the time limit.
 //!
 //! The browser decides more than a native client: a server answers a page only if it allows
 //! the page's origin (CORS; the chain node's RPC allows every origin), a call carries no cookie
@@ -15,6 +16,7 @@
 //! 300–399, and a browser's `opaqueredirect`, is `request_failed`. A browser hides a redirect's
 //! status behind `opaqueredirect`; Node's `fetch` shows it as it is.
 
+use std::cell::Cell;
 use std::future::Future;
 use std::pin::pin;
 use std::time::Duration;
@@ -87,8 +89,20 @@ impl BrowserNetwork {
         Self { options }
     }
 
-    /// One attempt of `call`, within the host's time limit.
-    async fn send(&self, call: &Call<'_>) -> Result<HttpAnswer, Failure> {
+    /// One attempt of `call`, within the host's time limit: the answer's status once it arrived,
+    /// and the whole answer or the failure.
+    async fn send(&self, call: &Call<'_>) -> (Option<u16>, Result<HttpAnswer, Failure>) {
+        let status = Cell::new(None);
+        let outcome = self.attempt(call, &status).await;
+
+        (status.get(), outcome)
+    }
+
+    async fn attempt(
+        &self,
+        call: &Call<'_>,
+        arrived_status: &Cell<Option<u16>>,
+    ) -> Result<HttpAnswer, Failure> {
         let is_http = call.address.starts_with("http://") || call.address.starts_with("https://");
         if !is_http {
             return Err(ADDRESS_INVALID.failure(format!(
@@ -105,7 +119,7 @@ impl BrowserNetwork {
         within(
             self.options.request_timeout,
             call.address,
-            self.answer_of(call.address, request, abort),
+            self.answer_of(call.address, request, abort, arrived_status),
         )
         .await
     }
@@ -116,6 +130,7 @@ impl BrowserNetwork {
         address: &str,
         request: Request,
         abort: AbortOnDrop,
+        arrived_status: &Cell<Option<u16>>,
     ) -> Result<HttpAnswer, Failure> {
         let response: Response = JsFuture::from(fetch_with_request(&request))
             .await
@@ -128,6 +143,10 @@ impl BrowserNetwork {
             .unchecked_into();
 
         let status = response.status();
+        // A browser gives an opaque redirect the status 0: no status arrived for x.
+        if status != 0 {
+            arrived_status.set(Some(status));
+        }
         if response.type_() == ResponseType::Opaqueredirect || is_a_redirect(status) {
             return Err(REQUEST_FAILED.failure(format!(
                 "{address} answered with a redirect, which x does not follow"
@@ -276,7 +295,7 @@ impl NetworkRead for BrowserNetwork {
 
         let mut attempt = 1;
         loop {
-            match self.send(&call).await {
+            match self.send(&call).await.1 {
                 Err(failure) if is_transient(&failure) && attempt < READ_ATTEMPTS => {
                     attempt += 1;
                     self.pause(RETRY_PAUSE).await;
@@ -306,19 +325,15 @@ impl Network for BrowserNetwork {
             body: &request.body,
         };
 
-        let outcome = self.send(&call).await;
+        let (status, outcome) = self.send(&call).await;
 
         // Every failure but one before `fetch` was called may come after the call reached the
-        // server.
-        match &outcome {
-            Ok(answer) => report_command_sent(context, &request.address, Some(answer.status)),
-            Err(failure)
-                if failure.code != ADDRESS_INVALID.code
-                    && failure.code != HTTP_CLIENT_UNAVAILABLE.code =>
-            {
-                report_command_sent(context, &request.address, None);
-            }
-            Err(_) => {}
+        // server, with the status when it arrived.
+        let never_left = outcome.as_ref().is_err_and(|failure| {
+            failure.code == ADDRESS_INVALID.code || failure.code == HTTP_CLIENT_UNAVAILABLE.code
+        });
+        if !never_left {
+            report_command_sent(context, &request.address, status);
         }
 
         outcome

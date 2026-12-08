@@ -14,7 +14,9 @@ use x_ports::network::failures::REQUEST_FAILED;
 use x_ports::network::{HttpMethod, HttpRead, Network, NetworkRead};
 use x_ports_browser::{BrowserClock, BrowserNetwork, BrowserNetworkOptions};
 use x_ports_conformance::clock::{ClockUnderTest, check_clock};
-use x_ports_conformance::network::{NetworkUnderTest, ReceivedCall, TestEndpoint, check_network};
+use x_ports_conformance::network::{
+    ANSWER_LIMIT_BYTES, NetworkUnderTest, ReceivedCall, TestEndpoint, check_network,
+};
 use x_ports_conformance::test_server_control::TestServerControl;
 
 /// The test server's address, given at build time by `bin/test-browser-conformance.sh`.
@@ -52,7 +54,7 @@ impl NetworkUnderTest for BrowserNetworkUnderTest {
     fn network(&mut self) -> Rc<dyn Network> {
         let options = BrowserNetworkOptions {
             request_timeout: Duration::from_secs(2),
-            answer_limit_bytes: 64 * 1024,
+            answer_limit_bytes: ANSWER_LIMIT_BYTES,
         };
 
         Rc::new(BrowserNetwork::new(options))

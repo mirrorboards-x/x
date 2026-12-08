@@ -109,6 +109,10 @@ pub async fn check_network(under_test: &mut dyn NetworkUnderTest) -> Result<(), 
         an_answer_over_the_limit_is_answer_too_large(under_test).await,
     );
     suite.record(
+        "a_command_over_the_limit_reports_its_status",
+        a_command_over_the_limit_reports_its_status(under_test).await,
+    );
+    suite.record(
         "a_silent_server_ends_with_request_timed_out",
         a_silent_server_ends_with_request_timed_out(under_test).await,
     );
@@ -362,9 +366,8 @@ pub async fn an_answer_over_the_limit_is_answer_too_large(
     expect_equal("the kind", failure.kind, ErrorKind::PayloadTooLarge)
 }
 
-/// A promise the system's and the substitute network keep and the browser's does not yet, so it
-/// is not in [`check_network`]: a command whose status arrived reports it in `command_sent`,
-/// even when its body is refused as too large. It joins the suite once every network keeps it.
+/// A command whose status arrived reports it in `command_sent`, even when its body is refused
+/// as too large.
 pub async fn a_command_over_the_limit_reports_its_status(
     under_test: &mut dyn NetworkUnderTest,
 ) -> Result<(), Broken> {
