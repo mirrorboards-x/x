@@ -14,7 +14,7 @@
 //!
 //! | Step | What the flow does |
 //! |------|--------------------|
-//! | 1. Operation | finds it among the mounted routers and checks the request |
+//! | 1. Operation | finds it among the mounted routers and checks the request, its fields that name keys first (`key_label_invalid`) |
 //! | 2. Network | `network_required` without one, `network_unknown` for a name the host does not know |
 //! | 3. Keys | `key_required` without one, `key_not_taken` when the operation takes none; the signer resolves the acting key and every key a field of the request of the type `KeyLabel` names (`key_not_found`), and a key whose listing excludes the network's chain is `key_for_another_chain` |
 //! | 4. Ports and context | derives the ports of the call from the host's, bound to its network and keys ([`CallPorts`](x_ports::port_set::CallPorts)), builds the [`CallContext`](x_core::CallContext) with the keys and shows who acts |

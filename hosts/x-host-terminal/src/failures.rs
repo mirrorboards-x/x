@@ -10,11 +10,6 @@ pub const FIELD_MISSING: ErrorCode = ErrorCode {
     description: "A required field of the request was not given and there is nobody to ask; give it as its word or flag.",
 };
 
-pub const KEY_LABEL_INVALID: ErrorCode = ErrorCode {
-    code: "key_label_invalid",
-    kind: ErrorKind::BadRequest,
-    description: "The label given with --key is no key label: lower-case letters, digits, `-` and `_`, starting with a letter.",
-};
-
-/// Every code above.
-pub const ALL: &[ErrorCode] = &[FIELD_MISSING, KEY_LABEL_INVALID];
+/// Every code above. A wrong `--key` is x-core's `key_label_invalid`, the one code of a wrong
+/// key label wherever it is given.
+pub const ALL: &[ErrorCode] = &[FIELD_MISSING];

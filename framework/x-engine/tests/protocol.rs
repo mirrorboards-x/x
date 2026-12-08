@@ -64,6 +64,25 @@ async fn a_call_without_a_field_is_refused_with_its_id() {
     assert!(message.contains("key"), "{message}");
 }
 
+/// A key that is no key label is `key_label_invalid`, the code of a wrong label wherever it is
+/// given, with the call's id.
+#[scenario]
+async fn a_key_that_is_no_label_is_key_label_invalid() {
+    let message = json!({"call": {
+        "id": 10,
+        "operation": "chain.query.status",
+        "network": "localnet",
+        "key": "Not A Label",
+        "consent": "none",
+        "request": {}
+    }});
+
+    let reply = json_of(&engine().call(&message.to_string()).await);
+
+    assert_eq!(reply["id"], 10);
+    assert_eq!(reply["error"]["code"], "key_label_invalid");
+}
+
 #[scenario]
 async fn a_consent_other_than_given_or_none_is_refused() {
     let message = json!({"call": {

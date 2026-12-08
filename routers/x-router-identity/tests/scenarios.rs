@@ -25,6 +25,7 @@
 //!   (a key of the signer named by its label) is funded in the first and accepts its offer in a
 //!   second, signed by itself, with the gas the plan assumes times the network's adjustment,
 //!   and pays exactly the planned fee;
+//! - an active key that is no key label is `key_label_invalid` before anything is read;
 //! - the flow resolves the active key before anything is sent: `key_not_found` for one the
 //!   signer does not hold and `key_for_another_chain` for one bound to another chain; the plan
 //!   refuses the active key of another identity with `active_key_in_use`, and no key is asked
@@ -641,6 +642,34 @@ async fn an_active_key_nobody_holds_or_for_another_chain_sends_nothing() {
     assert_eq!(elsewhere.code, "key_for_another_chain");
     assert!(elsewhere.message.contains("aura-other-1"), "{elsewhere:?}");
     assert_eq!(acting_elsewhere.code, "key_for_another_chain");
+    assert!(world.network.calls().is_empty());
+}
+
+/// A field of the request that names a key and holds no key label is `key_label_invalid`, the
+/// code of `--key` too, before the request is read and before anything is sent.
+#[scenario]
+async fn an_active_key_that_is_no_label_is_key_label_invalid() {
+    let world = ExampleWorld::new();
+    let flow = flow_on(&world);
+
+    for wrong in [json!("BAD"), json!(7)] {
+        let refused = flow
+            .call(create_with(
+                "beta-team",
+                "alice",
+                json!({"active_key": wrong}),
+                Consent::GivenInAdvance,
+            ))
+            .await
+            .unwrap_err();
+
+        assert_eq!(
+            (refused.code.as_str(), refused.error_type.as_str()),
+            ("key_label_invalid", "bad_request"),
+            "{wrong}"
+        );
+        assert!(refused.message.contains("`active_key`"), "{refused:?}");
+    }
     assert!(world.network.calls().is_empty());
 }
 

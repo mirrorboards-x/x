@@ -9,7 +9,7 @@ use korea_core::neutral::{
     Value,
 };
 use korea_core::routing::Transport;
-use x_core::failures::{KEY_REQUIRED, NETWORK_REQUIRED};
+use x_core::failures::{KEY_LABEL_INVALID, KEY_REQUIRED, NETWORK_REQUIRED};
 use x_core::{CallContext, CallContextOptions, Cancellation, KeyLabel, NamedKey, Network};
 use x_ports::port_set::{
     CallBinding, CallPorts, FromCallPorts, FromCallPortsRead, PortSet, SimplePorts,
@@ -113,8 +113,10 @@ impl CallFlow {
 
     /// Runs one query or command through the seven steps.
     pub async fn call(&self, options: CallOptions) -> Result<Value, CallError> {
-        // 1. The operation, found among the mounted routers, and its request checked.
+        // 1. The operation, found among the mounted routers, and its request checked: its key
+        // labels first, so a wrong one is `key_label_invalid` wherever it is given.
         let (router, operation) = self.find_operation(&options.operation_id)?;
+        refuse_wrong_key_labels(operation, &options.request)?;
         (operation.validate_request)(options.request.clone())?;
 
         // 2. The network.
@@ -278,6 +280,30 @@ impl CallFlow {
 
         Ok(keys)
     }
+}
+
+/// `key_label_invalid` for a field of the request that names a key and holds no key label: text
+/// that is no label, or a value that is no text. A field that is missing or `null` names none.
+fn refuse_wrong_key_labels(operation: &MountedOperation, request: &Value) -> Result<(), CallError> {
+    for field in &operation.key_fields {
+        match request.get(field) {
+            None | Some(Value::Null) => {}
+            Some(Value::String(text)) => {
+                KeyLabel::parse(text).map_err(|problem| {
+                    KEY_LABEL_INVALID.failure(format!("the field `{field}`: {problem}"))
+                })?;
+            }
+            Some(other) => {
+                return Err(KEY_LABEL_INVALID
+                    .failure(format!(
+                        "the field `{field}` holds {other}, and a key label is text"
+                    ))
+                    .into());
+            }
+        }
+    }
+
+    Ok(())
 }
 
 /// `key_for_another_chain` for a key whose listing excludes the chain of the call's network, so

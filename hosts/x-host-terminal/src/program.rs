@@ -13,6 +13,7 @@ use std::sync::Arc;
 
 use korea_core::neutral::CallError;
 use serde_json::Value;
+use x_core::failures::KEY_LABEL_INVALID;
 use x_core::{Cancellation, KeyLabel, Network};
 use x_flow::{CallFlow, CallOptions, Consent, ConsentAnswer, PersonAtHost, WhoActs};
 use x_ports::clock::Clock;
@@ -22,7 +23,7 @@ use x_ports::signer::{NoSigner, Signer};
 
 use crate::command_line::{Call, CommandLine, Parsed, UsageError, value_of_text};
 use crate::contract::{HostContract, Operation, ResponseShape};
-use crate::failures::{FIELD_MISSING, KEY_LABEL_INVALID};
+use crate::failures::FIELD_MISSING;
 use crate::program_commands::{completion_script, network_list, version_text};
 use crate::show::{ExitStatus, OutputFormat, write_error, write_response};
 use crate::terminal::{Person, Terminal};

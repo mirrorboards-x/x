@@ -11,6 +11,15 @@ pub const NETWORK_REQUIRED: ErrorCode = ErrorCode {
     description: "The operation reaches a network, and none was named; name one with --network.",
 };
 
+/// A key label is no label of [`crate::KeyLabel`], wherever it was given: the terminal's
+/// `--key`, the engine's `key` of a call, or a field of a request of the type `KeyLabel`, which
+/// the call flow checks before the request is read (decision X-11).
+pub const KEY_LABEL_INVALID: ErrorCode = ErrorCode {
+    code: "key_label_invalid",
+    kind: ErrorKind::BadRequest,
+    description: "A key label given with --key, as a call's key or in a field of the request is no key label: lower-case letters, digits, `-` and `_`, starting with a letter, at most 72 characters.",
+};
+
 /// An operation that signs was called without a key (decision X-11).
 pub const KEY_REQUIRED: ErrorCode = ErrorCode {
     code: "key_required",
@@ -28,4 +37,9 @@ pub const KEY_NOT_NAMED: ErrorCode = ErrorCode {
 };
 
 /// Every code above.
-pub const ALL: &[ErrorCode] = &[NETWORK_REQUIRED, KEY_REQUIRED, KEY_NOT_NAMED];
+pub const ALL: &[ErrorCode] = &[
+    NETWORK_REQUIRED,
+    KEY_LABEL_INVALID,
+    KEY_REQUIRED,
+    KEY_NOT_NAMED,
+];

@@ -13,10 +13,11 @@ use std::rc::Rc;
 
 use korea_core::neutral::CallError;
 use serde_json::Value;
+use x_core::failures::KEY_LABEL_INVALID;
 use x_core::{Cancellation, KeyLabel, SafeInteger};
 use x_flow::{CallFlow, CallOptions, Consent, PersonAtHost};
 
-use crate::failures::{CALL_ID_IN_USE, MESSAGE_INVALID};
+use crate::failures::CALL_ID_IN_USE;
 use crate::protocol::{Call, CallMessage, CancelMessage, ConsentInCall, Outcome, Reply};
 
 /// The calls running now, by their ids.
@@ -134,7 +135,7 @@ async fn call_flow(
         .as_deref()
         .map(KeyLabel::parse)
         .transpose()
-        .map_err(|problem| MESSAGE_INVALID.failure(format!("the call's key: {problem}")))?;
+        .map_err(|problem| KEY_LABEL_INVALID.failure(format!("the call's key: {problem}")))?;
     let consent = match call.consent {
         ConsentInCall::Given => Consent::GivenInAdvance,
         ConsentInCall::None => Consent::NobodyToAsk,

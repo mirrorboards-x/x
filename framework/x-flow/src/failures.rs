@@ -1,6 +1,6 @@
-//! The codes the call flow refuses with, before an operation runs. `network_required` and
-//! `key_required` are x-core's ([`x_core::failures`]); `key_not_found` and
-//! `key_for_another_chain` are the signer port's.
+//! The codes the call flow refuses with, before an operation runs. `network_required`,
+//! `key_label_invalid` and `key_required` are x-core's ([`x_core::failures`]); `key_not_found`
+//! and `key_for_another_chain` are the signer port's.
 
 use x_core::{ErrorCode, ErrorKind};
 
