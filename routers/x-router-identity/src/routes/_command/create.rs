@@ -97,7 +97,7 @@ pub enum Error {
     #[refusal(
         conflict,
         code = "acceptance_gas_over_expected",
-        message = "the identity {name} exists, and its active key `{label}` did not accept it: the acceptance's simulation used {gas} gas, more than the {expected} the plan assumed, so the key signed nothing. The key received {sent} in the first transaction; `x identity key accept {name} --key {label}` simulates the acceptance again and pays a fee for the gas it uses, which the key must hold"
+        message = "the identity {name} exists, and its active key `{label}` did not accept it: the acceptance's simulation used {gas} gas, more than the {expected} the plan assumed, so the key signed nothing. The key received {sent} in the first transaction; `x identity show {name}` shows the identity, and `x identity key accept {name} --key {label}` simulates the acceptance again and pays a fee for the gas it uses, which the key must hold"
     )]
     AcceptanceGasOverExpected {
         name: String,
@@ -108,7 +108,8 @@ pub enum Error {
     },
 
     /// The identity exists, and its active key did not accept its offer: the signer, the
-    /// simulation, `check_tx` or the block refused the acceptance.
+    /// simulation, `check_tx` or the block refused the acceptance. A refusal in the block took
+    /// the acceptance's fee from the key, and the cause says so.
     #[refusal(
         conflict,
         code = "active_key_not_accepted",
@@ -229,7 +230,7 @@ pub(crate) async fn refuse_what_is_taken(
 /// The module's refusals of a creation as the router's own codes, through the module's table of
 /// errors; any other stays `chain_refused`.
 pub(crate) fn refusal_of(error: ChainError, message: &MsgCreateIdentity) -> Refused<Error> {
-    let ChainError::Refused(refusal) = error else {
+    let Some(refusal) = error.refusal().cloned() else {
         return Failure::from(error).into();
     };
 
@@ -247,7 +248,7 @@ pub(crate) fn refusal_of(error: ChainError, message: &MsgCreateIdentity) -> Refu
             log: refusal.log,
         }
         .into(),
-        _ => Failure::from(ChainError::Refused(refusal)).into(),
+        _ => Failure::from(error).into(),
     }
 }
 
@@ -287,6 +288,22 @@ impl AfterCreation<'_> {
         self.told(failure, &format!("the identity {} exists", self.name))
     }
 
+    /// The first transaction `hash` refused in its block: the identity does not exist, and the
+    /// acting key paid the transaction's `fee`. Nothing offers the active key anything.
+    fn not_created(&self, failure: Failure, hash: &str, fee: &Coin) -> Failure {
+        let name = self.name;
+
+        Failure {
+            message: format!(
+                "{}; the identity {name} does not exist: the block refused the transaction \
+                 {hash}, which changed nothing but paid its fee of {} {} from the acting key; \
+                 `x identity show {name}` tells",
+                failure.message, fee.amount, fee.denom
+            ),
+            ..failure
+        }
+    }
+
     /// A failure after the first transaction `hash` was broadcast and before x saw its block.
     fn may_exist(&self, failure: Failure, hash: &str) -> Failure {
         self.told(
@@ -308,6 +325,19 @@ impl AfterCreation<'_> {
                 self.name
             ),
         )
+    }
+}
+
+/// A refusal as one failure: the router's own error with its code and message, or the failure
+/// from outside, so a message can tell more of what is known.
+fn failure_of(refused: Refused<Error>) -> Failure {
+    match refused {
+        Refused::Own(error) => {
+            let code = error.error_code();
+
+            Failure::new(code.kind, code.code, error.message())
+        }
+        Refused::Outside(failure) => failure,
     }
 }
 
@@ -352,6 +382,14 @@ pub async fn handler(
         .await
         .map_err(|error| match error {
             ChainError::OutcomeUnknown { hash, failure } => after.may_exist(failure, &hash).into(),
+            ChainError::RefusedInBlock { ref hash, .. } => {
+                let hash = hash.clone();
+                let failure = failure_of(refusal_of(error, &planned.message));
+
+                after
+                    .not_created(failure, &hash, planned.estimate.fee())
+                    .into()
+            }
             known => refusal_of(known, &planned.message),
         })?;
     // The first transaction is in a block, so the identity exists; its answer is read before
@@ -380,9 +418,11 @@ pub async fn handler(
 /// The second transaction: the active key accepts its offer with the gas and fee of the plan.
 /// It is simulated first, now that the identity and the key's account exist; when the
 /// simulation uses more gas than the plan assumed, the key signs nothing. The code of a failure
-/// says what is known of the acceptance: `active_key_not_accepted` when it is known not to be
-/// in a block, `cancelled` for Ctrl-C, and the failure's own code when it was broadcast and its
-/// block is not known. Every message says what is known of the identity and how to finish it.
+/// says what is known of the acceptance: `active_key_not_accepted` when it is known not to have
+/// accepted, `cancelled` for Ctrl-C before its broadcast, and the failure's own code when it was
+/// broadcast and its block is not known. A refusal in the block took the acceptance's fee from
+/// the key, which may then hold too little for `x identity key accept`, and the message says so.
+/// Every message says what is known of the identity and how to finish it.
 async fn accept(
     context: &CallContext,
     chain: &Chain,
@@ -429,6 +469,22 @@ async fn accept(
         .map_err(|error| match error {
             ChainError::OutcomeUnknown { hash, failure } => {
                 after.may_be_accepted(failure, &hash).into()
+            }
+            ChainError::RefusedInBlock { .. } => {
+                let fee = second.estimate.fee();
+                let failure = Failure::from(error);
+
+                Error::ActiveKeyNotAccepted {
+                    name: after.name.to_owned(),
+                    label: label.to_string(),
+                    cause: format!(
+                        "{}: {}; the block took the acceptance's fee of {} {} from `{label}`, so \
+                         the key may hold too little now for `x identity key accept`, whose \
+                         transaction pays its own fee",
+                        failure.code, failure.message, fee.amount, fee.denom
+                    ),
+                }
+                .into()
             }
             known => not_accepted(known.into()),
         })?;

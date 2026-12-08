@@ -10,6 +10,7 @@
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
+use async_trait::async_trait;
 use aura_chain_sdk::aura::identity::v1::{
     MsgCreateIdentity, MsgCreateIdentityResponse, QueryIdentityByNameRequest,
     QueryIdentityByNameResponse,
@@ -27,7 +28,8 @@ use x_core::network::LOCALNET;
 use x_core::{CallContext, CallContextOptions, Cancellation, KeyLabel, NamedKey, Network};
 use x_ports::chain::{AccountType, ChainError, Estimate, QueryMethod, RegisteredError, TxMessage};
 use x_ports::network::HttpAnswer;
-use x_ports::port_set::{CallBinding, CallPorts, PortSet};
+use x_ports::port_set::{CallBinding, CallPorts, PortSet, SimplePorts};
+use x_ports::signer::{Approval, Approved, KeyInfo, Signer, SignerRead};
 use x_ports_substitute::chain_node::NodeAccount;
 use x_ports_substitute::network::{ReceivedCall, ServerAnswer, SubstituteServer};
 use x_ports_substitute::signer::substitute_public_key;
@@ -548,6 +550,73 @@ async fn the_bound_network_decides_the_node_and_the_chain_whatever_the_context()
     assert_eq!(networks, [json!("localnet"), json!("othernet")]);
 }
 
+/// A signer of the world's keys that presses Ctrl-C while it is asked.
+struct CancelsWhileAsked {
+    inner: Rc<dyn Signer>,
+    cancellation: Cancellation,
+}
+
+#[async_trait(?Send)]
+impl SignerRead for CancelsWhileAsked {
+    async fn keys(&self) -> Result<Vec<KeyInfo>, x_core::Failure> {
+        self.inner.keys().await
+    }
+
+    async fn key(&self, label: &KeyLabel) -> Result<KeyInfo, x_core::Failure> {
+        self.inner.key(label).await
+    }
+}
+
+#[async_trait(?Send)]
+impl Signer for CancelsWhileAsked {
+    async fn approve(&self, approval: Approval) -> Result<Approved, x_core::Failure> {
+        self.cancellation.cancel();
+
+        self.inner.approve(approval).await
+    }
+}
+
+/// Ctrl-C while the signer is asked ends the call with `cancelled` once the signer answers:
+/// the signature is dropped and nothing is broadcast.
+#[scenario]
+async fn a_call_cancelled_while_the_signer_is_asked_broadcasts_nothing() {
+    let world = ExampleWorld::new();
+    let cancellation = Cancellation::new();
+    let simple = SimplePorts {
+        signer: Rc::new(CancelsWhileAsked {
+            inner: world.signer.clone(),
+            cancellation: cancellation.clone(),
+        }),
+        ..world.simple_ports()
+    };
+    let ports = PortSet::new(simple).for_call(CallBinding {
+        network: Network::built_in(LOCALNET),
+        keys: vec![named("bob")],
+    });
+    let context = CallContext::new(CallContextOptions {
+        acting_key: None,
+        named_keys: Vec::new(),
+        cancellation,
+    });
+
+    let cancelled = ports
+        .chain
+        .submit(
+            &context,
+            &label("bob"),
+            vec![send_one("bob", "alice")],
+            &shown_fee(&ports),
+        )
+        .await;
+
+    let Err(ChainError::Failed(failure)) = cancelled else {
+        panic!("a call cancelled at the signer gave {cancelled:?}");
+    };
+    assert_eq!(failure.code, "cancelled");
+    assert!(context.effects().is_empty());
+    assert!(world.network.calls().iter().all(|call| !call.changing));
+}
+
 #[scenario]
 async fn a_module_account_cannot_sign() {
     let world = ExampleWorld::new();
@@ -727,7 +796,7 @@ async fn a_refusal_in_the_block_comes_back_with_its_codespace() {
         )
         .await;
 
-    let Err(ChainError::Refused(refusal)) = refused else {
+    let Err(ChainError::RefusedInBlock { hash, refusal }) = refused else {
         panic!("a taken name gave {refusal:?}", refusal = refused);
     };
     assert!(refusal.is("identity", 4), "{refusal:?}");
@@ -736,6 +805,7 @@ async fn a_refusal_in_the_block_comes_back_with_its_codespace() {
         "failed to execute message; message index: 0: \"acme\": name taken"
     );
     assert_eq!(effect_kinds(&context), ["command_sent", "tx_broadcast"]);
+    assert_eq!(context.effects_as_json()[1]["hash"], json!(hash));
 }
 
 #[scenario]

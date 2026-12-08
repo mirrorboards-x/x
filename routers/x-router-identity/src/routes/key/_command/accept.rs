@@ -227,7 +227,7 @@ pub(crate) async fn checked_offers(
 /// The module's refusals of an acceptance as the router's own codes, through the module's table
 /// of errors; any other stays `chain_refused`.
 pub(crate) fn refusal_of(error: ChainError, request: &Request, key: &str) -> Refused<Error> {
-    let ChainError::Refused(refusal) = error else {
+    let Some(refusal) = error.refusal().cloned() else {
         return Failure::from(error).into();
     };
 
@@ -246,7 +246,7 @@ pub(crate) fn refusal_of(error: ChainError, request: &Request, key: &str) -> Ref
             name: request.name.clone(),
         }
         .into(),
-        _ => Failure::from(ChainError::Refused(refusal)).into(),
+        _ => Failure::from(error).into(),
     }
 }
 

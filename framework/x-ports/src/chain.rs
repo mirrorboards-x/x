@@ -219,23 +219,42 @@ fn last_bounded(log: &str, description: &str) -> Option<usize> {
 
 /// What a chain call ends with when it does not answer, and what is known of a transaction:
 ///
-/// - [`ChainError::Refused`]: the chain refused, in a query, a simulation, `check_tx` or the
-///   block; a transaction it refused changed nothing but, in the block, took its fee;
+/// - [`ChainError::Refused`]: the chain refused in a query, a simulation or `check_tx`; a
+///   transaction it refused there reached no block and changed nothing;
+/// - [`ChainError::RefusedInBlock`]: a block took the transaction and refused it: its messages
+///   changed nothing, and the block kept its fee, which its signer paid;
 /// - [`ChainError::Failed`]: any other failure before a transaction was broadcast, so nothing
-///   of it reached the chain;
+///   of it reached the chain, `cancelled` included;
 /// - [`ChainError::OutcomeUnknown`]: a failure after a transaction was broadcast, a refusal in
 ///   the block aside, e.g. `tx_not_included` or `cancelled`: the transaction may be in a block.
 ///
-/// A router may turn a refusal into its own code; it keeps the code of the other two.
+/// A router may turn a refusal of either kind into its own code; it keeps the code of the
+/// other two.
 #[derive(Debug, Clone, PartialEq)]
 pub enum ChainError {
     Refused(ChainRefusal),
+    RefusedInBlock {
+        /// The hash of the transaction, as its `tx_broadcast` effect names it.
+        hash: String,
+        refusal: ChainRefusal,
+    },
     Failed(Failure),
     OutcomeUnknown {
         /// The hash of the transaction broadcast, as its `tx_broadcast` effect names it.
         hash: String,
         failure: Failure,
     },
+}
+
+impl ChainError {
+    /// The chain's refusal, in a query, a simulation, `check_tx` or the block; `None` for a
+    /// failure that is no refusal.
+    pub fn refusal(&self) -> Option<&ChainRefusal> {
+        match self {
+            Self::Refused(refusal) | Self::RefusedInBlock { refusal, .. } => Some(refusal),
+            Self::Failed(_) | Self::OutcomeUnknown { .. } => None,
+        }
+    }
 }
 
 impl From<Failure> for ChainError {
@@ -252,6 +271,11 @@ impl From<ChainError> for Failure {
             ChainError::Failed(failure) | ChainError::OutcomeUnknown { failure, .. } => failure,
             ChainError::Refused(refusal) => CHAIN_REFUSED.failure(format!(
                 "the chain refused: codespace {}, code {}: {}",
+                refusal.codespace, refusal.code, refusal.log
+            )),
+            ChainError::RefusedInBlock { hash, refusal } => CHAIN_REFUSED.failure(format!(
+                "the block refused the transaction {hash}, which changed nothing but paid its \
+                 fee: codespace {}, code {}: {}",
                 refusal.codespace, refusal.code, refusal.log
             )),
         }
@@ -896,11 +920,14 @@ impl Chain {
     ///    anything is signed;
     /// 2. reads the signing key's account, `account_not_found` without one and
     ///    `account_cannot_sign` for a module's;
-    /// 3. asks the signer to approve the `SignDoc` (decision X-12);
+    /// 3. asks the signer to approve the `SignDoc` (decision X-12); a call cancelled before the
+    ///    approval or while the signer was asked ends here with `cancelled`, and nothing is
+    ///    broadcast;
     /// 4. broadcasts the `TxRaw` with `broadcast_tx_sync`; every outcome but a readable refusal
     ///    of `check_tx` reports `tx_broadcast` with the transaction's hash, once the network
     ///    reported that the call may have reached the node;
-    /// 5. waits for the block and gives the hash, height, gas, fee and message responses.
+    /// 5. waits for the block and gives the hash, height, gas, fee and message responses; a
+    ///    refusal in the block is [`ChainError::RefusedInBlock`].
     ///
     /// A failure after the broadcast, but a refusal in the block, is
     /// [`ChainError::OutcomeUnknown`]: the transaction may still be in a block, cancelled or
@@ -925,6 +952,7 @@ impl Chain {
             Some((&estimate.fee, estimate.gas_wanted)),
         );
         let sign_doc = unsigned.sign_doc(&network.chain_id, account.account_number);
+        refuse_a_cancelled_call(context)?;
         let approved = self
             .signer
             .approve(Approval::Transaction {
@@ -932,6 +960,8 @@ impl Chain {
                 sign_doc,
             })
             .await?;
+        // Ctrl-C while the signer was asked: the signature is dropped, never broadcast.
+        refuse_a_cancelled_call(context)?;
         let tx_bytes = unsigned.signed(&approved.signature);
         let hash = hash_of(&tx_bytes);
 
@@ -943,6 +973,10 @@ impl Chain {
                 ChainError::Failed(failure) => ChainError::OutcomeUnknown {
                     hash: hash.clone(),
                     failure,
+                },
+                ChainError::Refused(refusal) => ChainError::RefusedInBlock {
+                    hash: hash.clone(),
+                    refusal,
                 },
                 known => known,
             })
@@ -1052,6 +1086,15 @@ impl Chain {
             }
         }
     }
+}
+
+/// `cancelled` when the caller cancelled the call, before anything is broadcast.
+fn refuse_a_cancelled_call(context: &CallContext) -> Result<(), ChainError> {
+    if context.cancellation().is_cancelled() {
+        return Err(ChainError::Failed(Failure::cancelled()));
+    }
+
+    Ok(())
 }
 
 /// The refusal in a node's `response`, `check_tx` answer or `tx_result` with the code `code`:

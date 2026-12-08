@@ -18,20 +18,27 @@
 //!   in a query (`sdk` 18), a taken name in a simulation (`sdk` 6);
 //! - a list follows its pages to the end;
 //! - a transaction is atomic: a first transaction whose transfer fails in the block creates no
-//!   identity and costs only its fee, and the plan's simulation, which runs the messages in
-//!   order, refuses a transfer the creation leaves no funds for before anything is signed;
+//!   identity and costs only its fee, which its error says with the identity's absence, and the
+//!   plan's simulation, which runs the messages in order, refuses a transfer the creation leaves
+//!   no funds for before anything is signed;
 //! - an identity whose active key is the acting key is one transaction; another active key
 //!   (a key of the signer named by its label) is funded in the first and accepts its offer in a
 //!   second, signed by itself, with the gas the plan assumes times the network's adjustment,
 //!   and pays exactly the planned fee;
 //! - the flow resolves the active key before anything is sent: `key_not_found` for one the
-//!   signer does not hold, `key_for_another_chain` for one bound to another chain, and
-//!   `active_key_in_use` for the active key of another identity, never asked to sign;
+//!   signer does not hold and `key_for_another_chain` for one bound to another chain; the plan
+//!   refuses the active key of another identity with `active_key_in_use`, and no key is asked
+//!   to sign;
 //! - a plan of two transactions that changed since the person saw it signs nothing;
-//! - after the first transaction every error says what is known and how to finish: the
-//!   signer's refusal of the second is `active_key_not_accepted`, a simulation above the plan's
-//!   assumption `acceptance_gas_over_expected` with the active key never asked, Ctrl-C
-//!   `cancelled`, and a transaction broadcast and not seen in a block keeps its
+//! - Ctrl-C while the acting key is asked to sign the first transaction is `cancelled` with
+//!   nothing broadcast and no identity;
+//! - after the first transaction every error says what is known, that `x identity show` shows
+//!   it and how to finish: the signer's refusal of the second is `active_key_not_accepted`, and
+//!   so is the block's refusal, which says the acceptance's fee was taken from the active key; a
+//!   simulation above the plan's assumption is `acceptance_gas_over_expected` with the active
+//!   key never asked; Ctrl-C after the first block, during the second's simulation or while the
+//!   active key is asked to sign is `cancelled`, with the second never broadcast and the offer
+//!   still pending; and a transaction broadcast and not seen in a block keeps its
 //!   `tx_not_included`, saying that the identity or the acceptance may be in a block;
 //! - `identity key accept` accepts an active offer, a control offer, and both in one
 //!   transaction, the active first; it skips an offer whose issuer no longer controls the
@@ -690,13 +697,13 @@ async fn a_second_transaction_the_signer_refuses_leaves_the_identity_and_says_ho
         (refused.code.as_str(), refused.error_type.as_str()),
         ("active_key_not_accepted", "conflict")
     );
-    assert!(refused.message.contains("approval_refused"), "{refused:?}");
-    assert!(
-        refused
-            .message
-            .contains("`x identity key accept beta-team --key bob` finishes it"),
-        "{refused:?}"
-    );
+    for text in [
+        "approval_refused",
+        "`x identity show beta-team` shows it",
+        "`x identity key accept beta-team --key bob` finishes it",
+    ] {
+        assert!(refused.message.contains(text), "{refused:?}");
+    }
     assert_eq!(effect_kinds(&refused), ["command_sent", "tx_broadcast"]);
     assert_eq!(world.node.delivered_fees().len(), 1);
     let bob = substitute_public_key("bob").address().to_string();
@@ -787,7 +794,15 @@ async fn a_first_transaction_whose_send_fails_in_the_block_creates_no_identity()
         .unwrap_err();
 
     assert_eq!(refused.code, "chain_refused");
-    assert!(refused.message.contains("message index: 1"), "{refused:?}");
+    for text in [
+        "message index: 1",
+        "the identity beta-team does not exist",
+        &format!("which changed nothing but paid its fee of {fee} uakt from the acting key"),
+        "`x identity show beta-team` tells",
+    ] {
+        assert!(refused.message.contains(text), "{refused:?}");
+    }
+    assert_eq!(effect_kinds(&refused), ["command_sent", "tx_broadcast"]);
     let shown = flow.call(show("beta-team")).await.unwrap_err();
     assert_eq!(shown.code, "identity_not_found");
     let alice = substitute_public_key("alice").address();
@@ -942,6 +957,7 @@ async fn an_acceptance_that_uses_more_gas_than_the_plan_assumed_is_not_signed() 
         "used 100001 gas, more than the 100000 the plan assumed",
         "The key received 3750 uakt in the first transaction",
         "which the key must hold",
+        "`x identity show beta-team` shows the identity",
         "`x identity key accept beta-team --key bob`",
     ] {
         assert!(refused.message.contains(text), "{refused:?}");
@@ -952,10 +968,35 @@ async fn an_acceptance_that_uses_more_gas_than_the_plan_assumed_is_not_signed() 
     assert_eq!(world.node.delivered_fees().len(), 1);
 }
 
-/// Ctrl-C while the active key is asked to sign is `cancelled`, whatever happens to the
-/// acceptance after; the error says the identity exists and carries both broadcasts.
+/// After a Ctrl-C after the first transaction's block the identity exists and still offers its
+/// active key to `bob`: the second transaction never left, and the error carries the first
+/// broadcast alone.
+async fn the_offer_is_pending_and_only_the_first_was_broadcast(
+    world: &ExampleWorld,
+    refused: &CallError,
+) {
+    assert_eq!(
+        (refused.code.as_str(), refused.error_type.as_str()),
+        ("cancelled", "cancelled")
+    );
+    assert!(
+        refused.message.contains("the identity beta-team exists"),
+        "{refused:?}"
+    );
+    says_how_to_finish(refused);
+    assert_eq!(effect_kinds(refused), ["command_sent", "tx_broadcast"]);
+    assert_eq!(changing_calls(world), 1);
+    assert_eq!(world.node.delivered_fees().len(), 1);
+    let bob = substitute_public_key("bob").address().to_string();
+    let shown = flow_on(world).call(show("beta-team")).await.unwrap();
+    assert_eq!(shown["identity"]["pending_active_key"], json!(bob));
+    assert_eq!(shown["identity"]["active_key"], Value::Null);
+}
+
+/// Ctrl-C while the active key is asked to sign is `cancelled`: the chain port drops the
+/// signature and never broadcasts the acceptance, and the error says the identity exists.
 #[scenario]
-async fn ctrl_c_during_the_acceptance_is_cancelled_and_says_the_identity_exists() {
+async fn ctrl_c_during_the_acceptance_s_approval_broadcasts_nothing_more() {
     let world = ExampleWorld::new();
     let cancellation = Cancellation::new();
     let pressed = cancellation.clone();
@@ -965,7 +1006,31 @@ async fn ctrl_c_during_the_acceptance_is_cancelled_and_says_the_identity_exists(
             pressed.cancel();
         }
     });
-    let flow = flow_with(&world, signer, world.networks());
+    let flow = flow_with(&world, signer.clone(), world.networks());
+
+    let refused = flow
+        .call(create_with_bob_active(cancellation))
+        .await
+        .unwrap_err();
+
+    assert_eq!(signer.asked_of("bob"), 1);
+    the_offer_is_pending_and_only_the_first_was_broadcast(&world, &refused).await;
+}
+
+/// Ctrl-C while the acting key is asked to sign the first transaction is `cancelled`: nothing
+/// is broadcast, no identity exists, and the active key is never asked.
+#[scenario]
+async fn ctrl_c_during_the_first_approval_sends_nothing_and_creates_no_identity() {
+    let world = ExampleWorld::new();
+    let cancellation = Cancellation::new();
+    let pressed = cancellation.clone();
+    let alice = substitute_public_key("alice");
+    let signer = Watched::new(move |key| {
+        if *key == alice {
+            pressed.cancel();
+        }
+    });
+    let flow = flow_with(&world, signer.clone(), world.networks());
 
     let refused = flow
         .call(create_with_bob_active(cancellation))
@@ -976,11 +1041,150 @@ async fn ctrl_c_during_the_acceptance_is_cancelled_and_says_the_identity_exists(
         (refused.code.as_str(), refused.error_type.as_str()),
         ("cancelled", "cancelled")
     );
-    assert!(
-        refused.message.contains("the identity beta-team exists"),
-        "{refused:?}"
+    assert!(refused.effects.is_empty(), "{refused:?}");
+    assert_eq!(changing_calls(&world), 0);
+    assert_eq!(signer.asked_of("bob"), 0);
+    let shown = flow_on(&world).call(show("beta-team")).await.unwrap_err();
+    assert_eq!(shown.code, "identity_not_found");
+}
+
+/// The node behind a server that presses Ctrl-C right after it answered a call `when` picks,
+/// given the call's JSON-RPC request and the node's answer.
+struct PressesCtrlC<When> {
+    node: Rc<SubstituteNode>,
+    cancellation: Cancellation,
+    when: When,
+}
+
+impl<When: Fn(&Value, &Value) -> bool> SubstituteServer for PressesCtrlC<When> {
+    fn answer(&self, call: &ReceivedCall) -> ServerAnswer {
+        let answer = self.node.answer(call);
+        let request: Value = serde_json::from_slice(&call.body).unwrap();
+        if let ServerAnswer::Answer(http) = &answer {
+            let body: Value = serde_json::from_slice(&http.body).unwrap();
+            if (self.when)(&request, &body) {
+                self.cancellation.cancel();
+            }
+        }
+
+        answer
+    }
+}
+
+/// The world's node behind [`PressesCtrlC`], on `cancellation`.
+fn ctrl_c_at(
+    world: &ExampleWorld,
+    cancellation: &Cancellation,
+    when: impl Fn(&Value, &Value) -> bool + 'static,
+) {
+    let localnet = Network::built_in(LOCALNET).unwrap();
+    world.network.place(
+        &localnet.rpc,
+        Rc::new(PressesCtrlC {
+            node: world.node.clone(),
+            cancellation: cancellation.clone(),
+            when,
+        }),
     );
-    says_how_to_finish(&refused);
+}
+
+/// Ctrl-C as the first transaction's block is seen, before the acceptance is simulated, is
+/// `cancelled`: the acceptance is neither simulated nor signed.
+#[scenario]
+async fn ctrl_c_after_the_first_block_and_before_the_acceptance_s_simulation() {
+    let world = ExampleWorld::new();
+    let cancellation = Cancellation::new();
+    ctrl_c_at(&world, &cancellation, |request, answer| {
+        request["method"] == "tx" && answer.get("result").is_some()
+    });
+    let signer = Watched::new(|_| {});
+    let flow = flow_with(&world, signer.clone(), world.networks());
+
+    let refused = flow
+        .call(create_with_bob_active(cancellation))
+        .await
+        .unwrap_err();
+
+    // The command's own plan simulated the first transaction; nothing simulated the second.
+    assert_eq!(simulations(&world), 1);
+    assert_eq!(signer.asked_of("bob"), 0);
+    the_offer_is_pending_and_only_the_first_was_broadcast(&world, &refused).await;
+}
+
+/// The hex of `text`'s bytes, as a query's protobuf carries an address.
+fn hex_of(text: &str) -> String {
+    text.bytes().map(|byte| format!("{byte:02x}")).collect()
+}
+
+/// Ctrl-C while the acceptance is being simulated, as the active key's account is read, is
+/// `cancelled` and not `active_key_not_accepted`: the simulation is not sent and the key never
+/// asked.
+#[scenario]
+async fn ctrl_c_during_the_acceptance_s_simulation_is_cancelled() {
+    let world = ExampleWorld::new();
+    let cancellation = Cancellation::new();
+    let bob = hex_of(substitute_public_key("bob").address().as_str());
+    ctrl_c_at(&world, &cancellation, move |request, _| {
+        request["params"]["path"] == "/cosmos.auth.v1beta1.Query/Account"
+            && request["params"]["data"]
+                .as_str()
+                .is_some_and(|data| data.contains(&bob))
+    });
+    let signer = Watched::new(|_| {});
+    let flow = flow_with(&world, signer.clone(), world.networks());
+
+    let refused = flow
+        .call(create_with_bob_active(cancellation))
+        .await
+        .unwrap_err();
+
+    assert_eq!(simulations(&world), 1);
+    assert_eq!(signer.asked_of("bob"), 0);
+    the_offer_is_pending_and_only_the_first_was_broadcast(&world, &refused).await;
+}
+
+/// A block that refuses the acceptance took its fee from the active key: the error is
+/// `active_key_not_accepted` and says the key may hold too little now for `x identity key
+/// accept`, whose transaction pays its own fee.
+#[scenario]
+async fn an_acceptance_the_block_refuses_says_its_fee_was_taken() {
+    let world = ExampleWorld::new();
+    let aura = world.aura.clone();
+    let bob = substitute_public_key("bob");
+    // Between the check and the block, bob becomes the active key of another identity.
+    let signer = Watched::new(move |key| {
+        if *key == bob {
+            let control = substitute_public_key("initech-control").address();
+            aura.add_identity("initech", &control, &bob.address());
+        }
+    });
+    let flow = flow_with(&world, signer, world.networks());
+
+    let refused = flow
+        .call(create_with_bob_active(Cancellation::new()))
+        .await
+        .unwrap_err();
+
+    assert_eq!(refused.code, "active_key_not_accepted");
+    for text in [
+        "key in use",
+        "the block took the acceptance's fee of 3750 uakt from `bob`",
+        "the key may hold too little now for `x identity key accept`",
+        "`x identity show beta-team` shows it",
+        "`x identity key accept beta-team --key bob` finishes it",
+    ] {
+        assert!(refused.message.contains(text), "{refused:?}");
+    }
+    assert_eq!(
+        effect_kinds(&refused),
+        [
+            "command_sent",
+            "tx_broadcast",
+            "command_sent",
+            "tx_broadcast"
+        ]
+    );
+    assert_eq!(world.node.delivered_fees().len(), 2);
 }
 
 /// An acceptance broadcast but not seen in a block keeps its own code: x does not know it did not

@@ -152,7 +152,7 @@ pub(crate) fn refusal_of(
     request: &Request,
     message: &MsgCreateService,
 ) -> Refused<Error> {
-    let ChainError::Refused(refusal) = error else {
+    let Some(refusal) = error.refusal().cloned() else {
         return Failure::from(error).into();
     };
     let identity = || {
@@ -181,7 +181,7 @@ pub(crate) fn refusal_of(
             key: message.signer.clone(),
         }
         .into(),
-        _ => Failure::from(ChainError::Refused(refusal)).into(),
+        _ => Failure::from(error).into(),
     }
 }
 
