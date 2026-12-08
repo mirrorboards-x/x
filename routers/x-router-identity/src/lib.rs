@@ -11,8 +11,8 @@
 //!   needs consent;
 //! - `identity key accept <NAME>` accepts every key role the identity offers the acting key and
 //!   the chain would accept, active and control, in one transaction; its plan shows the roles,
-//!   the offers it skips because their issuer no longer controls the identity, and the fee, and
-//!   needs consent.
+//!   the offers it skips because their issuer no longer controls the identity or because the
+//!   acting key is the active key of another identity, and the fee, and needs consent.
 
 #![forbid(unsafe_code)]
 

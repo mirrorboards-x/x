@@ -47,7 +47,8 @@ pub enum Error {
     IdentityNotFound { name: String },
 
     /// The identity offers the acting key no role the chain would accept: no offer names it, or
-    /// every offer that does was made by a key that no longer controls the identity (ID-51).
+    /// every offer that does was made by a key that no longer controls the identity (ID-51), or
+    /// offers the active key to a key that is the active key of another identity.
     #[refusal(
         not_found,
         code = "key_offer_not_found",
@@ -59,7 +60,9 @@ pub enum Error {
         reason: String,
     },
 
-    /// The acting key is the active key of another identity; a key acts for one identity.
+    /// The acting key is the active key of another identity; a key acts for one identity. The
+    /// plan skips such an offer, so only the chain gives this, when the key became an active
+    /// key between the plan and the block.
     #[refusal(
         conflict,
         code = "active_key_in_use",
@@ -117,11 +120,11 @@ async fn controller_of(
 
 /// The offers the identity of a request makes to the acting key, in the order a transaction
 /// accepts them: the active key first, then the control key, since accepting the control key
-/// changes the controller an offer's issuer must be (ID-51). An offer whose issuer no longer
-/// controls the identity is skipped, so it never blocks the other. `identity_not_found` without
-/// the identity, `key_offer_not_found` without an offer the chain would accept, and
-/// `active_key_in_use` when the acting key acts for another identity, before anything is
-/// signed.
+/// changes the controller an offer's issuer must be (ID-51). An offer the chain would refuse is
+/// skipped with its reason, so it never blocks the other: one whose issuer no longer controls
+/// the identity, and an active offer to a key that is the active key of another identity
+/// already (`key in use`). `identity_not_found` without the identity and `key_offer_not_found`
+/// without an offer the chain would accept, listing the reasons, before anything is signed.
 pub(crate) async fn checked_offers(
     context: &CallContext,
     chain: &ChainRead,
@@ -178,6 +181,18 @@ pub(crate) async fn checked_offers(
             });
             continue;
         }
+        if role == KeyRole::Active
+            && let Some(other) = identity_acting_as(context, chain, &key).await?
+        {
+            offers.skipped.push(Skipped {
+                role: name.to_owned(),
+                reason: format!(
+                    "{key} is the active key of the identity {other} already, and a key acts \
+                     for one identity (the chain refuses it: key in use)"
+                ),
+            });
+            continue;
+        }
 
         offers.accepted.push(Accepted {
             role: name,
@@ -206,22 +221,30 @@ pub(crate) async fn checked_offers(
         .into());
     }
 
-    let accepts_active = offers
-        .accepted
-        .iter()
-        .any(|offer| offer.message.role == KeyRole::Active as i32);
-    if accepts_active {
-        let query = QueryIdentityByActiveKeyRequest {
-            address: key.clone(),
-        };
-        match chain.query(context, IDENTITY_BY_ACTIVE_KEY, &query).await {
-            Ok(_) => return Err(Error::ActiveKeyInUse { active_key: key }.into()),
-            Err(ChainError::Refused(refusal)) if is_identity_not_found(&refusal) => {}
-            Err(error) => return Err(Failure::from(error).into()),
-        }
-    }
-
     Ok(offers)
+}
+
+/// The name of the identity whose active key is `key`, or `None` when it is the active key of
+/// none.
+async fn identity_acting_as(
+    context: &CallContext,
+    chain: &ChainRead,
+    key: &str,
+) -> Result<Option<String>, Failure> {
+    let query = QueryIdentityByActiveKeyRequest {
+        address: key.to_owned(),
+    };
+
+    match chain.query(context, IDENTITY_BY_ACTIVE_KEY, &query).await {
+        Ok(found) => Ok(Some(
+            found
+                .identity
+                .ok_or_else(|| NODE_ANSWER_UNREADABLE.failure("the chain answered no identity"))?
+                .name,
+        )),
+        Err(ChainError::Refused(refusal)) if is_identity_not_found(&refusal) => Ok(None),
+        Err(error) => Err(error.into()),
+    }
 }
 
 /// The module's refusals of an acceptance as the router's own codes, through the module's table
@@ -252,8 +275,9 @@ pub(crate) fn refusal_of(error: ChainError, request: &Request, key: &str) -> Ref
 
 /// Accepts every key role the identity of a name offers the acting key and the chain would
 /// accept, active and control, in one transaction it signs; it finishes a creation whose active
-/// key did not accept at once. An offer whose issuer no longer controls the identity is skipped.
-/// The command computes its plan as the plan query does and signs the fee that plan shows; with
+/// key did not accept at once. An offer the chain would refuse is skipped: one whose issuer no
+/// longer controls the identity, and an active offer to a key that is the active key of another
+/// identity. The command computes its plan as the plan query does and signs the fee that plan shows; with
 /// the digest of the plan the person saw, a plan that changed since is `plan_changed` and
 /// nothing is signed.
 #[operation(summary = "Accept the key roles an identity offers the acting key", identity = "required")]

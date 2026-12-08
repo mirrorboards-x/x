@@ -42,9 +42,10 @@
 //!   still pending; and a transaction broadcast and not seen in a block keeps its
 //!   `tx_not_included`, saying that the identity or the acceptance may be in a block;
 //! - `identity key accept` accepts an active offer, a control offer, and both in one
-//!   transaction, the active first; it skips an offer whose issuer no longer controls the
-//!   identity, with the reason, so that offer no longer blocks the other, and without an offer
-//!   the chain would accept it is `key_offer_not_found`.
+//!   transaction, the active first; it skips an offer the chain would refuse, with the reason,
+//!   so that offer no longer blocks the other: one whose issuer no longer controls the identity,
+//!   and an active offer to a key that is the active key of another identity; without an offer
+//!   the chain would accept it is `key_offer_not_found`, listing the reasons.
 
 use std::cell::RefCell;
 use std::rc::Rc;
@@ -1541,4 +1542,65 @@ async fn a_stale_offer_is_skipped_and_the_valid_one_accepted() {
         shown["identity"]["pending_active_key"],
         json!(bob.to_string())
     );
+}
+
+/// An active offer to a key that is the active key of another identity is one the chain would
+/// refuse (`key in use`): the plan skips it with its reason, so a valid control offer is still
+/// accepted, and without another offer the command is `key_offer_not_found` with the reason.
+#[scenario]
+async fn an_active_offer_to_a_key_active_elsewhere_is_skipped() {
+    let world = ExampleWorld::new();
+    let control = substitute_public_key("delta-control").address();
+    let bob = substitute_public_key("bob").address();
+    world.aura.add_identity(
+        "initech",
+        &substitute_public_key("initech-control").address(),
+        &bob,
+    );
+    world.aura.add_identity("delta-team", &control, &control);
+    world.aura.offer_key("delta-team", KeyRole::Active, &bob);
+    world.aura.add_identity("gamma-team", &control, &control);
+    world.aura.offer_key("gamma-team", KeyRole::Active, &bob);
+    world.aura.offer_key("gamma-team", KeyRole::Control, &bob);
+    let flow = flow_on(&world);
+
+    let refused = flow
+        .call(accept("delta-team", "bob", Consent::GivenInAdvance))
+        .await
+        .unwrap_err();
+    let plan = flow
+        .call(options(
+            "identity.key.query.accept",
+            json!({"name": "gamma-team"}),
+            Some("bob"),
+            Consent::NobodyToAsk,
+        ))
+        .await
+        .unwrap();
+    let accepted = flow
+        .call(accept("gamma-team", "bob", Consent::GivenInAdvance))
+        .await
+        .unwrap();
+
+    let in_use = "is the active key of the identity initech already";
+    assert_eq!(refused.code, "key_offer_not_found");
+    assert!(
+        refused
+            .message
+            .contains(&format!("the active offer: {bob} {in_use}")),
+        "{refused:?}"
+    );
+    assert_eq!(plan["roles"], json!(["control"]));
+    assert_eq!(plan["skipped"][0]["role"], json!("active"));
+    assert!(
+        plan["skipped"][0]["reason"]
+            .as_str()
+            .unwrap()
+            .contains(in_use),
+        "{plan}"
+    );
+    assert_eq!(accepted["roles"], json!(["control"]));
+    let shown = flow.call(show("gamma-team")).await.unwrap();
+    assert_eq!(shown["identity"]["control_key"], json!(bob.to_string()));
+    assert_eq!(world.node.delivered_fees().len(), 1);
 }

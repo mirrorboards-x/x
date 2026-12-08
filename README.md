@@ -12,12 +12,12 @@ This is the skeleton: it proves the architecture end to end on the `ax` localnet
 | Command | What it does |
 |---------|--------------|
 | `x chain status` | the node of the network: chain, height, block time, version |
-| `x key list` | the keys this host signs with; reaches no network |
+| `x key list` | the keys this host signs with and where each signs (`signs_for`); reaches no network |
 | `x account show <ADDRESS>` | an account's type (`base`, `module`, `continuous_vesting`, `delayed_vesting`, `periodic_vesting`, `permanent_locked`), number, sequence and balances |
 | `x identity show <NAME>` | the identity of a name |
 | `x identity list --control-key <ADDRESS>` | the identities of a control key |
 | `x identity create <NAME>` | `MsgCreateIdentity` by the acting key, the control key; with `--active-key <LABEL>` of another key also a `MsgSend` of `--active-key-funds` and the fee of a second transaction, `MsgAcceptKey`, which that key signs; a plan that needs consent |
-| `x identity key accept <NAME>` | `MsgAcceptKey` of every role the identity offers the acting key that the chain would accept; a plan that skips a stale offer with its reason and needs consent |
+| `x identity key accept <NAME>` | `MsgAcceptKey` of every role the identity offers the acting key that the chain would accept; a plan that skips an offer the chain would refuse (a stale issuer, an active key in use) with its reason and needs consent |
 | `x service show <ADDRESS>` | the service of an address `<identity>:<name>` |
 | `x service list <IDENTITY>` | the services of an identity |
 | `x service create <ADDRESS>` | `MsgCreateService` with `--kind` and `--capabilities-hash`; a plan that needs consent |

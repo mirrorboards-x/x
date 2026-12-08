@@ -363,7 +363,7 @@
           "code": {
             "anyOf": [
               {
-                "description": "`identity_not_found` (not_found): No identity has this name.\n`key_offer_not_found` (not_found): The identity offers the acting key no role the chain would accept: no offer names it, or every offer that does was made by a key that no longer controls the identity (ID-51).\n`active_key_in_use` (conflict): The acting key is the active key of another identity; a key acts for one identity.",
+                "description": "`identity_not_found` (not_found): No identity has this name.\n`key_offer_not_found` (not_found): The identity offers the acting key no role the chain would accept: no offer names it, or every offer that does was made by a key that no longer controls the identity (ID-51), or offers the active key to a key that is the active key of another identity.\n`active_key_in_use` (conflict): The acting key is the active key of another identity; a key acts for one identity. The plan skips such an offer, so only the chain gives this, when the key became an active key between the plan and the block.",
                 "enum": [
                   "identity_not_found",
                   "key_offer_not_found",
@@ -452,7 +452,7 @@
           "code": {
             "anyOf": [
               {
-                "description": "`identity_not_found` (not_found): No identity has this name.\n`key_offer_not_found` (not_found): The identity offers the acting key no role the chain would accept: no offer names it, or every offer that does was made by a key that no longer controls the identity (ID-51).\n`active_key_in_use` (conflict): The acting key is the active key of another identity; a key acts for one identity.",
+                "description": "`identity_not_found` (not_found): No identity has this name.\n`key_offer_not_found` (not_found): The identity offers the acting key no role the chain would accept: no offer names it, or every offer that does was made by a key that no longer controls the identity (ID-51), or offers the active key to a key that is the active key of another identity.\n`active_key_in_use` (conflict): The acting key is the active key of another identity; a key acts for one identity. The plan skips such an offer, so only the chain gives this, when the key became an active key between the plan and the block.",
                 "enum": [
                   "identity_not_found",
                   "key_offer_not_found",
@@ -910,7 +910,7 @@
     },
     "/key/command/accept": {
       "post": {
-        "description": "Accepts every key role the identity of a name offers the acting key and the chain would accept, active and control, in one transaction it signs; it finishes a creation whose active key did not accept at once. An offer whose issuer no longer controls the identity is skipped. The command computes its plan as the plan query does and signs the fee that plan shows; with the digest of the plan the person saw, a plan that changed since is `plan_changed` and nothing is signed.",
+        "description": "Accepts every key role the identity of a name offers the acting key and the chain would accept, active and control, in one transaction it signs; it finishes a creation whose active key did not accept at once. An offer the chain would refuse is skipped: one whose issuer no longer controls the identity, and an active offer to a key that is the active key of another identity. The command computes its plan as the plan query does and signs the fee that plan shows; with the digest of the plan the person saw, a plan that changed since is `plan_changed` and nothing is signed.",
         "operationId": "identity.key.command.accept",
         "parameters": [
           {

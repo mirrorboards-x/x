@@ -455,7 +455,7 @@ fn a_main_list_has_its_names_and_its_csv() {
     assert_eq!(names.standard_output, "alice\nbob\n");
     assert_eq!(
         csv.standard_output.lines().next(),
-        Some("label,public_key,address")
+        Some("label,public_key,address,signs_for,chain_id")
     );
     assert_eq!(csv.standard_output.lines().count(), 3);
 }
