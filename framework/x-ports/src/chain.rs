@@ -142,6 +142,10 @@ impl<Request, Response> Clone for QueryMethod<Request, Response> {
 
 impl<Request, Response> Copy for QueryMethod<Request, Response> {}
 
+/// The fee of a simulation, in the smallest unit of the network's fee denomination: not zero, so
+/// the ante handler takes it and the simulation measures that gas too ([`ChainRead::estimate`]).
+pub const SIMULATION_FEE: u64 = 1;
+
 /// The account query of the auth module.
 pub const ACCOUNT: QueryMethod<QueryAccountRequest, QueryAccountResponse> =
     QueryMethod::new("/cosmos.auth.v1beta1.Query/Account");
@@ -779,9 +783,14 @@ impl ChainRead {
     }
 
     /// What a transaction of `messages` signed by the key `signer` names uses: it is simulated
-    /// with an empty signature, and its gas and fee follow the bound network's adjustment and
-    /// price. A command's plan shows it, and the command signs it ([`Chain::submit`]). A key the
-    /// call does not name is `key_not_named`.
+    /// with an empty signature and a fee of one unit of the network's fee denomination, and its
+    /// gas and fee follow the bound network's adjustment and price. A command's plan shows it,
+    /// and the command signs it ([`Chain::submit`]). A key the call does not name is
+    /// `key_not_named`.
+    ///
+    /// The fee is there because the SDK's ante handler takes a fee only when it is not zero
+    /// (`x/auth/ante/fee.go`): a simulation without one leaves out the gas of taking it, which
+    /// every block uses, and a transaction that asks for its simulated gas runs out of it.
     pub async fn estimate(
         &self,
         context: &CallContext,
@@ -792,7 +801,11 @@ impl ChainRead {
         let signing_key = self.bound_key(signer)?.public_key;
         let account = self.signing_account(context, &signing_key).await?;
 
-        let unsigned = UnsignedTx::new(messages, &signing_key, account.sequence, None);
+        let fee = Coin {
+            denom: network.fee_denom.clone(),
+            amount: DecimalString::from(SIMULATION_FEE),
+        };
+        let unsigned = UnsignedTx::new(messages, &signing_key, account.sequence, &fee, 0);
         let request = SimulateRequest {
             tx_bytes: unsigned.with_empty_signature().into(),
             ..Default::default()
@@ -949,7 +962,8 @@ impl Chain {
             &messages,
             &signing_key,
             account.sequence,
-            Some((&estimate.fee, estimate.gas_wanted)),
+            &estimate.fee,
+            estimate.gas_wanted,
         );
         let sign_doc = unsigned.sign_doc(&network.chain_id, account.account_number);
         refuse_a_cancelled_call(context)?;

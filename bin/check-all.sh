@@ -51,7 +51,7 @@ cargo test --locked -p x-host-terminal --features localnet-keys
 
 echo "== scenarios natively and as WASM"
 bin/test-scenarios.sh framework/x-ports chain
-bin/test-scenarios.sh framework/x-ports-substitute conformance
+bin/test-scenarios.sh framework/x-ports-substitute conformance node
 bin/test-scenarios.sh framework/x-engine protocol
 bin/test-scenarios.sh hosts/x-host-browser engine
 for ROUTER in routers/*/; do

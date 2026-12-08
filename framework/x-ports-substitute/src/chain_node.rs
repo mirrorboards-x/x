@@ -6,14 +6,25 @@
 //! | Where | What runs | A refusal |
 //! |-------|-----------|-----------|
 //! | a query (`abci_query`) | the query's handler | `sdk` 22, 18, 4 or 6 by the error's gRPC code, the log `<message>: <description>: <sdk description>` |
-//! | `Simulate` | the checks of `check_tx` but the signature, then the fee and every message's handler in order, on a copy of the state it drops | `sdk` 6, the log `rpc error: code = Unknown desc = <error> [<place>] with gas used: '<gas>': unknown request` |
-//! | `check_tx` | the decoding, each message's `ValidateBasic`, the sequence, the signature and the fee payer's balance for the fee | the error's own codespace and code, the log `<message>: <description>` |
-//! | the block | the sequence and the fee as the ante handler takes them, then every message's handler in order | the error's own codespace and code, the log `failed to execute message; message index: <i>: <message>: <description>` |
+//! | `Simulate` | the ante handler but its check of the signer's public key and of the signature, then every message's handler in order, on a copy of the state it drops | `sdk` 6, the log `rpc error: code = Unknown desc = <error> [<place>] with gas used: '<gas>': unknown request` |
+//! | `check_tx` | the decoding, each message's `ValidateBasic` and the ante handler | the error's own codespace and code, the log `<message>: <description>` |
+//! | the block | the ante handler again, then the gas limit, then every message's handler in order | the error's own codespace and code, the log `failed to execute message; message index: <i>: <message>: <description>`, or `out of gas in location: …` |
 //!
-//! A transaction is atomic, as on the chain: a refusal of one message puts back the state of
-//! every message before it, the node's accounts and every module's state
-//! ([`SubstituteNode::keep_module_state`]); only the sequence and the fee, which the ante
-//! handler took before the messages, stay. The fee payer is the signer.
+//! The ante handler runs in the SDK's order (`x/auth/ante/ante.go`): one signature for each
+//! signer of the messages, in their order, each once (`MsgSend`'s is its sender, a module
+//! message's is what its handler names); the fee taken from the first signer, the fee payer,
+//! unless it is zero; the signer infos, one per signer, each with the public key of its signer;
+//! the sequence; the signature; then the sequence moves on. A failure of any step writes
+//! nothing. A transaction is atomic, as on the chain: a refusal of one message puts back the
+//! state of every message before it, the node's accounts and every module's state
+//! ([`SubstituteNode::keep_module_state`]); only what the ante handler wrote, the sequence and
+//! the fee, stays.
+//!
+//! A transaction uses [`GAS_BASE`] and [`GAS_PER_MESSAGE`] for each message, in a simulation and
+//! in its block, but a simulation without a fee uses [`GAS_OF_THE_FEE_DEDUCTION`] less: the ante
+//! handler takes no zero fee. A block whose transaction uses more gas than its limit refuses it
+//! with the SDK's `out of gas` after the ante handler: the fee is kept, the messages change
+//! nothing.
 //!
 //! The auth module's `Account`, the bank's `AllBalances` and `MsgSend` and the tx service's
 //! `Simulate` are built in; a test answers any other query and message with typed handlers
@@ -60,9 +71,17 @@ use x_ports::network::HttpAnswer;
 
 use crate::network::{ReceivedCall, ServerAnswer, SubstituteServer};
 
-/// The gas a simulation of a transaction uses: a base and a part per message.
-pub const SIMULATED_GAS_BASE: u64 = 60_000;
-pub const SIMULATED_GAS_PER_MESSAGE: u64 = 40_000;
+/// The gas a transaction uses, in a simulation and in its block: a base, which holds the gas of
+/// taking its fee, and a part per message.
+pub const GAS_BASE: u64 = 60_000;
+pub const GAS_PER_MESSAGE: u64 = 40_000;
+
+/// The part of [`GAS_BASE`] the ante handler uses to take a fee, which a transaction with a zero
+/// fee does not use, as on the chain, where it is about 15000.
+pub const GAS_OF_THE_FEE_DEDUCTION: u64 = 15_000;
+
+/// Where an out-of-gas refusal says the gas ran out; the chain names a store's call there.
+const OUT_OF_GAS_LOCATION: &str = "WriteFlat";
 
 /// The items of one page of a list when the request names no limit, as in the SDK.
 pub const PAGE_LIMIT: usize = 100;
@@ -121,7 +140,9 @@ pub const SDK_INSUFFICIENT_FUNDS: NodeError =
 pub const SDK_UNKNOWN_REQUEST: NodeError = NodeError::sdk(6, "unknown request", GrpcCode::Unknown);
 pub const SDK_INVALID_ADDRESS: NodeError =
     NodeError::sdk(7, "invalid address", GrpcCode::InvalidArgument);
+pub const SDK_INVALID_PUBKEY: NodeError = NodeError::sdk(8, "invalid pubkey", GrpcCode::Unknown);
 pub const SDK_UNKNOWN_ADDRESS: NodeError = NodeError::sdk(9, "unknown address", GrpcCode::Unknown);
+pub const SDK_OUT_OF_GAS: NodeError = NodeError::sdk(11, "out of gas", GrpcCode::Unknown);
 pub const SDK_INVALID_REQUEST: NodeError =
     NodeError::sdk(18, "invalid request", GrpcCode::InvalidArgument);
 pub const SDK_INVALID_COINS: NodeError =
@@ -216,8 +237,8 @@ impl TxFailure {
     }
 }
 
-/// Where a transaction is checked: in a simulation, which checks no signature, or before a
-/// block.
+/// Where the ante handler runs: in a simulation, which checks neither the signer's public key
+/// nor the signature, or in `check_tx` and the block, which check both.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Execution {
     Simulation,
@@ -246,15 +267,17 @@ impl NodeAccount {
 }
 
 type QueryHandler = Rc<dyn Fn(&[u8]) -> Result<Vec<u8>, NodeRefusal>>;
+type SignerOf = Rc<dyn Fn(&Any) -> Result<String, NodeRefusal>>;
 type ValidateBasic = Rc<dyn Fn(&Any) -> Result<(), NodeRefusal>>;
 type Deliver = Rc<dyn Fn(&Address, &Bank<'_>, &Any) -> Result<Any, NodeRefusal>>;
 /// Puts back what a module kept when its state was saved.
 pub type RestoreState = Box<dyn FnOnce()>;
 type SaveState = Rc<dyn Fn() -> RestoreState>;
 
-/// A message type's `ValidateBasic` and its handler.
+/// A message type's signer, its `ValidateBasic` and its handler.
 #[derive(Clone)]
 struct MessageHandlers {
+    signer: SignerOf,
     validate: ValidateBasic,
     deliver: Deliver,
 }
@@ -281,7 +304,8 @@ struct NodeState {
     looks_before_inclusion: u32,
     /// The gas the next simulations use, in order, before the gas of their messages.
     scripted_gas: VecDeque<u64>,
-    /// The fee of every transaction a block took, in order.
+    /// The fee of every transaction a block took and charged, in order, as its auth info names
+    /// it.
     delivered_fees: Vec<Fee>,
     /// How each module mounted on the node saves its state.
     module_states: Vec<SaveState>,
@@ -416,7 +440,8 @@ impl SubstituteNode {
         self.state.borrow_mut().scripted_gas = gas.into();
     }
 
-    /// The fee of every transaction a block took, in order, as its auth info names it.
+    /// The fee of every transaction a block took and charged, in order, as its auth info names
+    /// it.
     pub fn delivered_fees(&self) -> Vec<Fee> {
         self.state.borrow().delivered_fees.clone()
     }
@@ -450,12 +475,14 @@ impl SubstituteNode {
         self.state.borrow_mut().module_states.push(Rc::new(save));
     }
 
-    /// Takes the messages of the type `M`: `validate` is their `ValidateBasic`, which
-    /// `check_tx` and a simulation run; `deliver` is their handler, which gets the signer's
-    /// address and the bank, and runs in a simulation and in a block alike: the node puts the
-    /// state back after a simulation and after a refusal.
+    /// Takes the messages of the type `M`: `signer` is the address that signs one, as its
+    /// `cosmos.msg.v1.signer` field names it, which the ante handler checks; `validate` is their
+    /// `ValidateBasic`, which `check_tx` and a simulation run; `deliver` is their handler, which
+    /// gets the signer's address and the bank, and runs in a simulation and in a block alike:
+    /// the node puts the state back after a simulation and after a refusal.
     pub fn answer_message<M, R>(
         &self,
+        signer: impl Fn(&M) -> String + 'static,
         validate: impl Fn(&M) -> Result<(), NodeRefusal> + 'static,
         deliver: impl Fn(&Address, &Bank<'_>, M) -> Result<R, NodeRefusal> + 'static,
     ) where
@@ -468,6 +495,7 @@ impl SubstituteNode {
             })
         };
         let handlers = MessageHandlers {
+            signer: Rc::new(move |any: &Any| Ok(signer(&decode(any)?))),
             validate: Rc::new(move |any: &Any| validate(&decode(any)?)),
             deliver: Rc::new(move |signer: &Address, bank: &Bank<'_>, any: &Any| {
                 let response = deliver(signer, bank, decode(any)?)?;
@@ -587,12 +615,12 @@ impl SubstituteNode {
             .map_err(|error| SDK_INVALID_REQUEST.wrap(error.to_string()).of_query())?;
 
         let checked = self
-            .check(&request.tx_bytes, Execution::Simulation)
-            .map_err(|failure| failure.of_simulation(SIMULATED_GAS_BASE))?;
+            .ante(&request.tx_bytes, Execution::Simulation)
+            .map_err(|failure| failure.of_simulation(GAS_BASE))?;
         let scripted = self.state.borrow_mut().scripted_gas.pop_front();
         let gas_used = scripted.unwrap_or_else(|| gas_of(&checked));
         let saved = self.save_state();
-        self.take_fee(&checked);
+        self.state.borrow_mut().accounts = checked.accounts.clone();
         let ran = self.run_messages(&checked);
         self.restore_state(saved);
         ran.map_err(|failure| failure.of_simulation(gas_used))?;
@@ -607,10 +635,11 @@ impl SubstituteNode {
         .encode_to_vec())
     }
 
-    /// Checks a transaction as `check_tx` does: its decoding, each message's `ValidateBasic`,
-    /// the account and its sequence, but in a simulation its signature, and the fee payer's
-    /// balance for the fee, as the ante handler's `DeductFees` refuses it.
-    fn check(&self, tx_bytes: &[u8], execution: Execution) -> Result<CheckedTx, TxFailure> {
+    /// Runs a transaction's checks as `check_tx` and the block do, the messages' `ValidateBasic`
+    /// and then the ante handler in the SDK's order, on a copy of the accounts: the transaction
+    /// and the accounts as the ante handler leaves them, the fee taken and the sequence moved
+    /// on. The caller keeps the accounts or drops them; a failure writes nothing.
+    fn ante(&self, tx_bytes: &[u8], execution: Execution) -> Result<CheckedTx, TxFailure> {
         let refuse = |error: NodeError, message: String| TxFailure::of(&error.wrap(message));
 
         let raw =
@@ -619,92 +648,47 @@ impl SubstituteNode {
             .map_err(|error| refuse(SDK_TX_DECODE, error.to_string()))?;
         let auth_info = AuthInfo::decode(raw.auth_info_bytes.as_ref())
             .map_err(|error| refuse(SDK_TX_DECODE, error.to_string()))?;
-
-        for message in &body.messages {
-            if message.type_url == MsgSend::type_url() {
-                validate_send(&decode_send(message).map_err(|refusal| TxFailure::of(&refusal))?)
-                    .map_err(|refusal| TxFailure::of(&refusal))?;
-                continue;
-            }
-
-            let handlers = self.state.borrow().messages.get(&message.type_url).cloned();
-            let handlers = handlers.ok_or_else(|| {
-                refuse(
-                    SDK_UNKNOWN_REQUEST,
-                    format!("no message handler found for {}", message.type_url),
-                )
-            })?;
-            (handlers.validate)(message).map_err(|refusal| TxFailure::of(&refusal))?;
+        if body.messages.is_empty() {
+            return Err(refuse(
+                SDK_INVALID_REQUEST,
+                "must contain at least one message".to_owned(),
+            ));
         }
 
-        let signer_info = auth_info
-            .signer_infos
-            .first()
-            .ok_or_else(|| refuse(SDK_UNAUTHORIZED, "no signer".to_owned()))?;
-        let key = signer_info
-            .public_key
-            .as_ref()
-            .and_then(|key| PubKey::decode(key.value.as_ref()).ok())
-            .and_then(|key| PublicKey::from_bytes(&key.key).ok())
-            .ok_or_else(|| {
-                refuse(
-                    SDK_UNAUTHORIZED,
-                    "the public key is no secp256k1 key".to_owned(),
-                )
-            })?;
-        let signer = key.address();
+        // Each message's `ValidateBasic` and signer; the signers in order, each once.
+        let mut signers: Vec<String> = Vec::new();
+        for message in &body.messages {
+            let signer = self
+                .validate_message(message)
+                .map_err(|refusal| TxFailure::of(&refusal))?;
+            if !signers.contains(&signer) {
+                signers.push(signer);
+            }
+        }
 
-        let state = self.state.borrow();
-        let account = state.accounts.get(signer.as_str()).ok_or_else(|| {
-            refuse(
-                SDK_UNKNOWN_ADDRESS,
-                format!("account {signer} does not exist"),
-            )
-        })?;
-
-        if signer_info.sequence != account.sequence {
+        // ValidateBasicDecorator: one signature for each signer.
+        if raw.signatures.len() != signers.len() {
             return Err(refuse(
-                SDK_WRONG_SEQUENCE,
+                SDK_UNAUTHORIZED,
                 format!(
-                    "account sequence mismatch, expected {}, got {}",
-                    account.sequence, signer_info.sequence
+                    "wrong number of signers; expected {}, got {}",
+                    signers.len(),
+                    raw.signatures.len()
                 ),
             ));
         }
 
-        if execution == Execution::Block {
-            let sign_doc = SignDoc {
-                body_bytes: raw.body_bytes.clone(),
-                auth_info_bytes: raw.auth_info_bytes.clone(),
-                chain_id: state.chain_id.clone(),
-                account_number: account.account_number,
-            };
-            let verified = raw
-                .signatures
-                .first()
-                .and_then(|signature| EcdsaSignature::from_slice(signature).ok())
-                .zip(VerifyingKey::from_sec1_bytes(key.as_bytes()).ok())
-                .is_some_and(|(signature, verifying)| {
-                    signature.normalize_s() == signature
-                        && verifying
-                            .verify(&sign_doc.encode_to_vec(), &signature)
-                            .is_ok()
-                });
-
-            if !verified {
-                return Err(refuse(
-                    SDK_UNAUTHORIZED,
-                    format!(
-                        "signature verification failed; please verify account number ({}) and \
-                         chain-id ({})",
-                        account.account_number, state.chain_id
-                    ),
-                ));
-            }
+        // DeductFeeDecorator: the first signer pays the fee, unless it is zero.
+        let state = self.state.borrow();
+        let mut accounts = state.accounts.clone();
+        let payer = &signers[0];
+        if !accounts.contains_key(payer) {
+            return Err(refuse(
+                SDK_UNKNOWN_ADDRESS,
+                format!("fee payer address: {payer} does not exist"),
+            ));
         }
-
         let fee = auth_info.fee.unwrap_or_default();
-        let mut balances = state.accounts.clone();
         for coin in &fee.amount {
             let amount = coin.amount.parse::<u128>().map_err(|_| {
                 refuse(
@@ -712,30 +696,122 @@ impl SubstituteNode {
                     format!("the fee {:?} is no amount", coin.amount),
                 )
             })?;
-            take_from(&mut balances, signer.as_str(), &coin.denom, amount)
+            take_from(&mut accounts, payer, &coin.denom, amount)
                 .map_err(|refusal| refuse(SDK_INSUFFICIENT_FUNDS, refusal.text()))?;
         }
 
+        // SetPubKeyDecorator: one signer info for each signer, with the signer's public key
+        // outside a simulation; then SigVerificationDecorator: the sequence, and the signature
+        // outside a simulation.
+        if auth_info.signer_infos.len() != signers.len() {
+            return Err(refuse(
+                SDK_TX_DECODE,
+                format!(
+                    "expected {} signer infos, got {}",
+                    signers.len(),
+                    auth_info.signer_infos.len()
+                ),
+            ));
+        }
+        let signed = auth_info.signer_infos.iter().zip(&signers).enumerate();
+        for (index, (signer_info, signer)) in signed {
+            let key = signer_info
+                .public_key
+                .as_ref()
+                .and_then(|key| PubKey::decode(key.value.as_ref()).ok())
+                .and_then(|key| PublicKey::from_bytes(&key.key).ok())
+                .ok_or_else(|| {
+                    refuse(
+                        SDK_INVALID_PUBKEY,
+                        "the public key is no secp256k1 key".to_owned(),
+                    )
+                })?;
+            if execution == Execution::Block && key.address().as_str() != signer {
+                return Err(refuse(
+                    SDK_INVALID_PUBKEY,
+                    format!(
+                        "pubKey does not match signer address {signer} with signer index: {index}"
+                    ),
+                ));
+            }
+            let account = accounts.get(signer).ok_or_else(|| {
+                refuse(
+                    SDK_UNKNOWN_ADDRESS,
+                    format!("account {signer} does not exist"),
+                )
+            })?;
+
+            if signer_info.sequence != account.sequence {
+                return Err(refuse(
+                    SDK_WRONG_SEQUENCE,
+                    format!(
+                        "account sequence mismatch, expected {}, got {}",
+                        account.sequence, signer_info.sequence
+                    ),
+                ));
+            }
+            if execution == Execution::Block {
+                let sign_doc = SignDoc {
+                    body_bytes: raw.body_bytes.clone(),
+                    auth_info_bytes: raw.auth_info_bytes.clone(),
+                    chain_id: state.chain_id.clone(),
+                    account_number: account.account_number,
+                };
+                let verified = raw
+                    .signatures
+                    .get(index)
+                    .and_then(|signature| EcdsaSignature::from_slice(signature).ok())
+                    .zip(VerifyingKey::from_sec1_bytes(key.as_bytes()).ok())
+                    .is_some_and(|(signature, verifying)| {
+                        signature.normalize_s() == signature
+                            && verifying
+                                .verify(&sign_doc.encode_to_vec(), &signature)
+                                .is_ok()
+                    });
+
+                if !verified {
+                    return Err(refuse(
+                        SDK_UNAUTHORIZED,
+                        format!(
+                            "signature verification failed; please verify account number ({}) \
+                             and chain-id ({})",
+                            account.account_number, state.chain_id
+                        ),
+                    ));
+                }
+            }
+        }
+
+        // IncrementSequenceDecorator.
+        for signer in &signers {
+            if let Some(account) = accounts.get_mut(signer) {
+                account.sequence += 1;
+            }
+        }
+
         Ok(CheckedTx {
-            signer,
             messages: body.messages,
             fee,
+            accounts,
         })
     }
 
-    /// Takes the fee from its payer, the signer, as the ante handler does before the messages;
-    /// the check found it in the balance.
-    fn take_fee(&self, checked: &CheckedTx) {
-        let mut state = self.state.borrow_mut();
-        for coin in &checked.fee.amount {
-            take_from(
-                &mut state.accounts,
-                checked.signer.as_str(),
-                &coin.denom,
-                amount_of(coin),
-            )
-            .expect("the check found the fee in the payer's balance");
+    /// A message's `ValidateBasic`, and its signer.
+    fn validate_message(&self, message: &Any) -> Result<String, NodeRefusal> {
+        if message.type_url == MsgSend::type_url() {
+            let send = decode_send(message)?;
+            validate_send(&send)?;
+
+            return Ok(send.from_address);
         }
+
+        let handlers = self.state.borrow().messages.get(&message.type_url).cloned();
+        let handlers = handlers.ok_or_else(|| {
+            SDK_UNKNOWN_REQUEST.wrap(format!("no message handler found for {}", message.type_url))
+        })?;
+        (handlers.validate)(message)?;
+
+        (handlers.signer)(message)
     }
 
     /// The node's accounts and every module's state, before a transaction's messages.
@@ -764,12 +840,15 @@ impl SubstituteNode {
 
         for (index, message) in checked.messages.iter().enumerate() {
             let response = if message.type_url == MsgSend::type_url() {
-                decode_send(message).and_then(|send| self.send(&checked.signer, &send))
+                decode_send(message).and_then(|send| self.send(&send))
             } else {
                 let handlers = self.state.borrow().messages.get(&message.type_url).cloned();
-                let handlers = handlers.expect("the check found a handler of every message");
+                let handlers = handlers.expect("the ante handler found a handler of every message");
+                let signer = (handlers.signer)(message).and_then(|signer| {
+                    Address::parse(&signer).map_err(|reason| SDK_INVALID_ADDRESS.wrap(reason))
+                });
 
-                (handlers.deliver)(&checked.signer, &bank, message)
+                signer.and_then(|signer| (handlers.deliver)(&signer, &bank, message))
             };
             responses.push(response.map_err(|refusal| TxFailure::of_message(index, &refusal))?);
         }
@@ -777,15 +856,10 @@ impl SubstituteNode {
         Ok(responses)
     }
 
-    /// The bank's `MsgSend` by `signer`: its coins move from the sender to the recipient, whose
-    /// account the transfer creates when it has none, with the next account number.
-    fn send(&self, signer: &Address, send: &MsgSend) -> Result<Any, NodeRefusal> {
-        if send.from_address != signer.as_str() {
-            return Err(
-                SDK_UNAUTHORIZED.wrap(format!("{} is not the signer {signer}", send.from_address))
-            );
-        }
-
+    /// The bank's `MsgSend`, which the ante handler checked its sender signed: its coins move
+    /// from the sender to the recipient, whose account the transfer creates when it has none,
+    /// with the next account number.
+    fn send(&self, send: &MsgSend) -> Result<Any, NodeRefusal> {
         let mut state = self.state.borrow_mut();
         for coin in &send.amount {
             take_from(
@@ -831,61 +905,43 @@ impl SubstituteNode {
             .unwrap_or_default();
         let hash = hex::encode_upper(Sha256::digest(&tx));
 
-        let checked = match self.check(&tx, Execution::Block) {
-            Ok(checked) => checked,
-            Err(failure) => {
-                let refusal = failure.of_transaction();
+        // `check_tx` runs the ante handler on a copy it drops.
+        if let Err(failure) = self.ante(&tx, Execution::Block) {
+            let refusal = failure.of_transaction();
 
-                return json!({
-                    "code": refusal.code, "data": "", "log": refusal.log,
-                    "codespace": refusal.codespace, "hash": hash,
-                });
-            }
-        };
+            return json!({
+                "code": refusal.code, "data": "", "log": refusal.log,
+                "codespace": refusal.codespace, "hash": hash,
+            });
+        }
 
-        self.deliver(hash.clone(), tx, checked);
+        self.deliver(hash.clone(), tx);
 
         json!({"code": 0, "data": "", "log": "", "codespace": "", "hash": hash})
     }
 
-    /// Puts the transaction into the next block: its sequence moves on and its fee is taken, as
-    /// the ante handler does, then its messages run in order. The first refusal is the
-    /// transaction's and puts back what its messages changed; the sequence and the fee stay.
-    fn deliver(&self, hash: String, tx: Vec<u8>, checked: CheckedTx) {
+    /// Puts the transaction into the next block: the ante handler runs again, and what it wrote,
+    /// the fee taken and the sequence moved on, stays; a failure of it writes nothing. A
+    /// transaction that uses more gas than its limit is refused with `out of gas`, and otherwise
+    /// its messages run in order. The first refusal is the transaction's and puts back what its
+    /// messages changed.
+    fn deliver(&self, hash: String, tx: Vec<u8>) {
         let (height, looks) = {
             let mut state = self.state.borrow_mut();
             state.height += 1;
-            if let Some(account) = state.accounts.get_mut(checked.signer.as_str()) {
-                account.sequence += 1;
-            }
-            state.delivered_fees.push(checked.fee.clone());
 
             (state.height, state.looks_before_inclusion)
         };
-        self.take_fee(&checked);
 
-        let gas_used = gas_of(&checked);
-        let saved = self.save_state();
-        let ran = self.run_messages(&checked);
-        if ran.is_err() {
-            self.restore_state(saved);
-        }
-        let result = match ran {
-            Ok(responses) => json!({
-                "code": 0,
-                "data": BASE64.encode(TxMsgData { msg_responses: responses, ..Default::default() }.encode_to_vec()),
-                "log": "", "info": "", "codespace": "",
-                "gas_wanted": checked.fee.gas_limit.to_string(), "gas_used": gas_used.to_string(),
-            }),
-            Err(failure) => {
-                let refusal = failure.of_transaction();
-
-                json!({
-                    "code": refusal.code, "data": null, "log": refusal.log, "info": "",
-                    "codespace": refusal.codespace,
-                    "gas_wanted": checked.fee.gas_limit.to_string(),
-                    "gas_used": gas_used.to_string(),
-                })
+        let result = match self.ante(&tx, Execution::Block) {
+            Err(failure) => refused_in_block(&failure, 0, 0),
+            Ok(checked) => {
+                {
+                    let mut state = self.state.borrow_mut();
+                    state.accounts = checked.accounts.clone();
+                    state.delivered_fees.push(checked.fee.clone());
+                }
+                self.run_in_block(&checked)
             }
         };
 
@@ -898,6 +954,36 @@ impl SubstituteNode {
                 hidden_for: looks,
             },
         );
+    }
+
+    /// The messages of a transaction the ante handler took, in the block: `out of gas` past its
+    /// limit, otherwise every message in order, all or none.
+    fn run_in_block(&self, checked: &CheckedTx) -> Value {
+        let gas_used = gas_of(checked);
+        let gas_wanted = checked.fee.gas_limit;
+        if gas_used > gas_wanted {
+            let failure = TxFailure::of(&SDK_OUT_OF_GAS.wrap(format!(
+                "out of gas in location: {OUT_OF_GAS_LOCATION}; gasWanted: {gas_wanted}, \
+                 gasUsed: {gas_used}"
+            )));
+
+            return refused_in_block(&failure, gas_wanted, gas_used);
+        }
+
+        let saved = self.save_state();
+        match self.run_messages(checked) {
+            Ok(responses) => json!({
+                "code": 0,
+                "data": BASE64.encode(TxMsgData { msg_responses: responses, ..Default::default() }.encode_to_vec()),
+                "log": "", "info": "", "codespace": "",
+                "gas_wanted": gas_wanted.to_string(), "gas_used": gas_used.to_string(),
+            }),
+            Err(failure) => {
+                self.restore_state(saved);
+
+                refused_in_block(&failure, gas_wanted, gas_used)
+            }
+        }
     }
 
     fn tx(&self, params: &Value) -> Result<Value, Value> {
@@ -991,9 +1077,32 @@ fn amount_of(coin: &ChainCoin) -> u128 {
         .expect("the check took only whole amounts")
 }
 
-/// The gas a transaction uses.
+/// The `tx_result` of a transaction the block refused with `failure`.
+fn refused_in_block(failure: &TxFailure, gas_wanted: u64, gas_used: u64) -> Value {
+    let refusal = failure.of_transaction();
+
+    json!({
+        "code": refusal.code, "data": null, "log": refusal.log, "info": "",
+        "codespace": refusal.codespace,
+        "gas_wanted": gas_wanted.to_string(), "gas_used": gas_used.to_string(),
+    })
+}
+
+/// The gas a transaction uses: [`GAS_BASE`] and [`GAS_PER_MESSAGE`] for each message, less
+/// [`GAS_OF_THE_FEE_DEDUCTION`] when its fee is zero.
 fn gas_of(checked: &CheckedTx) -> u64 {
-    SIMULATED_GAS_BASE + SIMULATED_GAS_PER_MESSAGE * checked.messages.len() as u64
+    let pays_a_fee = checked
+        .fee
+        .amount
+        .iter()
+        .any(|coin| coin.amount.parse::<u128>().is_ok_and(|amount| amount > 0));
+    let fee_deduction = if pays_a_fee {
+        0
+    } else {
+        GAS_OF_THE_FEE_DEDUCTION
+    };
+
+    GAS_BASE + GAS_PER_MESSAGE * checked.messages.len() as u64 - fee_deduction
 }
 
 /// The auth module's `Any` of an account of the node, of its type.
@@ -1060,11 +1169,11 @@ fn any_of_account(address: &str, account: &NodeAccount) -> Any {
     }
 }
 
-/// A transaction that passed the check.
+/// A transaction the ante handler took, and the accounts as it leaves them.
 struct CheckedTx {
-    signer: Address,
     messages: Vec<Any>,
     fee: Fee,
+    accounts: BTreeMap<String, NodeAccount>,
 }
 
 impl SubstituteServer for SubstituteNode {

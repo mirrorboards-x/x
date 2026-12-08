@@ -17,10 +17,10 @@
 //! - the chain's refusals map to the router's codes as the chain gives them: an invalid name
 //!   in a query (`sdk` 18), a taken name in a simulation (`sdk` 6);
 //! - a list follows its pages to the end;
-//! - a transaction is atomic: a first transaction whose transfer fails in the block creates no
-//!   identity and costs only its fee, which its error says with the identity's absence, and the
-//!   plan's simulation, which runs the messages in order, refuses a transfer the creation leaves
-//!   no funds for before anything is signed;
+//! - a transaction is atomic: a first transaction whose transfer fails in the block, or which
+//!   runs out of gas there, creates no identity and costs only its fee, which its error says
+//!   with the identity's absence, and the plan's simulation, which runs the messages in order,
+//!   refuses a transfer the creation leaves no funds for before anything is signed;
 //! - an identity whose active key is the acting key is one transaction; another active key
 //!   (a key of the signer named by its label) is funded in the first and accepts its offer in a
 //!   second, signed by itself, with the gas the plan assumes times the network's adjustment,
@@ -794,10 +794,11 @@ async fn a_first_transaction_whose_send_fails_in_the_block_creates_no_identity()
         .unwrap_err();
 
     assert_eq!(refused.code, "chain_refused");
+    let hash = refused.effects[1]["hash"].as_str().unwrap().to_owned();
     for text in [
         "message index: 1",
         "the identity beta-team does not exist",
-        &format!("which changed nothing but paid its fee of {fee} uakt from the acting key"),
+        &format!("the acting key paid the fee of the refused transaction {hash}, {fee} uakt"),
         "`x identity show beta-team` tells",
     ] {
         assert!(refused.message.contains(text), "{refused:?}");
@@ -817,15 +818,52 @@ async fn a_first_transaction_whose_send_fails_in_the_block_creates_no_identity()
     assert_eq!(bob.balances, vec![("uakt".to_owned(), 25_000_000)]);
 }
 
+/// A first transaction whose block uses more gas than it asked for runs out of gas: the block
+/// refuses it with the SDK's `out of gas`, no identity exists, the acting key paid only the
+/// fee, and the active key is never asked.
+#[scenario]
+async fn a_first_transaction_that_runs_out_of_gas_creates_no_identity() {
+    let world = ExampleWorld::new();
+    // The simulation answers far less gas than the block uses.
+    world.node.script_simulated_gas(vec![10_000]);
+    let signer = Watched::new(|_| {});
+    let flow = flow_with(&world, signer.clone(), world.networks());
+    let alice = substitute_public_key("alice").address();
+
+    let refused = flow
+        .call(create_with_bob_active(Cancellation::new()))
+        .await
+        .unwrap_err();
+
+    assert_eq!(refused.code, "chain_refused");
+    for text in [
+        "codespace sdk, code 11: out of gas in location",
+        "gasWanted: 15000",
+        "the identity beta-team does not exist, and the acting key paid the fee of the refused \
+         transaction",
+        "375 uakt",
+    ] {
+        assert!(refused.message.contains(text), "{refused:?}");
+    }
+    assert_eq!(signer.asked_of("bob"), 0);
+    let shown = flow.call(show("beta-team")).await.unwrap_err();
+    assert_eq!(shown.code, "identity_not_found");
+    assert_eq!(
+        world.node.account(&alice).unwrap().balances,
+        vec![("uakt".to_owned(), 1_000_000_000 - 375)]
+    );
+}
+
 /// The plan's simulation runs the messages in order on a copy of the state: a transfer the
-/// creation's cost leaves no funds for fails there, before anything is signed.
+/// creation's cost leaves no funds for fails there, before anything is signed. The balance
+/// pays the simulation's fee of 1 uakt, the name's price and the deposit, and nothing more.
 #[scenario]
 async fn a_transfer_the_creation_leaves_no_funds_for_is_refused_by_the_plan() {
     let world = ExampleWorld::new();
     let alice = substitute_public_key("alice").address();
     world.node.set_account(
         &alice,
-        NodeAccount::base(7, 3, vec![("uakt".to_owned(), 10_000_000)]),
+        NodeAccount::base(7, 3, vec![("uakt".to_owned(), 10_000_001)]),
     );
     let flow = flow_on(&world);
 
@@ -848,7 +886,7 @@ async fn a_transfer_the_creation_leaves_no_funds_for_is_refused_by_the_plan() {
     assert_eq!(changing_calls(&world), 0);
     assert_eq!(
         world.node.account(&alice).unwrap().balances,
-        vec![("uakt".to_owned(), 10_000_000)]
+        vec![("uakt".to_owned(), 10_000_001)]
     );
 }
 
@@ -1168,7 +1206,8 @@ async fn an_acceptance_the_block_refuses_says_its_fee_was_taken() {
     assert_eq!(refused.code, "active_key_not_accepted");
     for text in [
         "key in use",
-        "the block took the acceptance's fee of 3750 uakt from `bob`",
+        "which changed nothing but paid its fee",
+        "that fee, 3750 uakt, came from `bob`",
         "the key may hold too little now for `x identity key accept`",
         "`x identity show beta-team` shows it",
         "`x identity key accept beta-team --key bob` finishes it",

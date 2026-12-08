@@ -15,8 +15,8 @@ use x_core::Address;
 use x_ports::chain::{QueryMethod, RegisteredError};
 
 use crate::chain_node::{
-    Bank, GrpcCode, NodeError, NodeRefusal, RestoreState, SDK_INVALID_ADDRESS, SDK_UNAUTHORIZED,
-    SubstituteNode, page_of,
+    Bank, GrpcCode, NodeError, NodeRefusal, RestoreState, SDK_INVALID_ADDRESS, SubstituteNode,
+    page_of,
 };
 
 /// An error of a module of Aura, as its `types/errors.go` registers it.
@@ -57,6 +57,12 @@ pub const IDENTITY_DISABLED: NodeError = module_error(
     "identity",
     9,
     "identity disabled",
+    GrpcCode::FailedPrecondition,
+);
+pub const IDENTITY_DELETED: NodeError = module_error(
+    "identity",
+    11,
+    "identity deleted",
     GrpcCode::FailedPrecondition,
 );
 
@@ -282,6 +288,26 @@ impl SubstituteAura {
         }
     }
 
+    /// Deletes the identity `name`, as its controller does with `MsgDeleteIdentity`: it keeps
+    /// its name and number as a tombstone, with no keys, no offers and no deposit.
+    pub fn delete_identity(&self, name: &str) {
+        let mut registry = self.registry.borrow_mut();
+        let found = registry
+            .identities
+            .iter_mut()
+            .find(|identity| identity.name == name)
+            .expect("an identity that exists is deleted");
+
+        *found = identity::Identity {
+            id: found.id,
+            name: found.name.clone(),
+            owner_id: found.owner_id,
+            status: identity::IdentityStatus::Deleted as i32,
+            deposit: Some(coin(0)),
+            ..Default::default()
+        };
+    }
+
     /// Adds a public service of the identity `identity_name`.
     pub fn add_service(
         &self,
@@ -379,6 +405,7 @@ impl SubstituteAura {
 
         let registry = self.registry.clone();
         node.answer_message(
+            |message: &identity::MsgCreateIdentity| message.control_key.clone(),
             |message: &identity::MsgCreateIdentity| validate_top_level_name(&message.name),
             move |signer: &Address, bank: &Bank<'_>, message: identity::MsgCreateIdentity| {
                 let mut registry = registry.borrow_mut();
@@ -428,15 +455,9 @@ impl SubstituteAura {
 
         let registry = self.registry.clone();
         node.answer_message(
+            |message: &identity::MsgAcceptKey| message.key.clone(),
             validate_accept_key,
-            move |signer: &Address, _bank: &Bank<'_>, message: identity::MsgAcceptKey| {
-                if message.key != signer.as_str() {
-                    return Err(SDK_UNAUTHORIZED.wrap(format!(
-                        "the key {} is not the signer {signer}",
-                        message.key
-                    )));
-                }
-
+            move |_signer: &Address, _bank: &Bank<'_>, message: identity::MsgAcceptKey| {
                 let mut registry = registry.borrow_mut();
                 let role = identity::KeyRole::try_from(message.role)
                     .unwrap_or(identity::KeyRole::Unspecified);
@@ -454,6 +475,10 @@ impl SubstituteAura {
                     .iter_mut()
                     .find(|identity| identity.name == message.name)
                     .ok_or_else(|| IDENTITY_NOT_FOUND.wrap(format!("name {:?}", message.name)))?;
+                // `liveIdentityByName`: a deleted identity is a tombstone.
+                if found.status == identity::IdentityStatus::Deleted as i32 {
+                    return Err(IDENTITY_DELETED.wrap(format!("identity {}", found.id)));
+                }
 
                 let (offered, issuer) = match role {
                     identity::KeyRole::Active => {
@@ -559,6 +584,7 @@ impl SubstituteAura {
 
         let registry = self.registry.clone();
         node.answer_message(
+            |message: &service::MsgCreateService| message.signer.clone(),
             validate_create_service,
             move |signer: &Address, bank: &Bank<'_>, message: service::MsgCreateService| {
                 let mut registry = registry.borrow_mut();

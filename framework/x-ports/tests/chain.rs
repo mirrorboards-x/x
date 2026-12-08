@@ -19,7 +19,7 @@ use aura_chain_sdk::cosmos::bank::v1beta1::{
     MsgSend, QueryAllBalancesRequest, QueryAllBalancesResponse,
 };
 use aura_chain_sdk::cosmos::base::v1beta1::Coin as ChainCoin;
-use aura_chain_sdk::cosmos::tx::v1beta1::{AuthInfo, TxRaw};
+use aura_chain_sdk::cosmos::tx::v1beta1::{AuthInfo, SimulateRequest, TxRaw};
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD as BASE64;
 use prost::Message as _;
@@ -733,6 +733,65 @@ async fn a_transaction_is_signed_with_the_fee_given_sent_and_taken_by_a_block() 
     let bob = substitute_public_key("bob").address();
     assert_eq!(world.node.account(&bob).unwrap().sequence, 1);
     assert_eq!(effect_kinds(&context), ["command_sent", "tx_broadcast"]);
+}
+
+/// A simulation pays a fee of 1 unit of the network's fee denomination, so the node's ante
+/// handler takes it and the simulation measures that gas: with a gas adjustment of 1 the
+/// transaction asks for exactly the gas its block uses, and the block takes it.
+#[scenario]
+async fn with_an_adjustment_of_1_the_simulated_gas_is_the_block_s() {
+    let world = ExampleWorld::new();
+    let simulated_fees = Rc::new(RefCell::new(Vec::new()));
+    let fees = simulated_fees.clone();
+    place_in_front(&world, move |_, params| {
+        if params["path"] == "/cosmos.tx.v1beta1.Service/Simulate" {
+            let data = hex::decode(params["data"].as_str().unwrap()).unwrap();
+            let request = SimulateRequest::decode(data.as_slice()).unwrap();
+            let raw = TxRaw::decode(request.tx_bytes.as_ref()).unwrap();
+            let fee = AuthInfo::decode(raw.auth_info_bytes.as_ref())
+                .unwrap()
+                .fee
+                .unwrap();
+            fees.borrow_mut().push(fee.amount);
+        }
+        None
+    });
+    let exact = Network {
+        gas_adjustment: "1".to_owned(),
+        ..Network::built_in(LOCALNET).unwrap()
+    };
+    let ports = PortSet::new(world.simple_ports()).for_call(CallBinding {
+        network: Some(exact),
+        keys: vec![named("bob")],
+    });
+    let context = call_context();
+    let messages = vec![send_one("bob", "alice")];
+
+    let estimate = ports
+        .chain
+        .reading()
+        .estimate(&context, &label("bob"), &messages)
+        .await
+        .unwrap();
+    let submitted = ports
+        .chain
+        .submit(&context, &label("bob"), messages, &estimate)
+        .await
+        .unwrap();
+
+    let [simulated] = simulated_fees.borrow().clone().try_into().unwrap();
+    assert_eq!(
+        simulated
+            .iter()
+            .map(|coin| (coin.denom.as_str(), coin.amount.as_str()))
+            .collect::<Vec<_>>(),
+        [("uakt", "1")]
+    );
+    assert_eq!(estimate.gas_wanted(), estimate.gas_used());
+    assert_eq!(
+        (submitted.gas_wanted, submitted.gas_used),
+        (estimate.gas_used(), estimate.gas_used())
+    );
 }
 
 #[scenario]

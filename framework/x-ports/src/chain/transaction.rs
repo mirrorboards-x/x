@@ -40,13 +40,14 @@ pub(crate) struct UnsignedTx {
 }
 
 impl UnsignedTx {
-    /// The transaction of `messages` by `public_key` at `sequence`, with `fee` and its gas
-    /// limit, or with no fee for a simulation.
+    /// The transaction of `messages` by `public_key` at `sequence`, with `fee` and the gas limit
+    /// `gas_limit`; a simulation's limit is 0, since the node simulates with no limit.
     pub(crate) fn new(
         messages: &[TxMessage],
         public_key: &PublicKey,
         sequence: u64,
-        fee: Option<(&Coin, u64)>,
+        fee: &Coin,
+        gas_limit: u64,
     ) -> Self {
         let body = TxBody {
             messages: messages.iter().map(|message| message.0.clone()).collect(),
@@ -68,16 +69,13 @@ impl UnsignedTx {
             }),
             sequence,
         };
-        let fee = match fee {
-            Some((coin, gas_limit)) => Fee {
-                amount: vec![ChainCoin {
-                    denom: coin.denom.clone(),
-                    amount: coin.amount.as_str().to_owned(),
-                }],
-                gas_limit,
-                ..Default::default()
-            },
-            None => Fee::default(),
+        let fee = Fee {
+            amount: vec![ChainCoin {
+                denom: fee.denom.clone(),
+                amount: fee.amount.as_str().to_owned(),
+            }],
+            gas_limit,
+            ..Default::default()
         };
         let auth_info = AuthInfo {
             signer_infos: vec![signer_info],

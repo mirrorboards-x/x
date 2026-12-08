@@ -19,17 +19,20 @@ use crate::queries::{
 use crate::routes::_query::create::{PlannedAcceptance, planned};
 
 /// The gas the plan assumes the second transaction, the active key's `MsgAcceptKey`, uses in
-/// its simulation: an upper bound, since nothing can simulate that transaction before the first
-/// is in a block (the identity does not exist yet, and the active key may have no account). The
-/// plan turns it into gas wanted and fee as any simulated gas, times the network's adjustment
-/// (`ChainRead::estimate_of_gas`), so the fee a plan shows is the fee signed; after the first block
-/// the command simulates the acceptance and signs nothing when it uses more.
+/// its simulation, since nothing can simulate that transaction before the first is in a block
+/// (the identity does not exist yet, and the active key may have no account). The plan turns it
+/// into gas wanted and fee as any simulated gas, times the network's adjustment
+/// (`ChainRead::estimate_of_gas`), so the fee a plan shows is the fee signed. After the first
+/// block the command simulates the acceptance and signs nothing when the simulation used more
+/// than this; otherwise the transaction asks for at least the gas its simulation used.
 ///
-/// Measured on `aura-local-1` on 2026-12-08, as the first transaction of a fresh account (its
-/// public key set, its signature checked), for names of 11 and 30 characters: the simulation
-/// used 56097 and 56971 gas, the block 72148 and 72775. The bound is about 1.75 times the
-/// simulated gas; with the adjustment 1.5 the transaction asks for 150000 gas, about 2 times
-/// what the block used, and with any adjustment of at least 1 for more than the block used.
+/// Measured on `aura-local-1` on 2026-12-08 with the chain port's simulation, which pays a fee
+/// as the block does, for the first transaction of a fresh account (its public key set, its
+/// signature checked): for names of 12 and 32 characters the simulation used 73705 and 74625
+/// gas, and the block 71980 and 72900, 1725 less each. The assumption is about 1.34 times the
+/// larger simulation; with the localnet's adjustment 1.5 the acceptance asks for 150000 gas. It
+/// is no bound the chain promises: an acceptance whose simulation uses more stops the command
+/// with `acceptance_gas_over_expected` before the active key signs.
 pub const ACCEPTANCE_GAS_EXPECTED: u64 = 100_000;
 
 /// The command and its plan take this request.
@@ -295,9 +298,8 @@ impl AfterCreation<'_> {
 
         Failure {
             message: format!(
-                "{}; the identity {name} does not exist: the block refused the transaction \
-                 {hash}, which changed nothing but paid its fee of {} {} from the acting key; \
-                 `x identity show {name}` tells",
+                "{}; the identity {name} does not exist, and the acting key paid the fee of the \
+                 refused transaction {hash}, {} {}: `x identity show {name}` tells",
                 failure.message, fee.amount, fee.denom
             ),
             ..failure
@@ -478,9 +480,9 @@ async fn accept(
                     name: after.name.to_owned(),
                     label: label.to_string(),
                     cause: format!(
-                        "{}: {}; the block took the acceptance's fee of {} {} from `{label}`, so \
-                         the key may hold too little now for `x identity key accept`, whose \
-                         transaction pays its own fee",
+                        "{}: {}; that fee, {} {}, came from `{label}`, so the key may hold too \
+                         little now for `x identity key accept`, whose transaction pays its own \
+                         fee",
                         failure.code, failure.message, fee.amount, fee.denom
                     ),
                 }
