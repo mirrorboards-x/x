@@ -64,8 +64,10 @@ hosts/
   x-host-flutter/       the engine in an app's process, on the system's ports
 contracts/              the contract snapshot of every router
 check/                  x-check, the rule checker: the rules R-n, the tests T-n, x-spec's tables
+release/mirror.toml     the pinned sources of a release: x's closure in the mirror, at commits
 bin/                    check-all.sh, test-scenarios.sh, test-browser-conformance.sh,
-                        localnet-key.sh, localnet-demo.sh, localnet-browser-smoke.sh
+                        localnet-key.sh, localnet-demo.sh, localnet-browser-smoke.sh,
+                        pin-release.sh
 ```
 
 A router has one fixed layout: `src/routes/<groups…>/<_kind>/<name>.rs` with `Request`,
@@ -116,6 +118,28 @@ A rule another mechanism enforces (the wasm32 build, korea-build, Korea's contra
 `tests/contract.rs`, clippy) is on the list with its mechanism, and the summary says so. A new
 rule or test goes into the list, then `cargo run -p x-check -- tables`, and both repositories are
 committed.
+
+## Release
+
+A tag `v*` builds the binaries of `x` (`.github/workflows/release.yml`, x-spec, decisions X-24
+and X-25) from pinned sources: `x` at the tag, and every other repository of its closure in the
+mirror, the mirror's root included, at the commit `release/mirror.toml` of the tagged commit pins.
+So the same tag always gives the same sources; CI follows the dependencies' main.
+
+```sh
+bin/pin-release.sh            # pin every entry to its checkout's commit on origin's main
+cargo run -p x-check          # R-22: every repository of the closure is pinned
+git commit -m "Release 0.2.0" -- Cargo.toml Cargo.lock release/mirror.toml
+git tag v0.2.0 && git push origin main v0.2.0
+```
+
+`bin/pin-release.sh` finds the mirror above `x` and runs `mctl pin` on `release/mirror.toml`
+(`$MCTL`, or `mctl` on the path; it needs `jq`). It refuses, and writes nothing, when a checkout
+has uncommitted changes or its commit is not on its origin's main, and prints the pins. A
+repository that joins x's closure is added with
+`mctl add --config release/mirror.toml --rev <commit> --path <path> <git>`; the rule checker
+refuses a closure the file does not pin, an entry without a full commit and an entry `x` does not
+take (R-22).
 
 ## The browser and Flutter
 
