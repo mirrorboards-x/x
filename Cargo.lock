@@ -2296,7 +2296,6 @@ dependencies = [
 name = "x-host-browser"
 version = "0.1.0"
 dependencies = [
- "async-trait",
  "futures",
  "js-sys",
  "serde_json",
@@ -2315,6 +2314,27 @@ dependencies = [
  "x-router-key",
  "x-router-service",
  "x-scenario",
+]
+
+[[package]]
+name = "x-host-flutter"
+version = "0.1.0"
+dependencies = [
+ "futures",
+ "serde_json",
+ "tokio",
+ "x-core",
+ "x-engine",
+ "x-flow",
+ "x-host-browser",
+ "x-ports",
+ "x-ports-substitute",
+ "x-ports-system",
+ "x-router-account",
+ "x-router-chain",
+ "x-router-identity",
+ "x-router-key",
+ "x-router-service",
 ]
 
 [[package]]

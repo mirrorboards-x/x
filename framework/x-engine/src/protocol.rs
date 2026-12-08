@@ -5,7 +5,7 @@
 use korea_core::neutral::CallError;
 use serde::{Deserialize, Deserializer, Serialize};
 use serde_json::Value;
-use x_core::SafeInteger;
+use x_core::{Failure, SafeInteger};
 use x_flow::ExampleCall;
 
 use crate::failures::MESSAGE_INVALID;
@@ -109,6 +109,12 @@ impl CallMessage {
         read_message(text, "call", |message: Self| message.call)
     }
 
+    /// The reply that refuses the call of `text` with `failure` without running it, e.g. when
+    /// a host's engine stopped: with the call's id when that much can be read.
+    pub fn refuse(text: &str, failure: Failure) -> Reply {
+        refusal(text, "call", failure)
+    }
+
     pub fn to_json(&self) -> String {
         serde_json::to_string(self).expect("a call is JSON")
     }
@@ -130,16 +136,22 @@ where
     M: for<'de> Deserialize<'de>,
 {
     serde_json::from_str::<M>(text).map(inner).map_err(|error| {
-        let id = serde_json::from_str::<Value>(text)
-            .ok()
-            .and_then(|message| serde_json::from_value(message[kind]["id"].clone()).ok());
-        let refusal = MESSAGE_INVALID.failure(format!("the message is no {kind}: {error}"));
+        let failure = MESSAGE_INVALID.failure(format!("the message is no {kind}: {error}"));
 
-        Reply {
-            id,
-            outcome: Outcome::Error(CallError::from(refusal)),
-        }
+        refusal(text, kind, failure)
     })
+}
+
+/// The reply of `failure` to the message `text` of the kind `kind`, with its id if it has one.
+fn refusal(text: &str, kind: &str, failure: Failure) -> Reply {
+    let id = serde_json::from_str::<Value>(text)
+        .ok()
+        .and_then(|message| serde_json::from_value(message[kind]["id"].clone()).ok());
+
+    Reply {
+        id,
+        outcome: Outcome::Error(CallError::from(failure)),
+    }
 }
 
 /// A field that must be written, `null` or not: an `Option` that serde would let be left out.

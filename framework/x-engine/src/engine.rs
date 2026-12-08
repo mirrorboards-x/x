@@ -1,29 +1,39 @@
 //! The engine: the call flow behind the protocol's messages, and the calls running now by their
 //! ids, so a `cancel` reaches one. One engine lives on one thread; its calls run concurrently on
 //! that thread, each a future of its own.
+//!
+//! A call counts as running from the moment it is handed to the engine, before its future is
+//! first polled: a `cancel` sent right after a `call` always reaches it, whenever the host's
+//! executor gets to the call.
 
 use std::cell::RefCell;
 use std::collections::BTreeMap;
+use std::future::Future;
+use std::rc::Rc;
 
 use korea_core::neutral::CallError;
+use serde_json::Value;
 use x_core::{Cancellation, KeyLabel, SafeInteger};
 use x_flow::{CallFlow, CallOptions, Consent, PersonAtHost};
 
 use crate::failures::{CALL_ID_IN_USE, MESSAGE_INVALID};
 use crate::protocol::{Call, CallMessage, CancelMessage, ConsentInCall, Outcome, Reply};
 
+/// The calls running now, by their ids.
+type RunningCalls = Rc<RefCell<BTreeMap<SafeInteger, Cancellation>>>;
+
 /// The engine of a browser or a Flutter app.
 pub struct Engine {
-    flow: CallFlow,
-    running: RefCell<BTreeMap<SafeInteger, Cancellation>>,
+    flow: Rc<CallFlow>,
+    running: RunningCalls,
 }
 
 impl Engine {
     /// The engine on `flow`: the host's ports, the networks of its page or app and its routers.
     pub fn new(flow: CallFlow) -> Self {
         Self {
-            flow,
-            running: RefCell::new(BTreeMap::new()),
+            flow: Rc::new(flow),
+            running: Rc::default(),
         }
     }
 
@@ -32,14 +42,40 @@ impl Engine {
         &self.flow
     }
 
-    /// Runs the `call` message `message` and gives its reply once the call ends.
-    pub async fn call(&self, message: &str) -> String {
-        let reply = match CallMessage::read(message) {
-            Ok(call) => self.run(call).await,
-            Err(refusal) => refusal,
-        };
+    /// Takes the `call` message `message` now and gives the future of its reply, which runs the
+    /// call; the future owns what it needs, so a host may hand it to any task of the engine's
+    /// thread.
+    pub fn call(&self, message: &str) -> impl Future<Output = String> + 'static {
+        let started = CallMessage::read(message).and_then(|call| {
+            let running = self.start(call.id).map_err(|refusal| Reply {
+                id: Some(call.id),
+                outcome: Outcome::Error(refusal),
+            })?;
 
-        reply.to_json()
+            Ok((call, running))
+        });
+        let flow = self.flow.clone();
+
+        async move {
+            let reply = match started {
+                Ok((call, running)) => {
+                    let id = call.id;
+                    let outcome = call_flow(&flow, call, running.cancellation.clone()).await;
+                    drop(running);
+
+                    Reply {
+                        id: Some(id),
+                        outcome: match outcome {
+                            Ok(response) => Outcome::Result(response),
+                            Err(error) => Outcome::Error(error),
+                        },
+                    }
+                }
+                Err(refusal) => refusal,
+            };
+
+            reply.to_json()
+        }
     }
 
     /// Cancels the call the `cancel` message `message` names. A call that already ended, or
@@ -57,28 +93,16 @@ impl Engine {
         None
     }
 
-    async fn run(&self, call: Call) -> Reply {
-        let id = call.id;
-        let outcome = match self.start(id) {
-            Ok(running) => {
-                let outcome = self.call_flow(call, running.cancellation.clone()).await;
-                drop(running);
-                outcome
-            }
-            Err(refusal) => Err(refusal),
-        };
-
-        Reply {
-            id: Some(id),
-            outcome: match outcome {
-                Ok(response) => Outcome::Result(response),
-                Err(error) => Outcome::Error(error),
-            },
+    /// Cancels every running call, for a host that stops its engine: each ends with
+    /// `cancelled` at its next wait.
+    pub fn cancel_all(&self) {
+        for cancellation in self.running.borrow().values() {
+            cancellation.cancel();
         }
     }
 
     /// Registers the call `id` as running until the returned guard is dropped.
-    fn start(&self, id: SafeInteger) -> Result<RunningCall<'_>, CallError> {
+    fn start(&self, id: SafeInteger) -> Result<RunningCall, CallError> {
         let mut running = self.running.borrow_mut();
         if running.contains_key(&id) {
             return Err(CALL_ID_IN_USE
@@ -92,53 +116,55 @@ impl Engine {
         running.insert(id, cancellation.clone());
 
         Ok(RunningCall {
-            engine: self,
+            running: self.running.clone(),
             id,
             cancellation,
         })
     }
-
-    async fn call_flow(
-        &self,
-        call: Call,
-        cancellation: Cancellation,
-    ) -> Result<serde_json::Value, CallError> {
-        let key = call
-            .key
-            .as_deref()
-            .map(KeyLabel::parse)
-            .transpose()
-            .map_err(|problem| MESSAGE_INVALID.failure(format!("the call's key: {problem}")))?;
-        let consent = match call.consent {
-            ConsentInCall::Given => Consent::GivenInAdvance,
-            ConsentInCall::None => Consent::NobodyToAsk,
-        };
-
-        let options = CallOptions {
-            operation_id: call.operation,
-            request: call.request,
-            network: call.network,
-            key,
-            cancellation,
-            person: PersonAtHost {
-                show_who_acts: None,
-                consent,
-            },
-        };
-
-        self.flow.call(options).await
-    }
 }
 
-/// A call in the engine's list of running calls, taken off the list when it ends or is dropped.
-struct RunningCall<'a> {
-    engine: &'a Engine,
+/// The call through the flow, with the consent it brings and nobody to show who acts.
+async fn call_flow(
+    flow: &CallFlow,
+    call: Call,
+    cancellation: Cancellation,
+) -> Result<Value, CallError> {
+    let key = call
+        .key
+        .as_deref()
+        .map(KeyLabel::parse)
+        .transpose()
+        .map_err(|problem| MESSAGE_INVALID.failure(format!("the call's key: {problem}")))?;
+    let consent = match call.consent {
+        ConsentInCall::Given => Consent::GivenInAdvance,
+        ConsentInCall::None => Consent::NobodyToAsk,
+    };
+
+    let options = CallOptions {
+        operation_id: call.operation,
+        request: call.request,
+        network: call.network,
+        key,
+        cancellation,
+        person: PersonAtHost {
+            show_who_acts: None,
+            consent,
+        },
+    };
+
+    flow.call(options).await
+}
+
+/// A call in the engine's list of running calls, taken off the list when it ends or its future
+/// is dropped.
+struct RunningCall {
+    running: RunningCalls,
     id: SafeInteger,
     cancellation: Cancellation,
 }
 
-impl Drop for RunningCall<'_> {
+impl Drop for RunningCall {
     fn drop(&mut self) {
-        self.engine.running.borrow_mut().remove(&self.id);
+        self.running.borrow_mut().remove(&self.id);
     }
 }

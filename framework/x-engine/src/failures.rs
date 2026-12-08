@@ -14,6 +14,12 @@ pub const CALL_ID_IN_USE: ErrorCode = ErrorCode {
     description: "A call with this id is running; every running call has an id of its own.",
 };
 
+pub const ENGINE_STOPPED: ErrorCode = ErrorCode {
+    code: "engine_stopped",
+    kind: ErrorKind::Unavailable,
+    description: "The engine stopped before the call ended; its host starts a new one.",
+};
+
 pub const NETWORKS_INVALID: ErrorCode = ErrorCode {
     code: "networks_invalid",
     kind: ErrorKind::BadRequest,
@@ -21,4 +27,9 @@ pub const NETWORKS_INVALID: ErrorCode = ErrorCode {
 };
 
 /// Every code above.
-pub const ALL: &[ErrorCode] = &[MESSAGE_INVALID, CALL_ID_IN_USE, NETWORKS_INVALID];
+pub const ALL: &[ErrorCode] = &[
+    MESSAGE_INVALID,
+    CALL_ID_IN_USE,
+    ENGINE_STOPPED,
+    NETWORKS_INVALID,
+];

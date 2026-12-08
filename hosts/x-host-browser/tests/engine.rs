@@ -6,19 +6,17 @@
 //! - a running call ends with `cancelled` at its cancel, and its id is taken while it runs.
 
 use std::rc::Rc;
-use std::time::Duration;
 
-use async_trait::async_trait;
-use futures::future::{join, pending};
+use futures::future::join;
 use serde_json::{Value, json};
-use x_core::{CallContext, Failure, SafeInteger};
+use x_core::{Network, SafeInteger};
 use x_engine::protocol::{Call, CallMessage};
 use x_flow::example_calls;
 use x_host_browser::BrowserEngine;
-use x_ports::network::{HttpAnswer, HttpCommand, HttpRead, Network, NetworkRead};
 use x_ports::port_set::SimplePorts;
 use x_ports::signer::NoSigner;
 use x_ports_substitute::ExampleWorld;
+use x_ports_substitute::network::ServerAnswer;
 use x_scenario::scenario;
 
 fn engine_on(world: &ExampleWorld) -> BrowserEngine {
@@ -71,39 +69,14 @@ async fn a_command_with_a_key_the_browser_does_not_hold_ends_before_signing() {
     assert!(world.network.calls().is_empty(), "nothing reached the node");
 }
 
-/// A network that never answers: a call on it waits until it is cancelled.
-struct SilentNetwork;
-
-#[async_trait(?Send)]
-impl NetworkRead for SilentNetwork {
-    async fn read(&self, _request: HttpRead) -> Result<HttpAnswer, Failure> {
-        pending().await
-    }
-
-    async fn pause(&self, _duration: Duration) {
-        pending().await
-    }
-}
-
-#[async_trait(?Send)]
-impl Network for SilentNetwork {
-    async fn command(
-        &self,
-        _context: &CallContext,
-        _request: HttpCommand,
-    ) -> Result<HttpAnswer, Failure> {
-        pending().await
-    }
-}
-
-fn silent_engine() -> BrowserEngine {
+/// The browser's engine on the world whose node never answers: a call waits until it is
+/// cancelled.
+fn engine_of_a_silent_node() -> BrowserEngine {
     let world = ExampleWorld::new();
-    let simple = SimplePorts {
-        network: Rc::new(SilentNetwork),
-        ..world.simple_ports()
-    };
+    let rpc = &Network::built_in(ExampleWorld::NETWORK).unwrap().rpc;
+    world.network.script(rpc, vec![ServerAnswer::NeverAnswers]);
 
-    BrowserEngine::on_ports(simple, world.networks())
+    engine_on(&world)
 }
 
 fn status_call(id: u64) -> String {
@@ -120,7 +93,7 @@ fn status_call(id: u64) -> String {
 
 #[scenario]
 async fn a_running_call_ends_with_cancelled_at_its_cancel() {
-    let engine = silent_engine();
+    let engine = engine_of_a_silent_node();
     let engine = engine.engine();
 
     let (reply, cancel_reply) = join(engine.call(&status_call(3)), async {
@@ -137,7 +110,7 @@ async fn a_running_call_ends_with_cancelled_at_its_cancel() {
 
 #[scenario]
 async fn the_id_of_a_running_call_is_taken() {
-    let engine = silent_engine();
+    let engine = engine_of_a_silent_node();
     let engine = engine.engine();
 
     let (first, second) = join(engine.call(&status_call(4)), async {

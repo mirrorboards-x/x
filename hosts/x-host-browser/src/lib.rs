@@ -44,7 +44,7 @@ pub fn with_the_browsers_routers(flow: CallFlow) -> CallFlow {
 /// The engine of a page: `Engine` in JavaScript.
 #[wasm_bindgen(js_name = Engine)]
 pub struct BrowserEngine {
-    engine: Rc<Engine>,
+    engine: Engine,
 }
 
 impl BrowserEngine {
@@ -54,7 +54,7 @@ impl BrowserEngine {
         let flow = with_the_browsers_routers(CallFlow::new(simple, networks));
 
         Self {
-            engine: Rc::new(Engine::new(flow)),
+            engine: Engine::new(flow),
         }
     }
 
@@ -82,13 +82,12 @@ impl BrowserEngine {
     }
 
     /// Runs the `call` message `message`; the promise resolves with the reply's text when the
-    /// call ends, and never rejects.
-    pub fn call(&self, message: String) -> js_sys::Promise {
-        let engine = self.engine.clone();
+    /// call ends, and never rejects. The call is running once this returns, so a `cancel` right
+    /// after it reaches it.
+    pub fn call(&self, message: &str) -> js_sys::Promise {
+        let reply = self.engine.call(message);
 
-        wasm_bindgen_futures::future_to_promise(async move {
-            Ok(JsValue::from_str(&engine.call(&message).await))
-        })
+        wasm_bindgen_futures::future_to_promise(async move { Ok(JsValue::from_str(&reply.await)) })
     }
 
     /// Cancels the call the `cancel` message `message` names; returns a reply only for a message

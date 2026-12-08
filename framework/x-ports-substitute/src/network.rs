@@ -42,6 +42,9 @@ pub enum ServerAnswer {
     ClosesWithoutAnswer,
     /// Takes the call and never answers; the host's time limit ends the wait.
     Silent,
+    /// Takes the call and never answers, past any time limit: only the caller's cancel ends the
+    /// wait, so a test sees a call that is still running.
+    NeverAnswers,
 }
 
 /// A server on the substitute network.
@@ -129,7 +132,7 @@ impl SubstituteNetwork {
     }
 
     /// One attempt of a call.
-    fn send(&self, call: ReceivedCall) -> Result<HttpAnswer, Failure> {
+    async fn send(&self, call: ReceivedCall) -> Result<HttpAnswer, Failure> {
         let Some(server) = self.server_for(&call.address) else {
             return Err(CONNECTION_FAILED.failure(format!("{} cannot be reached", call.address)));
         };
@@ -145,6 +148,7 @@ impl SubstituteNetwork {
             ServerAnswer::Silent => {
                 Err(REQUEST_TIMED_OUT.failure(format!("{} did not answer in time", call.address)))
             }
+            ServerAnswer::NeverAnswers => std::future::pending().await,
         }
     }
 }
@@ -169,7 +173,7 @@ impl NetworkRead for SubstituteNetwork {
 
         let mut attempt = 1;
         loop {
-            match self.send(call.clone()) {
+            match self.send(call.clone()).await {
                 Err(failure) if is_transient(&failure) && attempt < READ_ATTEMPTS => attempt += 1,
                 outcome => return outcome,
             }
@@ -199,7 +203,7 @@ impl Network for SubstituteNetwork {
             changing: true,
         };
 
-        let outcome = self.send(call);
+        let outcome = self.send(call).await;
 
         match &outcome {
             Ok(answer) => report_command_sent(context, &request.address, Some(answer.status)),
