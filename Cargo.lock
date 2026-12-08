@@ -2421,6 +2421,7 @@ dependencies = [
  "async-trait",
  "aura-chain-sdk",
  "k256",
+ "pbjson-types",
  "prost",
  "serde",
  "serde_json",
@@ -2441,6 +2442,7 @@ dependencies = [
  "x-core",
  "x-ports",
  "x-ports-conformance",
+ "zeroize",
 ]
 
 [[package]]

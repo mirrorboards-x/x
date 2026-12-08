@@ -23,6 +23,8 @@ async-trait = "0.1"
 aura-chain-sdk = { path = "../../../../mirrorboards-aura/aura-chain-sdk/rs" }
 # The signer's suite checks a signature as the chain does.
 k256 = { version = "0.14", default-features = false, features = ["ecdsa", "sha256"] }
+# The `Any` of a signer's public key in the SignDoc's auth info.
+pbjson-types = "0.7"
 prost = "0.13"
 # The test server's control: an endpoint and the calls it received, as JSON.
 serde = { version = "1", features = ["derive"] }

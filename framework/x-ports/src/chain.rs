@@ -523,7 +523,6 @@ impl Chain {
             .signer
             .approve(Approval::Transaction {
                 public_key: actor.public_key,
-                chain_id: network.chain_id.clone(),
                 sign_doc,
             })
             .await?;

@@ -82,6 +82,7 @@ impl SignerRead for SubstituteSigner {
 #[async_trait(?Send)]
 impl Signer for SubstituteSigner {
     async fn approve(&self, approval: Approval) -> Result<Approved, Failure> {
+        let bytes = approval.bytes_to_sign()?;
         let public_key = *approval.public_key();
         let key = self
             .keys
@@ -91,7 +92,7 @@ impl Signer for SubstituteSigner {
                 KEY_NOT_FOUND.failure(format!("the signer holds no key {public_key}"))
             })?;
 
-        let signature: EcdsaSignature = key.sign(&approval.signed_bytes());
+        let signature: EcdsaSignature = key.sign(&bytes);
         let signature = signature.normalize_s();
 
         Ok(Approved {

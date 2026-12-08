@@ -18,6 +18,8 @@ hex = "0.4"
 k256 = { version = "0.14", default-features = false, features = ["ecdsa", "sha256"] }
 x-core = { path = "../../framework/x-core" }
 x-ports = { path = "../../framework/x-ports" }
+# A key's text and bytes are wiped when dropped; the SigningKey wipes itself.
+zeroize = { version = "1", default-features = false, features = ["alloc"] }
 
 [dev-dependencies]
 aura-chain-sdk = { path = "../../../../mirrorboards-aura/aura-chain-sdk/rs" }

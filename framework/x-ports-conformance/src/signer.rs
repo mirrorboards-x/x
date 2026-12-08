@@ -1,16 +1,22 @@
 //! The conformance suite of the signer port ([`x_ports::signer::Signer`], decision X-12): the
 //! signature verifies with the public key over the SHA-256 of the `SignDoc`, has a low `s`, is
-//! deterministic, and an unknown key ends with `key_not_found`.
+//! deterministic, an unknown key ends with `key_not_found`, and a `SignDoc` that does not name
+//! the approving key as its one signer in `SIGN_MODE_DIRECT` is `approval_invalid`, signed by
+//! nobody.
 
 use std::rc::Rc;
 
 use async_trait::async_trait;
-use aura_chain_sdk::cosmos::tx::v1beta1::SignDoc;
+use aura_chain_sdk::cosmos::crypto::secp256k1::PubKey;
+use aura_chain_sdk::cosmos::tx::signing::v1beta1::SignMode;
+use aura_chain_sdk::cosmos::tx::v1beta1::mode_info::{Single, Sum};
+use aura_chain_sdk::cosmos::tx::v1beta1::{AuthInfo, Fee, ModeInfo, SignDoc, SignerInfo};
 use k256::ecdsa::signature::Verifier as _;
 use k256::ecdsa::{Signature as EcdsaSignature, VerifyingKey};
-use prost::Message as _;
+use pbjson_types::Any;
+use prost::{Message as _, Name as _};
 use x_core::{KeyLabel, PublicKey};
-use x_ports::signer::failures::KEY_NOT_FOUND;
+use x_ports::signer::failures::{APPROVAL_INVALID, KEY_NOT_FOUND};
 use x_ports::signer::{Approval, Signer};
 
 use crate::promises::{Broken, PortNotConforming, Suite, expect, expect_equal};
@@ -55,24 +61,63 @@ pub async fn check_signer(under_test: &mut dyn SignerUnderTest) -> Result<(), Po
         "an_unknown_public_key_is_key_not_found",
         an_unknown_public_key_is_key_not_found(under_test).await,
     );
+    suite.record(
+        "a_sign_doc_that_does_not_name_the_key_alone_in_direct_mode_is_approval_invalid",
+        a_sign_doc_that_does_not_name_the_key_alone_in_direct_mode_is_approval_invalid(under_test)
+            .await,
+    );
 
     suite.end()
 }
 
-fn sign_doc(chain_id: &str) -> SignDoc {
+/// The signer info of `public_key` in `mode`.
+fn signer_info(public_key: &PublicKey, mode: SignMode) -> SignerInfo {
+    let key = PubKey {
+        key: public_key.as_bytes().to_vec().into(),
+    };
+
+    SignerInfo {
+        public_key: Some(Any {
+            type_url: PubKey::type_url(),
+            value: key.encode_to_vec().into(),
+        }),
+        mode_info: Some(ModeInfo {
+            sum: Some(Sum::Single(Single { mode: mode as i32 })),
+        }),
+        sequence: 3,
+    }
+}
+
+/// A `SignDoc` of the chain `chain_id` whose auth info names `signer_infos`.
+fn sign_doc_with(chain_id: &str, signer_infos: Vec<SignerInfo>) -> SignDoc {
+    let auth_info = AuthInfo {
+        signer_infos,
+        fee: Some(Fee {
+            gas_limit: 150_000,
+            ..Default::default()
+        }),
+        ..Default::default()
+    };
+
     SignDoc {
         body_bytes: b"conformance body".to_vec().into(),
-        auth_info_bytes: b"conformance auth info".to_vec().into(),
+        auth_info_bytes: auth_info.encode_to_vec().into(),
         chain_id: chain_id.to_owned(),
         account_number: 7,
     }
 }
 
+/// A `SignDoc` of the chain `chain_id` signed by `public_key` alone in `SIGN_MODE_DIRECT`: one
+/// a signer approves when it holds the key and signs for the chain. A signer's own tests take
+/// it too.
+pub fn sign_doc(public_key: &PublicKey, chain_id: &str) -> SignDoc {
+    sign_doc_with(chain_id, vec![signer_info(public_key, SignMode::Direct)])
+}
+
 fn approval_of(public_key: PublicKey, chain_id: &str) -> Approval {
     Approval::Transaction {
         public_key,
-        chain_id: chain_id.to_owned(),
-        sign_doc: sign_doc(chain_id),
+        sign_doc: sign_doc(&public_key, chain_id),
     }
 }
 
@@ -129,7 +174,10 @@ pub async fn a_transaction_is_signed_over_the_sha256_of_its_sign_doc(
     )?;
     expect(
         verifying
-            .verify(&sign_doc(&chain_id).encode_to_vec(), &signature)
+            .verify(
+                &sign_doc(&key.public_key, &chain_id).encode_to_vec(),
+                &signature,
+            )
             .is_ok(),
         "the signature verifies over the SHA-256 of the SignDoc",
     )
@@ -165,4 +213,54 @@ pub async fn an_unknown_public_key_is_key_not_found(
         Ok(_) => Err(Broken::new("a key the signer does not hold approved")),
         Err(failure) => expect_equal("the code", failure.code.as_str(), KEY_NOT_FOUND.code),
     }
+}
+
+pub async fn a_sign_doc_that_does_not_name_the_key_alone_in_direct_mode_is_approval_invalid(
+    under_test: &mut dyn SignerUnderTest,
+) -> Result<(), Broken> {
+    let signer = under_test.signer();
+    let key = signer.key(&under_test.label()).await?;
+    let chain_id = under_test.chain_id();
+    let nobodys = PublicKey::parse_hex(NOBODYS_KEY).expect("the generator point is a key");
+    let direct = |public_key: &PublicKey| signer_info(public_key, SignMode::Direct);
+
+    let mut undecodable = sign_doc(&key.public_key, &chain_id);
+    undecodable.auth_info_bytes = b"no auth info".to_vec().into();
+    let cases = [
+        ("an auth info that is no protobuf", undecodable),
+        ("no signer", sign_doc_with(&chain_id, Vec::new())),
+        (
+            "another key as the signer",
+            sign_doc_with(&chain_id, vec![direct(&nobodys)]),
+        ),
+        (
+            "two signers, the key among them",
+            sign_doc_with(&chain_id, vec![direct(&key.public_key), direct(&nobodys)]),
+        ),
+        (
+            "the key in SIGN_MODE_LEGACY_AMINO_JSON",
+            sign_doc_with(
+                &chain_id,
+                vec![signer_info(&key.public_key, SignMode::LegacyAminoJson)],
+            ),
+        ),
+    ];
+
+    for (case, sign_doc) in cases {
+        let approval = Approval::Transaction {
+            public_key: key.public_key,
+            sign_doc,
+        };
+
+        match signer.approve(approval).await {
+            Ok(_) => return Err(Broken::new(format!("a SignDoc with {case} was signed"))),
+            Err(failure) => expect_equal(
+                &format!("the code for {case}"),
+                failure.code.as_str(),
+                APPROVAL_INVALID.code,
+            )?,
+        }
+    }
+
+    Ok(())
 }

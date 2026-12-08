@@ -6,6 +6,11 @@
 //! gives out a private key. A signature is secp256k1 over the SHA-256 of the `SignDoc` bytes,
 //! deterministic (RFC 6979), 64 bytes `r || s` with a low `s`.
 //!
+//! A signer signs only what it checked: [`Approval::bytes_to_sign`] gives the bytes only after
+//! it checked that the `SignDoc` names the approving key as its one signer in
+//! `SIGN_MODE_DIRECT`, and the chain a signer may refuse is the `SignDoc`'s own `chain_id`
+//! ([`Approval::chain_id`]), so nothing outside the signed bytes decides what is signed.
+//!
 //! The port finds a key by its public key; a label only lets a person point at it. A signer may
 //! hold two labels, but never two keys with one public key. The port's failures are in
 //! [`failures`]; [`NoSigner`] is the signer of a host that holds no key.
@@ -18,9 +23,14 @@ pub use no_signer::NoSigner;
 use std::fmt;
 
 use async_trait::async_trait;
-use aura_chain_sdk::cosmos::tx::v1beta1::SignDoc;
-use prost::Message as _;
+use aura_chain_sdk::cosmos::crypto::secp256k1::PubKey;
+use aura_chain_sdk::cosmos::tx::signing::v1beta1::SignMode;
+use aura_chain_sdk::cosmos::tx::v1beta1::mode_info::{Single, Sum};
+use aura_chain_sdk::cosmos::tx::v1beta1::{AuthInfo, SignDoc};
+use prost::{Message as _, Name as _};
 use x_core::{Failure, KeyLabel, PublicKey};
+
+use self::failures::APPROVAL_INVALID;
 
 /// A key the signer holds.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -32,11 +42,10 @@ pub struct KeyInfo {
 /// What a signer may approve: the closed list. New approvals join by decision.
 #[derive(Debug, Clone, PartialEq)]
 pub enum Approval {
-    /// A transaction for the chain `chain_id`, signed by the key `public_key`, in
-    /// `SIGN_MODE_DIRECT`.
+    /// A transaction signed by the key `public_key` in `SIGN_MODE_DIRECT`: the `SignDoc` names
+    /// the chain in its `chain_id` and the key, alone, in its auth info.
     Transaction {
         public_key: PublicKey,
-        chain_id: String,
         sign_doc: SignDoc,
     },
 }
@@ -49,11 +58,62 @@ impl Approval {
         }
     }
 
-    /// The bytes the signature covers (through their SHA-256): the `SignDoc`'s protobuf.
-    pub fn signed_bytes(&self) -> Vec<u8> {
+    /// The chain the approval signs for: the `SignDoc`'s own `chain_id`.
+    pub fn chain_id(&self) -> &str {
         match self {
-            Self::Transaction { sign_doc, .. } => sign_doc.encode_to_vec(),
+            Self::Transaction { sign_doc, .. } => &sign_doc.chain_id,
         }
+    }
+
+    /// The bytes the signature covers (through their SHA-256), the `SignDoc`'s protobuf, once
+    /// the approval is checked: `approval_invalid` unless the `SignDoc`'s auth info decodes and
+    /// has exactly one signer info, whose public key is the secp256k1 key `public_key` and
+    /// whose mode is `SIGN_MODE_DIRECT`. Every signer takes the bytes from here, and nowhere
+    /// else.
+    pub fn bytes_to_sign(&self) -> Result<Vec<u8>, Failure> {
+        let Self::Transaction {
+            public_key,
+            sign_doc,
+        } = self;
+        let invalid = |problem: String| {
+            APPROVAL_INVALID.failure(format!("the SignDoc is not one to approve: {problem}"))
+        };
+
+        let auth_info = AuthInfo::decode(sign_doc.auth_info_bytes.as_ref())
+            .map_err(|error| invalid(format!("its auth info is no AuthInfo: {error}")))?;
+        let [signer_info] = auth_info.signer_infos.as_slice() else {
+            return Err(invalid(format!(
+                "its auth info names {} signers, not one",
+                auth_info.signer_infos.len()
+            )));
+        };
+
+        let named_key = signer_info
+            .public_key
+            .as_ref()
+            .filter(|key| key.type_url == PubKey::type_url())
+            .and_then(|key| PubKey::decode(key.value.as_ref()).ok())
+            .and_then(|key| PublicKey::from_bytes(&key.key).ok());
+        if named_key.as_ref() != Some(public_key) {
+            return Err(invalid(format!(
+                "its signer is not the approving key {public_key}"
+            )));
+        }
+
+        let direct = Some(Sum::Single(Single {
+            mode: SignMode::Direct as i32,
+        }));
+        let mode = signer_info
+            .mode_info
+            .as_ref()
+            .and_then(|mode_info| mode_info.sum.clone());
+        if mode != direct {
+            return Err(invalid(
+                "its signer signs in another mode than SIGN_MODE_DIRECT".to_owned(),
+            ));
+        }
+
+        Ok(sign_doc.encode_to_vec())
     }
 }
 
@@ -85,7 +145,8 @@ pub trait SignerRead {
 
 #[async_trait(?Send)]
 pub trait Signer: SignerRead {
-    /// Approves `approval` with the key of its public key; `key_not_found` when the signer holds
+    /// Approves `approval` with the key of its public key: `approval_invalid` for an approval
+    /// that does not check ([`Approval::bytes_to_sign`]), `key_not_found` when the signer holds
     /// no such key.
     async fn approve(&self, approval: Approval) -> Result<Approved, Failure>;
 }
