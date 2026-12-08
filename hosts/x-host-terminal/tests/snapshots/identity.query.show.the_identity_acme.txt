@@ -1,0 +1,7 @@
+identity:
+  id: 1
+  name: acme
+  status: enabled
+  control_key: aura1dp3qa77cvdc6rzytlu96aftw7exzp0ekrzz07u
+  active_key: aura1dp3qa77cvdc6rzytlu96aftw7exzp0ekrzz07u
+  deposit: denom: uakt, amount: 5000000

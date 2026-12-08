@@ -1,0 +1,9 @@
+id: 2
+address: acme:agent
+
+transaction:
+  hash: D0329C10A3A36727DAF995C653E32A3599F6E4B16BF7CA042D6E35DECDD31842
+  height: 1201
+  gas_wanted: 150000
+  gas_used: 100000
+  fee: denom: uakt, amount: 3750

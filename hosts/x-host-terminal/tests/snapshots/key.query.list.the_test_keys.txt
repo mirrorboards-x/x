@@ -1,0 +1,6 @@
+- label: alice
+  public_key: 031b7a4a14fc326bfd9d058e43153cf1327b069ba6fda3e8dca8958c567b320ba7
+  address: aura1dp3qa77cvdc6rzytlu96aftw7exzp0ekrzz07u
+- label: bob
+  public_key: 0378ebb3fa90fdccade9e947d899a0eb38d884160ef473f6df74791063d258c109
+  address: aura1lm34hgxcg0pmxhvghyg65axhhqj4u3kxqczcd4

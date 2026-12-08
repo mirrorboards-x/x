@@ -1,0 +1,6 @@
+address: aura1dp3qa77cvdc6rzytlu96aftw7exzp0ekrzz07u
+account_number: 7
+sequence: 3
+
+DENOM  AMOUNT
+uakt   1000000000

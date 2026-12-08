@@ -1,0 +1,61 @@
+# The terminal host of x, the program `x` (x-spec, chapter "Hosty"). Its library is the
+# translation layer: the command line built from the routers' contracts (X-17), the question for
+# a missing field, the consent on a plan and the showing of a result (X-15). The binary starts
+# the system's ports, mounts the routers and runs one command.
+[package]
+name = "x-host-terminal"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[lib]
+name = "x_host_terminal"
+path = "src/lib.rs"
+
+[[bin]]
+name = "x"
+path = "src/main.rs"
+
+[features]
+default = []
+# The localnet keys as the signer port, for the demo and tests on the localnet only (X-13). A
+# release never has it (R-14); without it this x holds no key.
+localnet-keys = ["dep:x-ports-localnet-keys"]
+
+[dependencies]
+async-trait = "0.1"
+# The builder API: every command, flag and value comes from a contract at run time.
+clap = { version = "4.5", default-features = false, features = ["std", "help", "usage", "error-context", "suggestions", "string"] }
+# `x completion <SHELL>` writes the shell's completion script of the same command line.
+clap_complete = "4.5"
+csv = "1.3"
+# The error of a call, Korea's neutral `CallError`, which the flow returns and `show` writes.
+korea-core = { path = "../../../../../mirrorboards-lib/mirrorboards-korea/korea/core" }
+serde = { version = "1", features = ["derive"] }
+# preserve_order: the contract's fields and a response's keys keep their order.
+serde_json = { version = "1", features = ["preserve_order"] }
+# The system's network port runs on Tokio; the runtime is a current-thread one. `signal`:
+# Ctrl-C cancels the call.
+tokio = { version = "1", features = ["rt", "signal", "time"] }
+# `$XDG_CONFIG_HOME/x/networks.toml`.
+toml = "0.8"
+x-core = { path = "../../framework/x-core" }
+x-flow = { path = "../../framework/x-flow" }
+x-ports = { path = "../../framework/x-ports" }
+x-ports-localnet-keys = { path = "../../ports/x-ports-localnet-keys", optional = true }
+x-ports-system = { path = "../../ports/x-ports-system" }
+# The routers this host mounts, one line each.
+x-router-account = { path = "../../routers/x-router-account" }
+x-router-chain = { path = "../../routers/x-router-chain" }
+x-router-identity = { path = "../../routers/x-router-identity" }
+x-router-key = { path = "../../routers/x-router-key" }
+x-router-service = { path = "../../routers/x-router-service" }
+
+[dev-dependencies]
+futures = { version = "0.3", default-features = false, features = ["std", "executor"] }
+tempfile = "3"
+x-ports-substitute = { path = "../../framework/x-ports-substitute" }

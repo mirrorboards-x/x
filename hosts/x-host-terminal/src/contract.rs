@@ -1,0 +1,473 @@
+//! The contract as the terminal reads it: the operations of the routers' OpenAPI documents, one
+//! document per router, the host's contract being their sum. The shape of a document is the one
+//! `korea_core::neutral::contract` writes: every operation is a POST at
+//! `/<groups>/<kind>/<name>`, its key requirement is the header `x-xkeys-proof`, and extensions
+//! carry the words, the presentation hints and the network need.
+//!
+//! A document this model cannot represent is refused with the operation and the field it stopped
+//! at: a terminal that shows a wrong command is worse than none.
+
+use std::fmt;
+
+use serde_json::{Map, Value};
+
+/// The header whose presence and `required` say whether the operation takes a key.
+pub const PROOF_HEADER: &str = "x-xkeys-proof";
+
+/// The schema of the framework's plan digest, a field the host fills and nobody types.
+const PLAN_DIGEST_SCHEMA: &str = "KoreaPlanDigest";
+
+/// A contract the terminal cannot represent, and where it stopped.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ContractError(String);
+
+impl fmt::Display for ContractError {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter.write_str(&self.0)
+    }
+}
+
+impl std::error::Error for ContractError {}
+
+fn refuse<T>(operation_id: &str, problem: impl fmt::Display) -> Result<T, ContractError> {
+    Err(ContractError(format!(
+        "operation `{operation_id}`: {problem}"
+    )))
+}
+
+/// The operations of every router the host mounts.
+#[derive(Debug, Clone, PartialEq)]
+pub struct HostContract {
+    pub routers: Vec<RouterDescription>,
+    pub operations: Vec<Operation>,
+}
+
+/// A router's own sentence.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RouterDescription {
+    pub namespace: String,
+    pub description: String,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum OperationKind {
+    Query,
+    Command,
+}
+
+/// Whether the operation takes a key (`identity` of `#[operation]`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum KeyNeed {
+    Required,
+    Optional,
+    None,
+}
+
+/// The value of a request's field, as the command line takes it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FieldValue {
+    Text,
+    Integer,
+    Boolean,
+}
+
+/// A field of a request a person gives: a word or a flag.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RequestField {
+    pub name: String,
+    pub description: String,
+    pub value: FieldValue,
+    pub required: bool,
+    pub is_word: bool,
+}
+
+impl RequestField {
+    /// The flag of the field: its name with `-` for `_`, e.g. `--control-key`.
+    pub fn flag(&self) -> String {
+        self.name.replace('_', "-")
+    }
+
+    /// The placeholder of its value, e.g. `<CONTROL_KEY>`.
+    pub fn value_name(&self) -> String {
+        self.name.to_uppercase()
+    }
+}
+
+/// What the terminal knows of a response's shape (`x-korea-presentation`).
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct ResponseShape {
+    /// The field with the main list, for `-o name` and `-o csv`.
+    pub main_list: Option<String>,
+    /// The field of a main list's element that names it, for `-o name`.
+    pub name_field: Option<String>,
+}
+
+/// A named example: a request and its response.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Example {
+    pub name: String,
+    pub request: Map<String, Value>,
+    pub response: Value,
+}
+
+/// One operation as the contract describes it.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Operation {
+    /// `<namespace>.<groups>.<kind>.<name>`, e.g. `identity.query.show`.
+    pub id: String,
+    pub namespace: String,
+    pub groups: Vec<String>,
+    pub kind: OperationKind,
+    pub name: String,
+    pub summary: String,
+    pub description: String,
+    pub key: KeyNeed,
+    pub reaches_a_network: bool,
+    /// The fields a person gives, words first in their order, then flags in field order.
+    pub fields: Vec<RequestField>,
+    pub response: ResponseShape,
+    /// For a command: its plan's operation and whether it needs consent.
+    pub plan: Option<Plan>,
+    pub examples: Vec<Example>,
+}
+
+/// The plan of a command: the query of the same name.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Plan {
+    pub operation_id: String,
+    pub needs_consent: bool,
+}
+
+impl Operation {
+    /// The words of the command: namespace and groups with `-` for `_`, then the name.
+    pub fn command_words(&self) -> Vec<String> {
+        std::iter::once(&self.namespace)
+            .chain(&self.groups)
+            .chain(std::iter::once(&self.name))
+            .map(|word| word.replace('_', "-"))
+            .collect()
+    }
+
+    pub fn field(&self, name: &str) -> Option<&RequestField> {
+        self.fields.iter().find(|field| field.name == name)
+    }
+}
+
+impl HostContract {
+    /// The sum of the routers' contract documents, or the first thing that cannot be
+    /// represented.
+    pub fn from_documents(documents: &[Value]) -> Result<Self, ContractError> {
+        let mut routers = Vec::new();
+        let mut operations = Vec::new();
+
+        for document in documents {
+            let namespace = document
+                .pointer("/info/title")
+                .and_then(Value::as_str)
+                .ok_or_else(|| ContractError("a contract has no `info.title`".to_owned()))?;
+            let description = document
+                .pointer("/info/description")
+                .and_then(Value::as_str)
+                .unwrap_or_default();
+
+            routers.push(RouterDescription {
+                namespace: namespace.to_owned(),
+                description: description.to_owned(),
+            });
+            operations.extend(read_operations(namespace, document)?);
+        }
+
+        attach_plans(&mut operations);
+
+        Ok(Self {
+            routers,
+            operations,
+        })
+    }
+
+    pub fn operation(&self, id: &str) -> Option<&Operation> {
+        self.operations.iter().find(|operation| operation.id == id)
+    }
+}
+
+fn read_operations(namespace: &str, document: &Value) -> Result<Vec<Operation>, ContractError> {
+    let empty = Map::new();
+    let schemas = document
+        .pointer("/components/schemas")
+        .and_then(Value::as_object)
+        .unwrap_or(&empty);
+    let paths = document
+        .get("paths")
+        .and_then(Value::as_object)
+        .ok_or_else(|| ContractError(format!("the contract `{namespace}` has no `paths`")))?;
+
+    let mut operations = Vec::new();
+
+    for (path, methods) in paths {
+        let Some(post) = methods.get("post") else {
+            return Err(ContractError(format!("the path `{path}` is no POST")));
+        };
+        operations.push(read_operation(namespace, path, post, schemas)?);
+    }
+
+    Ok(operations)
+}
+
+fn read_operation(
+    namespace: &str,
+    path: &str,
+    post: &Value,
+    schemas: &Map<String, Value>,
+) -> Result<Operation, ContractError> {
+    let id = post
+        .get("operationId")
+        .and_then(Value::as_str)
+        .ok_or_else(|| ContractError(format!("the path `{path}` has no operationId")))?
+        .to_owned();
+
+    let segments: Vec<&str> = path.trim_start_matches('/').split('/').collect();
+    let [groups @ .., kind, name] = segments.as_slice() else {
+        return refuse(&id, format!("the path `{path}` has no kind and name"));
+    };
+    let kind = match *kind {
+        "query" => OperationKind::Query,
+        "command" => OperationKind::Command,
+        other => return refuse(&id, format!("the kind `{other}` has no command")),
+    };
+
+    let text = |key: &str| {
+        post.get(key)
+            .and_then(Value::as_str)
+            .unwrap_or_default()
+            .to_owned()
+    };
+
+    let proof = post
+        .get("parameters")
+        .and_then(Value::as_array)
+        .and_then(|parameters| {
+            parameters
+                .iter()
+                .find(|parameter| parameter["name"] == PROOF_HEADER)
+        });
+    let key = match proof {
+        None => KeyNeed::None,
+        Some(proof) if proof["required"] == Value::Bool(true) => KeyNeed::Required,
+        Some(_) => KeyNeed::Optional,
+    };
+
+    let request_schema = schema_at(
+        post,
+        "/requestBody/content/application~1json/schema",
+        schemas,
+    )
+    .ok_or_else(|| ContractError(format!("operation `{id}`: it has no request schema")))?;
+    let response_schema = schema_at(
+        post,
+        "/responses/200/content/application~1json/schema",
+        schemas,
+    )
+    .ok_or_else(|| ContractError(format!("operation `{id}`: it has no response schema")))?;
+
+    let fields = read_fields(&id, request_schema)?;
+    let presentation = response_schema.get("x-korea-presentation");
+    let response = ResponseShape {
+        main_list: presentation
+            .and_then(|hints| hints.get("list"))
+            .and_then(Value::as_str)
+            .map(str::to_owned),
+        name_field: presentation
+            .and_then(|hints| hints.get("name"))
+            .and_then(Value::as_str)
+            .map(str::to_owned),
+    };
+    let needs_consent = response_schema
+        .pointer("/properties/plan/$ref")
+        .and_then(Value::as_str)
+        .is_some_and(|reference| reference.ends_with("/KoreaPlanWithConsent"));
+
+    let examples = read_examples(post);
+
+    Ok(Operation {
+        id,
+        namespace: namespace.to_owned(),
+        groups: groups.iter().map(|group| (*group).to_owned()).collect(),
+        kind,
+        name: (*name).to_owned(),
+        summary: text("summary"),
+        description: text("description"),
+        key,
+        reaches_a_network: post.get("x-korea-network").and_then(Value::as_str) != Some("none"),
+        fields,
+        response,
+        // A query's own plan flag says it answers with a plan; `attach_plans` moves it to its
+        // command.
+        plan: needs_consent.then(|| Plan {
+            operation_id: String::new(),
+            needs_consent: true,
+        }),
+        examples,
+    })
+}
+
+/// The schema at `pointer` of the operation, through its `$ref`.
+fn schema_at<'a>(
+    post: &'a Value,
+    pointer: &str,
+    schemas: &'a Map<String, Value>,
+) -> Option<&'a Value> {
+    let reference = post.pointer(&format!("{pointer}/$ref"))?.as_str()?;
+    let name = reference.rsplit('/').next()?;
+
+    schemas.get(name)
+}
+
+fn read_fields(id: &str, schema: &Value) -> Result<Vec<RequestField>, ContractError> {
+    let empty = Map::new();
+    let properties = schema
+        .get("properties")
+        .and_then(Value::as_object)
+        .unwrap_or(&empty);
+    let required: Vec<&str> = schema
+        .get("required")
+        .and_then(Value::as_array)
+        .map(|names| names.iter().filter_map(Value::as_str).collect())
+        .unwrap_or_default();
+    let words: Vec<&str> = schema
+        .get("x-korea-words")
+        .and_then(Value::as_array)
+        .map(|names| names.iter().filter_map(Value::as_str).collect())
+        .unwrap_or_default();
+
+    let mut fields = Vec::new();
+
+    for (name, property) in properties {
+        let is_the_plan_digest = property.to_string().contains(PLAN_DIGEST_SCHEMA);
+        if is_the_plan_digest {
+            continue;
+        }
+
+        let Some(value) = value_of(property) else {
+            return refuse(
+                id,
+                format!("the field `{name}` has a type the terminal does not take"),
+            );
+        };
+
+        fields.push(RequestField {
+            name: name.clone(),
+            description: property
+                .get("description")
+                .and_then(Value::as_str)
+                .unwrap_or_default()
+                .replace('\n', " "),
+            value,
+            required: required.contains(&name.as_str()),
+            is_word: words.contains(&name.as_str()),
+        });
+    }
+
+    // Words first, in the order of the words, then the flags in field order.
+    fields.sort_by_key(|field| {
+        words
+            .iter()
+            .position(|word| *word == field.name)
+            .unwrap_or(usize::MAX)
+    });
+
+    Ok(fields)
+}
+
+/// The value of a property: text, a whole number or a yes/no, optional or not.
+fn value_of(property: &Value) -> Option<FieldValue> {
+    let reference = property
+        .get("$ref")
+        .and_then(Value::as_str)
+        .unwrap_or_default();
+    if reference.ends_with("/KoreaSafeInteger") {
+        return Some(FieldValue::Integer);
+    }
+    if reference.ends_with("/KoreaDecimalString") {
+        return Some(FieldValue::Text);
+    }
+
+    let types: Vec<&str> = match property.get("type") {
+        Some(Value::String(one)) => vec![one.as_str()],
+        Some(Value::Array(many)) => many.iter().filter_map(Value::as_str).collect(),
+        _ => Vec::new(),
+    };
+    let without_null: Vec<&str> = types.into_iter().filter(|kind| *kind != "null").collect();
+
+    match without_null.as_slice() {
+        ["string"] => Some(FieldValue::Text),
+        ["integer"] => Some(FieldValue::Integer),
+        ["boolean"] => Some(FieldValue::Boolean),
+        _ => None,
+    }
+}
+
+fn read_examples(post: &Value) -> Vec<Example> {
+    let empty = Map::new();
+    let requests = post
+        .pointer("/requestBody/content/application~1json/examples")
+        .and_then(Value::as_object)
+        .unwrap_or(&empty);
+    let responses = post
+        .pointer("/responses/200/content/application~1json/examples")
+        .and_then(Value::as_object)
+        .unwrap_or(&empty);
+
+    requests
+        .iter()
+        .map(|(name, request)| Example {
+            name: name.clone(),
+            request: request["value"].as_object().cloned().unwrap_or_default(),
+            response: responses
+                .get(name)
+                .map(|response| response["value"].clone())
+                .unwrap_or(Value::Null),
+        })
+        .collect()
+}
+
+/// Gives every command its plan, the query of the same groups and name, and takes the plan
+/// flag off the queries.
+fn attach_plans(operations: &mut [Operation]) {
+    let plans: Vec<(String, Vec<String>, String, bool)> = operations
+        .iter()
+        .filter(|operation| operation.kind == OperationKind::Query)
+        .map(|operation| {
+            (
+                operation.namespace.clone(),
+                operation.groups.clone(),
+                operation.name.clone(),
+                operation.plan.is_some(),
+            )
+        })
+        .collect();
+
+    for operation in operations.iter_mut() {
+        match operation.kind {
+            OperationKind::Query => operation.plan = None,
+            OperationKind::Command => {
+                let plan = plans.iter().find(|(namespace, groups, name, _)| {
+                    *namespace == operation.namespace
+                        && *groups == operation.groups
+                        && *name == operation.name
+                });
+
+                operation.plan = plan.map(|(namespace, groups, name, needs_consent)| {
+                    let mut id = vec![namespace.clone()];
+                    id.extend(groups.iter().cloned());
+                    id.push("query".to_owned());
+                    id.push(name.clone());
+
+                    Plan {
+                        operation_id: id.join("."),
+                        needs_consent: *needs_consent,
+                    }
+                });
+            }
+        }
+    }
+}
