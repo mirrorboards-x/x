@@ -45,6 +45,14 @@ impl Decimal {
         })
     }
 
+    pub fn is_zero(&self) -> bool {
+        self.units == 0
+    }
+
+    pub fn is_at_least_one(&self) -> bool {
+        self.units >= 10_u128.pow(self.scale)
+    }
+
     /// `amount` times this number, rounded up to a whole number; `None` past `u64`.
     pub fn times_rounded_up(&self, amount: u64) -> Option<u64> {
         let denominator = 10_u128.pow(self.scale);

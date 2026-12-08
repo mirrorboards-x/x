@@ -3,7 +3,10 @@
 
 use std::fmt;
 
-use bech32::{Bech32, Hrp};
+use bech32::primitives::decode::{
+    CharError, CheckedHrpstring, CheckedHrpstringError, UncheckedHrpstringError,
+};
+use bech32::{Bech32, Bech32m, Hrp};
 use ripemd::Ripemd160;
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use sha2::{Digest, Sha256};
@@ -137,25 +140,42 @@ impl Address {
         Self(text)
     }
 
-    /// The address in `text`, checked: bech32 with the prefix `aura` and 20 or 32 bytes.
+    /// The address in `text`, checked: bech32 (never bech32m) with the prefix `aura` and 20 or
+    /// 32 bytes. An address in upper case is taken and kept in lower case, the case the chain
+    /// writes; one that mixes the cases is refused.
     pub fn parse(text: &str) -> Result<Self, String> {
-        let (prefix, bytes) =
-            bech32::decode(text).map_err(|error| format!("{text:?} is no address: {error}"))?;
+        let checked = CheckedHrpstring::new::<Bech32>(text).map_err(|error| {
+            let problem = match error {
+                CheckedHrpstringError::Parse(UncheckedHrpstringError::Char(
+                    CharError::MixedCase,
+                )) => "it mixes upper-case and lower-case letters".to_owned(),
+                CheckedHrpstringError::Checksum(_)
+                    if CheckedHrpstring::new::<Bech32m>(text).is_ok() =>
+                {
+                    "it is bech32m, and an address is bech32".to_owned()
+                }
+                CheckedHrpstringError::Checksum(_) => "its bech32 checksum is wrong".to_owned(),
+                error => format!("it is no bech32 text: {error}"),
+            };
 
-        if prefix.as_str() != ADDRESS_PREFIX {
+            format!("{text:?} is no address: {problem}")
+        })?;
+
+        let prefix = checked.hrp();
+        if prefix.to_lowercase() != ADDRESS_PREFIX {
             return Err(format!(
                 "{text:?} is no address of Aura: its prefix is `{}`, not `{ADDRESS_PREFIX}`",
-                prefix.as_str()
+                prefix.to_lowercase()
             ));
         }
-        if bytes.len() != 20 && bytes.len() != 32 {
+        let bytes = checked.byte_iter().count();
+        if bytes != 20 && bytes != 32 {
             return Err(format!(
-                "{text:?} is no account address: it holds {} bytes, not 20 or 32",
-                bytes.len()
+                "{text:?} is no account address: it holds {bytes} bytes, not 20 or 32"
             ));
         }
 
-        Ok(Self(text.to_owned()))
+        Ok(Self(text.to_ascii_lowercase()))
     }
 
     pub fn as_str(&self) -> &str {
@@ -200,6 +220,28 @@ mod tests {
             "751e76e8199196d454941c45d1b3a323f1433bd6"
         );
         assert_eq!(Address::parse(address.as_str()).unwrap(), address);
+    }
+
+    #[test]
+    fn an_address_is_bech32_in_one_case() {
+        let prefix = Hrp::parse(ADDRESS_PREFIX).unwrap();
+        let lower = bech32::encode::<Bech32>(prefix, &[7; 20]).unwrap();
+        let bech32m = bech32::encode::<Bech32m>(prefix, &[7; 20]).unwrap();
+        let mixed = format!("{}{}", lower[..8].to_uppercase(), &lower[8..]);
+
+        assert_eq!(
+            Address::parse(&lower.to_uppercase()).unwrap().as_str(),
+            lower
+        );
+        let refused = Address::parse(&bech32m).unwrap_err();
+        assert!(refused.contains("bech32m"), "{refused}");
+        let refused = Address::parse(&mixed).unwrap_err();
+        assert!(refused.contains("mixes"), "{refused}");
+        let mut broken = lower.clone();
+        broken.pop();
+        broken.push(if lower.ends_with('q') { 'p' } else { 'q' });
+        let refused = Address::parse(&broken).unwrap_err();
+        assert!(refused.contains("checksum is wrong"), "{refused}");
     }
 
     #[test]
