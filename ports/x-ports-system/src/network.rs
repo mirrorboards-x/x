@@ -9,8 +9,8 @@ use reqwest::{Client, Method, Response, redirect};
 use x_core::{CallContext, Failure};
 use x_ports::network::effects::report_command_sent;
 use x_ports::network::failures::{
-    ADDRESS_INVALID, ANSWER_TOO_LARGE, CONNECTION_FAILED, HTTP_CLIENT_UNAVAILABLE, REQUEST_FAILED,
-    REQUEST_TIMED_OUT,
+    ADDRESS_INVALID, ANSWER_TOO_LARGE, CONNECTION_FAILED, HTTP_CLIENT_UNAVAILABLE,
+    REDIRECT_NOT_FOLLOWED, REQUEST_FAILED, REQUEST_TIMED_OUT,
 };
 use x_ports::network::{HttpAnswer, HttpCommand, HttpMethod, HttpRead, Network, NetworkRead};
 
@@ -100,6 +100,14 @@ impl SystemNetwork {
             Err(error) => return (None, Err(failure_of(call.address, &error))),
         };
         let status = response.status().as_u16();
+        if response.status().is_redirection() {
+            let redirect = REDIRECT_NOT_FOLLOWED.failure(format!(
+                "{} answered with the redirect {status}, which x does not follow",
+                call.address
+            ));
+
+            return (Some(status), Err(redirect));
+        }
 
         (Some(status), self.answer_of(call.address, response).await)
     }

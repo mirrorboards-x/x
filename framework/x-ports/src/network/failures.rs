@@ -33,6 +33,12 @@ pub const REQUEST_FAILED: ErrorCode = ErrorCode {
     description: "The call failed after it reached the server, before its answer came whole.",
 };
 
+pub const REDIRECT_NOT_FOLLOWED: ErrorCode = ErrorCode {
+    code: "redirect_not_followed",
+    kind: ErrorKind::BadGateway,
+    description: "The server answered with a redirect (300–399), which x never follows.",
+};
+
 pub const ANSWER_TOO_LARGE: ErrorCode = ErrorCode {
     code: "answer_too_large",
     kind: ErrorKind::PayloadTooLarge,
@@ -46,5 +52,6 @@ pub const ALL: &[ErrorCode] = &[
     CONNECTION_FAILED,
     REQUEST_TIMED_OUT,
     REQUEST_FAILED,
+    REDIRECT_NOT_FOLLOWED,
     ANSWER_TOO_LARGE,
 ];

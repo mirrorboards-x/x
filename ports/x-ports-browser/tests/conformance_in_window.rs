@@ -17,8 +17,3 @@ fn the_browser_clock_conforms_in_a_window() {
 async fn the_browser_network_conforms_in_a_window() {
     conformance::the_browser_network_conforms().await;
 }
-
-#[wasm_bindgen_test]
-async fn the_browser_network_follows_no_redirect_in_a_window() {
-    conformance::the_browser_network_follows_no_redirect().await;
-}

@@ -13,7 +13,7 @@
 //! The browser decides more than a native client: a server answers a page only if it allows
 //! the page's origin (CORS; the chain node's RPC allows every origin), a call carries no cookie
 //! of the page, nothing is cached, and a redirect is not followed: any answer with a status
-//! 300–399, and a browser's `opaqueredirect`, is `request_failed`. A browser hides a redirect's
+//! 300–399, and a browser's `opaqueredirect`, is `redirect_not_followed`, never tried again. A browser hides a redirect's
 //! status behind `opaqueredirect`; Node's `fetch` shows it as it is.
 
 use std::cell::Cell;
@@ -33,8 +33,8 @@ use web_sys::{
 use x_core::{CallContext, Failure};
 use x_ports::network::effects::report_command_sent;
 use x_ports::network::failures::{
-    ADDRESS_INVALID, ANSWER_TOO_LARGE, CONNECTION_FAILED, HTTP_CLIENT_UNAVAILABLE, REQUEST_FAILED,
-    REQUEST_TIMED_OUT,
+    ADDRESS_INVALID, ANSWER_TOO_LARGE, CONNECTION_FAILED, HTTP_CLIENT_UNAVAILABLE,
+    REDIRECT_NOT_FOLLOWED, REQUEST_FAILED, REQUEST_TIMED_OUT,
 };
 use x_ports::network::{HttpAnswer, HttpCommand, HttpMethod, HttpRead, Network, NetworkRead};
 
@@ -150,7 +150,7 @@ impl BrowserNetwork {
             arrived_status.set(Some(status));
         }
         if response.type_() == ResponseType::Opaqueredirect || is_a_redirect(status) {
-            return Err(REQUEST_FAILED.failure(format!(
+            return Err(REDIRECT_NOT_FOLLOWED.failure(format!(
                 "{address} answered with a redirect, which x does not follow"
             )));
         }

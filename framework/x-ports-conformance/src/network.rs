@@ -15,7 +15,8 @@ use serde::{Deserialize, Serialize};
 use serde_json::json;
 use x_core::{CallContext, CallContextOptions, Cancellation, ErrorKind};
 use x_ports::network::failures::{
-    ALL as NETWORK_CODES, ANSWER_TOO_LARGE, CONNECTION_FAILED, REQUEST_TIMED_OUT,
+    ALL as NETWORK_CODES, ANSWER_TOO_LARGE, CONNECTION_FAILED, REDIRECT_NOT_FOLLOWED,
+    REQUEST_TIMED_OUT,
 };
 use x_ports::network::{HttpCommand, HttpMethod, HttpRead, Network};
 
@@ -111,6 +112,10 @@ pub async fn check_network(under_test: &mut dyn NetworkUnderTest) -> Result<(), 
     suite.record(
         "a_command_over_the_limit_reports_its_status",
         a_command_over_the_limit_reports_its_status(under_test).await,
+    );
+    suite.record(
+        "a_redirect_is_not_followed",
+        a_redirect_is_not_followed(under_test).await,
     );
     suite.record(
         "a_silent_server_ends_with_request_timed_out",
@@ -395,6 +400,77 @@ pub async fn a_command_over_the_limit_reports_its_status(
         "the effects",
         context.effects_as_json(),
         vec![json!({"kind": "command_sent", "address": address, "status": 200})],
+    )
+}
+
+/// Every answer with a status 300–399 is `redirect_not_followed`, on every host: a browser hides a
+/// redirect behind `opaqueredirect` or shows one without `Location` as it is, Node and the system
+/// client show it as it is. A read is not tried again, and a command reports `command_sent` with
+/// the redirect's status where the platform shows it and `null` where it hides it.
+pub async fn a_redirect_is_not_followed(
+    under_test: &mut dyn NetworkUnderTest,
+) -> Result<(), Broken> {
+    let network = under_test.network();
+
+    for status in [300, 301, 302, 303, 307, 308, 399] {
+        let address = under_test
+            .endpoint(TestEndpoint::Answer {
+                status,
+                body: b"moved".to_vec(),
+            })
+            .await;
+
+        let failure = match network.read(get(&address)).await {
+            Ok(answer) => {
+                return Err(Broken::new(format!(
+                    "the redirect {status} was taken as the answer {}",
+                    answer.status
+                )));
+            }
+            Err(failure) => failure,
+        };
+        expect_equal(
+            &format!("the code of the redirect {status}"),
+            failure.code.as_str(),
+            REDIRECT_NOT_FOLLOWED.code,
+        )?;
+        expect_equal(
+            &format!("the calls the redirect {status} received"),
+            under_test.received(&address).await.len(),
+            1,
+        )?;
+    }
+
+    let address = under_test
+        .endpoint(TestEndpoint::Answer {
+            status: 302,
+            body: b"moved".to_vec(),
+        })
+        .await;
+    let context = context();
+    let failure = match network.command(&context, command_to(&address)).await {
+        Ok(answer) => {
+            return Err(Broken::new(format!(
+                "a command's redirect was taken as the answer {}",
+                answer.status
+            )));
+        }
+        Err(failure) => failure,
+    };
+    expect_equal(
+        "the command's code",
+        failure.code.as_str(),
+        REDIRECT_NOT_FOLLOWED.code,
+    )?;
+    let effects = context.effects_as_json();
+    let shown = vec![json!({"kind": "command_sent", "address": address, "status": 302})];
+    let hidden = vec![json!({"kind": "command_sent", "address": address, "status": null})];
+    expect(
+        effects == shown || effects == hidden,
+        &format!(
+            "the command reports command_sent with the redirect's status, or null where the \
+             platform hides it as a browser does; seen {effects:?}"
+        ),
     )
 }
 

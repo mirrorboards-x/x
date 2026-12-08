@@ -14,7 +14,7 @@ use async_trait::async_trait;
 use x_core::{CallContext, Failure};
 use x_ports::network::effects::report_command_sent;
 use x_ports::network::failures::{
-    ANSWER_TOO_LARGE, CONNECTION_FAILED, REQUEST_FAILED, REQUEST_TIMED_OUT,
+    ANSWER_TOO_LARGE, CONNECTION_FAILED, REDIRECT_NOT_FOLLOWED, REQUEST_FAILED, REQUEST_TIMED_OUT,
 };
 
 /// The largest answer the substitute network takes, in bytes: the limit the network's
@@ -151,6 +151,14 @@ impl SubstituteNetwork {
         self.calls.borrow_mut().push(call.clone());
 
         match server.answer(&call) {
+            ServerAnswer::Answer(answer) if (300..400).contains(&answer.status) => {
+                let redirect = REDIRECT_NOT_FOLLOWED.failure(format!(
+                    "{} answered with the redirect {}, which x does not follow",
+                    call.address, answer.status
+                ));
+
+                (Some(answer.status), Err(redirect))
+            }
             ServerAnswer::Answer(answer) if answer.body.len() > ANSWER_LIMIT_BYTES => {
                 let too_large = ANSWER_TOO_LARGE.failure(format!(
                     "the answer of {} is larger than {ANSWER_LIMIT_BYTES} bytes",
