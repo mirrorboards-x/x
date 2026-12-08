@@ -83,8 +83,8 @@ pub(crate) async fn planned(
     chain: &ChainRead,
     request: &Request,
 ) -> Result<Planned, Refused<Error>> {
-    let network = context.required_network()?;
-    let acting = context.required_actor()?;
+    let network = chain.network()?;
+    let acting = context.required_acting_key()?;
     let other_key = other_active_key(context, request)?;
     let funds = active_key_funds_of(request, other_key)?;
     let message = message_of(context, request, other_key)?;
@@ -105,8 +105,8 @@ pub(crate) async fn planned(
     let mut messages = vec![TxMessage::of(&message)];
     let second = match other_key {
         Some(key) => {
-            let estimate = Estimate::of_gas_used(network, ACCEPTANCE_GAS_EXPECTED)?;
-            let fee: u128 = estimate.fee.amount.as_str().parse().map_err(|_| {
+            let estimate = chain.estimate_of_gas(ACCEPTANCE_GAS_EXPECTED)?;
+            let fee: u128 = estimate.fee().amount.as_str().parse().map_err(|_| {
                 FEE_NOT_COMPUTABLE.failure("the fee of the acceptance is no whole amount")
             })?;
             let sent = fee.checked_add(funds).ok_or_else(|| Error::ActiveKeyFundsInvalid {
@@ -142,7 +142,7 @@ pub(crate) async fn planned(
         .estimate(context, &acting.label, &messages)
         .await
         .map_err(|error| refusal_of(error, &message))?;
-    let gas = SafeInteger::try_from(estimate.gas_wanted)?;
+    let gas = SafeInteger::try_from(estimate.gas_wanted())?;
 
     let mut steps = vec![format!(
         "create the identity `{}` controlled by {}",
@@ -160,7 +160,7 @@ pub(crate) async fn planned(
                  {denom} of funds",
                 message.active_key,
                 second.sent.amount,
-                second.estimate.fee.amount,
+                second.estimate.fee().amount,
                 denom = network.fee_denom
             ));
         }
@@ -171,15 +171,18 @@ pub(crate) async fn planned(
     ));
     steps.push(format!(
         "pay a fee of {} {} for {} gas, signed by `{}`",
-        estimate.fee.amount, estimate.fee.denom, estimate.gas_wanted, acting.label
+        estimate.fee().amount,
+        estimate.fee().denom,
+        estimate.gas_wanted(),
+        acting.label
     ));
     if let Some(second) = &second {
         steps.push(format!(
             "then, in a second transaction, accept the active key and pay a fee of {} {} for {} \
              gas, signed by `{}`",
-            second.estimate.fee.amount,
-            second.estimate.fee.denom,
-            second.estimate.gas_wanted,
+            second.estimate.fee().amount,
+            second.estimate.fee().denom,
+            second.estimate.gas_wanted(),
             second.key.label
         ));
     }
@@ -187,8 +190,8 @@ pub(crate) async fn planned(
     let acceptance = match &second {
         Some(second) => Some(Acceptance {
             label: second.key.label.to_string(),
-            gas: SafeInteger::try_from(second.estimate.gas_wanted)?,
-            fee: second.estimate.fee.clone(),
+            gas: SafeInteger::try_from(second.estimate.gas_wanted())?,
+            fee: second.estimate.fee().clone(),
         }),
         None => None,
     };
@@ -200,7 +203,7 @@ pub(crate) async fn planned(
         name_price,
         deposit,
         gas,
-        fee: estimate.fee.clone(),
+        fee: estimate.fee().clone(),
         sent_to_active_key: second.as_ref().map(|second| second.sent.clone()),
         acceptance,
     };

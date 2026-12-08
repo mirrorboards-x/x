@@ -3,7 +3,8 @@
 
 use crate::{ErrorCode, ErrorKind};
 
-/// An operation that reaches a network was called without one (decision X-10).
+/// An operation that reaches a network was called without one (decision X-10): the flow refuses
+/// it, and the chain port of a call bound to no network refuses every call to a node.
 pub const NETWORK_REQUIRED: ErrorCode = ErrorCode {
     code: "network_required",
     kind: ErrorKind::BadRequest,
@@ -18,7 +19,8 @@ pub const KEY_REQUIRED: ErrorCode = ErrorCode {
 };
 
 /// An operation asked for a key the call does not name (decision X-11): neither the acting key
-/// nor a key a field of the request of the type `KeyLabel` points at.
+/// nor a key a field of the request of the type `KeyLabel` points at. The context refuses it,
+/// and so does the chain port of the call, which is bound to the keys the call names.
 pub const KEY_NOT_NAMED: ErrorCode = ErrorCode {
     code: "key_not_named",
     kind: ErrorKind::Forbidden,

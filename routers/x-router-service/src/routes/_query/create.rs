@@ -56,10 +56,10 @@ pub(crate) async fn planned(
     let deposit = coin_of(params.service_deposit)?;
 
     let estimate = chain
-        .estimate(context, &context.required_actor()?.label, &[TxMessage::of(&message)])
+        .estimate(context, &context.required_acting_key()?.label, &[TxMessage::of(&message)])
         .await
         .map_err(|error| refusal_of(error, request, &message))?;
-    let gas = SafeInteger::try_from(estimate.gas_wanted)?;
+    let gas = SafeInteger::try_from(estimate.gas_wanted())?;
 
     let steps = vec![
         format!(
@@ -70,7 +70,9 @@ pub(crate) async fn planned(
         format!("lock a deposit of {} {}", deposit.amount, deposit.denom),
         format!(
             "pay a fee of {} {} for {} gas",
-            estimate.fee.amount, estimate.fee.denom, estimate.gas_wanted
+            estimate.fee().amount,
+            estimate.fee().denom,
+            estimate.gas_wanted()
         ),
     ];
 
@@ -82,7 +84,7 @@ pub(crate) async fn planned(
         signer: message.signer.clone(),
         deposit,
         gas,
-        fee: estimate.fee.clone(),
+        fee: estimate.fee().clone(),
     };
 
     Ok(Planned {

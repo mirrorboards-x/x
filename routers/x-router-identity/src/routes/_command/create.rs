@@ -22,7 +22,7 @@ use crate::routes::_query::create::{PlannedAcceptance, planned};
 /// its simulation: an upper bound, since nothing can simulate that transaction before the first
 /// is in a block (the identity does not exist yet, and the active key may have no account). The
 /// plan turns it into gas wanted and fee as any simulated gas, times the network's adjustment
-/// (`Estimate::of_gas_used`), so the fee a plan shows is the fee signed; after the first block
+/// (`ChainRead::estimate_of_gas`), so the fee a plan shows is the fee signed; after the first block
 /// the command simulates the acceptance and signs nothing when it uses more.
 ///
 /// Measured on `aura-local-1` on 2026-12-08, as the first transaction of a fresh account (its
@@ -127,7 +127,7 @@ pub(crate) fn other_active_key<'context>(
     context: &'context CallContext,
     request: &Request,
 ) -> Result<Option<&'context NamedKey>, Refused<Error>> {
-    let acting = context.required_actor()?;
+    let acting = context.required_acting_key()?;
     let Some(label) = &request.active_key else {
         return Ok(None);
     };
@@ -170,7 +170,7 @@ pub(crate) fn message_of(
     request: &Request,
     other_active_key: Option<&NamedKey>,
 ) -> Result<MsgCreateIdentity, Refused<Error>> {
-    let control_key = context.required_actor()?.address();
+    let control_key = context.required_acting_key()?.address();
     let active_key = match other_active_key {
         Some(key) => key.public_key.address(),
         None => control_key.clone(),
@@ -335,7 +335,7 @@ pub async fn handler(
 ) -> Result<Response, Refused<Error>> {
     let planned = planned(context, &ports.chain.reading(), &request).await?;
     refuse_a_changed_plan(&planned.plan, request.plan_digest.as_ref())?;
-    let acting = context.required_actor()?;
+    let acting = context.required_acting_key()?;
     let after = AfterCreation {
         name: &request.name,
         active_key: planned.acceptance.as_ref().map(|second| &second.key.label),
@@ -412,11 +412,11 @@ async fn accept(
         .estimate(context, label, &messages)
         .await
         .map_err(|error| not_accepted(error.into()))?;
-    if simulated.gas_used > ACCEPTANCE_GAS_EXPECTED {
+    if simulated.gas_used() > ACCEPTANCE_GAS_EXPECTED {
         return Err(Error::AcceptanceGasOverExpected {
             name: after.name.to_owned(),
             label: label.to_string(),
-            gas: simulated.gas_used,
+            gas: simulated.gas_used(),
             expected: ACCEPTANCE_GAS_EXPECTED,
             sent: format!("{} {}", second.sent.amount, second.sent.denom),
         }

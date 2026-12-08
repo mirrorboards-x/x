@@ -11,7 +11,9 @@ use korea_core::neutral::{
 use korea_core::routing::Transport;
 use x_core::failures::{KEY_REQUIRED, NETWORK_REQUIRED};
 use x_core::{CallContext, CallContextOptions, Cancellation, KeyLabel, NamedKey, Network};
-use x_ports::port_set::{FromPortSet, FromPortSetRead, PortSet, SimplePorts};
+use x_ports::port_set::{
+    CallBinding, CallPorts, FromCallPorts, FromCallPortsRead, PortSet, SimplePorts,
+};
 use x_ports::signer::KeyInfo;
 use x_ports::signer::failures::KEY_FOR_ANOTHER_CHAIN;
 
@@ -45,8 +47,9 @@ pub struct CallOptions {
 }
 
 impl CallFlow {
-    /// The flow on the host's simple ports and its networks, with no router yet. The chain port
-    /// is built here, once, and lives as long as the flow.
+    /// The flow on the host's simple ports and its networks, with no router yet. The port set is
+    /// built here, once, and lives as long as the flow; the ports of each call are derived from
+    /// it.
     pub fn new(simple: SimplePorts, networks: Vec<Network>) -> Self {
         Self::on_ports(PortSet::new(simple), networks)
     }
@@ -61,13 +64,14 @@ impl CallFlow {
         }
     }
 
-    /// Mounts the router `R`; its two ports types are filled from the port set. Two routers
-    /// with one namespace are a mistake in the host's list, so mounting the second panics.
+    /// Mounts the router `R`; its two ports types are filled from the ports of each call. Two
+    /// routers with one namespace are a mistake in the host's list, so mounting the second
+    /// panics.
     pub fn mount<R>(mut self) -> Self
     where
         R: NeutralRouter<Context = CallContext> + 'static,
-        R::Ports: FromPortSetRead + 'static,
-        R::CommandPorts: FromPortSet + 'static,
+        R::Ports: FromCallPortsRead + 'static,
+        R::CommandPorts: FromCallPorts + 'static,
     {
         let is_mounted = self
             .routers
@@ -79,7 +83,7 @@ impl CallFlow {
             R::NAMESPACE
         );
 
-        self.routers.push(Box::new(Router::<R>::mount(&self.ports)));
+        self.routers.push(Box::new(Router::<R>::mount()));
 
         self
     }
@@ -117,53 +121,56 @@ impl CallFlow {
         let network = self.network_for(operation, options.network.as_deref())?;
 
         // 3. The keys: the acting key and every key a field of the request names.
-        let actor = self.actor_for(operation, options.key.as_ref()).await?;
+        let acting_key = self.acting_key_for(operation, options.key.as_ref()).await?;
         let named_keys = self.named_keys_for(operation, &options.request).await?;
         if let Some(network) = &network {
-            for key in actor.iter().chain(&named_keys) {
+            for key in acting_key.iter().chain(&named_keys) {
                 refuse_a_key_for_another_chain(key, network)?;
             }
         }
-        let actor = actor.map(named_key_of);
-        let named_keys = named_keys.into_iter().map(named_key_of).collect();
+        let acting_key = acting_key.map(named_key_of);
+        let named_keys: Vec<NamedKey> = named_keys.into_iter().map(named_key_of).collect();
 
-        // 4. The context, and who acts shown once.
+        // 4. The ports of the call, bound to its network and keys, the context, and who acts
+        // shown once.
         let PersonAtHost {
             show_who_acts,
             consent,
         } = options.person;
-        if let (Some(actor), Some(show_who_acts)) = (&actor, show_who_acts) {
+        if let (Some(acting_key), Some(show_who_acts)) = (&acting_key, show_who_acts) {
             show_who_acts(&WhoActs {
-                label: actor.label.to_string(),
-                address: actor.address().to_string(),
+                label: acting_key.label.to_string(),
+                address: acting_key.address().to_string(),
                 network: network.as_ref().map(|network| network.name.clone()),
                 chain_id: network.as_ref().map(|network| network.chain_id.clone()),
             });
         }
-        let context = CallContext::new(CallContextOptions {
+        let ports = self.ports.for_call(CallBinding {
             network,
-            actor,
+            keys: acting_key.iter().chain(&named_keys).cloned().collect(),
+        });
+        let context = CallContext::new(CallContextOptions {
+            acting_key,
             named_keys,
             cancellation: options.cancellation,
         });
+        let call = Call {
+            router,
+            context: &context,
+            ports: &ports,
+        };
 
         // 5. and 6. The plan and consent of a command, then the operation.
         let answer = match (&operation.kind, &operation.plan) {
             (Transport::Command, Some(plan)) => {
-                run_command(router, &context, operation, plan, options.request, consent).await
+                run_command(&call, operation, plan, options.request, consent).await
             }
             (Transport::Command, None) => Err(CallError::from(COMMAND_WITHOUT_PLAN.failure(
                 format!("the command {} has no plan", operation.operation_id),
             ))),
             (Transport::Query | Transport::Stream, _) => {
-                invoke(
-                    router,
-                    &context,
-                    &operation.operation_id,
-                    Transport::Query,
-                    options.request,
-                )
-                .await
+                call.invoke(&operation.operation_id, Transport::Query, options.request)
+                    .await
             }
         };
 
@@ -220,7 +227,7 @@ impl CallFlow {
         }
     }
 
-    async fn actor_for(
+    async fn acting_key_for(
         &self,
         operation: &MountedOperation,
         named: Option<&KeyLabel>,
@@ -246,7 +253,7 @@ impl CallFlow {
             (Identity::Required | Identity::Optional, Some(label)) => label,
         };
 
-        Ok(Some(self.ports.signer.key(label).await?))
+        Ok(Some(self.ports.signer().key(label).await?))
     }
 
     /// The keys the fields of the request of the type `KeyLabel` name, through the signer:
@@ -265,7 +272,7 @@ impl CallFlow {
                 .and_then(Value::as_str)
                 .and_then(|text| KeyLabel::parse(text).ok());
             if let Some(label) = label {
-                keys.push(self.ports.signer.key(&label).await?);
+                keys.push(self.ports.signer().key(&label).await?);
             }
         }
 
@@ -299,12 +306,46 @@ fn named_key_of(key: KeyInfo) -> NamedKey {
     }
 }
 
+/// One call's router, context and ports: what step 6 runs an operation with.
+struct Call<'call> {
+    router: &'call dyn MountedRouter,
+    context: &'call CallContext,
+    ports: &'call CallPorts,
+}
+
+impl Call<'_> {
+    /// Step 6 for one operation of the call. A call cancelled before the operation starts ends
+    /// here.
+    async fn invoke(
+        &self,
+        operation_id: &str,
+        kind: Transport,
+        request: Value,
+    ) -> Result<Value, CallError> {
+        if self.context.cancellation().is_cancelled() {
+            return Err(x_core::Failure::cancelled().into());
+        }
+
+        match kind {
+            Transport::Command => {
+                self.router
+                    .command(operation_id, self.context, self.ports, request)
+                    .await
+            }
+            Transport::Query | Transport::Stream => {
+                self.router
+                    .query(operation_id, self.context, self.ports, request)
+                    .await
+            }
+        }
+    }
+}
+
 /// Steps 5 and 6 for a command. A command whose plan needs no consent and one consented to in
 /// advance run at once; for the others the flow calls the plan, asks the person and calls the
 /// command with the plan's digest, which Korea checks against the plan computed again.
 async fn run_command(
-    router: &dyn MountedRouter,
-    context: &CallContext,
+    call: &Call<'_>,
     operation: &MountedOperation,
     plan: &CommandPlan,
     mut request: Value,
@@ -313,25 +354,20 @@ async fn run_command(
     let command_id = &operation.operation_id;
 
     if plan.consent == PlanConsent::NotRequired {
-        return invoke(router, context, command_id, Transport::Command, request).await;
+        return call.invoke(command_id, Transport::Command, request).await;
     }
 
     let ask = match consent {
         Consent::GivenInAdvance => {
-            return invoke(router, context, command_id, Transport::Command, request).await;
+            return call.invoke(command_id, Transport::Command, request).await;
         }
         Consent::NobodyToAsk => return Err(nobody_to_ask(command_id)),
         Consent::Ask(ask) => ask,
     };
 
-    let shown_plan = invoke(
-        router,
-        context,
-        &plan.operation_id,
-        Transport::Query,
-        request.clone(),
-    )
-    .await?;
+    let shown_plan = call
+        .invoke(&plan.operation_id, Transport::Query, request.clone())
+        .await?;
     let digest = shown_plan[PLAN_FIELD]["digest"].clone();
 
     let question = ConsentQuestion {
@@ -339,7 +375,8 @@ async fn run_command(
         plan_id: plan.operation_id.clone(),
         plan: shown_plan,
     };
-    let answer = context
+    let answer = call
+        .context
         .until_cancelled(async { Ok(ask(question).await) })
         .await?;
 
@@ -359,25 +396,7 @@ async fn run_command(
         fields.insert(PLAN_DIGEST_FIELD.to_owned(), digest);
     }
 
-    invoke(router, context, command_id, Transport::Command, request).await
-}
-
-/// Step 6 for one operation of the call. A call cancelled before the operation starts ends here.
-async fn invoke(
-    router: &dyn MountedRouter,
-    context: &CallContext,
-    operation_id: &str,
-    kind: Transport,
-    request: Value,
-) -> Result<Value, CallError> {
-    if context.cancellation().is_cancelled() {
-        return Err(x_core::Failure::cancelled().into());
-    }
-
-    match kind {
-        Transport::Command => router.command(operation_id, context, request).await,
-        Transport::Query | Transport::Stream => router.query(operation_id, context, request).await,
-    }
+    call.invoke(command_id, Transport::Command, request).await
 }
 
 fn nobody_to_ask(command_id: &str) -> CallError {

@@ -4,11 +4,16 @@
 //! [`Chain`] extends it with [`Chain::submit`], which signs through the signer port, broadcasts
 //! and waits for the block.
 //!
-//! The key that signs is an argument of [`ChainRead::estimate`] and [`Chain::submit`]: the label
-//! of a key the call names, which the port finds in the context ([`CallContext::named_key`]):
-//! the acting key, or a key a field of the request points at, e.g. the active key that accepts
-//! its offer in `identity create`. Any other label is `key_not_named` before anything is
-//! simulated or signed (decision X-11).
+//! The port of a call is bound to the call's network and to the keys it names
+//! ([`CallBinding`]), and the call flow builds it so for every call ([`PortSet::for_call`]). The
+//! network's RPC, chain id, fee denomination, gas price and gas adjustment come from the binding
+//! and from nowhere else; the [`CallContext`] a call passes carries only its cancellation and the
+//! effects it reports. The key that signs is an argument of [`ChainRead::estimate`] and
+//! [`Chain::submit`]: the label of a bound key, the acting key or a key a field of the request
+//! points at, e.g. the active key that accepts its offer in `identity create`. Any other label
+//! is `key_not_named` before anything is simulated or signed (decision X-11). Nothing reachable
+//! from the port widens or rebinds the binding, so an operation signs only with a key its call
+//! names and only for its call's chain, whatever context it passes.
 //!
 //! | Call | Way to the node |
 //! |------|-----------------|
@@ -20,7 +25,7 @@
 //! | [`Chain::submit`] | `broadcast_tx_sync`, then `tx?hash=…` after short pauses |
 //!
 //! Before its first call to a node of any kind, a read included, the port compares the node's
-//! chain id with the network's, once per port set, and refuses a node of another chain with
+//! chain id with the bound network's, once per port set, and refuses a node of another chain with
 //! `chain_id_mismatch`. It reads the node's answers strictly: a field it needs that is missing
 //! or of another type is `node_answer_unreadable`, never a default.
 //!
@@ -55,9 +60,10 @@ use base64::engine::general_purpose::STANDARD as BASE64;
 use pbjson_types::Any;
 use prost::{Message, Name};
 use serde_json::{Value, json};
+use x_core::failures::{KEY_NOT_NAMED, NETWORK_REQUIRED};
 use x_core::{
-    Address, CallContext, Coin, DecimalString, Failure, KeyLabel, Network, PublicKey, SafeInteger,
-    Transaction,
+    Address, CallContext, Coin, DecimalString, Failure, KeyLabel, NamedKey, Network, PublicKey,
+    SafeInteger, Transaction,
 };
 
 use self::effects::{TX_BROADCAST, TxBroadcast};
@@ -72,6 +78,9 @@ use crate::clock::Clock;
 use crate::network::effects::COMMAND_SENT;
 use crate::network::failures::{CONNECTION_FAILED, REQUEST_FAILED, REQUEST_TIMED_OUT};
 use crate::network::{Network as NetworkPort, NetworkRead};
+use crate::port_set::CallBinding;
+#[cfg(doc)]
+use crate::port_set::PortSet;
 use crate::signer::{Approval, Signer};
 
 /// The codespace of the Cosmos SDK's own errors.
@@ -381,26 +390,40 @@ impl Account {
 }
 
 /// What a transaction uses and asks for: gas and fee. The plan of a command shows it, and
-/// [`Chain::submit`] signs the same.
+/// [`Chain::submit`] signs the same. Only the chain port of a call makes one, from the gas a
+/// simulation used ([`ChainRead::estimate`]) or a plan assumes
+/// ([`ChainRead::estimate_of_gas`]), with the bound network's fee denomination, gas price and
+/// gas adjustment, so the fee a command signs follows the network it signs for.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Estimate {
-    /// The gas a simulation used ([`ChainRead::estimate`]), or the gas a plan assumes for a
-    /// transaction it cannot simulate yet.
-    pub gas_used: u64,
-    /// The gas the transaction asks for: the gas used times the network's adjustment, rounded
-    /// up.
-    pub gas_wanted: u64,
-    /// The fee: the gas wanted times the network's gas price, rounded up.
-    pub fee: Coin,
+    gas_used: u64,
+    gas_wanted: u64,
+    fee: Coin,
 }
 
 impl Estimate {
+    /// The gas a simulation used, or the gas a plan assumes for a transaction it cannot simulate
+    /// yet.
+    pub fn gas_used(&self) -> u64 {
+        self.gas_used
+    }
+
+    /// The gas the transaction asks for: the gas used times the network's adjustment, rounded
+    /// up.
+    pub fn gas_wanted(&self) -> u64 {
+        self.gas_wanted
+    }
+
+    /// The fee: the gas wanted times the network's gas price, rounded up.
+    pub fn fee(&self) -> &Coin {
+        &self.fee
+    }
+
     /// The estimate of a transaction that uses `gas_used`: the gas wanted is that times the
     /// network's adjustment and the fee the gas wanted times its price, each rounded up. The one
-    /// way every transaction turns its gas into gas wanted and fee, a simulated one
-    /// ([`ChainRead::estimate`]) and one whose gas a plan assumes before an earlier transaction
-    /// is in a block. `fee_not_computable` when the network's numbers do not give one.
-    pub fn of_gas_used(network: &Network, gas_used: u64) -> Result<Self, Failure> {
+    /// way every transaction turns its gas into gas wanted and fee. `fee_not_computable` when
+    /// the network's numbers do not give one.
+    fn of_gas_used(network: &Network, gas_used: u64) -> Result<Self, Failure> {
         let not_computable = |problem: String| FEE_NOT_COMPUTABLE.failure(problem);
         let adjustment = network.gas_adjustment().map_err(not_computable)?;
         let price = network.gas_price().map_err(not_computable)?;
@@ -472,30 +495,61 @@ impl Submitted {
     }
 }
 
-/// The chain port, reading: built once by the framework on the network and the clock.
+/// The chain port of a call, reading: built by the port set for the call, bound to its network
+/// and keys ([`CallBinding`]).
 pub struct ChainRead {
     network: Rc<dyn NetworkRead>,
     clock: Arc<dyn Clock>,
     limits: ChainLimits,
     /// The chain id each node answered with, by the node's RPC address: read once per port set.
-    node_chain_ids: RefCell<BTreeMap<String, String>>,
+    node_chain_ids: Rc<RefCell<BTreeMap<String, String>>>,
+    binding: CallBinding,
 }
 
 impl ChainRead {
-    pub fn new(network: Rc<dyn NetworkRead>, clock: Arc<dyn Clock>, limits: ChainLimits) -> Self {
+    /// The port bound to `binding`; only the port set builds one ([`PortSet::for_call`]).
+    pub(crate) fn bound(
+        network: Rc<dyn NetworkRead>,
+        clock: Arc<dyn Clock>,
+        limits: ChainLimits,
+        node_chain_ids: Rc<RefCell<BTreeMap<String, String>>>,
+        binding: CallBinding,
+    ) -> Self {
         Self {
             network,
             clock,
             limits,
-            node_chain_ids: RefCell::new(BTreeMap::new()),
+            node_chain_ids,
+            binding,
         }
+    }
+
+    /// The network the port is bound to: `network_required` for the port of a call that
+    /// reaches none.
+    pub fn network(&self) -> Result<&Network, Failure> {
+        self.binding.network.as_ref().ok_or_else(|| {
+            NETWORK_REQUIRED.failure("this call reaches a network, and none was named")
+        })
+    }
+
+    /// The bound key of `label`: `key_not_named` for a label the call does not name.
+    fn bound_key(&self, label: &KeyLabel) -> Result<&NamedKey, Failure> {
+        self.binding
+            .keys
+            .iter()
+            .find(|key| key.label == *label)
+            .ok_or_else(|| {
+                KEY_NOT_NAMED.failure(format!(
+                    "the call names no key `{label}`: neither --key nor a field of its request                      points at it, so nothing is signed with it"
+                ))
+            })
     }
 
     /// The node's status: `chain_id`, height, block time and version. A node of another chain
     /// than the network names is `chain_id_mismatch`.
     pub async fn status(&self, context: &CallContext) -> Result<NodeStatus, Failure> {
-        let network = context.required_network()?;
-        let status = self.node_status(context).await?;
+        let network = self.network()?;
+        let status = self.node_status(context, network).await?;
         self.node_chain_ids
             .borrow_mut()
             .insert(network.rpc.clone(), status.chain_id.clone());
@@ -504,9 +558,13 @@ impl ChainRead {
         Ok(status)
     }
 
-    async fn node_status(&self, context: &CallContext) -> Result<NodeStatus, Failure> {
+    async fn node_status(
+        &self,
+        context: &CallContext,
+        network: &Network,
+    ) -> Result<NodeStatus, Failure> {
         let method = "status";
-        let result = rpc::read(self.network.as_ref(), context, method, json!({}))
+        let result = rpc::read(self.network.as_ref(), network, context, method, json!({}))
             .await?
             .into_result(method)?;
 
@@ -518,16 +576,16 @@ impl ChainRead {
         })
     }
 
-    /// Refuses a node of another chain than the context's network names, with
-    /// `chain_id_mismatch`; asks the node its chain id once per port set and remembers it.
+    /// Refuses a node of another chain than the bound network names, with `chain_id_mismatch`;
+    /// asks the node its chain id once per port set and remembers it.
     async fn check_chain_id(&self, context: &CallContext) -> Result<(), Failure> {
-        let network = context.required_network()?;
+        let network = self.network()?;
         let remembered = self.node_chain_ids.borrow().get(&network.rpc).cloned();
 
         let node_chain_id = match remembered {
             Some(chain_id) => chain_id,
             None => {
-                let chain_id = self.node_status(context).await?.chain_id;
+                let chain_id = self.node_status(context, network).await?.chain_id;
                 self.node_chain_ids
                     .borrow_mut()
                     .insert(network.rpc.clone(), chain_id.clone());
@@ -613,9 +671,15 @@ impl ChainRead {
         let method = "abci_query";
         let params =
             json!({"path": path, "data": hex::encode(data), "height": "0", "prove": false});
-        let result = rpc::read(self.network.as_ref(), context, method, params)
-            .await?
-            .into_result(method)?;
+        let result = rpc::read(
+            self.network.as_ref(),
+            self.network()?,
+            context,
+            method,
+            params,
+        )
+        .await?
+        .into_result(method)?;
 
         let response = result.get("response").ok_or_else(|| {
             NODE_ANSWER_UNREADABLE.failure(format!("the answer to {path} has no response"))
@@ -691,17 +755,17 @@ impl ChainRead {
     }
 
     /// What a transaction of `messages` signed by the key `signer` names uses: it is simulated
-    /// with an empty signature, and its gas and fee follow the network's adjustment and price.
-    /// A command's plan shows it, and the command signs it ([`Chain::submit`]). A key the call
-    /// does not name is `key_not_named`.
+    /// with an empty signature, and its gas and fee follow the bound network's adjustment and
+    /// price. A command's plan shows it, and the command signs it ([`Chain::submit`]). A key the
+    /// call does not name is `key_not_named`.
     pub async fn estimate(
         &self,
         context: &CallContext,
         signer: &KeyLabel,
         messages: &[TxMessage],
     ) -> Result<Estimate, ChainError> {
-        let network = context.required_network()?;
-        let signing_key = context.named_key(signer)?.public_key;
+        let network = self.network()?;
+        let signing_key = self.bound_key(signer)?.public_key;
         let account = self.signing_account(context, &signing_key).await?;
 
         let unsigned = UnsignedTx::new(messages, &signing_key, account.sequence, None);
@@ -717,6 +781,12 @@ impl ChainRead {
             .ok_or_else(|| NODE_ANSWER_UNREADABLE.failure("the simulation answered no gas"))?;
 
         Estimate::of_gas_used(network, gas_used).map_err(ChainError::from)
+    }
+
+    /// The estimate of a transaction a plan cannot simulate before an earlier one is in a block,
+    /// from the gas the plan assumes it uses, with the bound network's adjustment and price.
+    pub fn estimate_of_gas(&self, gas_used: u64) -> Result<Estimate, Failure> {
+        Estimate::of_gas_used(self.network()?, gas_used)
     }
 
     /// Looks for the transaction `hash` after short pauses until a block took it or the
@@ -747,7 +817,15 @@ impl ChainRead {
                 .await?;
 
             let params = json!({"hash": BASE64.encode(&hash_bytes), "prove": false});
-            match rpc::read(self.network.as_ref(), context, method, params).await {
+            match rpc::read(
+                self.network.as_ref(),
+                self.network()?,
+                context,
+                method,
+                params,
+            )
+            .await
+            {
                 Ok(RpcAnswer::Result(result)) => return Ok(result),
                 Ok(RpcAnswer::Error { data, .. }) if data.contains("not found") => {
                     "no block took it yet".clone_into(&mut last_look);
@@ -780,7 +858,8 @@ fn refuse_another_chain(network: &Network, node_chain_id: &str) -> Result<(), Fa
     )))
 }
 
-/// The chain port, full: the reading port, the network's changing call and the signer.
+/// The chain port of a call, full: the bound reading port, the network's changing call and the
+/// signer, which approves through this port only, with a bound key, for the bound chain.
 pub struct Chain {
     read: Rc<ChainRead>,
     network: Rc<dyn NetworkPort>,
@@ -788,7 +867,13 @@ pub struct Chain {
 }
 
 impl Chain {
-    pub fn new(read: Rc<ChainRead>, network: Rc<dyn NetworkPort>, signer: Rc<dyn Signer>) -> Self {
+    /// The port on the bound reading port `read`; only the port set builds one
+    /// ([`PortSet::for_call`]).
+    pub(crate) fn bound(
+        read: Rc<ChainRead>,
+        network: Rc<dyn NetworkPort>,
+        signer: Rc<dyn Signer>,
+    ) -> Self {
         Self {
             read,
             network,
@@ -805,10 +890,10 @@ impl Chain {
     /// of `estimate`, the one its plan showed, and waits for its block. It never simulates
     /// again, so the fee signed is the fee shown:
     ///
-    /// 1. finds the key in the context, `key_not_named` for a key the call does not name (the
-    ///    acting key or a key a field of the request points at, decision X-11), and checks the
-    ///    node's `chain_id` against the network's, `chain_id_mismatch`, before anything is
-    ///    signed;
+    /// 1. finds the key among the bound keys, `key_not_named` for a key the call does not name
+    ///    (the acting key or a key a field of the request points at, decision X-11), and checks
+    ///    the node's `chain_id` against the bound network's, `chain_id_mismatch`, before
+    ///    anything is signed;
     /// 2. reads the signing key's account, `account_not_found` without one and
     ///    `account_cannot_sign` for a module's;
     /// 3. asks the signer to approve the `SignDoc` (decision X-12);
@@ -827,8 +912,8 @@ impl Chain {
         messages: Vec<TxMessage>,
         estimate: &Estimate,
     ) -> Result<Submitted, ChainError> {
-        let network = context.required_network()?.clone();
-        let signing_key = context.named_key(signer)?.public_key;
+        let network = self.read.network()?.clone();
+        let signing_key = self.read.bound_key(signer)?.public_key;
 
         self.read.check_chain_id(context).await?;
         let account = self.read.signing_account(context, &signing_key).await?;
@@ -932,23 +1017,24 @@ impl Chain {
             failure,
         };
 
-        let checked = match rpc::command(self.network.as_ref(), context, method, params).await {
-            Ok(RpcAnswer::Result(checked)) => checked,
-            Ok(error) => {
-                report();
-                return Err(unknown(error.into_result(method).unwrap_err()));
-            }
-            Err(failure) => {
-                let may_have_arrived = context.effects()[effects_before..]
-                    .iter()
-                    .any(|effect| effect.kind == COMMAND_SENT.kind);
-                if may_have_arrived {
+        let checked =
+            match rpc::command(self.network.as_ref(), network, context, method, params).await {
+                Ok(RpcAnswer::Result(checked)) => checked,
+                Ok(error) => {
                     report();
-                    return Err(unknown(failure));
+                    return Err(unknown(error.into_result(method).unwrap_err()));
                 }
-                return Err(failure.into());
-            }
-        };
+                Err(failure) => {
+                    let may_have_arrived = context.effects()[effects_before..]
+                        .iter()
+                        .any(|effect| effect.kind == COMMAND_SENT.kind);
+                    if may_have_arrived {
+                        report();
+                        return Err(unknown(failure));
+                    }
+                    return Err(failure.into());
+                }
+            };
 
         let refusal = number_at(&checked, "/code", method).and_then(|code| match code {
             0 => Ok(None),

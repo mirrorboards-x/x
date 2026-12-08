@@ -274,6 +274,23 @@ pub const TESTS: &[ListedTest] = &[
             },
         ],
     },
+    ListedTest {
+        number: 11,
+        sentence: "Port łańcucha wywołania podpisuje tylko kluczem ze swojego wiązania i tylko \
+                   dla łańcucha sieci wiązania, przez jej węzeł, jakikolwiek kontekst dostanie.",
+        level: 1,
+        decisions: &["X-11"],
+        places: &[
+            Place::Scenario {
+                file: "framework/x-ports/tests/chain.rs",
+                name: "a_context_an_operation_builds_signs_with_no_other_key",
+            },
+            Place::Scenario {
+                file: "framework/x-ports/tests/chain.rs",
+                name: "the_bound_network_decides_the_node_and_the_chain_whatever_the_context",
+            },
+        ],
+    },
 ];
 
 pub fn listed_test(number: u16) -> Option<&'static ListedTest> {

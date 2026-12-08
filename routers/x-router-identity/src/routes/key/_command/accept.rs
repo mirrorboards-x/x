@@ -127,7 +127,7 @@ pub(crate) async fn checked_offers(
     chain: &ChainRead,
     request: &Request,
 ) -> Result<Offers, Refused<Error>> {
-    let key = context.required_actor()?.address().to_string();
+    let key = context.required_acting_key()?.address().to_string();
 
     let query = QueryIdentityByNameRequest {
         name: request.name.clone(),
@@ -264,7 +264,7 @@ pub async fn handler(
 ) -> Result<Response, Refused<Error>> {
     let planned = planned(context, &ports.chain.reading(), &request).await?;
     refuse_a_changed_plan(&planned.plan, request.plan_digest.as_ref())?;
-    let acting = context.required_actor()?;
+    let acting = context.required_acting_key()?;
 
     let submitted = ports
         .chain

@@ -2,11 +2,11 @@
 //! chapter "Operacja").
 //!
 //! An operation gets three things: its context, its ports and its request. The context
-//! ([`CallContext`]) answers "where" and "who": the network the call talks to ([`Network`]) or
-//! none, the acting key ([`NamedKey`]) or none, every other key the request names by a field of
-//! the type [`KeyLabel`], the cancellation signal ([`Cancellation`]) and the list of effects the
-//! changing port calls reported ([`Effect`]). It gives no access to the
-//! surroundings; that is what the ports are for.
+//! ([`CallContext`]) answers "who": the acting key ([`NamedKey`]) or none and every other key the
+//! request names by a field of the type [`KeyLabel`]; it also carries the cancellation signal
+//! ([`Cancellation`]) and the list of effects the changing port calls reported ([`Effect`]). It
+//! gives no access to the surroundings and no authority: the ports of a call are bound to the
+//! call's network ([`Network`]) and keys, and they are what reaches the surroundings.
 //!
 //! Every failure is Korea's neutral [`Failure`] with a kind from [`ErrorKind`] (decision X-16);
 //! the framework's own codes are listed in [`failures`].

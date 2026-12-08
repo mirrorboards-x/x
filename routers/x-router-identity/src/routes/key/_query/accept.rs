@@ -42,7 +42,7 @@ pub(crate) async fn planned(
     chain: &ChainRead,
     request: &Request,
 ) -> Result<Planned, Refused<Error>> {
-    let acting = context.required_actor()?;
+    let acting = context.required_acting_key()?;
     let key = acting.address().to_string();
     let offers = checked_offers(context, chain, request).await?;
     let messages: Vec<TxMessage> = offers
@@ -55,7 +55,7 @@ pub(crate) async fn planned(
         .estimate(context, &acting.label, &messages)
         .await
         .map_err(|error| refusal_of(error, request, &key))?;
-    let gas = SafeInteger::try_from(estimate.gas_wanted)?;
+    let gas = SafeInteger::try_from(estimate.gas_wanted())?;
 
     let roles: Vec<String> = offers
         .accepted
@@ -74,7 +74,10 @@ pub(crate) async fn planned(
     }));
     steps.push(format!(
         "pay a fee of {} {} for {} gas, signed by `{}`",
-        estimate.fee.amount, estimate.fee.denom, estimate.gas_wanted, acting.label
+        estimate.fee().amount,
+        estimate.fee().denom,
+        estimate.gas_wanted(),
+        acting.label
     ));
 
     let plan = Response {
@@ -84,7 +87,7 @@ pub(crate) async fn planned(
         roles,
         skipped: offers.skipped,
         gas,
-        fee: estimate.fee.clone(),
+        fee: estimate.fee().clone(),
     };
 
     Ok(Planned {

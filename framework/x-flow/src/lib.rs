@@ -17,9 +17,9 @@
 //! | 1. Operation | finds it among the mounted routers and checks the request |
 //! | 2. Network | `network_required` without one, `network_unknown` for a name the host does not know |
 //! | 3. Keys | `key_required` without one, `key_not_taken` when the operation takes none; the signer resolves the acting key and every key a field of the request of the type `KeyLabel` names (`key_not_found`), and a key whose listing excludes the network's chain is `key_for_another_chain` |
-//! | 4. Context | builds the [`CallContext`](x_core::CallContext) with the keys and shows who acts |
+//! | 4. Ports and context | derives the ports of the call from the host's, bound to its network and keys ([`CallPorts`](x_ports::port_set::CallPorts)), builds the [`CallContext`](x_core::CallContext) with the keys and shows who acts |
 //! | 5. Plan | for a command whose plan needs consent: the plan, then the person, or `consent_required` |
-//! | 6. Call | the operation through Korea's registry, a query on reading ports, a command on full ones |
+//! | 6. Call | the operation through Korea's registry, a query on the call's reading ports, a command on its full ones |
 //! | 7. Result | the response, or the error with the effects the ports reported |
 //!
 //! Operation futures are not `Send`: an operation runs on one thread on every host.

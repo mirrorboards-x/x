@@ -1,12 +1,12 @@
 //! CometBFT's JSON-RPC over the network port: one POST to the node's address per call, the
 //! reading calls through [`NetworkRead::read`] and `broadcast_tx_sync` through
-//! [`Network::command`] (decision X-9).
+//! [`NetworkPort::command`] (decision X-9).
 
 use serde_json::{Value, json};
-use x_core::{CallContext, Failure};
+use x_core::{CallContext, Failure, Network};
 
 use super::failures::{NODE_ANSWER_UNREADABLE, NODE_CALL_FAILED};
-use crate::network::{HttpCommand, HttpMethod, HttpRead, Network, NetworkRead};
+use crate::network::{HttpCommand, HttpMethod, HttpRead, Network as NetworkPort, NetworkRead};
 
 /// The answer of one JSON-RPC call: its `result`, or the node's JSON-RPC error.
 pub(crate) enum RpcAnswer {
@@ -40,14 +40,15 @@ fn body_of(method: &str, params: Value) -> Vec<u8> {
     serde_json::to_vec(&call).expect("a JSON-RPC call serializes")
 }
 
-/// Calls the reading `method` with `params` at the node of the context's network.
+/// Calls the reading `method` with `params` at the node of `network` through `port`.
 pub(crate) async fn read(
-    network: &dyn NetworkRead,
+    port: &dyn NetworkRead,
+    network: &Network,
     context: &CallContext,
     method: &str,
     params: Value,
 ) -> Result<RpcAnswer, Failure> {
-    let address = context.required_network()?.rpc.clone();
+    let address = network.rpc.clone();
     let request = HttpRead {
         method: HttpMethod::Post,
         address,
@@ -56,19 +57,20 @@ pub(crate) async fn read(
         body: body_of(method, params),
     };
 
-    let answer = context.until_cancelled(network.read(request)).await?;
+    let answer = context.until_cancelled(port.read(request)).await?;
 
     answer_of(method, answer.status, &answer.body)
 }
 
-/// Calls the changing `method` with `params` at the node of the context's network, once.
+/// Calls the changing `method` with `params` at the node of `network` through `port`, once.
 pub(crate) async fn command(
-    network: &dyn Network,
+    port: &dyn NetworkPort,
+    network: &Network,
     context: &CallContext,
     method: &str,
     params: Value,
 ) -> Result<RpcAnswer, Failure> {
-    let address = context.required_network()?.rpc.clone();
+    let address = network.rpc.clone();
     let request = HttpCommand {
         address,
         content_type: "application/json".to_owned(),
@@ -77,7 +79,7 @@ pub(crate) async fn command(
     };
 
     // A sent change is awaited to its end, so its effect is known: no cancellation here.
-    let answer = network.command(context, request).await?;
+    let answer = port.command(context, request).await?;
 
     answer_of(method, answer.status, &answer.body)
 }

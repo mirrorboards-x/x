@@ -1,7 +1,7 @@
 //! R-12: the port traits of x-ports come from the closed list (decision X-6). Every trait of the
 //! list is in x-ports, and a public trait of x-ports outside the list is no port: a host or a
 //! port implementation that implements one is refused. Other public traits of x-ports serve the
-//! routers, like `FromPortSet`.
+//! routers, like `FromCallPorts`.
 
 use crate::context::Context;
 use crate::lists::{Layer, PORT_INTERFACES, PORTS};

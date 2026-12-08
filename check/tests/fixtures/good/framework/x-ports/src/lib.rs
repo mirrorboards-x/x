@@ -21,6 +21,6 @@ pub trait Signer: SignerRead {
 }
 
 /// What a router's ports are made from; routers implement it, hosts never.
-pub trait FromPortSet {
-    fn from_port_set() -> Self;
+pub trait FromCallPorts {
+    fn from_call_ports() -> Self;
 }

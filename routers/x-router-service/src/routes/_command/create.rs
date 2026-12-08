@@ -98,7 +98,7 @@ pub(crate) async fn checked_message(
                 request.capabilities_hash
             ),
         })?;
-    let acting = context.required_actor()?.address();
+    let acting = context.required_acting_key()?.address();
 
     let query = QueryIdentityByNameRequest {
         name: identity.to_owned(),
@@ -202,7 +202,7 @@ pub async fn handler(
         .chain
         .submit(
             context,
-            &context.required_actor()?.label,
+            &context.required_acting_key()?.label,
             vec![TxMessage::of(&planned.message)],
             &planned.estimate,
         )

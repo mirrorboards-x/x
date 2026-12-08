@@ -3,15 +3,15 @@
 use std::rc::Rc;
 
 use x_ports::chain::ChainRead;
-use x_ports::port_set::{FromPortSetRead, PortSetRead};
+use x_ports::port_set::{CallPortsRead, FromCallPortsRead};
 
 /// The ports of the queries.
 pub struct AccountPortsRead {
     pub chain: Rc<ChainRead>,
 }
 
-impl FromPortSetRead for AccountPortsRead {
-    fn from_port_set_read(ports: &PortSetRead) -> Self {
+impl FromCallPortsRead for AccountPortsRead {
+    fn from_call_ports_read(ports: &CallPortsRead) -> Self {
         Self {
             chain: ports.chain.clone(),
         }

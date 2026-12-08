@@ -1,20 +1,19 @@
 //! The ports of the router `identity`, in two types (decision X-7): the queries and plans read
-//! the chain; the commands also send transactions, which the chain port has the signer approve
-//! with a key the call names. The router takes no signer port (R-23): the keys a call names are
-//! in its context.
+//! the chain; the commands also send transactions, which the call's chain port signs with a key
+//! the call names, for the call's chain (decision X-11).
 
 use std::rc::Rc;
 
 use x_ports::chain::{Chain, ChainRead};
-use x_ports::port_set::{FromPortSet, FromPortSetRead, PortSet, PortSetRead};
+use x_ports::port_set::{CallPorts, CallPortsRead, FromCallPorts, FromCallPortsRead};
 
 /// The ports of the queries and plans.
 pub struct IdentityPortsRead {
     pub chain: Rc<ChainRead>,
 }
 
-impl FromPortSetRead for IdentityPortsRead {
-    fn from_port_set_read(ports: &PortSetRead) -> Self {
+impl FromCallPortsRead for IdentityPortsRead {
+    fn from_call_ports_read(ports: &CallPortsRead) -> Self {
         Self {
             chain: ports.chain.clone(),
         }
@@ -26,8 +25,8 @@ pub struct IdentityPorts {
     pub chain: Rc<Chain>,
 }
 
-impl FromPortSet for IdentityPorts {
-    fn from_port_set(ports: &PortSet) -> Self {
+impl FromCallPorts for IdentityPorts {
+    fn from_call_ports(ports: &CallPorts) -> Self {
         Self {
             chain: ports.chain.clone(),
         }

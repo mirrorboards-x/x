@@ -154,8 +154,7 @@ fn command_to(address: &str) -> HttpCommand {
 
 fn context() -> CallContext {
     CallContext::new(CallContextOptions {
-        network: None,
-        actor: None,
+        acting_key: None,
         named_keys: Vec::new(),
         cancellation: Cancellation::new(),
     })

@@ -17,9 +17,7 @@ const MIRROR: &str = "mirror";
 const X_IN_MIRROR: &str = "mirrorboards/mirrorboards-x/x";
 
 /// The rules a fixture tree can keep: every rule the tool checks but its lists' own.
-const TREE_RULES: &[u16] = &[
-    2, 3, 4, 7, 9, 10, 11, 12, 13, 14, 17, 18, 19, 20, 21, 22, 23,
-];
+const TREE_RULES: &[u16] = &[2, 3, 4, 7, 9, 10, 11, 12, 13, 14, 17, 18, 19, 20, 21, 22];
 
 struct Run {
     findings: Vec<String>,
@@ -420,31 +418,6 @@ fn r22_refuses_a_release_laid_out_from_main() {
         22,
         &["the release does not lay the mirror out from release/mirror.toml"],
         |_| {},
-    );
-}
-
-#[test]
-fn r23_refuses_the_signer_port_outside_the_key_router() {
-    refuses(
-        "r23-signer-outside-the-key-router",
-        23,
-        &[
-            "x-router-identity/src/ports.rs:6: a router other than `key` names the signer port: `x_ports::signer::SignerRead`",
-            "x-router-identity/src/ports.rs:9: a router other than `key` names the signer port: `x_ports::signer::SignerRead`",
-            "x-router-identity/src/ports.rs:14: a router other than `key` holds a whole port set, `PortSetRead`, and with it the signer",
-        ],
-        |_| {},
-    );
-
-    let assembled = assemble(Some("r23-signer-outside-the-key-router"));
-    let run = run_on(&assembled.tree);
-    let _ = fs::remove_dir_all(&assembled.mirror);
-    assert!(
-        run.findings
-            .iter()
-            .all(|finding| !finding.contains("x-router-key")),
-        "the router key takes the signer:\n{}",
-        run.output
     );
 }
 

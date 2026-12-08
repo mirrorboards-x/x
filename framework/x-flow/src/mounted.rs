@@ -1,6 +1,6 @@
-//! A mounted router: a neutral router with its two ports types, taken from the host's port set,
-//! behind one interface that knows no router type. A query gets the reading ports and a command
-//! the full ones (decision X-7).
+//! A mounted router: a neutral router with its two ports types, filled from the ports of each
+//! call, behind one interface that knows no router type. A query gets the reading ports and a
+//! command the full ones (decision X-7).
 
 use std::marker::PhantomData;
 
@@ -12,7 +12,7 @@ use korea_core::neutral::{
 };
 use korea_core::routing::Transport;
 use x_core::{CallContext, KeyLabel};
-use x_ports::port_set::{FromPortSet, FromPortSetRead, PortSet};
+use x_ports::port_set::{CallPorts, FromCallPorts, FromCallPortsRead};
 
 /// An operation of a mounted router, as a host sees it: what the contract says, never its
 /// handler.
@@ -58,28 +58,30 @@ pub(crate) trait MountedRouter {
 
     fn contract(&self) -> Result<RouterContract, ContractError>;
 
-    /// A query through Korea's registry, on the router's reading ports.
+    /// A query through Korea's registry, on the router's reading ports, filled from the call's.
     fn query<'a>(
         &'a self,
         operation_id: &'a str,
         context: &'a CallContext,
+        ports: &'a CallPorts,
         request: Value,
     ) -> CallFuture<'a>;
 
-    /// A command through Korea's registry, on the router's full ports; Korea computes its plan
-    /// again on the reading ports when the request carries the plan's digest.
+    /// A command through Korea's registry, on the router's full ports, filled from the call's;
+    /// Korea computes its plan again on the reading ports when the request carries the plan's
+    /// digest.
     fn command<'a>(
         &'a self,
         operation_id: &'a str,
         context: &'a CallContext,
+        ports: &'a CallPorts,
         request: Value,
     ) -> CallFuture<'a>;
 }
 
-/// The router `R` with its two ports types and its operations as the flow sees them.
+/// The router `R` with its operations as the flow sees them. It holds no ports: each call gets
+/// its own, bound to the call's network and keys.
 pub(crate) struct Router<R: NeutralRouter> {
-    ports: R::Ports,
-    command_ports: R::CommandPorts,
     operations: Vec<MountedOperation>,
     router: PhantomData<fn() -> R>,
 }
@@ -87,13 +89,9 @@ pub(crate) struct Router<R: NeutralRouter> {
 impl<R> Router<R>
 where
     R: NeutralRouter<Context = CallContext>,
-    R::Ports: FromPortSetRead,
-    R::CommandPorts: FromPortSet,
 {
-    pub(crate) fn mount(ports: &PortSet) -> Self {
+    pub(crate) fn mount() -> Self {
         Self {
-            ports: R::Ports::from_port_set_read(&ports.read()),
-            command_ports: R::CommandPorts::from_port_set(ports),
             operations: mounted_operations::<R>(),
             router: PhantomData,
         }
@@ -103,6 +101,8 @@ where
 impl<R> MountedRouter for Router<R>
 where
     R: NeutralRouter<Context = CallContext>,
+    R::Ports: FromCallPortsRead,
+    R::CommandPorts: FromCallPorts,
 {
     fn namespace(&self) -> &'static str {
         R::NAMESPACE
@@ -126,29 +126,36 @@ where
         &'a self,
         operation_id: &'a str,
         context: &'a CallContext,
+        ports: &'a CallPorts,
         request: Value,
     ) -> CallFuture<'a> {
-        Box::pin(korea_core::neutral::query::<R>(
-            operation_id,
-            context,
-            &self.ports,
-            request,
-        ))
+        Box::pin(async move {
+            let ports = R::Ports::from_call_ports_read(&ports.read());
+
+            korea_core::neutral::query::<R>(operation_id, context, &ports, request).await
+        })
     }
 
     fn command<'a>(
         &'a self,
         operation_id: &'a str,
         context: &'a CallContext,
+        ports: &'a CallPorts,
         request: Value,
     ) -> CallFuture<'a> {
-        Box::pin(korea_core::neutral::command::<R>(
-            operation_id,
-            context,
-            &self.ports,
-            &self.command_ports,
-            request,
-        ))
+        Box::pin(async move {
+            let command_ports = R::CommandPorts::from_call_ports(ports);
+            let ports = R::Ports::from_call_ports_read(&ports.read());
+
+            korea_core::neutral::command::<R>(
+                operation_id,
+                context,
+                &ports,
+                &command_ports,
+                request,
+            )
+            .await
+        })
     }
 }
 
