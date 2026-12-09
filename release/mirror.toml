@@ -34,3 +34,8 @@ rev = "856c3952a91ce63424743613ebd4fea48f9c70ef"
 git = "git@github.com:mirrorboards-xvault/xvault.git"
 path = "mirrorboards/mirrorboards-xvault/xvault"
 rev = "6493c120766728fcee3d6c45280320c068865cf9"
+
+[[repositories]]
+git = "git@github.com:mirrorboards-korea/korea-http.git"
+path = "mirrorboards-lib/mirrorboards-korea/korea-http"
+rev = "255dc4610a9b3031588ea241b67586054f664e04"
