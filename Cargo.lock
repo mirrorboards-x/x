@@ -1276,6 +1276,22 @@ dependencies = [
 ]
 
 [[package]]
+name = "korea-http-transport"
+version = "0.1.0"
+dependencies = [
+ "bytes",
+ "http",
+ "http-body-util",
+ "hyper",
+ "hyper-rustls",
+ "hyper-util",
+ "korea-core",
+ "rustls",
+ "tokio",
+ "webpki-roots",
+]
+
+[[package]]
 name = "korea-macros"
 version = "0.1.0"
 dependencies = [
@@ -3188,6 +3204,7 @@ dependencies = [
  "xvault-ports-keychain",
  "xvault-ports-pinentry",
  "xvault-ports-power",
+ "xvault-ports-store-http",
  "xvault-ports-system",
  "xvault-router-vault",
  "zeroize",
@@ -3261,6 +3278,22 @@ dependencies = [
  "tokio",
  "xvault-ports",
  "zbus",
+]
+
+[[package]]
+name = "xvault-ports-store-http"
+version = "0.1.0"
+dependencies = [
+ "base64 0.22.1",
+ "futures-channel",
+ "futures-util",
+ "korea-core",
+ "korea-http-transport",
+ "serde",
+ "tokio",
+ "xvault-core",
+ "xvault-format",
+ "xvault-ports",
 ]
 
 [[package]]
