@@ -3267,10 +3267,17 @@ dependencies = [
 name = "xvault-ports-substitute"
 version = "0.1.0"
 dependencies = [
+ "base64 0.22.1",
+ "futures-channel",
+ "futures-executor",
+ "futures-util",
+ "korea-core",
+ "serde_json",
  "sha2 0.10.9",
  "xvault-core",
  "xvault-format",
  "xvault-ports",
+ "xvault-router-store",
 ]
 
 [[package]]
@@ -3280,6 +3287,23 @@ dependencies = [
  "exacl",
  "getrandom 0.4.4",
  "rustix",
+ "xvault-core",
+ "xvault-ports",
+]
+
+[[package]]
+name = "xvault-router-store"
+version = "0.1.0"
+dependencies = [
+ "base64 0.22.1",
+ "futures-channel",
+ "futures-util",
+ "korea-build",
+ "korea-core",
+ "serde",
+ "serde_json",
+ "tokio",
+ "utoipa",
  "xvault-core",
  "xvault-ports",
 ]
