@@ -310,8 +310,10 @@ pub const TESTS: &[ListedTest] = &[
         number: 12,
         sentence: "Port skarbca przekazuje odmowy skarbca jego kodami: odmowa w oknie to \
                    `window_refused`, zamknięty skarbiec `vault_locked`, brak demona \
-                   `daemon_not_running`, a kod spoza listy portu podpisu `answer_unreadable`; \
-                   porzucone zatwierdzenie anuluje wywołanie skarbca i zamyka jego okno.",
+                   `daemon_not_running`, skarbiec obrócony na innym urządzeniu \
+                   `rejoin_required` z poleceniami `xvault recover`, a kod spoza listy portu \
+                   podpisu `answer_unreadable`; porzucone zatwierdzenie anuluje wywołanie \
+                   skarbca i zamyka jego okno.",
         level: 2,
         decisions: &["X-26"],
         places: &[
@@ -330,6 +332,10 @@ pub const TESTS: &[ListedTest] = &[
             Place::Test {
                 file: "ports/x-ports-xvault/tests/conformance.rs",
                 name: "no_daemon_on_the_socket_is_daemon_not_running",
+            },
+            Place::Test {
+                file: "ports/x-ports-xvault/src/codes.rs",
+                name: "rejoin_required_names_the_commands_that_rejoin",
             },
             Place::Test {
                 file: "ports/x-ports-xvault/src/codes.rs",

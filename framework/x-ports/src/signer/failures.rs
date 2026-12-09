@@ -110,6 +110,12 @@ pub const GRANT_TOO_LONG: ErrorCode = ErrorCode {
     description: "The transaction grants an allowance without an expiration or for longer than 30 days, which the vault does not sign.",
 };
 
+pub const REJOIN_REQUIRED: ErrorCode = ErrorCode {
+    code: "rejoin_required",
+    kind: ErrorKind::Conflict,
+    description: "The vault's master was rotated on another device: this device rejoins with `xvault recover --with hardware-key` or `xvault recover --with recovery-code` before it signs; nothing was signed.",
+};
+
 pub const PLATFORM_WRAP_UNAVAILABLE: ErrorCode = ErrorCode {
     code: "platform_wrap_unavailable",
     kind: ErrorKind::Unavailable,
@@ -306,6 +312,7 @@ pub const VAULT: &[ErrorCode] = &[
     MESSAGE_NOT_SHOWN,
     APPROVAL_OUT_OF_SCOPE,
     GRANT_TOO_LONG,
+    REJOIN_REQUIRED,
     PLATFORM_WRAP_UNAVAILABLE,
     WINDOW_UNAVAILABLE,
     WINDOW_FAILED,
@@ -354,6 +361,7 @@ pub const ALL: &[ErrorCode] = &[
     MESSAGE_NOT_SHOWN,
     APPROVAL_OUT_OF_SCOPE,
     GRANT_TOO_LONG,
+    REJOIN_REQUIRED,
     PLATFORM_WRAP_UNAVAILABLE,
     WINDOW_UNAVAILABLE,
     WINDOW_FAILED,
