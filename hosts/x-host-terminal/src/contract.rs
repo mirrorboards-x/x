@@ -1,8 +1,8 @@
 //! The contract as the terminal reads it: the operations of the routers' OpenAPI documents, one
 //! document per router, the host's contract being their sum. The shape of a document is the one
 //! `korea_core::neutral::contract` writes: every operation is a POST at
-//! `/<groups>/<kind>/<name>`, its key requirement is the header `x-xkeys-proof`, and extensions
-//! carry the words, the presentation hints and the network need.
+//! `/<groups>/<kind>/<name>` without parameters, and extensions carry the words, the
+//! presentation hints, the network need and the key requirement (`x-korea-identity`).
 //!
 //! A document this model cannot represent is refused with the operation and the field it stopped
 //! at: a terminal that shows a wrong command is worse than none.
@@ -11,8 +11,9 @@ use std::fmt;
 
 use serde_json::{Map, Value};
 
-/// The header whose presence and `required` say whether the operation takes a key.
-pub const PROOF_HEADER: &str = "x-xkeys-proof";
+/// The extension that says whether the operation takes a key: `required` or `optional`, and no
+/// key without it.
+pub const IDENTITY_EXTENSION: &str = "x-korea-identity";
 
 /// The schema of the framework's plan digest, a field the host fills and nobody types.
 const PLAN_DIGEST_SCHEMA: &str = "KoreaPlanDigest";
@@ -296,18 +297,22 @@ fn read_operation(
             .to_owned()
     };
 
-    let proof = post
-        .get("parameters")
-        .and_then(Value::as_array)
-        .and_then(|parameters| {
-            parameters
-                .iter()
-                .find(|parameter| parameter["name"] == PROOF_HEADER)
-        });
-    let key = match proof {
+    if post.get("parameters").is_some() {
+        return refuse(
+            &id,
+            "it has `parameters`, which a neutral operation does not have",
+        );
+    }
+    let key = match post.get(IDENTITY_EXTENSION) {
         None => KeyNeed::None,
-        Some(proof) if proof["required"] == Value::Bool(true) => KeyNeed::Required,
-        Some(_) => KeyNeed::Optional,
+        Some(identity) if identity == "required" => KeyNeed::Required,
+        Some(identity) if identity == "optional" => KeyNeed::Optional,
+        Some(other) => {
+            return refuse(
+                &id,
+                format!("its `{IDENTITY_EXTENSION}` is {other}, not `required` or `optional`"),
+            );
+        }
     };
 
     let request_schema = schema_at(
@@ -637,5 +642,31 @@ mod tests {
             Some(FieldValue::Integer)
         );
         assert_eq!(value_of(&reference("Nowhere"), schemas), None);
+    }
+
+    /// The terminal refuses what is no neutral operation in the same words as Korea's readers.
+    #[test]
+    fn an_operation_with_parameters_or_an_unknown_identity_is_refused() {
+        let schemas = Map::new();
+        let refused = |post: Value| {
+            read_operation("notes", "/query/show", &post, &schemas)
+                .err()
+                .unwrap()
+                .to_string()
+        };
+
+        let with_parameters = json!({"operationId": "notes.query.show", "parameters": []});
+        let named_none = json!({"operationId": "notes.query.show", "x-korea-identity": "none"});
+
+        assert_eq!(
+            refused(with_parameters),
+            "operation `notes.query.show`: it has `parameters`, which a neutral operation does \
+             not have"
+        );
+        assert_eq!(
+            refused(named_none),
+            "operation `notes.query.show`: its `x-korea-identity` is \"none\", not `required` \
+             or `optional`"
+        );
     }
 }

@@ -521,17 +521,6 @@
       "post": {
         "description": "Creates a public service of an identity: its active key, the acting key, signs `MsgCreateService` and pays the deposit and the fee. The command computes its plan as the plan query does and signs the fee that plan shows; with the digest of the plan the person saw, a plan that changed since is `plan_changed` and nothing is signed.",
         "operationId": "service.command.create",
-        "parameters": [
-          {
-            "description": "Request proof of the acting identity",
-            "in": "header",
-            "name": "x-xkeys-proof",
-            "required": true,
-            "schema": {
-              "type": "string"
-            }
-          }
-        ],
         "requestBody": {
           "content": {
             "application/json": {
@@ -595,24 +584,14 @@
         "tags": [
           "service"
         ],
-        "x-korea-audience": "person"
+        "x-korea-audience": "person",
+        "x-korea-identity": "required"
       }
     },
     "/query/create": {
       "post": {
         "description": "The plan of `service create`: the identity's active key is the acting key, the address is free, the deposit, and the fee of a simulated transaction, which the command signs.",
         "operationId": "service.query.create",
-        "parameters": [
-          {
-            "description": "Request proof of the acting identity",
-            "in": "header",
-            "name": "x-xkeys-proof",
-            "required": true,
-            "schema": {
-              "type": "string"
-            }
-          }
-        ],
         "requestBody": {
           "content": {
             "application/json": {
@@ -687,7 +666,8 @@
         "tags": [
           "service"
         ],
-        "x-korea-audience": "person"
+        "x-korea-audience": "person",
+        "x-korea-identity": "required"
       }
     },
     "/query/list": {

@@ -818,17 +818,6 @@
       "post": {
         "description": "Creates a top-level identity: the acting key signs `MsgCreateIdentity` as its control key and pays the name's price, the deposit and the fee. The command computes its plan as the plan query does and signs the fees that plan shows; with the digest of the plan the person saw, a plan that changed since is `plan_changed` and nothing is signed.  With the acting key as the active key the identity acts at once, in one transaction. Another active key, a key of the signer named by its label, takes two: the first also sends it the fee of its acceptance and the funds asked for, which create its account, and in the second, once the first is in a block, it accepts its offer with its own signature. Ctrl-C at any point is `cancelled`; every failure after the first transaction's broadcast says in its message whether the identity exists or may exist, how to see it and how to finish it.",
         "operationId": "identity.command.create",
-        "parameters": [
-          {
-            "description": "Request proof of the acting identity",
-            "in": "header",
-            "name": "x-xkeys-proof",
-            "required": true,
-            "schema": {
-              "type": "string"
-            }
-          }
-        ],
         "requestBody": {
           "content": {
             "application/json": {
@@ -906,24 +895,14 @@
         "tags": [
           "identity"
         ],
-        "x-korea-audience": "person"
+        "x-korea-audience": "person",
+        "x-korea-identity": "required"
       }
     },
     "/key/command/accept": {
       "post": {
         "description": "Accepts every key role the identity of a name offers the acting key and the chain would accept, active and control, in one transaction it signs; it finishes a creation whose active key did not accept at once. An offer the chain would refuse is skipped: one whose issuer no longer controls the identity, and an active offer to a key that is the active key of another identity. The command computes its plan as the plan query does and signs the fee that plan shows; with the digest of the plan the person saw, a plan that changed since is `plan_changed` and nothing is signed.",
         "operationId": "identity.key.command.accept",
-        "parameters": [
-          {
-            "description": "Request proof of the acting identity",
-            "in": "header",
-            "name": "x-xkeys-proof",
-            "required": true,
-            "schema": {
-              "type": "string"
-            }
-          }
-        ],
         "requestBody": {
           "content": {
             "application/json": {
@@ -987,24 +966,14 @@
         "tags": [
           "key"
         ],
-        "x-korea-audience": "person"
+        "x-korea-audience": "person",
+        "x-korea-identity": "required"
       }
     },
     "/key/query/accept": {
       "post": {
         "description": "The plan of `identity key accept`: the offers the identity makes to the acting key that the chain would accept, those it skips with the reason, and the fee of a simulated transaction, which the command signs.",
         "operationId": "identity.key.query.accept",
-        "parameters": [
-          {
-            "description": "Request proof of the acting identity",
-            "in": "header",
-            "name": "x-xkeys-proof",
-            "required": true,
-            "schema": {
-              "type": "string"
-            }
-          }
-        ],
         "requestBody": {
           "content": {
             "application/json": {
@@ -1073,24 +1042,14 @@
         "tags": [
           "key"
         ],
-        "x-korea-audience": "person"
+        "x-korea-audience": "person",
+        "x-korea-identity": "required"
       }
     },
     "/query/create": {
       "post": {
         "description": "The plan of `identity create`: the name is free, its price and deposit, the fee of the simulated first transaction and, with another active key, what it sends that key and the fee of its acceptance at the gas the plan assumes; the command signs both.",
         "operationId": "identity.query.create",
-        "parameters": [
-          {
-            "description": "Request proof of the acting identity",
-            "in": "header",
-            "name": "x-xkeys-proof",
-            "required": true,
-            "schema": {
-              "type": "string"
-            }
-          }
-        ],
         "requestBody": {
           "content": {
             "application/json": {
@@ -1182,7 +1141,8 @@
         "tags": [
           "identity"
         ],
-        "x-korea-audience": "person"
+        "x-korea-audience": "person",
+        "x-korea-identity": "required"
       }
     },
     "/query/list": {
