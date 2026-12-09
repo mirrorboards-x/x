@@ -1,16 +1,14 @@
 //! The vault's refusals as the signer port's failures (decision X-26), one to one: a code of
 //! [`VAULT`] keeps its code, kind and the vault's message; `key_not_found`, `approval_invalid`
 //! and `key_for_another_chain` are the port's own codes of the same meaning, and `cancelled` and
-//! `internal` Korea's. `rejoin_required` adds to the vault's message the commands that rejoin,
-//! which the vault's protocol does not name. Every other code of the vault's closed list is one
-//! a client that speaks the protocol never gets from `keys` or `approve` (a malformed message,
-//! an unknown operation, a second call on a connection, the envelope store, which neither
+//! `internal` Korea's. Every other code of the vault's closed list is one a client that speaks
+//! the protocol never gets from `keys` or `approve` (a malformed message, an unknown operation,
+//! a second call on a connection, a change of the vault, the envelope store, which neither
 //! reaches), so it is `answer_unreadable`.
 
 use x_core::{ErrorCode, ErrorKind, Failure};
 use x_ports::signer::failures::{
-    ANSWER_UNREADABLE, APPROVAL_INVALID, KEY_FOR_ANOTHER_CHAIN, KEY_NOT_FOUND, REJOIN_REQUIRED,
-    VAULT,
+    ANSWER_UNREADABLE, APPROVAL_INVALID, KEY_FOR_ANOTHER_CHAIN, KEY_NOT_FOUND, VAULT,
 };
 use xvault_client::ClientError;
 
@@ -36,12 +34,6 @@ pub fn failure_of(error: ClientError) -> Failure {
     let code = error.code.as_str();
     let message = format!("the vault: {}", error.message);
 
-    if code == REJOIN_REQUIRED.code {
-        return REJOIN_REQUIRED.failure(format!(
-            "{message}; rejoin with `xvault recover --with hardware-key` or `xvault recover \
-             --with recovery-code`, then run the command again"
-        ));
-    }
     if let Some(listed) = signer_code(code) {
         return listed.failure(message);
     }
@@ -95,27 +87,6 @@ mod tests {
     }
 
     #[test]
-    fn rejoin_required_names_the_commands_that_rejoin() {
-        let failure = failure_of(refusal(Code::RejoinRequired));
-
-        assert_eq!(
-            (failure.code.as_str(), failure.kind),
-            ("rejoin_required", ErrorKind::Conflict)
-        );
-        assert!(failure.message.contains("a refusal"), "{}", failure.message);
-        assert!(
-            failure
-                .message
-                .contains("`xvault recover --with hardware-key`")
-                && failure
-                    .message
-                    .contains("`xvault recover --with recovery-code`"),
-            "{}",
-            failure.message
-        );
-    }
-
-    #[test]
     fn korea_s_cancelled_and_internal_stay_korea_s() {
         let cancelled = failure_of(refusal(Code::Cancelled));
         let internal = failure_of(refusal(Code::Internal));
@@ -143,7 +114,11 @@ mod tests {
             Code::VaultExists,
             Code::HardwareKeyFull,
             Code::HardwareKeyCredProtectUnsupported,
+            Code::RejoinRequired,
             Code::GuardiansChangedElsewhere,
+            Code::RotationLost,
+            Code::RotationPending,
+            Code::VaultInStore,
             Code::StoreUnconfigured,
             Code::VaultNotInStore,
             Code::StoreUnavailable,
