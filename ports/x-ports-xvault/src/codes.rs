@@ -3,8 +3,8 @@
 //! and `key_for_another_chain` are the port's own codes of the same meaning, and `cancelled` and
 //! `internal` Korea's. Every other code of the vault's closed list is one a client that speaks
 //! the protocol never gets from `keys` or `approve` (a malformed message, an unknown operation,
-//! a second call on a connection, a change of the vault, the envelope store, which neither
-//! reaches), so it is `answer_unreadable`.
+//! a second call on a connection, a change of the vault, the adding, export or removal of a key,
+//! the envelope store, which neither reaches), so it is `answer_unreadable`.
 
 use x_core::{ErrorCode, ErrorKind, Failure};
 use x_ports::signer::failures::{
@@ -118,6 +118,12 @@ mod tests {
             Code::GuardiansChangedElsewhere,
             Code::RotationLost,
             Code::RotationPending,
+            Code::RotationNeedsStore,
+            Code::IdentityNotFound,
+            Code::KeyLabelInvalid,
+            Code::KeyLabelTaken,
+            Code::MessageNotDelegable,
+            Code::DestinationInvalid,
             Code::VaultInStore,
             Code::StoreUnconfigured,
             Code::VaultNotInStore,

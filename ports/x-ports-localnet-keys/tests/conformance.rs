@@ -48,8 +48,8 @@ impl SignerUnderTest for LocalnetKeysUnderTest {
         KeyLabel::parse("tenant").unwrap()
     }
 
-    fn second_label(&self) -> Option<KeyLabel> {
-        Some(KeyLabel::parse("agent").unwrap())
+    fn second_label(&self) -> KeyLabel {
+        KeyLabel::parse("agent").unwrap()
     }
 
     fn chain_id(&self) -> String {

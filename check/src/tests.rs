@@ -339,12 +339,22 @@ pub const TESTS: &[ListedTest] = &[
     },
     ListedTest {
         number: 13,
-        sentence: "Odpowiedź skarbca z innym kluczem niż żądany albo z podpisem, który nie ma \
-                   niskiego `s` lub nie weryfikuje się nad SHA-256 `SignDoc`, kończy się kodem \
-                   `vault_signature_invalid`.",
+        sentence: "Odpowiedź skarbca bez podpisu każdego klucza listy w jej kolejności, z innym \
+                   kluczem niż żądany albo z podpisem, który nie ma niskiego `s` lub nie \
+                   weryfikuje się nad SHA-256 `SignDoc` swojego klucza, kończy się kodem \
+                   `vault_signature_invalid`, a odpowiedź, która się sprawdza, daje podpisy \
+                   w kolejności listy.",
         level: 2,
         decisions: &["X-26"],
         places: &[
+            Place::Test {
+                file: "ports/x-ports-xvault/src/answer.rs",
+                name: "an_answer_of_two_keys_gives_their_signatures_in_the_list_s_order",
+            },
+            Place::Test {
+                file: "ports/x-ports-xvault/src/answer.rs",
+                name: "an_answer_not_of_each_key_in_the_list_s_order_is_vault_signature_invalid",
+            },
             Place::Test {
                 file: "ports/x-ports-xvault/src/answer.rs",
                 name: "an_answer_with_another_key_is_vault_signature_invalid",
@@ -363,8 +373,11 @@ pub const TESTS: &[ListedTest] = &[
         number: 14,
         sentence: "Dwa źródła kluczy terminala: etykieta obu to `key_label_ambiguous`, skarbiec \
                    nieobecny albo bez demona nie daje kluczy, zamknięty kończy wywołanie, \
-                   zatwierdzenie idzie do źródła, które ma jego klucze, a lista z kluczami obu \
-                   źródeł pyta najpierw skarbiec i daje podpis każdego klucza albo żaden.",
+                   zatwierdzenie idzie do źródła, które ma jego klucze, a listę z kluczami obu \
+                   źródeł podpisuje najpierw skarbiec, który pokazuje klucz drugiego źródła jako \
+                   innego podpisującego, potem drugie źródło; podpisy wracają w kolejności \
+                   listy, a odmowa skarbca albo klucz, którego nie ma żadne źródło, nie daje \
+                   żadnego podpisu.",
         level: 2,
         decisions: &["X-27"],
         places: &[
@@ -386,7 +399,7 @@ pub const TESTS: &[ListedTest] = &[
             },
             Place::Test {
                 file: "ports/x-ports-xvault/tests/two_sources.rs",
-                name: "a_list_with_keys_of_both_sources_asks_the_vault_first_and_gets_all_or_nothing",
+                name: "a_list_with_keys_of_both_sources_is_signed_by_the_vault_then_the_other_in_its_order",
             },
         ],
     },
@@ -433,9 +446,11 @@ pub const TESTS: &[ListedTest] = &[
                    `signatures_mismatched`, zanim cokolwiek wyjdzie. Lista w innej kolejności \
                    niż podpisujący wiadomości przechodzi symulację, a odrzuca ją `check_tx` \
                    (`invalid pubkey`). Zestaw zgodności podpisu obiecuje podpis każdego klucza \
-                   listy albo żaden.",
+                   listy albo żaden i przechodzi go każdy podpis z dwoma kluczami, także \
+                   skarbiec, który podpisuje listę swoich kluczy w jednym zatwierdzeniu i jednym \
+                   oknie, i dwa źródła z kluczem każdego źródła na liście.",
         level: 1,
-        decisions: &["X-28", "X-12"],
+        decisions: &["X-28", "X-12", "X-26", "X-27"],
         places: &[
             Place::Scenario {
                 file: "framework/x-ports/tests/signers.rs",
@@ -463,7 +478,15 @@ pub const TESTS: &[ListedTest] = &[
             },
             Place::Test {
                 file: "ports/x-ports-xvault/tests/conformance.rs",
-                name: "a_list_of_two_vault_keys_is_approval_invalid",
+                name: "the_vault_s_signer_conforms",
+            },
+            Place::Test {
+                file: "ports/x-ports-xvault/tests/conformance.rs",
+                name: "a_list_of_two_vault_keys_is_one_approval_in_one_window",
+            },
+            Place::Test {
+                file: "ports/x-ports-xvault/tests/two_sources.rs",
+                name: "the_two_sources_conform_with_a_key_of_the_vault",
             },
         ],
     },
@@ -528,6 +551,32 @@ pub const TESTS: &[ListedTest] = &[
             Place::Scenario {
                 file: "framework/x-ports-substitute/tests/node.rs",
                 name: "a_message_of_id_67_inside_msg_exec_is_refused_by_the_ante_handler",
+            },
+        ],
+    },
+    ListedTest {
+        number: 18,
+        sentence: "Klucz delegowany skarbca testowego: lista kluczy portu skarbca niesie jego \
+                   zakres, tożsamość i typy, a innym kluczom żadnego; transakcję w kształcie, \
+                   który buduje port łańcucha (jeden `MsgExec` z nim jako `grantee`, wiadomości \
+                   typu z zakresu od adresu klucza aktywnego jego tożsamości, ten klucz jako \
+                   `fee.granter`), skarbiec podpisuje bez okna, a typ spoza zakresu, wiadomość \
+                   bez `MsgExec`, opłatę bez grantera i klucz obok innego podpisującego odrzuca \
+                   kodem `approval_out_of_scope`, też bez okna.",
+        level: 2,
+        decisions: &["X-29", "X-26"],
+        places: &[
+            Place::Test {
+                file: "ports/x-ports-xvault/tests/delegated.rs",
+                name: "the_vault_lists_a_delegated_key_with_its_scope",
+            },
+            Place::Test {
+                file: "ports/x-ports-xvault/tests/delegated.rs",
+                name: "a_delegated_key_signs_its_msg_exec_without_a_window",
+            },
+            Place::Test {
+                file: "ports/x-ports-xvault/tests/delegated.rs",
+                name: "a_delegated_key_s_transaction_outside_its_scope_is_approval_out_of_scope",
             },
         ],
     },

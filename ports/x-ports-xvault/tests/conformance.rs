@@ -1,8 +1,9 @@
 //! The vault's signer passes the conformance suite of the signer port on the test vault
 //! (decisions X-18 and X-26, xvault-spec XV-26), and keeps the vault's refusals: a refusal in
 //! the window is `window_refused`, a dropped approval cancels the vault's call and closes its
-//! window, a locked vault is `vault_locked`, and no daemon is `daemon_not_running`. The vault's
-//! protocol approves one key per call, so a list of two of its keys is `approval_invalid`.
+//! window, a locked vault is `vault_locked`, and no daemon is `daemon_not_running`. A list of
+//! several of its keys is one approval: one call, one window, a signature of each key in the
+//! list's order (XV-63).
 
 mod common;
 
@@ -10,14 +11,15 @@ use std::rc::Rc;
 use std::time::Duration;
 
 use async_trait::async_trait;
+use prost::Message as _;
 use x_core::{KeyLabel, PublicKey};
-use x_ports::signer::{Signer, SignerRead as _};
+use x_ports::signer::{Approval, Signer, SignerRead as _};
 use x_ports_conformance::signer::{SignerUnderTest, approval, check_signer};
 use x_ports_xvault::XvaultSigner;
 use xvault_client::Client;
 use xvault_host_test::{Answer, TestVault};
 
-use common::{ANOTHER_CHAIN, run, vault_key, verifies};
+use common::{ANOTHER_CHAIN, run, vault_key, verifies, verifies_over};
 
 struct XvaultSignerUnderTest {
     vault: TestVault,
@@ -34,9 +36,9 @@ impl SignerUnderTest for XvaultSignerUnderTest {
         KeyLabel::parse(&self.vault.active_key().label).unwrap()
     }
 
-    /// None: the vault approves one key per transaction.
-    fn second_label(&self) -> Option<KeyLabel> {
-        None
+    /// The control key, which signs after the content and a fresh proof.
+    fn second_label(&self) -> KeyLabel {
+        KeyLabel::parse(&self.vault.control_key().label).unwrap()
     }
 
     fn chain_id(&self) -> String {
@@ -156,23 +158,54 @@ fn no_daemon_on_the_socket_is_daemon_not_running() {
     assert_eq!(approved.code, "daemon_not_running");
 }
 
-/// A list of the vault's two keys, which the vault's protocol cannot carry in one call, is
-/// `approval_invalid` before the vault is asked: no window opens.
+/// A list of the vault's two keys is one approval: the vault shows the transaction once, names
+/// both keys in the list's order, asks once by the stronger key, and gives a signature of each,
+/// in the list's order, each over its own `SignDoc`.
 #[test]
-fn a_list_of_two_vault_keys_is_approval_invalid() {
+fn a_list_of_two_vault_keys_is_one_approval_in_one_window() {
     let vault = TestVault::start().unwrap();
     let signer = XvaultSigner::new(vault.client());
     let active = vault_key(vault.active_key());
     let control = vault_key(vault.control_key());
+    let asked = approval(&[active, control], vault.chain_id());
+    let Approval::Transaction { signers } = &asked;
+    let sign_docs: Vec<Vec<u8>> = signers
+        .iter()
+        .map(|signer| signer.sign_doc.encode_to_vec())
+        .collect();
     vault.window().take_shown();
 
-    let refused = run(signer.approve(approval(&[active, control], vault.chain_id()))).unwrap_err();
+    let approved = run(signer.approve(asked.clone())).unwrap();
 
-    assert_eq!(refused.code, "approval_invalid");
-    assert!(
-        refused.message.contains("one key per transaction"),
-        "{}",
-        refused.message
-    );
-    assert!(vault.window().take_shown().is_empty());
+    let keys: Vec<PublicKey> = approved
+        .signatures
+        .iter()
+        .map(|signed| signed.public_key)
+        .collect();
+    assert_eq!(keys, [active, control]);
+    for (signed, sign_doc) in approved.signatures.iter().zip(&sign_docs) {
+        assert!(verifies_over(
+            &signed.public_key,
+            sign_doc,
+            &signed.signature
+        ));
+    }
+    let shown: String = vault
+        .window()
+        .take_shown()
+        .iter()
+        .map(|seen| seen.description.clone())
+        .collect();
+    for (place, key) in [(1, vault.active_key()), (2, vault.control_key())] {
+        assert!(
+            shown.contains(&format!("Key {place} of 2: {}", key.label)),
+            "{shown}"
+        );
+    }
+    let receipts = vault.harness().receipts();
+    let approvals = receipts
+        .iter()
+        .filter(|line| line.contains("\"what\":\"approve\""))
+        .count();
+    assert_eq!(approvals, 1, "one approval of the vault: {receipts:?}");
 }

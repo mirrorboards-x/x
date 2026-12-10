@@ -3,14 +3,16 @@
 //! its client [`xvault_client`], over a unix socket. The host gives the client: where the socket
 //! is, the environment says, and only a host reads it (decision X-8).
 //!
-//! - A key's listing is its label, its public key and the one chain it signs for
-//!   ([`SignsFor::Chain`], XV-20).
+//! - A key's listing is its label, its public key, the one chain it signs for
+//!   ([`SignsFor::Chain`], XV-20) and, for a delegated key, its scope: its identity and the
+//!   types of messages it may carry inside `MsgExec` ([`KeyInfo::delegation`], XV-58). A key
+//!   whose role and scope disagree is `answer_unreadable`.
 //! - An approval is checked here first, as every signer checks it
-//!   ([`Approval::bytes_to_sign`]), then sent as the `SignDoc`'s protobuf bytes and the public
-//!   key; the vault decodes, shows and signs exactly those bytes. Its answer is verified (module
-//!   `answer`): x gives out no signature it did not verify. The vault's protocol approves one key
-//!   per call, so an approval of several keys is `approval_invalid` before the vault is asked;
-//!   no key of the vault is listed as delegated.
+//!   ([`Approval::bytes_to_sign`]), then sent whole in one call: every key of the list with its
+//!   `SignDoc`'s protobuf bytes, in the list's order (XV-63). The vault decodes, shows and signs
+//!   exactly those bytes, once for the whole list. x shows no plan of the vault's approval, so it
+//!   sends no plan digest. The answer is verified (module `answer`): a signature of each key, in
+//!   the list's order; x gives out no signature it did not verify.
 //! - Dropping the future of [`Signer::approve`] cancels the vault's call through the client,
 //!   and the vault closes its window without a consent.
 //! - A refusal of the vault keeps its code (module `codes`): the vault's own codes are those of
@@ -28,10 +30,10 @@ mod two_sources;
 pub use two_sources::TwoSources;
 
 use async_trait::async_trait;
-use x_core::{Failure, KeyLabel, PublicKey};
-use x_ports::signer::failures::{ANSWER_UNREADABLE, APPROVAL_INVALID, KEY_NOT_FOUND};
+use x_core::{Delegation, Failure, KeyLabel, PublicKey};
+use x_ports::signer::failures::{ANSWER_UNREADABLE, KEY_NOT_FOUND};
 use x_ports::signer::{Approval, Approved, KeyInfo, Signer, SignerRead, SignsFor};
-use xvault_client::Client;
+use xvault_client::{Client, Role};
 
 use crate::answer::verified;
 use crate::codes::failure_of;
@@ -49,7 +51,7 @@ impl XvaultSigner {
 }
 
 /// The key of the vault's listing `key`; `answer_unreadable` for a label or public key x does
-/// not read.
+/// not read, and for a delegated key without a scope or another key with one.
 fn key_info(key: xvault_client::Key) -> Result<KeyInfo, Failure> {
     let unreadable = |problem: String| {
         ANSWER_UNREADABLE.failure(format!("the vault's key `{}` {problem}", key.label))
@@ -58,12 +60,28 @@ fn key_info(key: xvault_client::Key) -> Result<KeyInfo, Failure> {
         .map_err(|error| unreadable(format!("has no label of x: {error}")))?;
     let public_key = PublicKey::parse_hex(&key.public_key)
         .map_err(|error| unreadable(format!("has no public key: {error}")))?;
+    let delegation = match (key.role, key.delegation) {
+        (Role::Delegated, Some(delegation)) => Some(Delegation {
+            identity: delegation.identity,
+            messages: delegation.messages,
+        }),
+        (Role::Control | Role::Active, None) => None,
+        (Role::Delegated, None) => {
+            return Err(unreadable("is delegated without a scope".to_owned()));
+        }
+        (Role::Control | Role::Active, Some(_)) => {
+            return Err(unreadable(format!(
+                "has the scope of a delegated key, and its role is {:?}",
+                key.role
+            )));
+        }
+    };
 
     Ok(KeyInfo {
         label,
         public_key,
         signs_for: SignsFor::Chain(key.chain_id),
-        delegation: None,
+        delegation,
     })
 }
 
@@ -99,23 +117,23 @@ impl SignerRead for XvaultSigner {
 #[async_trait(?Send)]
 impl Signer for XvaultSigner {
     async fn approve(&self, approval: Approval) -> Result<Approved, Failure> {
-        let [to_sign] = approval
-            .bytes_to_sign()?
-            .try_into()
-            .map_err(|keys: Vec<_>| {
-                APPROVAL_INVALID.failure(format!(
-                    "the vault approves one key per transaction, and the transaction names {} \
-                     signers; nothing was signed",
-                    keys.len()
-                ))
-            })?;
+        let to_sign = approval.bytes_to_sign()?;
+        let signers: Vec<xvault_client::Signer> = to_sign
+            .iter()
+            .map(|key| xvault_client::Signer {
+                public_key: *key.public_key.as_bytes(),
+                sign_doc: key.bytes.clone(),
+            })
+            .collect();
 
+        // No plan digest: the digest the vault takes is of its own plan of the approval
+        // (`vault.approvals.query.approve`), which x never shows; x's plans are x's.
         let answer = self
             .client
-            .approve(to_sign.public_key.as_bytes(), &to_sign.bytes)
+            .approve(&signers, None)
             .await
             .map_err(failure_of)?;
 
-        verified(&to_sign.public_key, &to_sign.bytes, &answer)
+        verified(&to_sign, &answer)
     }
 }

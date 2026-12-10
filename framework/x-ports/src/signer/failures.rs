@@ -21,8 +21,7 @@ pub const KEY_UNREADABLE: ErrorCode = ErrorCode {
     description: "The signer cannot read a key it holds.",
 };
 
-/// The approval's list of signers does not check ([`crate::signer::Approval::bytes_to_sign`]),
-/// or the signer approves no list of this length.
+/// The approval's list of signers does not check ([`crate::signer::Approval::bytes_to_sign`]).
 pub const APPROVAL_INVALID: ErrorCode = ErrorCode {
     code: "approval_invalid",
     kind: ErrorKind::BadRequest,
@@ -99,16 +98,21 @@ pub const MESSAGE_NOT_SHOWN: ErrorCode = ErrorCode {
     description: "The transaction holds something the vault's window cannot show, so the vault does not sign it.",
 };
 
+/// What a delegated key may not sign, which x refuses before simulating (decision X-29) and the
+/// vault before signing (xvault-spec XV-59 to XV-63), and a grant off the vault's rules of
+/// delegation, which the vault refuses.
 pub const APPROVAL_OUT_OF_SCOPE: ErrorCode = ErrorCode {
     code: "approval_out_of_scope",
     kind: ErrorKind::Forbidden,
-    description: "A delegated key may not sign this transaction, and the vault or x refused it before anything was signed: a delegated key signs only alone, no message of ID-67 at any depth and none that carries other messages, only types of its scope that the key it acts for granted it on the chain and whose grant has not expired, and only for an identity the chain has, with an active key.",
+    description: "The approval lies outside what may be delegated, and x or the vault refused it before anything was signed. A delegated key signs only alone, one MsgExec of which it is the grantee, carrying only types of its scope from the address of its identity's active key, which is the fee's granter and granted those types on the chain with grants that have not expired; no message of ID-67 at any depth and none that carries other messages; and only for an identity the chain has, with an active key. The vault grants only types it delegates, and grants its own delegated key only by its rules.",
 };
 
+/// A grant of the vault's keys to an address outside the vault's delegated keys without a term or
+/// for longer than 30 days (xvault-spec XV-15).
 pub const GRANT_TOO_LONG: ErrorCode = ErrorCode {
     code: "grant_too_long",
     kind: ErrorKind::Forbidden,
-    description: "The transaction grants an allowance without an expiration or for longer than 30 days, which the vault does not sign.",
+    description: "The transaction grants an address outside the vault's delegated keys a grant or an allowance without an expiration or for longer than 30 days, which the vault does not sign.",
 };
 
 pub const PLATFORM_WRAP_UNAVAILABLE: ErrorCode = ErrorCode {

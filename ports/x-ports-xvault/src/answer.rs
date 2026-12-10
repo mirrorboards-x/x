@@ -1,25 +1,47 @@
 //! The verification of the vault's answer to an approval (decision X-26). x gives out a
-//! signature only after it checked it as the chain will: the answer names the key asked for,
-//! and its signature is 64 bytes `r || s` with a low `s` that verifies with that key over the
-//! SHA-256 of exactly the bytes x sent. Anything else is `vault_signature_invalid`, and x signs
-//! nothing in its place.
+//! signature only after it checked it as the chain will: the answer has one signature of each
+//! key x asked for, in the order it asked, each naming its key, 64 bytes `r || s` with a low `s`
+//! that verifies with that key over the SHA-256 of exactly the bytes x sent for it. Anything else
+//! is `vault_signature_invalid`, and x signs nothing in its place.
 
 use k256::ecdsa::signature::Verifier as _;
 use k256::ecdsa::{Signature as EcdsaSignature, VerifyingKey};
 use x_core::{Failure, PublicKey};
 use x_ports::signer::failures::VAULT_SIGNATURE_INVALID;
-use x_ports::signer::{Approved, Signature, Signed};
+use x_ports::signer::{Approved, BytesToSign, Signature, Signed};
 
-/// The approval of the vault's `answer`, once it checks: `requested` is the key x asked to
-/// approve, `bytes` the `SignDoc` bytes it sent.
+/// The approval of the vault's `answer`, once it checks: `requested` is what x asked each key to
+/// sign, in the approval's order.
 pub fn verified(
+    requested: &[BytesToSign],
+    answer: &[xvault_client::Signature],
+) -> Result<Approved, Failure> {
+    if answer.len() != requested.len() {
+        return Err(VAULT_SIGNATURE_INVALID.failure(format!(
+            "the vault answered an approval of {} keys with {} signatures; x gives no signature",
+            requested.len(),
+            answer.len()
+        )));
+    }
+
+    let signatures = requested
+        .iter()
+        .zip(answer)
+        .map(|(asked, signed)| verified_one(&asked.public_key, &asked.bytes, signed))
+        .collect::<Result<Vec<_>, _>>()?;
+
+    Ok(Approved { signatures })
+}
+
+/// The signature of `requested` over `bytes` in the vault's `answer`, once it checks.
+fn verified_one(
     requested: &PublicKey,
     bytes: &[u8],
-    answer: &xvault_client::Approved,
-) -> Result<Approved, Failure> {
+    answer: &xvault_client::Signature,
+) -> Result<Signed, Failure> {
     let invalid = |problem: String| {
         VAULT_SIGNATURE_INVALID.failure(format!(
-            "the vault's answer to the approval with {requested} {problem}; x gives no signature"
+            "the vault's answer for the key {requested} {problem}; x gives no signature"
         ))
     };
 
@@ -42,11 +64,9 @@ pub fn verified(
         invalid("holds a signature that does not verify over the SHA-256 of the SignDoc".to_owned())
     })?;
 
-    Ok(Approved {
-        signatures: vec![Signed {
-            public_key: *requested,
-            signature: Signature(answer.signature),
-        }],
+    Ok(Signed {
+        public_key: *requested,
+        signature: Signature(answer.signature),
     })
 }
 
@@ -63,6 +83,7 @@ mod tests {
     use super::*;
 
     const BYTES: &[u8] = b"the bytes of a SignDoc";
+    const OTHER_BYTES: &[u8] = b"the bytes of another SignDoc";
 
     fn key(seed: u8) -> (SigningKey, PublicKey) {
         let signing = SigningKey::from_slice(&[seed; 32]).expect("a private key");
@@ -72,10 +93,18 @@ mod tests {
         (signing, public)
     }
 
-    fn answer(signing: &SigningKey, public: &PublicKey, bytes: &[u8]) -> xvault_client::Approved {
+    fn asked(public: &PublicKey, bytes: &[u8]) -> BytesToSign {
+        BytesToSign {
+            public_key: *public,
+            chain_id: "aura-local-1".to_owned(),
+            bytes: bytes.to_vec(),
+        }
+    }
+
+    fn answer(signing: &SigningKey, public: &PublicKey, bytes: &[u8]) -> xvault_client::Signature {
         let signature: EcdsaSignature = signing.sign(bytes);
 
-        xvault_client::Approved {
+        xvault_client::Signature {
             signature: signature.normalize_s().to_bytes().into(),
             public_key: *public.as_bytes(),
         }
@@ -86,7 +115,7 @@ mod tests {
         let (signing, public) = key(7);
         let answer = answer(&signing, &public, BYTES);
 
-        let approved = verified(&public, BYTES, &answer).unwrap();
+        let approved = verified(&[asked(&public, BYTES)], std::slice::from_ref(&answer)).unwrap();
 
         assert_eq!(
             approved.signatures,
@@ -94,6 +123,34 @@ mod tests {
                 public_key: public,
                 signature: Signature(answer.signature),
             }]
+        );
+    }
+
+    /// Two keys, each over its own `SignDoc`, come back in the order x asked.
+    #[test]
+    fn an_answer_of_two_keys_gives_their_signatures_in_the_list_s_order() {
+        let (first_signing, first) = key(7);
+        let (second_signing, second) = key(8);
+        let requested = [asked(&first, BYTES), asked(&second, OTHER_BYTES)];
+        let answered = [
+            answer(&first_signing, &first, BYTES),
+            answer(&second_signing, &second, OTHER_BYTES),
+        ];
+
+        let approved = verified(&requested, &answered).unwrap();
+
+        assert_eq!(
+            approved.signatures,
+            [
+                Signed {
+                    public_key: first,
+                    signature: Signature(answered[0].signature),
+                },
+                Signed {
+                    public_key: second,
+                    signature: Signature(answered[1].signature),
+                },
+            ]
         );
     }
 
@@ -105,20 +162,52 @@ mod tests {
         answered.public_key = *other.as_bytes();
         let signed_by_the_other = answer(&other_signing, &other, BYTES);
 
-        let named = verified(&public, BYTES, &answered).unwrap_err();
+        let named = verified(&[asked(&public, BYTES)], &[answered]).unwrap_err();
         let signed = verified(
-            &public,
-            BYTES,
-            &xvault_client::Approved {
+            &[asked(&public, BYTES)],
+            &[xvault_client::Signature {
                 public_key: *public.as_bytes(),
                 ..signed_by_the_other
-            },
+            }],
         )
         .unwrap_err();
 
         assert_eq!(named.code, "vault_signature_invalid");
         assert!(named.message.contains("names the key"), "{}", named.message);
         assert_eq!(signed.code, "vault_signature_invalid");
+    }
+
+    /// An answer with a signature too few or too many, or with the signatures of two keys
+    /// swapped, gives no signature at all.
+    #[test]
+    fn an_answer_not_of_each_key_in_the_list_s_order_is_vault_signature_invalid() {
+        let (first_signing, first) = key(7);
+        let (second_signing, second) = key(8);
+        let requested = [asked(&first, BYTES), asked(&second, OTHER_BYTES)];
+        let of_the_first = answer(&first_signing, &first, BYTES);
+        let of_the_second = answer(&second_signing, &second, OTHER_BYTES);
+
+        let too_few = verified(&requested, std::slice::from_ref(&of_the_first)).unwrap_err();
+        let too_many = verified(
+            &requested[..1],
+            &[of_the_first.clone(), of_the_second.clone()],
+        )
+        .unwrap_err();
+        let swapped = verified(&requested, &[of_the_second, of_the_first]).unwrap_err();
+
+        for refused in [&too_few, &too_many, &swapped] {
+            assert_eq!(refused.code, "vault_signature_invalid");
+        }
+        assert!(
+            too_few.message.contains("2 keys with 1"),
+            "{}",
+            too_few.message
+        );
+        assert!(
+            swapped.message.contains("names the key"),
+            "{}",
+            swapped.message
+        );
     }
 
     #[test]
@@ -128,12 +217,12 @@ mod tests {
         let low = low.normalize_s();
         let (r, s) = low.split_scalars();
         let high = EcdsaSignature::from_scalars(r, s.as_ref().neg()).unwrap();
-        let answered = xvault_client::Approved {
+        let answered = xvault_client::Signature {
             signature: high.to_bytes().into(),
             public_key: *public.as_bytes(),
         };
 
-        let refused = verified(&public, BYTES, &answered).unwrap_err();
+        let refused = verified(&[asked(&public, BYTES)], &[answered]).unwrap_err();
 
         assert_eq!(refused.code, "vault_signature_invalid");
         assert!(refused.message.contains("high s"), "{}", refused.message);
@@ -142,14 +231,14 @@ mod tests {
     #[test]
     fn a_signature_over_other_bytes_or_no_signature_is_vault_signature_invalid() {
         let (signing, public) = key(7);
-        let over_other_bytes = answer(&signing, &public, b"other bytes");
-        let no_signature = xvault_client::Approved {
+        let over_other_bytes = answer(&signing, &public, OTHER_BYTES);
+        let no_signature = xvault_client::Signature {
             signature: [0; 64],
             public_key: *public.as_bytes(),
         };
 
-        let other = verified(&public, BYTES, &over_other_bytes).unwrap_err();
-        let none = verified(&public, BYTES, &no_signature).unwrap_err();
+        let other = verified(&[asked(&public, BYTES)], &[over_other_bytes]).unwrap_err();
+        let none = verified(&[asked(&public, BYTES)], &[no_signature]).unwrap_err();
 
         assert_eq!(other.code, "vault_signature_invalid");
         assert!(

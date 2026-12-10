@@ -93,9 +93,8 @@ pub trait SignerUnderTest {
 
     /// The label of a second key the signer holds, which signs for
     /// [`SignerUnderTest::chain_id`] too, for the promise that a list of two keys gets a signature
-    /// of each; `None` for a signer that approves one key per transaction, the vault today, whose
-    /// list of several keys gets no signature.
-    fn second_label(&self) -> Option<KeyLabel>;
+    /// of each.
+    fn second_label(&self) -> KeyLabel;
 
     /// A chain the signer approves transactions for, one the key's [`SignsFor`](x_ports::signer::SignsFor) admits.
     fn chain_id(&self) -> String;
@@ -217,8 +216,12 @@ fn sign_doc_of(
 
 /// The approval of `transaction` for the chain `chain_id` by `signers`, in their order, each a
 /// signer of the auth info in `SIGN_MODE_DIRECT`, each `SignDoc` with the account number of its
-/// place.
-fn approval_of(transaction: &SuiteTransaction, signers: &[PublicKey], chain_id: &str) -> Approval {
+/// place. A signer's own tests take it too, for a transaction of their own.
+pub fn approval_of(
+    transaction: &SuiteTransaction,
+    signers: &[PublicKey],
+    chain_id: &str,
+) -> Approval {
     let signer_infos: Vec<SignerInfo> = signers
         .iter()
         .map(|signer| signer_info(signer, SignMode::Direct))
@@ -514,14 +517,12 @@ pub async fn an_approval_succeeds_exactly_for_a_chain_the_listing_admits(
 }
 
 /// A list of the key and a key the signer lacks, both signers of a transaction that checks, gets
-/// no signature at all, in either order: `key_not_found`, or `approval_invalid` from a signer
-/// that approves one key per transaction.
+/// no signature at all, in either order: `key_not_found`.
 pub async fn a_list_with_a_key_the_signer_lacks_gets_no_signature(
     under_test: &mut dyn SignerUnderTest,
 ) -> Result<(), Broken> {
     let signer = under_test.signer();
     let key = signer.key(&under_test.label()).await?.public_key;
-    let refusals = [KEY_NOT_FOUND.code, APPROVAL_INVALID.code];
 
     for signers in [[key, nobodys_key()], [nobodys_key(), key]] {
         let outcome: Result<Approved, Failure> = signer
@@ -535,12 +536,10 @@ pub async fn a_list_with_a_key_the_signer_lacks_gets_no_signature(
                     approved.signatures.len()
                 )));
             }
-            Err(failure) => expect(
-                refusals.contains(&failure.code.as_str()),
-                &format!(
-                    "the refusal is key_not_found or approval_invalid, and it is {}",
-                    failure.code
-                ),
+            Err(failure) => expect_equal(
+                "the code of a list with a key the signer lacks",
+                failure.code.as_str(),
+                KEY_NOT_FOUND.code,
             )?,
         }
     }
@@ -548,18 +547,15 @@ pub async fn a_list_with_a_key_the_signer_lacks_gets_no_signature(
     Ok(())
 }
 
-/// A list of two keys the signer holds gets a signature of each, in the list's order, each over
-/// its own `SignDoc`, whichever key comes first. A signer without a second key
-/// ([`SignerUnderTest::second_label`]) skips the promise.
+/// A list of two keys the signer holds ([`SignerUnderTest::label`] and
+/// [`SignerUnderTest::second_label`]) gets a signature of each, in the list's order, each over its
+/// own `SignDoc`, whichever key comes first.
 pub async fn a_list_of_two_keys_gets_a_signature_of_each_in_its_order(
     under_test: &mut dyn SignerUnderTest,
 ) -> Result<(), Broken> {
-    let Some(second_label) = under_test.second_label() else {
-        return Ok(());
-    };
     let signer = under_test.signer();
     let first = signer.key(&under_test.label()).await?.public_key;
-    let second = signer.key(&second_label).await?.public_key;
+    let second = signer.key(&under_test.second_label()).await?.public_key;
     expect(first != second, "the second key is another key")?;
 
     for signers in [[first, second], [second, first]] {

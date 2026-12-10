@@ -23,6 +23,9 @@ x-ports = { path = "../../framework/x-ports" }
 xvault-client = { path = "../../../../mirrorboards-xvault/xvault/clients/xvault-client" }
 
 [dev-dependencies]
+# The messages of a delegated key's transaction: `MsgExec` and what it carries.
+aura-chain-sdk = { path = "../../../../mirrorboards-aura/aura-chain-sdk/rs" }
+pbjson-types = "0.7"
 # The suite's SignDoc as the bytes a signature covers.
 prost = "0.13"
 tempfile = "3"

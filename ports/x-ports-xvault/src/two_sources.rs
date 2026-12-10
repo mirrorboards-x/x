@@ -10,10 +10,11 @@
 //! - Every other refusal of the vault ends the call: `vault_locked` with a message that says to
 //!   run `xvault unlock`.
 //! - An approval goes to the source that holds the keys of its signers; a list with keys of both
-//!   sources is two approvals, the vault's first, then the other source's, each with that
-//!   source's keys in the list's order, and the signatures come back in the list's order. Every
-//!   key is found in its source before either is asked, and a refusal of either ends the
-//!   approval without a signature.
+//!   sources is two approvals of the one transaction, the vault's first, then the other
+//!   source's, each with that source's keys in the list's order, and the signatures come back in
+//!   the list's order. The vault shows the other source's keys as the transaction's other
+//!   signers (XV-63). Every key is found in its source before either is asked, and a refusal of
+//!   either ends the approval without a signature.
 //!
 //! The two sources do not look at networks: the call flow refuses a key whose listing does not
 //! sign for the call's chain (`signs_for`), and each source refuses its own.
