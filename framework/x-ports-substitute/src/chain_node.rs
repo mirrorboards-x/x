@@ -12,18 +12,20 @@
 //!
 //! The ante handler runs in the SDK's order (`x/auth/ante/ante.go`): one signature for each
 //! signer of the messages, in their order, each once (`MsgSend`'s is its sender, a module
-//! message's is what its handler names); the fee taken from the first signer, the fee payer,
-//! unless it is zero; the signer infos, one per signer, and for every signer first its public
-//! key and its account (`SetPubKeyDecorator`), then for every signer its sequence and its
-//! signature (`SigVerificationDecorator`); its gas within the transaction's limit; then the
+//! message's is what its handler names, `MsgExec`'s its grantee); Aura's refusal of a message of
+//! ID-67 inside a `MsgExec` ([`OUTSIDE_AUTHZ`]); the fee taken from the first signer, the fee
+//! payer, unless it is zero, or with `fee.granter` from the granter, through the allowance it
+//! gave the first signer (module `feegrant`); the signer infos, one per signer, and for every
+//! signer first its public key and its account (`SetPubKeyDecorator`), then for every signer its
+//! sequence and its signature (`SigVerificationDecorator`); its gas within the transaction's limit; then the
 //! sequences move on. A failure of any step writes nothing. A transaction is atomic, as on the
 //! chain: a refusal of one message puts back the state of every message before it, the node's
 //! accounts and every module's state ([`SubstituteNode::keep_module_state`]); only what the ante
 //! handler wrote, the sequence and the fee, stays.
 //!
-//! A transaction uses [`GAS_BASE`] and [`GAS_PER_MESSAGE`] for each message, in a simulation and
-//! in its block, but a simulation without a fee uses [`GAS_OF_THE_FEE_DEDUCTION`] less: the ante
-//! handler takes no zero fee. Of [`GAS_BASE`], the ante handler uses [`GAS_OF_THE_ANTE_HANDLER`].
+//! A transaction uses [`GAS_BASE`] and [`GAS_PER_MESSAGE`] for each message, a message a
+//! `MsgExec` carries included, in a simulation and in its block, but a simulation without a fee
+//! uses [`GAS_OF_THE_FEE_DEDUCTION`] less: the ante handler takes no zero fee. Of [`GAS_BASE`], the ante handler uses [`GAS_OF_THE_ANTE_HANDLER`].
 //! A transaction whose limit the ante handler's gas passes is refused with the SDK's `out of gas`
 //! by the ante handler, at `check_tx` as on the chain, and nothing is written. One whose limit
 //! only its messages pass is refused in its block with `out of gas` after the ante handler: the
@@ -35,13 +37,40 @@
 //! signer's `acc_seq` and `signature`. A refusal of the ante handler itself in the block carries
 //! none (`baseapp.runTx`). The messages emit no events of their own.
 //!
-//! The auth module's `Account`, the bank's `AllBalances` and `MsgSend` and the tx service's
-//! `Simulate` are built in; a test answers any other query and message with typed handlers
+//! The auth module's `Account`, the bank's `AllBalances` and `MsgSend`, the tx service's
+//! `Simulate`, and `x/authz` and `x/feegrant` with their messages and queries (modules `authz`
+//! and `feegrant`) are built in. `MsgExec` runs its messages by their own signers, the granter,
+//! through the same handlers as a transaction's messages, and its response holds the protobuf of
+//! each of their responses.
+//!
+//! Time passes as on the chain. The node's time is its last block's, which `status` shows: a
+//! simulation, a query and `check_tx` run at it, after that block's `x/authz` `BeginBlocker` and
+//! `x/feegrant` `EndBlocker` dropped what expired before it, so they never see an expired grant
+//! or allowance, only none (`authorization not found`, `fee-grant not found`). A transaction's
+//! block comes [`BLOCK_INTERVAL_SECONDS`] later: its `BeginBlocker` drops the grants that expired
+//! before its time, its transaction runs at it, where an allowance that expired between the two
+//! blocks is `fee allowance expired`, and its `EndBlocker` drops such allowances. A test moves
+//! the time with a block without transactions ([`SubstituteNode::commit_block_at`]).
+//!
+//! A test answers any other query and message with typed handlers
 //! ([`SubstituteNode::answer_query`], [`SubstituteNode::answer_message`]) that refuse with a
 //! [`NodeRefusal`], a registered error wrapped with a message as `errorsmod.Wrapf` makes it. A
 //! message's handler takes what the message costs from an account through the node's [`Bank`].
 //! A list answers [`PAGE_LIMIT`] items a page, as the SDK does, and names the next page in
 //! `next_key`.
+
+mod authz;
+mod feegrant;
+
+pub use self::authz::{
+    AUTHZ_AUTHORIZATION_EXPIRED, AUTHZ_GRANTEE_IS_GRANTER, AUTHZ_INVALID_EXPIRATION_TIME,
+    AUTHZ_NO_AUTHORIZATION_FOUND, GRANTEE_GRANTS, GRANTER_GRANTS, GRANTS,
+};
+pub use self::feegrant::{
+    ALLOWANCE, ALLOWANCES, ALLOWANCES_BY_GRANTER, FEEGRANT_FEE_LIMIT_EXCEEDED,
+    FEEGRANT_FEE_LIMIT_EXPIRED, FEEGRANT_MESSAGE_NOT_ALLOWED, FEEGRANT_NO_ALLOWANCE,
+    FEEGRANT_NO_MESSAGES,
+};
 
 use std::cell::RefCell;
 use std::collections::{BTreeMap, VecDeque};
@@ -68,16 +97,21 @@ use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD as BASE64;
 use k256::ecdsa::signature::Verifier as _;
 use k256::ecdsa::{Signature as EcdsaSignature, VerifyingKey};
-use pbjson_types::Any;
+use pbjson_types::{Any, Timestamp};
 use prost::{Message, Name};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use x_core::{Address, PublicKey};
+use x_ports::chain::delegation::OUTSIDE_AUTHZ;
 use x_ports::chain::{
     ACCOUNT, AccountType, ChainRefusal, QueryMethod, RegisteredError, SDK_CODESPACE, SIMULATE,
 };
+use x_ports::clock::UnixTime;
 use x_ports::network::HttpAnswer;
 
+use self::authz::StoredGrant;
+use self::feegrant::FeegrantStore;
+use crate::clock::START_SECONDS;
 use crate::network::{ReceivedCall, ServerAnswer, SubstituteServer};
 
 /// The gas a transaction uses, in a simulation and in its block: a base, which holds the gas of
@@ -94,6 +128,10 @@ pub const GAS_OF_THE_FEE_DEDUCTION: u64 = 15_000;
 /// the message, 2026-12-09).
 pub const GAS_OF_THE_ANTE_HANDLER: u64 = 30_000;
 
+/// How much later than the last block the block of a transaction comes, in seconds; the blocks
+/// of `aura-local-1` are about one second apart (2026-12-10).
+pub const BLOCK_INTERVAL_SECONDS: i64 = 1;
+
 /// The fee collector's module account on every Aura chain, where the ante handler sends a fee.
 pub const FEE_COLLECTOR: &str = "aura17xpfvakm2amg962yls6f84z3kell8c5lt05zfy";
 
@@ -106,8 +144,9 @@ pub const PAGE_LIMIT: usize = 100;
 /// Where a refusal of a simulation says it was made; the chain names a Go file and line there.
 const PLACE: &str = "x-ports-substitute/src/chain_node.rs";
 
-/// The gRPC code an error was registered with (`errorsmod.RegisterWithGRPCCode`), which
-/// decides the SDK's error a query answers it with.
+/// The gRPC code an error was registered with (`errorsmod.RegisterWithGRPCCode`, `Unknown` for
+/// `errorsmod.Register`), or the code of a gRPC status a query's handler makes itself; it decides
+/// the SDK's error a query answers it with (`baseapp.gRPCErrorToSDKError`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum GrpcCode {
     NotFound,
@@ -116,7 +155,53 @@ pub enum GrpcCode {
     PermissionDenied,
     FailedPrecondition,
     Unauthenticated,
+    Internal,
     Unknown,
+}
+
+impl GrpcCode {
+    /// The code's name, as a gRPC status writes it.
+    fn name(self) -> &'static str {
+        match self {
+            Self::NotFound => "NotFound",
+            Self::InvalidArgument => "InvalidArgument",
+            Self::AlreadyExists => "AlreadyExists",
+            Self::PermissionDenied => "PermissionDenied",
+            Self::FailedPrecondition => "FailedPrecondition",
+            Self::Unauthenticated => "Unauthenticated",
+            Self::Internal => "Internal",
+            Self::Unknown => "Unknown",
+        }
+    }
+
+    /// The SDK's error a query answers an error of this code with (`gRPCErrorToSDKError`).
+    fn sdk_error(self) -> NodeError {
+        match self {
+            Self::NotFound => SDK_KEY_NOT_FOUND,
+            Self::InvalidArgument | Self::FailedPrecondition => SDK_INVALID_REQUEST,
+            Self::Unauthenticated => SDK_UNAUTHORIZED,
+            Self::AlreadyExists | Self::PermissionDenied | Self::Internal | Self::Unknown => {
+                SDK_UNKNOWN_REQUEST
+            }
+        }
+    }
+
+    /// A gRPC status of this code with `message`, which a query's handler made itself
+    /// (`status.Error`), as the query answers it: the SDK's error of the code, wrapping the
+    /// status's text, `rpc error: code = <code> desc = <message>`.
+    fn status_refusal(self, message: &str) -> ChainRefusal {
+        let sdk = self.sdk_error().registered;
+
+        ChainRefusal {
+            codespace: sdk.codespace.to_owned(),
+            code: sdk.code,
+            log: format!(
+                "rpc error: code = {} desc = {message}: {}",
+                self.name(),
+                sdk.description
+            ),
+        }
+    }
 }
 
 /// An error of the chain the node refuses with: as registered, and its gRPC code.
@@ -167,6 +252,8 @@ pub const SDK_INVALID_COINS: NodeError =
 pub const SDK_KEY_NOT_FOUND: NodeError = NodeError::sdk(22, "key not found", GrpcCode::NotFound);
 pub const SDK_WRONG_SEQUENCE: NodeError =
     NodeError::sdk(32, "incorrect account sequence", GrpcCode::Unknown);
+pub const SDK_INVALID_TYPE: NodeError = NodeError::sdk(29, "invalid type", GrpcCode::Unknown);
+pub const SDK_NOT_FOUND: NodeError = NodeError::sdk(38, "not found", GrpcCode::Unknown);
 
 /// A refusal on the node: an error wrapped with a message.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -186,14 +273,7 @@ impl NodeRefusal {
 
     /// The refusal as a query answers it: the SDK's error of its gRPC code, wrapping its text.
     fn of_query(&self) -> ChainRefusal {
-        let sdk = match self.error.grpc {
-            GrpcCode::NotFound => SDK_KEY_NOT_FOUND,
-            GrpcCode::InvalidArgument | GrpcCode::FailedPrecondition => SDK_INVALID_REQUEST,
-            GrpcCode::Unauthenticated => SDK_UNAUTHORIZED,
-            GrpcCode::AlreadyExists | GrpcCode::PermissionDenied | GrpcCode::Unknown => {
-                SDK_UNKNOWN_REQUEST
-            }
-        };
+        let sdk = self.error.grpc.sdk_error();
 
         ChainRefusal {
             codespace: sdk.registered.codespace.to_owned(),
@@ -312,9 +392,14 @@ struct IncludedTx {
 struct NodeState {
     chain_id: String,
     height: u64,
-    block_time: String,
+    /// The time of the last block.
+    block_time: UnixTime,
     version: String,
     accounts: BTreeMap<String, NodeAccount>,
+    /// The grants of `x/authz`.
+    grants: Vec<StoredGrant>,
+    /// The store of `x/feegrant`.
+    feegrant: FeegrantStore,
     queries: BTreeMap<String, QueryHandler>,
     messages: BTreeMap<String, MessageHandlers>,
     txs: BTreeMap<String, IncludedTx>,
@@ -350,6 +435,8 @@ impl Bank<'_> {
 /// What a transaction's messages may change, saved before them.
 struct SavedState {
     accounts: BTreeMap<String, NodeAccount>,
+    grants: Vec<StoredGrant>,
+    feegrant: FeegrantStore,
     modules: Vec<RestoreState>,
 }
 
@@ -409,9 +496,14 @@ impl SubstituteNode {
             state: RefCell::new(NodeState {
                 chain_id: chain_id.to_owned(),
                 height,
-                block_time: "2026-12-08T12:00:00.000000000Z".to_owned(),
+                block_time: UnixTime {
+                    seconds: START_SECONDS,
+                    nanoseconds: 0,
+                },
                 version: "0.38.26".to_owned(),
                 accounts: BTreeMap::new(),
+                grants: Vec::new(),
+                feegrant: FeegrantStore::default(),
                 queries: BTreeMap::new(),
                 messages: BTreeMap::new(),
                 txs: BTreeMap::new(),
@@ -442,6 +534,72 @@ impl SubstituteNode {
 
     pub fn account(&self, address: &Address) -> Option<NodeAccount> {
         self.state.borrow().accounts.get(address.as_str()).cloned()
+    }
+
+    /// The time of the last block, at which a simulation, a query and `check_tx` run; at first
+    /// the steered clock's start, 2026-12-08T12:00:00Z. A transaction's block comes
+    /// [`BLOCK_INTERVAL_SECONDS`] later.
+    pub fn block_time(&self) -> UnixTime {
+        self.state.borrow().block_time
+    }
+
+    /// Commits a block without transactions at `time`: `x/authz`'s `BeginBlocker` and
+    /// `x/feegrant`'s `EndBlocker` drop what expired before it, and it becomes the node's time.
+    ///
+    /// # Panics
+    ///
+    /// When `time` is not after the last block's, as CometBFT never makes it.
+    pub fn commit_block_at(&self, time: UnixTime) {
+        assert!(
+            time > self.block_time(),
+            "a block comes after the last block"
+        );
+        self.begin_block(time);
+        self.end_block();
+    }
+
+    /// The start of a block at `time`: its height and time, and `x/authz`'s `BeginBlocker`.
+    fn begin_block(&self, time: UnixTime) -> u64 {
+        let height = {
+            let mut state = self.state.borrow_mut();
+            state.height += 1;
+            state.block_time = time;
+
+            state.height
+        };
+        self.drop_expired_grants();
+
+        height
+    }
+
+    /// The end of a block: `x/feegrant`'s `EndBlocker`.
+    fn end_block(&self) {
+        self.drop_expired_allowances();
+    }
+
+    /// Creates the account of `address` with the next account number when it has none, as
+    /// `NewAccountWithAddress` does for a grantee.
+    fn create_account(&self, address: &Address) {
+        let mut state = self.state.borrow_mut();
+        let next_number = next_account_number(&state.accounts);
+
+        state
+            .accounts
+            .entry(address.as_str().to_owned())
+            .or_insert_with(|| NodeAccount::base(next_number, 0, Vec::new()));
+    }
+
+    /// Whether the node runs messages of the type `type_url`, as the message router knows it.
+    fn handles(&self, type_url: &str) -> bool {
+        let probe = Any {
+            type_url: type_url.to_owned(),
+            value: Default::default(),
+        };
+
+        type_url == MsgSend::type_url()
+            || authz::signer_of(&probe).is_some()
+            || feegrant::signer_of(&probe).is_some()
+            || self.state.borrow().messages.contains_key(type_url)
     }
 
     /// How many looks for a new transaction see nothing before it is in a block; `u32::MAX`
@@ -537,7 +695,7 @@ impl SubstituteNode {
             "node_info": {"network": state.chain_id, "version": state.version},
             "sync_info": {
                 "latest_block_height": state.height.to_string(),
-                "latest_block_time": state.block_time,
+                "latest_block_time": state.block_time.to_string(),
             },
         })
     }
@@ -552,6 +710,10 @@ impl SubstituteNode {
             "/cosmos.bank.v1beta1.Query/AllBalances" => self
                 .query_balances(&data)
                 .map_err(|refusal| refusal.of_query()),
+            path if let Some(answer) = self.query_authz(path, &data) => {
+                answer.map_err(|refusal| refusal.of_query())
+            }
+            path if let Some(answer) = self.query_feegrant(path, &data) => answer,
             _ => {
                 let handler = self.state.borrow().queries.get(path).cloned();
 
@@ -583,15 +745,9 @@ impl SubstituteNode {
         let request = QueryAccountRequest::decode(data).unwrap_or_default();
         let state = self.state.borrow();
 
-        // The auth module answers a missing account with a gRPC status of its own, which the
-        // query wraps in the SDK's `key not found`.
+        // The auth module answers a missing account with a gRPC status `NotFound` of its own.
         let account = state.accounts.get(&request.address).ok_or_else(|| {
-            SDK_KEY_NOT_FOUND
-                .wrap(format!(
-                    "rpc error: code = NotFound desc = account {} not found",
-                    request.address
-                ))
-                .of_query_as_is()
+            GrpcCode::NotFound.status_refusal(&format!("account {} not found", request.address))
         })?;
 
         Ok(QueryAccountResponse {
@@ -637,7 +793,7 @@ impl SubstituteNode {
         let scripted = self.state.borrow_mut().scripted_gas.pop_front();
         let gas_used = scripted.unwrap_or_else(|| gas_of(&checked));
         let saved = self.save_state();
-        self.state.borrow_mut().accounts = checked.accounts.clone();
+        self.keep_what_the_ante_handler_wrote(&checked);
         let ran = self.run_messages(&checked);
         self.restore_state(saved);
         ran.map_err(|failure| failure.of_simulation(gas_used))?;
@@ -695,17 +851,17 @@ impl SubstituteNode {
             ));
         }
 
-        // DeductFeeDecorator: the first signer pays the fee, unless it is zero.
+        // Aura's decorator of ID-67: no message of the list inside a `MsgExec`, at any depth.
+        refuse_what_authz_never_executes(&body.messages)
+            .map_err(|refusal| TxFailure::of(&refusal))?;
+
+        // DeductFeeDecorator: the first signer pays the fee, unless it is zero, or the fee
+        // granter does through the allowance it gave the first signer.
         let state = self.state.borrow();
         let mut accounts = state.accounts.clone();
-        let payer = &signers[0];
-        if !accounts.contains_key(payer) {
-            return Err(refuse(
-                SDK_UNKNOWN_ADDRESS,
-                format!("fee payer address: {payer} does not exist"),
-            ));
-        }
+        let mut feegrant = state.feegrant.clone();
         let fee = auth_info.fee.unwrap_or_default();
+        let mut amounts = Vec::new();
         for coin in &fee.amount {
             let amount = coin.amount.parse::<u128>().map_err(|_| {
                 refuse(
@@ -713,7 +869,41 @@ impl SubstituteNode {
                     format!("the fee {:?} is no amount", coin.amount),
                 )
             })?;
-            take_from(&mut accounts, payer, &coin.denom, amount)
+            amounts.push((coin.denom.clone(), amount));
+        }
+        let first_signer = &signers[0];
+        let payer = match fee.granter.as_str() {
+            "" => first_signer.clone(),
+            granter if granter == first_signer => granter.to_owned(),
+            granter => {
+                let types: Vec<String> = body
+                    .messages
+                    .iter()
+                    .map(|message| message.type_url.clone())
+                    .collect();
+                feegrant
+                    .use_granted_fees(granter, first_signer, &amounts, &types, state.block_time)
+                    .map_err(|refusal| {
+                        TxFailure::of(&NodeRefusal {
+                            message: format!(
+                                "{granter} does not allow to pay fees for {first_signer}: {}",
+                                refusal.message
+                            ),
+                            ..refusal
+                        })
+                    })?;
+
+                granter.to_owned()
+            }
+        };
+        if !accounts.contains_key(&payer) {
+            return Err(refuse(
+                SDK_UNKNOWN_ADDRESS,
+                format!("fee payer address: {payer} does not exist"),
+            ));
+        }
+        for (denom, amount) in &amounts {
+            take_from(&mut accounts, &payer, denom, *amount)
                 .map_err(|refusal| refuse(SDK_INSUFFICIENT_FUNDS, refusal.text()))?;
         }
 
@@ -765,7 +955,7 @@ impl SubstituteNode {
 
         // SigVerificationDecorator: every signer's sequence, and its signature outside a
         // simulation.
-        let mut events = fee_events(payer, &fee);
+        let mut events = fee_events(&payer, &fee);
         let signed = auth_info.signer_infos.iter().zip(&signers).zip(&keys);
         for (index, ((signer_info, signer), key)) in signed.enumerate() {
             let account = &accounts[signer];
@@ -842,6 +1032,7 @@ impl SubstituteNode {
             messages: body.messages,
             fee,
             accounts,
+            feegrant,
             events,
         })
     }
@@ -855,6 +1046,10 @@ impl SubstituteNode {
             return Ok(send.from_address);
         }
 
+        if let Some(signer) = authz::signer_of(message).or_else(|| feegrant::signer_of(message)) {
+            return signer;
+        }
+
         let handlers = self.state.borrow().messages.get(&message.type_url).cloned();
         let handlers = handlers.ok_or_else(|| {
             SDK_UNKNOWN_REQUEST.wrap(format!("no message handler found for {}", message.type_url))
@@ -864,19 +1059,59 @@ impl SubstituteNode {
         (handlers.signer)(message)
     }
 
+    /// Runs one message by its own signer: the bank's `MsgSend`, a message of `x/authz` or
+    /// `x/feegrant`, or a module's message by its handler.
+    fn deliver_message(&self, message: &Any) -> Result<Any, NodeRefusal> {
+        if message.type_url == MsgSend::type_url() {
+            return decode_send(message).and_then(|send| self.send(&send));
+        }
+        if let Some(delivered) = self
+            .deliver_authz(message)
+            .or_else(|| self.deliver_feegrant(message))
+        {
+            return delivered;
+        }
+
+        let handlers = self.state.borrow().messages.get(&message.type_url).cloned();
+        let handlers = handlers.ok_or_else(|| {
+            SDK_UNKNOWN_REQUEST.wrap(format!("unrecognized message route: {}", message.type_url))
+        })?;
+        let signer = (handlers.signer)(message).and_then(|signer| {
+            Address::parse(&signer).map_err(|reason| SDK_INVALID_ADDRESS.wrap(reason))
+        })?;
+        let bank = Bank { state: &self.state };
+
+        (handlers.deliver)(&signer, &bank, message)
+    }
+
+    /// Keeps what the ante handler of `checked` wrote: the accounts, with the fee taken and the
+    /// sequences moved on, and the allowance that paid the fee.
+    fn keep_what_the_ante_handler_wrote(&self, checked: &CheckedTx) {
+        let mut state = self.state.borrow_mut();
+        state.accounts = checked.accounts.clone();
+        state.feegrant = checked.feegrant.clone();
+    }
+
     /// The node's accounts and every module's state, before a transaction's messages.
     fn save_state(&self) -> SavedState {
         let state = self.state.borrow();
 
         SavedState {
             accounts: state.accounts.clone(),
+            grants: state.grants.clone(),
+            feegrant: state.feegrant.clone(),
             modules: state.module_states.iter().map(|save| save()).collect(),
         }
     }
 
     /// Puts back what [`SubstituteNode::save_state`] saved.
     fn restore_state(&self, saved: SavedState) {
-        self.state.borrow_mut().accounts = saved.accounts;
+        {
+            let mut state = self.state.borrow_mut();
+            state.accounts = saved.accounts;
+            state.grants = saved.grants;
+            state.feegrant = saved.feegrant;
+        }
         for restore in saved.modules {
             restore();
         }
@@ -885,22 +1120,13 @@ impl SubstituteNode {
     /// Runs the messages in order; the first refusal is the transaction's. The caller saved
     /// the state before and puts it back after a refusal.
     fn run_messages(&self, checked: &CheckedTx) -> Result<Vec<Any>, TxFailure> {
-        let bank = Bank { state: &self.state };
         let mut responses = Vec::new();
 
         for (index, message) in checked.messages.iter().enumerate() {
-            let response = if message.type_url == MsgSend::type_url() {
-                decode_send(message).and_then(|send| self.send(&send))
-            } else {
-                let handlers = self.state.borrow().messages.get(&message.type_url).cloned();
-                let handlers = handlers.expect("the ante handler found a handler of every message");
-                let signer = (handlers.signer)(message).and_then(|signer| {
-                    Address::parse(&signer).map_err(|reason| SDK_INVALID_ADDRESS.wrap(reason))
-                });
-
-                signer.and_then(|signer| (handlers.deliver)(&signer, &bank, message))
-            };
-            responses.push(response.map_err(|refusal| TxFailure::of_message(index, &refusal))?);
+            let response = self
+                .deliver_message(message)
+                .map_err(|refusal| TxFailure::of_message(index, &refusal))?;
+            responses.push(response);
         }
 
         Ok(responses)
@@ -920,12 +1146,7 @@ impl SubstituteNode {
             )?;
         }
 
-        let next_number = state
-            .accounts
-            .values()
-            .map(|account| account.account_number)
-            .max()
-            .map_or(0, |number| number + 1);
+        let next_number = next_account_number(&state.accounts);
         let recipient = state
             .accounts
             .entry(send.to_address.clone())
@@ -970,31 +1191,32 @@ impl SubstituteNode {
         json!({"code": 0, "data": "", "log": "", "codespace": "", "hash": hash})
     }
 
-    /// Puts the transaction into the next block: the ante handler runs again, and what it wrote,
-    /// the fee taken and the sequence moved on, stays; a failure of it writes nothing. A
+    /// Puts the transaction into the next block, [`BLOCK_INTERVAL_SECONDS`] after the last:
+    /// the ante handler runs again at the block's time, and what it wrote, the fee taken and the
+    /// sequence moved on, stays; a failure of it writes nothing and keeps none of its events. A
     /// transaction that uses more gas than its limit is refused with `out of gas`, and otherwise
     /// its messages run in order. The first refusal is the transaction's and puts back what its
     /// messages changed.
     fn deliver(&self, hash: String, tx: Vec<u8>) {
-        let (height, looks) = {
-            let mut state = self.state.borrow_mut();
-            state.height += 1;
+        let last = self.block_time();
+        let height = self.begin_block(UnixTime {
+            seconds: last.seconds + BLOCK_INTERVAL_SECONDS,
+            nanoseconds: last.nanoseconds,
+        });
+        let looks = self.state.borrow().looks_before_inclusion;
 
-            (state.height, state.looks_before_inclusion)
-        };
-
-        // A refusal of the ante handler in the block writes nothing and keeps none of its events.
         let result = match self.ante(&tx, Execution::Block) {
             Err(failure) => refused_in_block(&failure, 0, 0, &[]),
             Ok(checked) => {
-                {
-                    let mut state = self.state.borrow_mut();
-                    state.accounts = checked.accounts.clone();
-                    state.delivered_fees.push(checked.fee.clone());
-                }
+                self.keep_what_the_ante_handler_wrote(&checked);
+                self.state
+                    .borrow_mut()
+                    .delivered_fees
+                    .push(checked.fee.clone());
                 self.run_in_block(&checked)
             }
         };
+        self.end_block();
 
         self.state.borrow_mut().txs.insert(
             hash,
@@ -1205,8 +1427,8 @@ fn fee_events(payer: &str, fee: &Fee) -> Vec<Value> {
     events
 }
 
-/// The gas a transaction uses: [`GAS_BASE`] and [`GAS_PER_MESSAGE`] for each message, less
-/// [`GAS_OF_THE_FEE_DEDUCTION`] when its fee is zero.
+/// The gas a transaction uses: [`GAS_BASE`] and [`GAS_PER_MESSAGE`] for each message, a message
+/// a `MsgExec` carries too, less [`GAS_OF_THE_FEE_DEDUCTION`] when its fee is zero.
 fn gas_of(checked: &CheckedTx) -> u64 {
     let fee_deduction = if pays_a_fee(&checked.fee) {
         0
@@ -1214,7 +1436,78 @@ fn gas_of(checked: &CheckedTx) -> u64 {
         GAS_OF_THE_FEE_DEDUCTION
     };
 
-    GAS_BASE + GAS_PER_MESSAGE * checked.messages.len() as u64 - fee_deduction
+    GAS_BASE + GAS_PER_MESSAGE * messages_in(&checked.messages) - fee_deduction
+}
+
+/// How many messages `messages` are, with those each `MsgExec` carries, at any depth.
+fn messages_in(messages: &[Any]) -> u64 {
+    messages
+        .iter()
+        .map(|message| 1 + messages_in(&authz::inner_messages(message)))
+        .sum()
+}
+
+/// Aura's ante decorator of ID-67 (aura-spec, `identities.typ`): the transaction must not carry
+/// a message of the list ([`OUTSIDE_AUTHZ`]) inside a `MsgExec`, at any depth. `aura-node` has
+/// no such decorator yet; aura-spec names Evmos's `AuthzLimiterDecorator` as its model, whose
+/// refusal the substitute gives: the SDK's `unauthorized` with `found disabled msg type: <type>`.
+fn refuse_what_authz_never_executes(messages: &[Any]) -> Result<(), NodeRefusal> {
+    fn inside_exec(messages: &[Any]) -> Result<(), NodeRefusal> {
+        for message in messages {
+            if OUTSIDE_AUTHZ.contains(&message.type_url.as_str()) {
+                return Err(
+                    SDK_UNAUTHORIZED.wrap(format!("found disabled msg type: {}", message.type_url))
+                );
+            }
+            inside_exec(&authz::inner_messages(message))?;
+        }
+
+        Ok(())
+    }
+
+    for message in messages {
+        inside_exec(&authz::inner_messages(message))?;
+    }
+
+    Ok(())
+}
+
+/// The number the next new account gets.
+fn next_account_number(accounts: &BTreeMap<String, NodeAccount>) -> u64 {
+    accounts
+        .values()
+        .map(|account| account.account_number)
+        .max()
+        .map_or(0, |number| number + 1)
+}
+
+/// A message as an `Any` of its type.
+fn any_of<M: Message + Name>(message: &M) -> Any {
+    Any {
+        type_url: M::type_url(),
+        value: message.encode_to_vec().into(),
+    }
+}
+
+/// The message of the type `M` in `any`: the SDK's `tx parse error` when it is none.
+fn decode_any<M: Message + Name + Default>(any: &Any) -> Result<M, NodeRefusal> {
+    M::decode(any.value.as_ref())
+        .map_err(|error| SDK_TX_DECODE.wrap(format!("the message is no {}: {error}", M::NAME)))
+}
+
+/// The request of a query: the SDK's `invalid request` when it is no protobuf of its type.
+fn decode_request<M: Message + Default>(data: &[u8]) -> Result<M, NodeRefusal> {
+    M::decode(data).map_err(|error| {
+        SDK_INVALID_REQUEST.wrap(format!("the request is no protobuf of its type: {error}"))
+    })
+}
+
+/// A protobuf timestamp as a moment.
+fn time_of(timestamp: &Timestamp) -> UnixTime {
+    UnixTime {
+        seconds: timestamp.seconds,
+        nanoseconds: u32::try_from(timestamp.nanos).unwrap_or(0),
+    }
 }
 
 /// The auth module's `Any` of an account of the node, of its type.
@@ -1281,11 +1574,13 @@ fn any_of_account(address: &str, account: &NodeAccount) -> Any {
     }
 }
 
-/// A transaction the ante handler took, the accounts as it leaves them and its events.
+/// A transaction the ante handler took, the accounts and the store of `x/feegrant` as it leaves
+/// them and its events.
 struct CheckedTx {
     messages: Vec<Any>,
     fee: Fee,
     accounts: BTreeMap<String, NodeAccount>,
+    feegrant: FeegrantStore,
     events: Vec<Value>,
 }
 

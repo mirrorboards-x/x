@@ -139,7 +139,7 @@ pub(crate) async fn planned(
     };
 
     let estimate = chain
-        .estimate(&acting.label, &messages)
+        .estimate(std::slice::from_ref(&acting.label), &messages)
         .await
         .map_err(|error| refusal_of(error, &message))?;
     let gas = SafeInteger::try_from(estimate.gas_wanted())?;

@@ -23,11 +23,33 @@ use base64::engine::general_purpose::STANDARD as BASE64;
 use pbjson_types::Any;
 use prost::{Message, Name};
 use serde_json::{Value, json};
-use x_ports::network::HttpAnswer;
-use x_ports::signer::{Approval, Signer as _};
-use x_ports_substitute::chain_node::{
-    GAS_OF_THE_ANTE_HANDLER, GAS_OF_THE_FEE_DEDUCTION, NodeAccount,
+use std::rc::Rc;
+
+use aura_chain_sdk::cosmos::authz::v1beta1::{
+    GenericAuthorization, Grant, GrantAuthorization, MsgExec, MsgGrant, MsgRevoke,
+    QueryGranteeGrantsRequest,
 };
+use aura_chain_sdk::cosmos::feegrant::v1beta1::{
+    AllowedMsgAllowance, BasicAllowance, MsgGrantAllowance, MsgRevokeAllowance,
+    QueryAllowanceRequest,
+};
+use pbjson_types::Timestamp;
+use x_core::network::LOCALNET;
+use x_core::{
+    CallContext, CallContextOptions, Cancellation, Delegated, Delegation, KeyLabel, NamedKey,
+    Network,
+};
+use x_ports::chain::delegation::OUTSIDE_AUTHZ;
+use x_ports::chain::{ChainError, Submitted, TxMessage};
+use x_ports::clock::UnixTime;
+use x_ports::network::HttpAnswer;
+use x_ports::port_set::{CallBinding, CallLife, CallPorts, PortSet, SimplePorts};
+use x_ports::signer::{Approval, Signer as _, TransactionSigner};
+use x_ports_substitute::chain_node::{
+    ALLOWANCE, BLOCK_INTERVAL_SECONDS, GAS_OF_THE_ANTE_HANDLER, GAS_OF_THE_FEE_DEDUCTION,
+    GRANTEE_GRANTS, NodeAccount,
+};
+use x_ports_substitute::clock::START_SECONDS;
 use x_ports_substitute::network::{ReceivedCall, ServerAnswer, SubstituteServer as _};
 use x_ports_substitute::signer::substitute_public_key;
 use x_ports_substitute::{ExampleWorld, SubstituteSigner};
@@ -103,11 +125,14 @@ async fn tx_bytes(tx: &TxOf<'_>, messages: Vec<Any>, signed: bool) -> Vec<u8> {
     let signature = if signed {
         SubstituteSigner::with_keys(&[tx.signer])
             .approve(Approval::Transaction {
-                public_key,
-                sign_doc: sign_doc.clone(),
+                signers: vec![TransactionSigner {
+                    public_key,
+                    sign_doc: sign_doc.clone(),
+                }],
             })
             .await
             .unwrap()
+            .signatures[0]
             .signature
             .0
             .to_vec()
@@ -507,4 +532,540 @@ async fn a_deleted_identity_refuses_an_acceptance() {
             .ends_with("identity deleted"),
         "{result}"
     );
+}
+
+/// The keys of the scenarios of `x/authz` and `x/feegrant`: `alice` grants, `bob` is a grantee
+/// that signs its own `MsgExec`, and `deploy` a delegated key of `acme`, whose active key is
+/// `alice`, whose transactions the chain port wraps and whose fee `alice`'s allowance pays.
+fn grant_world() -> (ExampleWorld, Rc<SubstituteSigner>) {
+    let world = ExampleWorld::new();
+    let signer = Rc::new(SubstituteSigner::with_keys(&["alice", "bob"]).delegating(
+        "deploy",
+        Delegation {
+            identity: "acme".to_owned(),
+            messages: vec![MsgSend::type_url()],
+        },
+    ));
+
+    (world, signer)
+}
+
+/// The ports of one call on the localnet whose context names the test keys `labels`;
+/// `deploy` acts for `alice`.
+fn ports_naming(
+    world: &ExampleWorld,
+    signer: &Rc<SubstituteSigner>,
+    labels: &[&str],
+) -> (CallPorts, CallLife) {
+    let named_keys = labels
+        .iter()
+        .map(|text| NamedKey {
+            label: KeyLabel::parse(text).unwrap(),
+            public_key: substitute_public_key(text),
+            delegated: (*text == "deploy").then(|| Delegated {
+                delegation: Delegation {
+                    identity: "acme".to_owned(),
+                    messages: vec![MsgSend::type_url()],
+                },
+                acts_for: substitute_public_key("alice").address(),
+            }),
+        })
+        .collect();
+    let context = Rc::new(CallContext::new(CallContextOptions {
+        acting_key: None,
+        named_keys,
+        cancellation: Cancellation::new(),
+    }));
+
+    PortSet::new(SimplePorts {
+        signer: signer.clone(),
+        ..world.simple_ports()
+    })
+    .for_call(CallBinding {
+        network: Network::built_in(LOCALNET),
+        context,
+    })
+}
+
+/// `messages` signed by `key`, simulated first; the refusal of the simulation, or what a block
+/// gave.
+async fn by(
+    world: &ExampleWorld,
+    signer: &Rc<SubstituteSigner>,
+    key: &str,
+    messages: Vec<TxMessage>,
+) -> Result<Submitted, ChainError> {
+    let (ports, _life) = ports_naming(world, signer, &[key]);
+    let labels = [KeyLabel::parse(key).unwrap()];
+    let estimate = ports.chain.reading().estimate(&labels, &messages).await?;
+
+    ports.chain.submit(&labels, messages, &estimate).await
+}
+
+/// The log and the code of a refusal of the chain.
+fn refusal(outcome: Result<Submitted, ChainError>) -> (String, u32, String) {
+    let error = outcome.expect_err("the chain refused");
+    let refusal = error
+        .refusal()
+        .unwrap_or_else(|| panic!("no refusal of the chain: {error:?}"));
+
+    (refusal.codespace.clone(), refusal.code, refusal.log.clone())
+}
+
+fn address(key: &str) -> String {
+    substitute_public_key(key).address().to_string()
+}
+
+fn uakt(amount: u128) -> Coin {
+    Coin {
+        denom: "uakt".to_owned(),
+        amount: amount.to_string(),
+    }
+}
+
+/// `alice`'s grant of `MsgSend` to `grantee`, until `until` or until revoked.
+fn grant_of_send(grantee: &str, until: Option<i64>) -> TxMessage {
+    TxMessage::of(&MsgGrant {
+        granter: address("alice"),
+        grantee: address(grantee),
+        grant: Some(Grant {
+            authorization: Some(any_of(&GenericAuthorization {
+                msg: MsgSend::type_url(),
+            })),
+            expiration: until.map(|seconds| Timestamp { seconds, nanos: 0 }),
+        }),
+    })
+}
+
+/// `bob`'s `MsgExec` of `messages`.
+fn exec_by_bob(messages: Vec<Any>) -> TxMessage {
+    TxMessage::of(&MsgExec {
+        grantee: address("bob"),
+        msgs: messages,
+    })
+}
+
+/// `alice`'s fee allowance to `deploy` of `spend_limit` uakt until `until`, for the types
+/// `allowed`.
+fn allowance(spend_limit: u128, until: Option<UnixTime>, allowed: &[String]) -> TxMessage {
+    let basic = BasicAllowance {
+        spend_limit: vec![uakt(spend_limit)],
+        expiration: until.map(|until| Timestamp {
+            seconds: until.seconds,
+            nanos: i32::try_from(until.nanoseconds).unwrap(),
+        }),
+    };
+
+    TxMessage::of(&MsgGrantAllowance {
+        granter: address("alice"),
+        grantee: address("deploy"),
+        allowance: Some(any_of(&AllowedMsgAllowance {
+            allowance: Some(any_of(&basic)),
+            allowed_messages: allowed.to_vec(),
+        })),
+    })
+}
+
+/// The grants `bob` holds, by the module's query.
+async fn grants_of_bob(
+    world: &ExampleWorld,
+    signer: &Rc<SubstituteSigner>,
+) -> Vec<GrantAuthorization> {
+    let (ports, _life) = ports_naming(world, signer, &[]);
+
+    ports
+        .chain
+        .reading()
+        .query(
+            GRANTEE_GRANTS,
+            &QueryGranteeGrantsRequest {
+                grantee: address("bob"),
+                pagination: None,
+            },
+        )
+        .await
+        .unwrap()
+        .grants
+}
+
+/// `x/authz` as the SDK's: a `MsgExec` without a grant is `authorization not found`; a grant
+/// lets the grantee run the granter's message, and a second grant overwrites the first; a grant
+/// whose expiration is not after the block's time is refused; once a block's time passes a
+/// grant's expiration, its `BeginBlocker` drops it, so a simulation and a later block say
+/// `authorization not found`, never `authorization expired`; a revoked grant is gone, and a
+/// second revocation finds none.
+#[scenario]
+async fn authz_runs_a_granter_s_message_under_a_grant_until_it_expires_or_is_revoked() {
+    let (world, signer) = grant_world();
+    let send = || send_one("alice", "bob");
+
+    let (_, code, log) = refusal(by(&world, &signer, "bob", vec![exec_by_bob(vec![send()])]).await);
+    assert_eq!(code, 6);
+    assert!(log.contains("authorization not found"), "{log}");
+
+    by(
+        &world,
+        &signer,
+        "alice",
+        vec![grant_of_send("bob", Some(START_SECONDS + 100))],
+    )
+    .await
+    .unwrap();
+    by(&world, &signer, "alice", vec![grant_of_send("bob", None)])
+        .await
+        .unwrap();
+    let grants = grants_of_bob(&world, &signer).await;
+    assert_eq!(grants.len(), 1);
+    assert_eq!(
+        grants[0].expiration, None,
+        "the second grant overwrote the first"
+    );
+    let alice_before = world
+        .node
+        .account(&substitute_public_key("alice").address())
+        .unwrap();
+    by(&world, &signer, "bob", vec![exec_by_bob(vec![send()])])
+        .await
+        .unwrap();
+    let alice_after = world
+        .node
+        .account(&substitute_public_key("alice").address())
+        .unwrap();
+    assert_eq!(alice_after.balances[0].1, alice_before.balances[0].1 - 1);
+    assert_eq!(
+        alice_after.sequence, alice_before.sequence,
+        "alice signed nothing"
+    );
+
+    let (codespace, code, log) = refusal(
+        by(
+            &world,
+            &signer,
+            "alice",
+            vec![grant_of_send("bob", Some(START_SECONDS))],
+        )
+        .await,
+    );
+    assert_eq!(code, 6, "{codespace}");
+    assert!(
+        log.contains("expiration time of authorization should be more than current time"),
+        "{log}"
+    );
+
+    by(
+        &world,
+        &signer,
+        "alice",
+        vec![grant_of_send("bob", Some(START_SECONDS + 100))],
+    )
+    .await
+    .unwrap();
+    world.node.commit_block_at(UnixTime {
+        seconds: START_SECONDS + 200,
+        nanoseconds: 0,
+    });
+    assert!(grants_of_bob(&world, &signer).await.is_empty());
+    let (_, _, log) = refusal(by(&world, &signer, "bob", vec![exec_by_bob(vec![send()])]).await);
+    assert!(log.contains("authorization not found"), "{log}");
+    let (ports, _life) = ports_naming(&world, &signer, &["bob"]);
+    let shown = ports.chain.reading().estimate_of_gas(200_000).unwrap();
+    let in_the_block = ports
+        .chain
+        .submit(
+            &[KeyLabel::parse("bob").unwrap()],
+            vec![exec_by_bob(vec![send()])],
+            &shown,
+        )
+        .await;
+    let (codespace, code, log) = refusal(in_the_block);
+    assert_eq!((codespace.as_str(), code), ("authz", 2), "{log}");
+
+    by(&world, &signer, "alice", vec![grant_of_send("bob", None)])
+        .await
+        .unwrap();
+    let revoke = || {
+        TxMessage::of(&MsgRevoke {
+            granter: address("alice"),
+            grantee: address("bob"),
+            msg_type_url: MsgSend::type_url(),
+        })
+    };
+    by(&world, &signer, "alice", vec![revoke()]).await.unwrap();
+    assert!(grants_of_bob(&world, &signer).await.is_empty());
+    let (_, _, log) = refusal(by(&world, &signer, "alice", vec![revoke()]).await);
+    assert!(log.contains("authorization not found"), "{log}");
+}
+
+/// `x/feegrant` as the SDK's: a second allowance of one granter to one grantee is refused; the
+/// allowance pays a delegated key's fee and is removed once its spend limit is used up, after
+/// which the fee grant is `not found`; an allowance for other types than `MsgExec` is `message
+/// not allowed`. An allowance that expires between the last block and the next passes the
+/// simulation and `check_tx`, at the last block's time, and is `fee allowance expired` in the
+/// next block, whose `EndBlocker` then drops it; one that expired before the last block is gone,
+/// so a simulation says `fee-grant not found`.
+#[scenario]
+async fn feegrant_pays_through_an_allowance_until_it_is_used_up_or_expires() {
+    let (world, signer) = grant_world();
+    let exec = [MsgExec::type_url()];
+    by(
+        &world,
+        &signer,
+        "alice",
+        vec![grant_of_send("deploy", None)],
+    )
+    .await
+    .unwrap();
+    let alice_sends = || {
+        TxMessage::of(&MsgSend {
+            from_address: address("alice"),
+            to_address: address("bob"),
+            amount: vec![uakt(1)],
+        })
+    };
+    let deploy = || by(&world, &signer, "deploy", vec![alice_sends()]);
+
+    // The delegated transaction's fee at the localnet's price and adjustment: 2 messages,
+    // 140000 gas, 210000 wanted, 5250 uakt.
+    by(
+        &world,
+        &signer,
+        "alice",
+        vec![allowance(5_250, None, &exec)],
+    )
+    .await
+    .unwrap();
+    let (_, _, log) = refusal(by(&world, &signer, "alice", vec![allowance(1, None, &exec)]).await);
+    assert!(log.contains("fee allowance already exists"), "{log}");
+    let submitted = deploy().await.unwrap();
+    assert_eq!(submitted.fee.amount.as_str(), "5250");
+    let (_, code, log) = refusal(deploy().await);
+    assert_eq!(code, 6);
+    assert!(
+        log.contains(&format!(
+            "{} does not allow to pay fees for {}: fee-grant not found: not found",
+            address("alice"),
+            address("deploy")
+        )),
+        "{log}"
+    );
+
+    by(
+        &world,
+        &signer,
+        "alice",
+        vec![allowance(1_000_000, None, &[MsgSend::type_url()])],
+    )
+    .await
+    .unwrap();
+    let (_, _, log) = refusal(deploy().await);
+    assert!(
+        log.contains("message does not exist in allowed messages: message not allowed"),
+        "{log}"
+    );
+
+    by(
+        &world,
+        &signer,
+        "alice",
+        vec![TxMessage::of(&MsgRevokeAllowance {
+            granter: address("alice"),
+            grantee: address("deploy"),
+        })],
+    )
+    .await
+    .unwrap();
+    by(
+        &world,
+        &signer,
+        "alice",
+        vec![allowance(
+            1_000_000,
+            Some(between_the_next_two_blocks(&world)),
+            &exec,
+        )],
+    )
+    .await
+    .unwrap();
+    let in_the_block = deploy().await.unwrap_err();
+    let Some(ChainError::RefusedInBlock { .. }) = Some(&in_the_block) else {
+        panic!("the simulation or check_tx refused: {in_the_block:?}");
+    };
+    let (codespace, code, log) = refusal(Err(in_the_block));
+    assert_eq!((codespace.as_str(), code), ("feegrant", 3), "{log}");
+    assert!(
+        log.contains("basic allowance: fee allowance expired"),
+        "{log}"
+    );
+    let (_, _, log) = refusal(deploy().await);
+    assert!(log.contains("fee-grant not found: not found"), "{log}");
+
+    by(
+        &world,
+        &signer,
+        "alice",
+        vec![allowance(1_000_000, Some(time_after(&world, 100)), &exec)],
+    )
+    .await
+    .unwrap();
+    world.node.commit_block_at(time_after(&world, 200));
+    let (_, _, log) = refusal(deploy().await);
+    assert!(log.contains("fee-grant not found: not found"), "{log}");
+}
+
+/// `seconds` after the node's last block.
+fn time_after(world: &ExampleWorld, seconds: i64) -> UnixTime {
+    let last = world.node.block_time();
+
+    UnixTime {
+        seconds: last.seconds + seconds,
+        ..last
+    }
+}
+
+/// A time between the block of the next transaction and the block of the one after it: one and
+/// a half block intervals after the node's last block.
+fn between_the_next_two_blocks(world: &ExampleWorld) -> UnixTime {
+    let last = world.node.block_time();
+    let nanoseconds = i64::from(last.nanoseconds) + BLOCK_INTERVAL_SECONDS * 1_500_000_000;
+
+    UnixTime {
+        seconds: last.seconds + nanoseconds / 1_000_000_000,
+        nanoseconds: u32::try_from(nanoseconds % 1_000_000_000).unwrap(),
+    }
+}
+
+/// `x/feegrant` v0.2.0 revokes an allowance without the key of its expiration: `revokeAllowance`
+/// deletes the queue's key of the pair the other way round. An allowance granted after the
+/// revocation of one with an expiration, without an expiration itself, pays until the end of the
+/// first block whose time is after the revoked one's expiration, whose `EndBlocker` removes it;
+/// the fee grant is then `not found`.
+#[scenario]
+async fn a_revoked_allowance_s_expiration_removes_the_allowance_granted_after_it() {
+    let (world, signer) = grant_world();
+    let exec = [MsgExec::type_url()];
+    by(
+        &world,
+        &signer,
+        "alice",
+        vec![grant_of_send("deploy", None)],
+    )
+    .await
+    .unwrap();
+    let revoked_until = time_after(&world, 100);
+    by(
+        &world,
+        &signer,
+        "alice",
+        vec![allowance(1_000_000, Some(revoked_until), &exec)],
+    )
+    .await
+    .unwrap();
+    by(
+        &world,
+        &signer,
+        "alice",
+        vec![TxMessage::of(&MsgRevokeAllowance {
+            granter: address("alice"),
+            grantee: address("deploy"),
+        })],
+    )
+    .await
+    .unwrap();
+    by(
+        &world,
+        &signer,
+        "alice",
+        vec![allowance(1_000_000, None, &exec)],
+    )
+    .await
+    .unwrap();
+    let alice_sends = || {
+        TxMessage::of(&MsgSend {
+            from_address: address("alice"),
+            to_address: address("bob"),
+            amount: vec![uakt(1)],
+        })
+    };
+    by(&world, &signer, "deploy", vec![alice_sends()])
+        .await
+        .unwrap();
+
+    // A block at the revoked allowance's expiration leaves its key: the queue ends before it.
+    // The transaction's block, after it, pays the fee, and its `EndBlocker` takes the key.
+    world.node.commit_block_at(revoked_until);
+    by(&world, &signer, "deploy", vec![alice_sends()])
+        .await
+        .unwrap();
+
+    let (ports, _life) = ports_naming(&world, &signer, &[]);
+    let asked = ports
+        .chain
+        .reading()
+        .query(
+            ALLOWANCE,
+            &QueryAllowanceRequest {
+                granter: address("alice"),
+                grantee: address("deploy"),
+            },
+        )
+        .await;
+    let (codespace, code, log) = match asked {
+        Err(ChainError::Refused(refusal)) => (refusal.codespace, refusal.code, refusal.log),
+        other => panic!("the allowance is still there: {other:?}"),
+    };
+    assert_eq!((codespace.as_str(), code), ("sdk", 6));
+    assert_eq!(
+        log,
+        "rpc error: code = Internal desc = fee-grant not found: not found: unknown request"
+    );
+    let (_, _, log) = refusal(by(&world, &signer, "deploy", vec![alice_sends()]).await);
+    assert!(log.contains("fee-grant not found: not found"), "{log}");
+}
+
+/// A message `authz` never executes (aura-spec ID-67) inside a `MsgExec`, at any depth, is
+/// refused by the ante handler: in a simulation and at `check_tx`, with the SDK's
+/// `unauthorized`.
+#[scenario]
+async fn a_message_of_id_67_inside_msg_exec_is_refused_by_the_ante_handler() {
+    let (world, signer) = grant_world();
+    let encryption_key = Any {
+        type_url: OUTSIDE_AUTHZ[0].to_owned(),
+        value: Default::default(),
+    };
+    let nested = any_of(&MsgExec {
+        grantee: address("bob"),
+        msgs: vec![encryption_key],
+    });
+
+    let (codespace, code, log) = refusal(
+        by(
+            &world,
+            &signer,
+            "bob",
+            vec![exec_by_bob(vec![nested.clone()])],
+        )
+        .await,
+    );
+    assert_eq!((codespace.as_str(), code), ("sdk", 6));
+    assert!(
+        log.contains(
+            "found disabled msg type: /aura.identity.v1.MsgSetEncryptionKey: unauthorized"
+        ),
+        "{log}"
+    );
+
+    let (ports, _life) = ports_naming(&world, &signer, &["bob"]);
+    let shown = ports.chain.reading().estimate_of_gas(200_000).unwrap();
+    let checked = ports
+        .chain
+        .submit(
+            &[KeyLabel::parse("bob").unwrap()],
+            vec![exec_by_bob(vec![nested])],
+            &shown,
+        )
+        .await;
+    let Err(ChainError::Refused(refused)) = checked else {
+        panic!("check_tx took it: {checked:?}");
+    };
+    assert_eq!((refused.codespace.as_str(), refused.code), ("sdk", 4));
 }

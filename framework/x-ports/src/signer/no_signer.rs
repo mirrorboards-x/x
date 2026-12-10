@@ -29,9 +29,16 @@ impl SignerRead for NoSigner {
 #[async_trait(?Send)]
 impl Signer for NoSigner {
     async fn approve(&self, approval: Approval) -> Result<Approved, Failure> {
+        approval.bytes_to_sign()?;
+        let keys: Vec<String> = approval
+            .public_keys()
+            .iter()
+            .map(ToString::to_string)
+            .collect();
+
         Err(KEY_NOT_FOUND.failure(format!(
-            "this x holds no key, so it has no {}",
-            approval.public_key()
+            "this x holds no key, so it has none of {}",
+            keys.join(", ")
         )))
     }
 }

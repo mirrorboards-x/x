@@ -9,7 +9,11 @@
 //!   message says the vault was not asked and why.
 //! - Every other refusal of the vault ends the call: `vault_locked` with a message that says to
 //!   run `xvault unlock`.
-//! - An approval goes to the source that holds its public key.
+//! - An approval goes to the source that holds the keys of its signers; a list with keys of both
+//!   sources is two approvals, the vault's first, then the other source's, each with that
+//!   source's keys in the list's order, and the signatures come back in the list's order. Every
+//!   key is found in its source before either is asked, and a refusal of either ends the
+//!   approval without a signature.
 //!
 //! The two sources do not look at networks: the call flow refuses a key whose listing does not
 //! sign for the call's chain (`signs_for`), and each source refuses its own.
@@ -159,18 +163,48 @@ impl SignerRead for TwoSources {
 impl Signer for TwoSources {
     async fn approve(&self, approval: Approval) -> Result<Approved, Failure> {
         approval.bytes_to_sign()?;
-        let public_key = *approval.public_key();
+        let Approval::Transaction { signers } = approval;
+        let order: Vec<PublicKey> = signers.iter().map(|signer| signer.public_key).collect();
 
         let vault = self.vault_keys().await?;
-        let in_vault = vault.holding(|key| key.public_key == public_key);
-        let in_other = holding_public_key(&self.other.keys().await?, &public_key);
+        let other_keys = self.other.keys().await?;
+        let mut of_the_vault = Vec::new();
+        let mut of_the_other = Vec::new();
+        for signer in signers {
+            let public_key = signer.public_key;
+            let in_vault = vault.holding(|key| key.public_key == public_key);
+            let in_other = holding_public_key(&other_keys, &public_key);
 
-        let what = format!("of the public key {public_key}");
-        match (in_vault, in_other) {
-            (Some(in_vault), Some(in_other)) => Err(self.ambiguous(&what, &in_vault, &in_other)),
-            (Some(_), None) => self.vault.approve(approval).await,
-            (None, Some(_)) => self.other.approve(approval).await,
-            (None, None) => Err(self.not_found(&what, &vault)),
+            let what = format!("of the public key {public_key}");
+            match (in_vault, in_other) {
+                (Some(in_vault), Some(in_other)) => {
+                    return Err(self.ambiguous(&what, &in_vault, &in_other));
+                }
+                (Some(_), None) => of_the_vault.push(signer),
+                (None, Some(_)) => of_the_other.push(signer),
+                (None, None) => return Err(self.not_found(&what, &vault)),
+            }
         }
+
+        let mut signatures = Vec::new();
+        if !of_the_vault.is_empty() {
+            let approval = Approval::Transaction {
+                signers: of_the_vault,
+            };
+            signatures.extend(self.vault.approve(approval).await?.signatures);
+        }
+        if !of_the_other.is_empty() {
+            let approval = Approval::Transaction {
+                signers: of_the_other,
+            };
+            signatures.extend(self.other.approve(approval).await?.signatures);
+        }
+        signatures.sort_by_key(|signed| {
+            order
+                .iter()
+                .position(|public_key| *public_key == signed.public_key)
+        });
+
+        Ok(Approved { signatures })
     }
 }

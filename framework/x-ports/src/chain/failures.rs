@@ -51,6 +51,22 @@ pub const FEE_NOT_COMPUTABLE: ErrorCode = ErrorCode {
     description: "The network's gas price or gas adjustment gives no fee.",
 };
 
+/// A router asked for a transaction without a signer or with one key twice (decision X-28):
+/// a fault of x, not of the person.
+pub const SIGNERS_INVALID: ErrorCode = ErrorCode {
+    code: "signers_invalid",
+    kind: ErrorKind::Internal,
+    description: "The transaction names no signer, or one key twice, under one label or two; nothing was simulated or signed.",
+};
+
+/// The signer's answer to an approval does not hold one signature of each key asked, in the
+/// approval's order (decision X-28).
+pub const SIGNATURES_MISMATCHED: ErrorCode = ErrorCode {
+    code: "signatures_mismatched",
+    kind: ErrorKind::Internal,
+    description: "The signer did not answer one signature of each signer, in their order; nothing was broadcast.",
+};
+
 /// Every code above.
 pub const ALL: &[ErrorCode] = &[
     CHAIN_ID_MISMATCH,
@@ -61,4 +77,6 @@ pub const ALL: &[ErrorCode] = &[
     NODE_CALL_FAILED,
     NODE_ANSWER_UNREADABLE,
     FEE_NOT_COMPUTABLE,
+    SIGNERS_INVALID,
+    SIGNATURES_MISMATCHED,
 ];

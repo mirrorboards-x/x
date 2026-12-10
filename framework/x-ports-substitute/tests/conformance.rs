@@ -138,6 +138,10 @@ impl SignerUnderTest for SubstituteSignerUnderTest {
         KeyLabel::parse("alice").unwrap()
     }
 
+    fn second_label(&self) -> Option<KeyLabel> {
+        Some(KeyLabel::parse("bob").unwrap())
+    }
+
     fn chain_id(&self) -> String {
         "aura-local-1".to_owned()
     }
@@ -222,6 +226,10 @@ impl SignerUnderTest for ListsOtherwiseUnderTest {
 
     fn label(&self) -> KeyLabel {
         KeyLabel::parse("alice").unwrap()
+    }
+
+    fn second_label(&self) -> Option<KeyLabel> {
+        Some(KeyLabel::parse("bob").unwrap())
     }
 
     fn chain_id(&self) -> String {

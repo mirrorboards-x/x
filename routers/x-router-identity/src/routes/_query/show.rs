@@ -5,10 +5,11 @@ use utoipa::ToSchema;
 use x_core::{CallContext, Failure};
 use x_ports::chain::ChainError;
 use x_ports::chain::failures::NODE_ANSWER_UNREADABLE;
+use x_ports::chain::identity::IDENTITY_BY_NAME;
 
 use crate::identity::Identity;
 use crate::ports::IdentityPortsRead;
-use crate::queries::{IDENTITY_BY_NAME, is_identity_not_found};
+use crate::queries::is_identity_not_found;
 
 /// `identity show <NAME>`.
 #[derive(Debug, Deserialize, ToSchema, OperationRequest)]

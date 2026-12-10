@@ -363,7 +363,8 @@ pub const TESTS: &[ListedTest] = &[
         number: 14,
         sentence: "Dwa źródła kluczy terminala: etykieta obu to `key_label_ambiguous`, skarbiec \
                    nieobecny albo bez demona nie daje kluczy, zamknięty kończy wywołanie, \
-                   a zatwierdzenie idzie do źródła, które ma jego klucz.",
+                   zatwierdzenie idzie do źródła, które ma jego klucze, a lista z kluczami obu \
+                   źródeł pyta najpierw skarbiec i daje podpis każdego klucza albo żaden.",
         level: 2,
         decisions: &["X-27"],
         places: &[
@@ -382,6 +383,10 @@ pub const TESTS: &[ListedTest] = &[
             Place::Test {
                 file: "ports/x-ports-xvault/tests/two_sources.rs",
                 name: "an_approval_goes_to_the_source_that_holds_its_key",
+            },
+            Place::Test {
+                file: "ports/x-ports-xvault/tests/two_sources.rs",
+                name: "a_list_with_keys_of_both_sources_asks_the_vault_first_and_gets_all_or_nothing",
             },
         ],
     },
@@ -414,6 +419,115 @@ pub const TESTS: &[ListedTest] = &[
             Place::Scenario {
                 file: "framework/x-ports/tests/chain.rs",
                 name: "a_call_cancelled_while_the_signer_is_asked_ends_at_once_and_broadcasts_nothing",
+            },
+        ],
+    },
+    ListedTest {
+        number: 16,
+        sentence: "Transakcja kilku stron: port łańcucha nazywa w `AuthInfo` podpisujących \
+                   w kolejności listy, każdy podpisuje własny `SignDoc`, a opłatę płaci \
+                   pierwszy; lista pusta albo z jednym kluczem dwa razy, także pod dwiema \
+                   etykietami, to `signers_invalid`, etykieta, której wywołanie nie wskazało, \
+                   `key_not_named`, podpisujący bez konta `account_not_found`, a odpowiedź \
+                   podpisu bez podpisu każdego klucza w kolejności listy \
+                   `signatures_mismatched`, zanim cokolwiek wyjdzie. Lista w innej kolejności \
+                   niż podpisujący wiadomości przechodzi symulację, a odrzuca ją `check_tx` \
+                   (`invalid pubkey`). Zestaw zgodności podpisu obiecuje podpis każdego klucza \
+                   listy albo żaden.",
+        level: 1,
+        decisions: &["X-28", "X-12"],
+        places: &[
+            Place::Scenario {
+                file: "framework/x-ports/tests/signers.rs",
+                name: "a_transaction_of_three_signers_is_signed_by_each_in_their_order",
+            },
+            Place::Scenario {
+                file: "framework/x-ports/tests/signers.rs",
+                name: "a_list_of_signers_names_each_key_the_call_names_once",
+            },
+            Place::Scenario {
+                file: "framework/x-ports/tests/signers.rs",
+                name: "signatures_out_of_the_list_s_order_are_signatures_mismatched",
+            },
+            Place::Scenario {
+                file: "framework/x-ports/tests/signers.rs",
+                name: "signers_out_of_the_messages_order_pass_the_simulation_and_check_tx_refuses_them",
+            },
+            Place::Scenario {
+                file: "framework/x-ports-substitute/tests/conformance.rs",
+                name: "the_substitute_signer_conforms",
+            },
+            Place::Test {
+                file: "ports/x-ports-localnet-keys/tests/conformance.rs",
+                name: "the_localnet_keys_conform",
+            },
+            Place::Test {
+                file: "ports/x-ports-xvault/tests/conformance.rs",
+                name: "a_list_of_two_vault_keys_is_approval_invalid",
+            },
+        ],
+    },
+    ListedTest {
+        number: 17,
+        sentence: "Klucz delegowany działa za bieżący klucz aktywny swojej tożsamości, który \
+                   przebieg czyta z łańcucha: port łańcucha zawija wiadomości w jeden `MsgExec` \
+                   z kluczem delegowanym jako `grantee` i z `fee.granter`, a opłatę płaci \
+                   feegrant. Przed symulacją odmawia kodem `approval_out_of_scope` klucza wśród \
+                   kilku podpisujących, wiadomości z listy ID-67 na dowolnej głębokości, \
+                   wiadomości, która niesie inne wiadomości, typu spoza zakresu, typu bez \
+                   grantu na łańcuchu i grantu, którego termin minął według zegara hosta; \
+                   tożsamość, której łańcuch nie ma, to ten sam kod przed operacją, a klucz \
+                   delegowany jako klucz aktywny `identity create` to `active_key_delegated`. \
+                   Zastępczy węzeł wykonuje `authz` i `feegrant` jak SDK: symuluje w czasie \
+                   ostatniego bloku, po którym nie ma wygasłych grantów, odwołanie allowance \
+                   zostawia jego wpis w kolejce wygaśnięć, a ante handler odrzuca wiadomość \
+                   z listy ID-67 wewnątrz `MsgExec`.",
+        level: 1,
+        decisions: &["X-29"],
+        places: &[
+            Place::Scenario {
+                file: "framework/x-ports/tests/signers.rs",
+                name: "a_delegated_key_wraps_its_messages_in_msg_exec_and_the_allowance_pays_its_fee",
+            },
+            Place::Scenario {
+                file: "framework/x-ports/tests/signers.rs",
+                name: "a_delegated_key_s_transaction_outside_its_scope_or_grants_is_refused_before_simulation",
+            },
+            Place::Scenario {
+                file: "framework/x-ports/tests/signers.rs",
+                name: "a_delegated_key_s_message_that_carries_messages_is_refused_and_id_67_at_any_depth",
+            },
+            Place::Scenario {
+                file: "framework/x-ports/tests/signers.rs",
+                name: "a_delegated_key_acts_for_the_active_key_of_its_identity_on_the_chain",
+            },
+            Place::Scenario {
+                file: "routers/x-router-service/tests/scenarios.rs",
+                name: "a_delegated_key_creates_a_service_as_the_identity_s_active_key",
+            },
+            Place::Scenario {
+                file: "routers/x-router-service/tests/scenarios.rs",
+                name: "a_delegated_key_of_an_identity_the_chain_has_not_is_refused",
+            },
+            Place::Scenario {
+                file: "routers/x-router-identity/tests/scenarios.rs",
+                name: "a_delegated_key_as_the_active_key_is_active_key_delegated",
+            },
+            Place::Scenario {
+                file: "framework/x-ports-substitute/tests/node.rs",
+                name: "authz_runs_a_granter_s_message_under_a_grant_until_it_expires_or_is_revoked",
+            },
+            Place::Scenario {
+                file: "framework/x-ports-substitute/tests/node.rs",
+                name: "feegrant_pays_through_an_allowance_until_it_is_used_up_or_expires",
+            },
+            Place::Scenario {
+                file: "framework/x-ports-substitute/tests/node.rs",
+                name: "a_revoked_allowance_s_expiration_removes_the_allowance_granted_after_it",
+            },
+            Place::Scenario {
+                file: "framework/x-ports-substitute/tests/node.rs",
+                name: "a_message_of_id_67_inside_msg_exec_is_refused_by_the_ante_handler",
             },
         ],
     },

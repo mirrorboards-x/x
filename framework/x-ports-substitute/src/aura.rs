@@ -12,6 +12,7 @@ use aura_chain_sdk::aura::identity::v1 as identity;
 use aura_chain_sdk::aura::service::v1 as service;
 use aura_chain_sdk::cosmos::base::v1beta1::Coin as ChainCoin;
 use x_core::Address;
+use x_ports::chain::identity::{CODESPACE as IDENTITY_CODESPACE, IDENTITY_BY_NAME};
 use x_ports::chain::{QueryMethod, RegisteredError};
 
 use crate::chain_node::{
@@ -37,30 +38,40 @@ const fn module_error(
 }
 
 /// The errors of the identity module the substitute refuses with.
-pub const IDENTITY_NOT_FOUND: NodeError =
-    module_error("identity", 2, "identity not found", GrpcCode::NotFound);
-pub const IDENTITY_INVALID_NAME: NodeError =
-    module_error("identity", 3, "invalid name", GrpcCode::InvalidArgument);
+pub const IDENTITY_NOT_FOUND: NodeError = NodeError {
+    registered: x_ports::chain::identity::IDENTITY_NOT_FOUND,
+    grpc: GrpcCode::NotFound,
+};
+pub const IDENTITY_INVALID_NAME: NodeError = module_error(
+    IDENTITY_CODESPACE,
+    3,
+    "invalid name",
+    GrpcCode::InvalidArgument,
+);
 pub const IDENTITY_NAME_TAKEN: NodeError =
-    module_error("identity", 4, "name taken", GrpcCode::AlreadyExists);
+    module_error(IDENTITY_CODESPACE, 4, "name taken", GrpcCode::AlreadyExists);
 pub const IDENTITY_KEY_IN_USE: NodeError =
-    module_error("identity", 5, "key in use", GrpcCode::AlreadyExists);
-pub const IDENTITY_NO_KEY_OFFER: NodeError =
-    module_error("identity", 13, "no key offer", GrpcCode::FailedPrecondition);
+    module_error(IDENTITY_CODESPACE, 5, "key in use", GrpcCode::AlreadyExists);
+pub const IDENTITY_NO_KEY_OFFER: NodeError = module_error(
+    IDENTITY_CODESPACE,
+    13,
+    "no key offer",
+    GrpcCode::FailedPrecondition,
+);
 pub const IDENTITY_INVALID_KEY_ROLE: NodeError = module_error(
-    "identity",
+    IDENTITY_CODESPACE,
     20,
     "invalid key role",
     GrpcCode::InvalidArgument,
 );
 pub const IDENTITY_DISABLED: NodeError = module_error(
-    "identity",
+    IDENTITY_CODESPACE,
     9,
     "identity disabled",
     GrpcCode::FailedPrecondition,
 );
 pub const IDENTITY_DELETED: NodeError = module_error(
-    "identity",
+    IDENTITY_CODESPACE,
     11,
     "identity deleted",
     GrpcCode::FailedPrecondition,
@@ -95,10 +106,6 @@ pub const SERVICE_KINDS: [&str; 4] = ["xagent", "xautomation", "xmcp", "xserver"
 
 const IDENTITY: QueryMethod<identity::QueryIdentityRequest, identity::QueryIdentityResponse> =
     QueryMethod::new("/aura.identity.v1.Query/Identity");
-const IDENTITY_BY_NAME: QueryMethod<
-    identity::QueryIdentityByNameRequest,
-    identity::QueryIdentityByNameResponse,
-> = QueryMethod::new("/aura.identity.v1.Query/IdentityByName");
 const IDENTITY_BY_ACTIVE_KEY: QueryMethod<
     identity::QueryIdentityByActiveKeyRequest,
     identity::QueryIdentityByActiveKeyResponse,

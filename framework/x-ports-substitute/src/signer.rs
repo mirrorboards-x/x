@@ -2,7 +2,8 @@
 //! `x substitute key <label>`, so every test and every run has the same keys and signatures. A
 //! key signs for every chain unless the test binds it ([`SubstituteSigner::signing_for`]); its
 //! approval refuses a chain its binding excludes with `key_for_another_chain`, as every signer
-//! does.
+//! does. A key is delegated when the test gives it a scope ([`SubstituteSigner::delegating`]).
+//! An approval of several keys signs with all of them or with none.
 
 use std::collections::BTreeMap;
 
@@ -10,9 +11,11 @@ use async_trait::async_trait;
 use k256::ecdsa::signature::Signer as _;
 use k256::ecdsa::{Signature as EcdsaSignature, SigningKey};
 use sha2::{Digest, Sha256};
-use x_core::{Failure, KeyLabel, Network, NetworkKind, PublicKey};
+use x_core::{Delegation, Failure, KeyLabel, Network, NetworkKind, PublicKey};
 use x_ports::signer::failures::{KEY_FOR_ANOTHER_CHAIN, KEY_NOT_FOUND};
-use x_ports::signer::{Approval, Approved, KeyInfo, Signature, Signer, SignerRead, SignsFor};
+use x_ports::signer::{
+    Approval, Approved, KeyInfo, Signature, Signed, Signer, SignerRead, SignsFor,
+};
 
 /// The private key of the test key `label`.
 fn signing_key_of(label: &str) -> SigningKey {
@@ -32,10 +35,17 @@ fn public_key_of(key: &SigningKey) -> PublicKey {
     PublicKey::from_bytes(point.as_bytes()).expect("a compressed point is a public key")
 }
 
+/// A test key: its private key, where it signs and, for a delegated key, its scope.
+struct TestKey {
+    signing: SigningKey,
+    signs_for: SignsFor,
+    delegation: Option<Delegation>,
+}
+
 /// A signer that holds the test keys it was given, each with where it signs.
 #[derive(Default)]
 pub struct SubstituteSigner {
-    keys: BTreeMap<KeyLabel, (SigningKey, SignsFor)>,
+    keys: BTreeMap<KeyLabel, TestKey>,
 }
 
 impl SubstituteSigner {
@@ -45,9 +55,13 @@ impl SubstituteSigner {
             .iter()
             .map(|label| {
                 let label = KeyLabel::parse(label).expect("a test key has a valid label");
-                let key = signing_key_of(label.as_str());
+                let key = TestKey {
+                    signing: signing_key_of(label.as_str()),
+                    signs_for: SignsFor::EveryChain,
+                    delegation: None,
+                };
 
-                (label, (key, SignsFor::EveryChain))
+                (label, key)
             })
             .collect();
 
@@ -57,18 +71,37 @@ impl SubstituteSigner {
     /// The same signer with the test key `label`, added when it has none, signing for
     /// `signs_for` only.
     pub fn signing_for(mut self, label: &str, signs_for: SignsFor) -> Self {
-        let label = KeyLabel::parse(label).expect("a test key has a valid label");
-        let key = signing_key_of(label.as_str());
-        self.keys.insert(label, (key, signs_for));
+        self.key_mut(label).signs_for = signs_for;
 
         self
     }
 
-    fn info(label: &KeyLabel, key: &SigningKey, signs_for: &SignsFor) -> KeyInfo {
+    /// The same signer with the test key `label`, added when it has none, as a delegated key of
+    /// the scope `delegation` (decision X-29).
+    pub fn delegating(mut self, label: &str, delegation: Delegation) -> Self {
+        self.key_mut(label).delegation = Some(delegation);
+
+        self
+    }
+
+    /// The test key `label`, added, signing for every chain, when the signer has none.
+    fn key_mut(&mut self, label: &str) -> &mut TestKey {
+        let label = KeyLabel::parse(label).expect("a test key has a valid label");
+        let signing = signing_key_of(label.as_str());
+
+        self.keys.entry(label).or_insert(TestKey {
+            signing,
+            signs_for: SignsFor::EveryChain,
+            delegation: None,
+        })
+    }
+
+    fn info(label: &KeyLabel, key: &TestKey) -> KeyInfo {
         KeyInfo {
             label: label.clone(),
-            public_key: public_key_of(key),
-            signs_for: signs_for.clone(),
+            public_key: public_key_of(&key.signing),
+            signs_for: key.signs_for.clone(),
+            delegation: key.delegation.clone(),
         }
     }
 }
@@ -91,46 +124,55 @@ impl SignerRead for SubstituteSigner {
         Ok(self
             .keys
             .iter()
-            .map(|(label, (key, signs_for))| Self::info(label, key, signs_for))
+            .map(|(label, key)| Self::info(label, key))
             .collect())
     }
 
     async fn key(&self, label: &KeyLabel) -> Result<KeyInfo, Failure> {
-        let (key, signs_for) = self
+        let key = self
             .keys
             .get(label)
             .ok_or_else(|| KEY_NOT_FOUND.failure(format!("the signer holds no key `{label}`")))?;
 
-        Ok(Self::info(label, key, signs_for))
+        Ok(Self::info(label, key))
     }
 }
 
 #[async_trait(?Send)]
 impl Signer for SubstituteSigner {
     async fn approve(&self, approval: Approval) -> Result<Approved, Failure> {
-        let bytes = approval.bytes_to_sign()?;
-        let public_key = *approval.public_key();
-        let (key, signs_for) = self
-            .keys
-            .values()
-            .find(|(key, _)| public_key_of(key) == public_key)
-            .ok_or_else(|| {
-                KEY_NOT_FOUND.failure(format!("the signer holds no key {public_key}"))
-            })?;
-        let chain_id = approval.chain_id();
-        if !signs_for_chain(signs_for, chain_id) {
-            return Err(KEY_FOR_ANOTHER_CHAIN.failure(format!(
-                "the key {public_key} signs for {}, and the SignDoc names {chain_id}",
-                signs_for.describe()
-            )));
+        let mut checked = Vec::new();
+        for to_sign in approval.bytes_to_sign()? {
+            let public_key = to_sign.public_key;
+            let key = self
+                .keys
+                .values()
+                .find(|key| public_key_of(&key.signing) == public_key)
+                .ok_or_else(|| {
+                    KEY_NOT_FOUND.failure(format!("the signer holds no key {public_key}"))
+                })?;
+            if !signs_for_chain(&key.signs_for, &to_sign.chain_id) {
+                return Err(KEY_FOR_ANOTHER_CHAIN.failure(format!(
+                    "the key {public_key} signs for {}, and the SignDoc names {}",
+                    key.signs_for.describe(),
+                    to_sign.chain_id
+                )));
+            }
+            checked.push((key, to_sign));
         }
 
-        let signature: EcdsaSignature = key.sign(&bytes);
-        let signature = signature.normalize_s();
+        let signatures = checked
+            .into_iter()
+            .map(|(key, to_sign)| {
+                let signature: EcdsaSignature = key.signing.sign(&to_sign.bytes);
 
-        Ok(Approved {
-            signature: Signature(signature.to_bytes().into()),
-            public_key,
-        })
+                Signed {
+                    public_key: to_sign.public_key,
+                    signature: Signature(signature.normalize_s().to_bytes().into()),
+                }
+            })
+            .collect();
+
+        Ok(Approved { signatures })
     }
 }

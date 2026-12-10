@@ -129,7 +129,8 @@ impl CallFlow {
         // 2. The network.
         let network = self.network_for(operation, options.network.as_deref())?;
 
-        // 3. The keys: the acting key and every key a field of the request names.
+        // 3. The keys: the acting key and every key a field of the request names, a delegated
+        // key with the active key of its identity, read from the call's network.
         let acting_key = self.acting_key_for(operation, options.key.as_ref()).await?;
         let named_keys = self.named_keys_for(operation, &options.request).await?;
         if let Some(network) = &network {
@@ -137,8 +138,20 @@ impl CallFlow {
                 refuse_a_key_for_another_chain(key, network)?;
             }
         }
-        let acting_key = acting_key.map(named_key_of);
-        let named_keys: Vec<NamedKey> = named_keys.into_iter().map(named_key_of).collect();
+        let delegated = DelegatedKeys {
+            ports: &self.ports,
+            network: network.as_ref(),
+            cancellation: &options.cancellation,
+        };
+        let acting_key = match acting_key {
+            Some(key) => Some(delegated.named_key_of(key).await?),
+            None => None,
+        };
+        let mut resolved = Vec::new();
+        for key in named_keys {
+            resolved.push(delegated.named_key_of(key).await?);
+        }
+        let named_keys = resolved;
 
         // 4. The context, the ports of the call, bound to its network and its context, and who
         // acts shown once. The call lives while `_life` does: on every way out of this function
@@ -332,11 +345,55 @@ fn refuse_a_key_for_another_chain(key: &KeyInfo, network: &Network) -> Result<()
         .into())
 }
 
-/// The key as the context names it.
-fn named_key_of(key: KeyInfo) -> NamedKey {
-    NamedKey {
-        label: key.label,
-        public_key: key.public_key,
+/// What step 3 resolves a delegated key with: the call's network, read through ports of the
+/// call bound to no key, and the call's cancellation.
+struct DelegatedKeys<'call> {
+    ports: &'call PortSet,
+    network: Option<&'call Network>,
+    cancellation: &'call Cancellation,
+}
+
+impl DelegatedKeys<'_> {
+    /// The key as the context names it. A delegated key acts for the active key its identity
+    /// has on the call's network now, which the flow reads once per call, before the operation
+    /// runs (decision X-29): `approval_out_of_scope` when there is no such identity or it has no
+    /// active key, and `network_required` for a call that reaches no network.
+    async fn named_key_of(&self, key: KeyInfo) -> Result<NamedKey, CallError> {
+        let delegated = match key.delegation {
+            None => None,
+            Some(delegation) => {
+                let network = self.network.ok_or_else(|| {
+                    NETWORK_REQUIRED.failure(format!(
+                        "the delegated key `{}` acts for the active key of the identity {}, \
+                         which x reads from a network; name one with --network",
+                        key.label, delegation.identity
+                    ))
+                })?;
+                let context = Rc::new(CallContext::new(CallContextOptions {
+                    acting_key: None,
+                    named_keys: Vec::new(),
+                    cancellation: self.cancellation.clone(),
+                }));
+                let (ports, _life) = self.ports.for_call(CallBinding {
+                    network: Some(network.clone()),
+                    context,
+                });
+
+                Some(
+                    ports
+                        .chain
+                        .reading()
+                        .delegated(&key.label, delegation)
+                        .await?,
+                )
+            }
+        };
+
+        Ok(NamedKey {
+            label: key.label,
+            public_key: key.public_key,
+            delegated,
+        })
     }
 }
 

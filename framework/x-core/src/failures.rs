@@ -17,7 +17,7 @@ pub const NETWORK_REQUIRED: ErrorCode = ErrorCode {
 pub const KEY_LABEL_INVALID: ErrorCode = ErrorCode {
     code: "key_label_invalid",
     kind: ErrorKind::BadRequest,
-    description: "A key label given with --key, as a call's key or in a field of the request is no key label: lower-case letters, digits, `-` and `_`, starting with a letter, at most 72 characters.",
+    description: "A key label given with --key, as a call's key or in a field of the request is no key label: lower-case letters, digits, `-` and `_`, starting with a letter, at most 80 characters.",
 };
 
 /// An operation that signs was called without a key (decision X-11).

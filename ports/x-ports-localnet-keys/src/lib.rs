@@ -1,7 +1,8 @@
 //! The localnet keys (decision X-13): a signer port whose keys are unencrypted secp256k1
 //! private keys, written as hex in `<directory>/<label>.key` with the permissions `0600`. It
 //! approves a transaction only for a chain of a network of the kind `local`, the chain the
-//! `SignDoc` itself names, and refuses every other with `key_for_another_chain`.
+//! `SignDoc` itself names, and refuses every other with `key_for_another_chain`. A transaction of
+//! several of its keys gets a signature of each or none. No localnet key is delegated.
 //!
 //! A key file it cannot take (open to others, no hex, no secp256k1 key) makes that key alone
 //! unusable: the list leaves it out and asking for its label is `key_unreadable`; the other
@@ -17,7 +18,9 @@ use k256::ecdsa::signature::Signer as _;
 use k256::ecdsa::{Signature as EcdsaSignature, SigningKey};
 use x_core::{Failure, KeyLabel, PublicKey};
 use x_ports::signer::failures::{KEY_FOR_ANOTHER_CHAIN, KEY_NOT_FOUND, KEY_UNREADABLE};
-use x_ports::signer::{Approval, Approved, KeyInfo, Signature, Signer, SignerRead, SignsFor};
+use x_ports::signer::{
+    Approval, Approved, KeyInfo, Signature, Signed, Signer, SignerRead, SignsFor,
+};
 use zeroize::Zeroizing;
 
 /// The extension of a key's file.
@@ -126,6 +129,7 @@ impl SignerRead for LocalnetKeys {
                     label: label.clone(),
                     public_key: public_key_of(key),
                     signs_for: SignsFor::LocalNetworks,
+                    delegation: None,
                 })
             })
             .collect())
@@ -143,6 +147,7 @@ impl SignerRead for LocalnetKeys {
             label: label.clone(),
             public_key: public_key_of(&read_key(&path)?),
             signs_for: SignsFor::LocalNetworks,
+            delegation: None,
         })
     }
 }
@@ -150,28 +155,41 @@ impl SignerRead for LocalnetKeys {
 #[async_trait(?Send)]
 impl Signer for LocalnetKeys {
     async fn approve(&self, approval: Approval) -> Result<Approved, Failure> {
-        let bytes = approval.bytes_to_sign()?;
-        let chain_id = approval.chain_id();
-        if !self.local_chain_ids.iter().any(|local| local == chain_id) {
+        let to_sign = approval.bytes_to_sign()?;
+        if let Some(other) = to_sign
+            .iter()
+            .find(|to_sign| !self.local_chain_ids.contains(&to_sign.chain_id))
+        {
             return Err(KEY_FOR_ANOTHER_CHAIN.failure(format!(
-                "a localnet key signs only for a local network, and {chain_id} is none"
+                "a localnet key signs only for a local network, and {} is none",
+                other.chain_id
             )));
         }
 
-        let public_key = *approval.public_key();
         let keys = self.read_keys()?;
-        let key = keys
-            .iter()
-            .filter_map(|(_, key)| key.as_ref().ok())
-            .find(|key| public_key_of(key) == public_key)
-            .ok_or_else(|| KEY_NOT_FOUND.failure(format!("no localnet key is {public_key}")))?;
+        let mut checked = Vec::new();
+        for to_sign in to_sign {
+            let public_key = to_sign.public_key;
+            let key = keys
+                .iter()
+                .filter_map(|(_, key)| key.as_ref().ok())
+                .find(|key| public_key_of(key) == public_key)
+                .ok_or_else(|| KEY_NOT_FOUND.failure(format!("no localnet key is {public_key}")))?;
+            checked.push((key, to_sign));
+        }
 
-        let signature: EcdsaSignature = key.sign(&bytes);
-        let signature = signature.normalize_s();
+        let signatures = checked
+            .into_iter()
+            .map(|(key, to_sign)| {
+                let signature: EcdsaSignature = key.sign(&to_sign.bytes);
 
-        Ok(Approved {
-            signature: Signature(signature.to_bytes().into()),
-            public_key,
-        })
+                Signed {
+                    public_key: to_sign.public_key,
+                    signature: Signature(signature.normalize_s().to_bytes().into()),
+                }
+            })
+            .collect();
+
+        Ok(Approved { signatures })
     }
 }

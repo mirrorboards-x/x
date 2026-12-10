@@ -21,11 +21,12 @@ pub const KEY_UNREADABLE: ErrorCode = ErrorCode {
     description: "The signer cannot read a key it holds.",
 };
 
-/// The approval's `SignDoc` does not name its key alone in `SIGN_MODE_DIRECT`.
+/// The approval's list of signers does not check ([`crate::signer::Approval::bytes_to_sign`]),
+/// or the signer approves no list of this length.
 pub const APPROVAL_INVALID: ErrorCode = ErrorCode {
     code: "approval_invalid",
     kind: ErrorKind::BadRequest,
-    description: "The approval's SignDoc does not name the approving key as its one signer in SIGN_MODE_DIRECT; nothing was signed.",
+    description: "The approval names no signer or one key twice, its SignDocs differ in body, auth info or chain, or a key is not one of the auth info's signers in SIGN_MODE_DIRECT; nothing was signed.",
 };
 
 /// The key signs only for another chain than the approval's `SignDoc` names: a localnet key
@@ -101,7 +102,7 @@ pub const MESSAGE_NOT_SHOWN: ErrorCode = ErrorCode {
 pub const APPROVAL_OUT_OF_SCOPE: ErrorCode = ErrorCode {
     code: "approval_out_of_scope",
     kind: ErrorKind::Forbidden,
-    description: "The approval lies outside the scope of a delegated key of the vault; nothing was signed.",
+    description: "A delegated key may not sign this transaction, and the vault or x refused it before anything was signed: a delegated key signs only alone, no message of ID-67 at any depth and none that carries other messages, only types of its scope that the key it acts for granted it on the chain and whose grant has not expired, and only for an identity the chain has, with an active key.",
 };
 
 pub const GRANT_TOO_LONG: ErrorCode = ErrorCode {

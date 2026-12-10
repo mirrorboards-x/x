@@ -1,18 +1,21 @@
 //! The terminal's two sources of keys (decision X-27) pass the conformance suite of the signer
 //! port with a key of either source (decision X-18), and keep their rules: a label both hold is
 //! `key_label_ambiguous`, a vault that is absent or has no daemon gives no keys, a locked vault
-//! ends the call, and an approval goes to the source that holds its key. The other source here
-//! is the substitute signer, as the localnet keys stand beside the vault in the terminal.
+//! ends the call, and an approval goes to the source that holds its keys: a list with keys of
+//! both sources is two approvals, the vault's first, with the signatures in the list's order.
+//! The other source here is the substitute signer, as the localnet keys stand beside the vault in
+//! the terminal.
 
 mod common;
 
+use std::cell::Cell;
 use std::rc::Rc;
 use std::sync::Arc;
 
 use async_trait::async_trait;
-use x_core::{KeyLabel, PublicKey};
-use x_ports::signer::{Approval, Signer, SignerRead as _};
-use x_ports_conformance::signer::{SignerUnderTest, check_signer, sign_doc};
+use x_core::{Failure, KeyLabel, PublicKey};
+use x_ports::signer::{Approval, Approved, KeyInfo, Signer, SignerRead};
+use x_ports_conformance::signer::{SignerUnderTest, approval, check_signer};
 use x_ports_substitute::signer::{SubstituteSigner, substitute_public_key};
 use x_ports_xvault::{TwoSources, XvaultSigner};
 use xvault_client::Client;
@@ -48,6 +51,12 @@ impl SignerUnderTest for TwoSourcesUnderTest {
 
     fn label(&self) -> KeyLabel {
         KeyLabel::parse(&self.label).unwrap()
+    }
+
+    /// None: the vault refuses a transaction of several signers until its protocol takes a
+    /// list (xvault-spec XV-63), so a list with a key of each source gets no signature yet.
+    fn second_label(&self) -> Option<KeyLabel> {
+        None
     }
 
     fn chain_id(&self) -> String {
@@ -150,17 +159,17 @@ fn an_absent_vault_or_no_daemon_gives_no_keys() {
         let listed = run(signer.keys()).unwrap();
         let found = run(signer.key(&KeyLabel::parse(LOCALNET_LABEL).unwrap())).unwrap();
         let unknown = run(signer.key(&KeyLabel::parse("demo-7_active").unwrap())).unwrap_err();
-        let approved = run(signer.approve(Approval::Transaction {
-            public_key: tenant,
-            sign_doc: sign_doc(&tenant, "aura-local-1"),
-        }))
-        .unwrap();
+        let approved = run(signer.approve(approval(&[tenant], "aura-local-1"))).unwrap();
 
         assert_eq!(listed.len(), 1, "{why}");
         assert_eq!(found.public_key, tenant);
         assert_eq!(unknown.code, "key_not_found");
         assert!(unknown.message.contains(why), "{}", unknown.message);
-        assert!(verifies(&tenant, "aura-local-1", &approved.signature));
+        assert!(verifies(
+            &tenant,
+            "aura-local-1",
+            &approved.signatures[0].signature
+        ));
     }
 }
 
@@ -175,11 +184,7 @@ fn a_locked_vault_ends_the_call() {
 
     let listed = run(signer.keys()).unwrap_err();
     let found = run(signer.key(&KeyLabel::parse(LOCALNET_LABEL).unwrap())).unwrap_err();
-    let approved = run(signer.approve(Approval::Transaction {
-        public_key: tenant,
-        sign_doc: sign_doc(&tenant, vault.chain_id()),
-    }))
-    .unwrap_err();
+    let approved = run(signer.approve(approval(&[tenant], vault.chain_id()))).unwrap_err();
 
     for refused in [&listed, &found, &approved] {
         assert_eq!(refused.code, "vault_locked");
@@ -201,21 +206,79 @@ fn an_approval_goes_to_the_source_that_holds_its_key() {
     let tenant: PublicKey = substitute_public_key(LOCALNET_LABEL);
     vault.window().take_shown();
 
-    let by_the_vault = run(signer.approve(Approval::Transaction {
-        public_key: active,
-        sign_doc: sign_doc(&active, vault.chain_id()),
-    }))
-    .unwrap();
+    let by_the_vault = run(signer.approve(approval(&[active], vault.chain_id()))).unwrap();
     let shown_for_the_vault = vault.window().take_shown();
-    let by_the_other = run(signer.approve(Approval::Transaction {
-        public_key: tenant,
-        sign_doc: sign_doc(&tenant, vault.chain_id()),
-    }))
-    .unwrap();
+    let by_the_other = run(signer.approve(approval(&[tenant], vault.chain_id()))).unwrap();
     let shown_for_the_other = vault.window().take_shown();
 
-    assert!(verifies(&active, vault.chain_id(), &by_the_vault.signature));
+    assert!(verifies(
+        &active,
+        vault.chain_id(),
+        &by_the_vault.signatures[0].signature
+    ));
     assert!(!shown_for_the_vault.is_empty());
-    assert!(verifies(&tenant, vault.chain_id(), &by_the_other.signature));
+    assert!(verifies(
+        &tenant,
+        vault.chain_id(),
+        &by_the_other.signatures[0].signature
+    ));
     assert!(shown_for_the_other.is_empty(), "{shown_for_the_other:?}");
+}
+
+/// The other source, which counts the approvals it is asked for.
+struct CountingSource {
+    signer: SubstituteSigner,
+    approvals: Cell<usize>,
+}
+
+#[async_trait(?Send)]
+impl SignerRead for CountingSource {
+    async fn keys(&self) -> Result<Vec<KeyInfo>, Failure> {
+        self.signer.keys().await
+    }
+
+    async fn key(&self, label: &KeyLabel) -> Result<KeyInfo, Failure> {
+        self.signer.key(label).await
+    }
+}
+
+#[async_trait(?Send)]
+impl Signer for CountingSource {
+    async fn approve(&self, approval: Approval) -> Result<Approved, Failure> {
+        self.approvals.set(self.approvals.get() + 1);
+
+        self.signer.approve(approval).await
+    }
+}
+
+/// A list with a key of each source is two approvals, the vault's first: the vault, which
+/// signs no transaction of several signers yet (xvault-spec XV-63), refuses with
+/// `approval_invalid`, so the other source, listed first, is never asked, and no signature comes
+/// back. A key neither source holds ends the approval before either source is asked: no window
+/// opens.
+#[test]
+fn a_list_with_keys_of_both_sources_asks_the_vault_first_and_gets_all_or_nothing() {
+    let vault = TestVault::start().unwrap();
+    let other = Rc::new(CountingSource {
+        signer: SubstituteSigner::with_keys(&[LOCALNET_LABEL]),
+        approvals: Cell::new(0),
+    });
+    let signer = TwoSources::new(XvaultSigner::new(vault.client()), other.clone(), OTHER);
+    let active = vault_key(vault.active_key());
+    let tenant = substitute_public_key(LOCALNET_LABEL);
+    let nobody = PublicKey::parse_hex(common::NOBODYS_KEY).unwrap();
+    vault.window().take_shown();
+
+    let unknown = run(signer.approve(approval(&[active, nobody], vault.chain_id()))).unwrap_err();
+    let shown_for_the_unknown = vault.window().take_shown();
+    let refused = run(signer.approve(approval(&[tenant, active], vault.chain_id()))).unwrap_err();
+
+    assert_eq!(unknown.code, "key_not_found");
+    assert!(
+        shown_for_the_unknown.is_empty(),
+        "{shown_for_the_unknown:?}"
+    );
+    assert_eq!(refused.code, "approval_invalid");
+    assert!(refused.message.contains("the vault"), "{}", refused.message);
+    assert_eq!(other.approvals.get(), 0, "the other source was asked");
 }

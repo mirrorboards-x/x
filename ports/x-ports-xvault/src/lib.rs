@@ -8,7 +8,9 @@
 //! - An approval is checked here first, as every signer checks it
 //!   ([`Approval::bytes_to_sign`]), then sent as the `SignDoc`'s protobuf bytes and the public
 //!   key; the vault decodes, shows and signs exactly those bytes. Its answer is verified (module
-//!   `answer`): x gives out no signature it did not verify.
+//!   `answer`): x gives out no signature it did not verify. The vault's protocol approves one key
+//!   per call, so an approval of several keys is `approval_invalid` before the vault is asked;
+//!   no key of the vault is listed as delegated.
 //! - Dropping the future of [`Signer::approve`] cancels the vault's call through the client,
 //!   and the vault closes its window without a consent.
 //! - A refusal of the vault keeps its code (module `codes`): the vault's own codes are those of
@@ -27,7 +29,7 @@ pub use two_sources::TwoSources;
 
 use async_trait::async_trait;
 use x_core::{Failure, KeyLabel, PublicKey};
-use x_ports::signer::failures::{ANSWER_UNREADABLE, KEY_NOT_FOUND};
+use x_ports::signer::failures::{ANSWER_UNREADABLE, APPROVAL_INVALID, KEY_NOT_FOUND};
 use x_ports::signer::{Approval, Approved, KeyInfo, Signer, SignerRead, SignsFor};
 use xvault_client::Client;
 
@@ -61,6 +63,7 @@ fn key_info(key: xvault_client::Key) -> Result<KeyInfo, Failure> {
         label,
         public_key,
         signs_for: SignsFor::Chain(key.chain_id),
+        delegation: None,
     })
 }
 
@@ -96,15 +99,23 @@ impl SignerRead for XvaultSigner {
 #[async_trait(?Send)]
 impl Signer for XvaultSigner {
     async fn approve(&self, approval: Approval) -> Result<Approved, Failure> {
-        let bytes = approval.bytes_to_sign()?;
-        let public_key = *approval.public_key();
+        let [to_sign] = approval
+            .bytes_to_sign()?
+            .try_into()
+            .map_err(|keys: Vec<_>| {
+                APPROVAL_INVALID.failure(format!(
+                    "the vault approves one key per transaction, and the transaction names {} \
+                     signers; nothing was signed",
+                    keys.len()
+                ))
+            })?;
 
         let answer = self
             .client
-            .approve(public_key.as_bytes(), &bytes)
+            .approve(to_sign.public_key.as_bytes(), &to_sign.bytes)
             .await
             .map_err(failure_of)?;
 
-        verified(&public_key, &bytes, &answer)
+        verified(&to_sign.public_key, &to_sign.bytes, &answer)
     }
 }

@@ -8,12 +8,13 @@ use utoipa::ToSchema;
 use x_core::plan::refuse_a_changed_plan;
 use x_core::{CallContext, DecimalString, Failure, Transaction};
 use x_ports::chain::failures::NODE_ANSWER_UNREADABLE;
+use x_ports::chain::identity::{IDENTITY_BY_NAME, IDENTITY_NOT_FOUND};
 use x_ports::chain::{ChainError, ChainRead, TxMessage};
 
 use crate::ports::ServicePorts;
 use crate::queries::{
-    ERRORS, IDENTITY_BY_NAME, IDENTITY_NOT_FOUND, INVALID_CAPABILITIES_HASH, INVALID_NAME,
-    INVALID_SERVICE_KIND, SERVICE_BY_ADDRESS, SERVICE_NAME_TAKEN, is_not_found,
+    ERRORS, INVALID_CAPABILITIES_HASH, INVALID_NAME, INVALID_SERVICE_KIND, SERVICE_BY_ADDRESS,
+    SERVICE_NAME_TAKEN, is_not_found,
 };
 use crate::routes::_query::create::planned;
 use crate::service::split_address;
@@ -98,7 +99,7 @@ pub(crate) async fn checked_message(
                 request.capabilities_hash
             ),
         })?;
-    let acting = context.required_acting_key()?.address();
+    let acting = context.required_acting_key()?.acting_address();
 
     let query = QueryIdentityByNameRequest {
         name: identity.to_owned(),
@@ -200,7 +201,8 @@ pub async fn handler(
 
     let submitted = ports
         .chain
-        .submit(&context.required_acting_key()?.label,
+        .submit(
+            std::slice::from_ref(&context.required_acting_key()?.label),
             vec![TxMessage::of(&planned.message)],
             &planned.estimate,
         )

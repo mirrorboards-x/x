@@ -1,15 +1,14 @@
-//! The queries of the identity and service modules this router asks, each declared once with
-//! its types (decision X-9), and the modules' refusals it turns into its own codes.
+//! The queries of the service module this router asks, each declared once with its types
+//! (decision X-9), and the modules' refusals it turns into its own codes. The identity module's
+//! `IdentityByName` and `identity not found`, which the framework reads too, are declared once in
+//! `x_ports::chain::identity`.
 
-use aura_chain_sdk::aura::identity::v1::{QueryIdentityByNameRequest, QueryIdentityByNameResponse};
 use aura_chain_sdk::aura::service::v1::{
     QueryParamsRequest, QueryParamsResponse, QueryServiceByAddressRequest,
     QueryServiceByAddressResponse, QueryServicesByIdentityRequest, QueryServicesByIdentityResponse,
 };
+use x_ports::chain::identity::{CODESPACE as IDENTITY_CODESPACE, IDENTITY_NOT_FOUND};
 use x_ports::chain::{ChainRefusal, QueryMethod, RegisteredError};
-
-pub const IDENTITY_BY_NAME: QueryMethod<QueryIdentityByNameRequest, QueryIdentityByNameResponse> =
-    QueryMethod::new("/aura.identity.v1.Query/IdentityByName");
 
 pub const SERVICE_BY_ADDRESS: QueryMethod<
     QueryServiceByAddressRequest,
@@ -26,10 +25,6 @@ pub const PARAMS: QueryMethod<QueryParamsRequest, QueryParamsResponse> =
 
 /// The codespace of the service module.
 pub const CODESPACE: &str = "service";
-
-/// The codespace of the identity module, whose errors of the signer's identity the service
-/// module gives as they are.
-pub const IDENTITY_CODESPACE: &str = "identity";
 
 const fn error(code: u32, description: &'static str) -> RegisteredError {
     RegisteredError {
@@ -61,12 +56,7 @@ pub const SEALED_CONTENT_TOO_LARGE: RegisteredError = error(19, "sealed content 
 pub const INVALID_PARAMS: RegisteredError = error(20, "invalid params");
 
 /// The errors of the signer's identity, which the service module takes from the identity
-/// module with their codespace and codes.
-pub const IDENTITY_NOT_FOUND: RegisteredError = RegisteredError {
-    codespace: IDENTITY_CODESPACE,
-    code: 2,
-    description: "identity not found",
-};
+/// module with their codespace and codes: [`IDENTITY_NOT_FOUND`] of the framework, and this.
 pub const IDENTITY_DISABLED: RegisteredError = RegisteredError {
     codespace: IDENTITY_CODESPACE,
     code: 9,

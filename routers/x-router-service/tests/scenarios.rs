@@ -12,19 +12,29 @@
 //!   takes not (its `ValidateBasic` in the simulation, `sdk` 6) is `kind_invalid`, an address
 //!   the simulation finds taken `service_name_taken`;
 //! - a plan whose fee changed after the person saw it signs nothing;
+//! - a delegated key of `acme` creates a service as `acme`'s active key, through its grant and
+//!   with its fee paid by the active key's allowance; without a grant it signs nothing, and a
+//!   delegated key of an identity the chain has not is refused before the operation runs;
 //! - a list follows its pages to the end.
 
 use std::rc::Rc;
 
 use serde_json::{Value, json};
 use x_core::network::LOCALNET;
-use x_core::{Cancellation, KeyLabel, Network};
+use x_core::{Cancellation, Delegation, KeyLabel, Network};
 use x_flow::{CallFlow, CallOptions, Consent, ConsentAnswer, PersonAtHost, example_calls};
 use x_ports::network::HttpAnswer;
+use x_ports::port_set::SimplePorts;
+use x_ports_substitute::SubstituteSigner;
 use x_ports_substitute::network::{ReceivedCall, ServerAnswer, SubstituteServer};
+use x_ports_substitute::signer::substitute_public_key;
 use x_ports_substitute::{ExampleWorld, SubstituteNode};
 use x_router_service::XServiceRouter;
 use x_scenario::scenario;
+
+/// The type URLs of the messages a delegated key carries and of its `MsgExec`.
+const CREATE_SERVICE: &str = "/aura.service.v1.MsgCreateService";
+const EXEC: &str = "/cosmos.authz.v1beta1.MsgExec";
 
 const HASH: &str = "2c26b46b68ffc68ff99b453c1d30413413422d706483bfa0f98a5e886266e7ae";
 
@@ -280,4 +290,111 @@ async fn a_list_follows_its_pages_to_the_end() {
     let services = listed["services"].as_array().unwrap();
     assert_eq!(services.len(), 151);
     assert_eq!(services[150]["address"], json!("acme:agent-149"));
+}
+
+/// A flow on the world whose signer holds `alice`, `bob` and the delegated key `deploy` of the
+/// identity `identity`, which may create services.
+fn flow_with_deploy(world: &ExampleWorld, identity: &str) -> CallFlow {
+    let signer = SubstituteSigner::with_keys(&["alice", "bob"]).delegating(
+        "deploy",
+        Delegation {
+            identity: identity.to_owned(),
+            messages: vec![CREATE_SERVICE.to_owned()],
+        },
+    );
+    let simple = SimplePorts {
+        signer: Rc::new(signer),
+        ..world.simple_ports()
+    };
+
+    CallFlow::new(simple, world.networks()).mount::<XServiceRouter>()
+}
+
+/// A delegated key of `acme` acts for `acme`'s active key, `alice`, which the flow reads from
+/// the chain: the plan's check that the acting key is the identity's active key passes through
+/// it, `MsgCreateService` names `alice` as its signer, and the chain runs it under `alice`'s
+/// grant with the fee from `alice`'s allowance, so `deploy` pays nothing. Without the grant, the
+/// chain port refuses with `approval_out_of_scope` before anything is simulated.
+#[scenario]
+async fn a_delegated_key_creates_a_service_as_the_identity_s_active_key() {
+    let world = ExampleWorld::new();
+    let flow = flow_with_deploy(&world, "acme");
+    let alice = substitute_public_key("alice").address();
+    let deploy = substitute_public_key("deploy").address();
+
+    let refused = flow
+        .call(create("acme:agent", HASH, "deploy"))
+        .await
+        .unwrap_err();
+    assert_eq!(refused.code, "approval_out_of_scope", "{}", refused.message);
+    assert_eq!(simulations(&world), 0);
+    assert!(world.network.calls().iter().all(|call| !call.changing));
+
+    world.node.set_grant(&alice, &deploy, CREATE_SERVICE, None);
+    world.node.set_allowance(
+        &alice,
+        &deploy,
+        &[("uakt", 1_000_000)],
+        None,
+        &[EXEC.to_owned()],
+    );
+    let plan = flow
+        .call(options(
+            "service.query.create",
+            json!({"address": "acme:agent", "kind": "xagent", "capabilities_hash": HASH}),
+            Some("deploy"),
+        ))
+        .await
+        .unwrap();
+    let created = flow
+        .call(create("acme:agent", HASH, "deploy"))
+        .await
+        .unwrap();
+
+    assert_eq!(plan["signer"], json!(alice.to_string()));
+    assert_eq!(created["address"], json!("acme:agent"));
+    let deploy_account = world.node.account(&deploy).unwrap();
+    assert_eq!(deploy_account.sequence, 1);
+    assert!(
+        deploy_account.balances.is_empty(),
+        "{:?}",
+        deploy_account.balances
+    );
+    let fee = world.node.delivered_fees().pop().unwrap();
+    assert_eq!(fee.granter, alice.to_string());
+}
+
+/// A delegated key whose identity the chain does not have acts for nobody: the flow refuses
+/// before the operation runs, and nothing is simulated or sent.
+#[scenario]
+async fn a_delegated_key_of_an_identity_the_chain_has_not_is_refused() {
+    let world = ExampleWorld::new();
+    let flow = flow_with_deploy(&world, "nobody-here");
+
+    let refused = flow
+        .call(create("acme:agent", HASH, "deploy"))
+        .await
+        .unwrap_err();
+
+    assert_eq!(refused.code, "approval_out_of_scope");
+    assert!(
+        refused.message.contains("no identity nobody-here"),
+        "{}",
+        refused.message
+    );
+    assert_eq!(simulations(&world), 0);
+    assert!(world.network.calls().iter().all(|call| !call.changing));
+}
+
+/// How many simulations reached the node.
+fn simulations(world: &ExampleWorld) -> usize {
+    world
+        .network
+        .calls()
+        .iter()
+        .filter(|call| {
+            let parsed: Value = serde_json::from_slice(&call.body).unwrap();
+            parsed["params"]["path"] == "/cosmos.tx.v1beta1.Service/Simulate"
+        })
+        .count()
 }

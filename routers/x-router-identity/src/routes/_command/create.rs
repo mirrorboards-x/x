@@ -9,12 +9,12 @@ use x_core::plan::refuse_a_changed_plan;
 use x_core::{
     CallContext, Coin, DecimalString, ErrorKind, Failure, KeyLabel, NamedKey, Transaction,
 };
+use x_ports::chain::identity::IDENTITY_BY_NAME;
 use x_ports::chain::{Chain, ChainError, ChainRead, TxMessage};
 
 use crate::ports::IdentityPorts;
 use crate::queries::{
-    ERRORS, IDENTITY_BY_ACTIVE_KEY, IDENTITY_BY_NAME, INVALID_NAME, KEY_IN_USE, NAME_TAKEN,
-    is_identity_not_found,
+    ERRORS, IDENTITY_BY_ACTIVE_KEY, INVALID_NAME, KEY_IN_USE, NAME_TAKEN, is_identity_not_found,
 };
 use crate::routes::_query::create::{PlannedAcceptance, planned};
 
@@ -44,9 +44,9 @@ pub struct Request {
     #[word]
     pub name: String,
     /// The label of the signer's key that becomes the identity's active key, e.g.
-    /// `acme_active`. Without it, or with a label of the acting key itself, the active key is
-    /// the acting key, accepted at once (ID-47); another key accepts its offer in a second
-    /// transaction, signed by itself.
+    /// `acme_active`. Without it, or with a label of a key at the acting key's address, the
+    /// active key is the acting key, accepted at once (ID-47); another key accepts its offer in
+    /// a second transaction, signed by itself. A delegated key is never an identity's key.
     pub active_key: Option<KeyLabel>,
     /// What the control key sends another active key for its own later transactions, in the
     /// network's fee denomination, e.g. `1000000`; beyond the fee of its acceptance, which is
@@ -75,6 +75,15 @@ pub struct Response {
 
 #[derive(Debug, OperationError)]
 pub enum Error {
+    /// The active key is a delegated key, which acts for the active key of its identity and is
+    /// never the key of an identity itself (decision X-29).
+    #[refusal(
+        bad_request,
+        code = "active_key_delegated",
+        message = "`{label}` is a delegated key: it acts for the active key of the identity {identity} and is never the key of an identity itself, so name a key of your own as the active key"
+    )]
+    ActiveKeyDelegated { label: String, identity: String },
+
     /// The funds of the active key are no amount, or there is no other active key to send them.
     #[refusal(bad_request, code = "active_key_funds_invalid", message = "{reason}")]
     ActiveKeyFundsInvalid { reason: String },
@@ -126,7 +135,9 @@ pub enum Error {
 }
 
 /// The other key a request names as the active key, which the call flow resolved into the
-/// context: `None` without one and for a label of the acting key's own public key.
+/// context: `None` without one and for a key at the address the acting key acts for, the acting
+/// key itself, another label of its public key or, for a delegated acting key, the key it acts
+/// for; `active_key_delegated` for a delegated key, which is never an identity's key.
 pub(crate) fn other_active_key<'context>(
     context: &'context CallContext,
     request: &Request,
@@ -136,8 +147,15 @@ pub(crate) fn other_active_key<'context>(
         return Ok(None);
     };
     let key = context.named_key(label)?;
+    if let Some(delegated) = &key.delegated {
+        return Err(Error::ActiveKeyDelegated {
+            label: label.to_string(),
+            identity: delegated.delegation.identity.clone(),
+        }
+        .into());
+    }
 
-    Ok(Some(key).filter(|key| key.public_key != acting.public_key))
+    Ok(Some(key).filter(|key| key.address() != acting.acting_address()))
 }
 
 /// The funds a request sends another active key beyond the fee of its acceptance: 0 without
@@ -174,9 +192,9 @@ pub(crate) fn message_of(
     request: &Request,
     other_active_key: Option<&NamedKey>,
 ) -> Result<MsgCreateIdentity, Refused<Error>> {
-    let control_key = context.required_acting_key()?.address();
+    let control_key = context.required_acting_key()?.acting_address();
     let active_key = match other_active_key {
-        Some(key) => key.public_key.address(),
+        Some(key) => key.address(),
         None => control_key.clone(),
     };
 
@@ -385,7 +403,11 @@ pub async fn handler(
 
     let submitted = ports
         .chain
-        .submit(&acting.label, planned.messages, &planned.estimate)
+        .submit(
+            std::slice::from_ref(&acting.label),
+            planned.messages,
+            &planned.estimate,
+        )
         .await
         .map_err(|error| match error {
             ChainError::OutcomeUnknown { hash, failure } => after.may_exist(failure, &hash).into(),
@@ -456,7 +478,7 @@ async fn accept(
 
     let simulated = chain
         .reading()
-        .estimate(label, &messages)
+        .estimate(std::slice::from_ref(label), &messages)
         .await
         .map_err(|error| not_accepted(error.into()))?;
     if simulated.gas_used() > ACCEPTANCE_GAS_EXPECTED {
@@ -471,7 +493,7 @@ async fn accept(
     }
 
     let submitted = chain
-        .submit(label, messages, &second.estimate)
+        .submit(std::slice::from_ref(label), messages, &second.estimate)
         .await
         .map_err(|error| match error {
             ChainError::OutcomeUnknown { hash, failure } => {

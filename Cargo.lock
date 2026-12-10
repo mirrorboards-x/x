@@ -2879,11 +2879,13 @@ name = "x-host-terminal"
 version = "0.1.0"
 dependencies = [
  "async-trait",
+ "aura-chain-sdk",
  "clap",
  "clap_complete",
  "csv",
  "futures",
  "korea-core",
+ "prost",
  "rustix",
  "serde",
  "serde_json",

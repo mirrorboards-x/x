@@ -8,7 +8,7 @@ use k256::ecdsa::signature::Verifier as _;
 use k256::ecdsa::{Signature as EcdsaSignature, VerifyingKey};
 use x_core::{Failure, PublicKey};
 use x_ports::signer::failures::VAULT_SIGNATURE_INVALID;
-use x_ports::signer::{Approved, Signature};
+use x_ports::signer::{Approved, Signature, Signed};
 
 /// The approval of the vault's `answer`, once it checks: `requested` is the key x asked to
 /// approve, `bytes` the `SignDoc` bytes it sent.
@@ -43,8 +43,10 @@ pub fn verified(
     })?;
 
     Ok(Approved {
-        signature: Signature(answer.signature),
-        public_key: *requested,
+        signatures: vec![Signed {
+            public_key: *requested,
+            signature: Signature(answer.signature),
+        }],
     })
 }
 
@@ -86,8 +88,13 @@ mod tests {
 
         let approved = verified(&public, BYTES, &answer).unwrap();
 
-        assert_eq!(approved.signature.0, answer.signature);
-        assert_eq!(approved.public_key, public);
+        assert_eq!(
+            approved.signatures,
+            [Signed {
+                public_key: public,
+                signature: Signature(answer.signature),
+            }]
+        );
     }
 
     #[test]

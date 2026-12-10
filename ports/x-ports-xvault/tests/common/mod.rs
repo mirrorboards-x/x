@@ -37,14 +37,21 @@ pub fn vault_key(key: &TestKey) -> PublicKey {
 /// Whether `signature` verifies with `public_key` over the SHA-256 of the suite's `SignDoc` of
 /// `public_key` on `chain_id`.
 pub fn verifies(public_key: &PublicKey, chain_id: &str, signature: &Signature) -> bool {
+    verifies_over(
+        public_key,
+        &sign_doc(public_key, chain_id).encode_to_vec(),
+        signature,
+    )
+}
+
+/// Whether `signature` verifies with `public_key` over the SHA-256 of `bytes`, a `SignDoc`'s.
+pub fn verifies_over(public_key: &PublicKey, bytes: &[u8], signature: &Signature) -> bool {
     let verifying = VerifyingKey::from_sec1_bytes(public_key.as_bytes()).expect("a key");
     let Ok(signature) = EcdsaSignature::from_slice(&signature.0) else {
         return false;
     };
 
-    verifying
-        .verify(&sign_doc(public_key, chain_id).encode_to_vec(), &signature)
-        .is_ok()
+    verifying.verify(bytes, &signature).is_ok()
 }
 
 /// What `look` finds within five seconds, looking every 20 ms: the vault's daemon writes a

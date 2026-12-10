@@ -19,8 +19,10 @@ use utoipa::{PartialSchema, ToSchema};
 pub const ADDRESS_PREFIX: &str = "aura";
 
 /// The most characters of a key's label: room for a vault's label of an identity's key,
-/// `<identity name with / replaced by _>_<role>`, e.g. `acme_agent_active`.
-pub const LABEL_MOST_CHARACTERS: usize = 72;
+/// `<identity name with / replaced by _>_<role>` and, from the second key of a role on, its
+/// generation, e.g. `acme_agent_active` and `acme_agent_active-2` (at most 76 characters), and
+/// for the label of a delegated key a person picks (1 to 32 characters `[a-z0-9-]`).
+pub const LABEL_MOST_CHARACTERS: usize = 80;
 
 /// The label of a key: what a person types after `--key`. Lower-case letters, digits, `-` and
 /// `_`, starting with a letter, at most [`LABEL_MOST_CHARACTERS`] characters, so it is also a
@@ -240,6 +242,14 @@ impl Address {
     pub fn as_str(&self) -> &str {
         &self.0
     }
+
+    /// The address's 20 or 32 bytes, as the chain's stores key it.
+    pub fn to_bytes(&self) -> Vec<u8> {
+        CheckedHrpstring::new::<Bech32>(&self.0)
+            .expect("an address is checked bech32")
+            .byte_iter()
+            .collect()
+    }
 }
 
 impl fmt::Display for Address {
@@ -263,15 +273,16 @@ mod tests {
     }
 
     #[test]
-    fn a_label_has_at_most_72_characters() {
+    fn a_label_has_at_most_80_characters() {
         let longest = format!("a{}", "b".repeat(LABEL_MOST_CHARACTERS - 1));
         let too_long = format!("{longest}c");
 
-        assert_eq!(LABEL_MOST_CHARACTERS, 72);
+        assert_eq!(LABEL_MOST_CHARACTERS, 80);
         assert!(KeyLabel::parse(&longest).is_ok());
         assert!(KeyLabel::parse("acme_agent_active").is_ok());
+        assert!(KeyLabel::parse("acme_agent_active-2").is_ok());
         let refused = KeyLabel::parse(&too_long).unwrap_err();
-        assert!(refused.contains("at most 72 characters"), "{refused}");
+        assert!(refused.contains("at most 80 characters"), "{refused}");
     }
 
     #[test]
@@ -288,6 +299,10 @@ mod tests {
         assert!(address.as_str().starts_with("aura1"));
         assert_eq!(
             hex::encode(hashed),
+            "751e76e8199196d454941c45d1b3a323f1433bd6"
+        );
+        assert_eq!(
+            hex::encode(address.to_bytes()),
             "751e76e8199196d454941c45d1b3a323f1433bd6"
         );
         assert_eq!(Address::parse(address.as_str()).unwrap(), address);

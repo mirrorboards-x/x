@@ -61,7 +61,10 @@ x-router-key = { path = "../../routers/x-router-key" }
 x-router-service = { path = "../../routers/x-router-service" }
 
 [dev-dependencies]
+# tests/localnet.rs: the messages of authz, feegrant and the bank it sends to the localnet.
+aura-chain-sdk = { path = "../../../../mirrorboards-aura/aura-chain-sdk/rs" }
 futures = { version = "0.3", default-features = false, features = ["std", "executor"] }
+prost = "0.13"
 tempfile = "3"
 x-ports-substitute = { path = "../../framework/x-ports-substitute" }
 

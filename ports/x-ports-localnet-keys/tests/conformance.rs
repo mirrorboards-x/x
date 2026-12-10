@@ -9,8 +9,8 @@ use std::rc::Rc;
 use async_trait::async_trait;
 use futures::executor::block_on;
 use x_core::KeyLabel;
-use x_ports::signer::{Approval, Signer, SignerRead as _};
-use x_ports_conformance::signer::{SignerUnderTest, check_signer, sign_doc};
+use x_ports::signer::{Signer, SignerRead as _};
+use x_ports_conformance::signer::{SignerUnderTest, approval, check_signer};
 use x_ports_localnet_keys::LocalnetKeys;
 
 const LOCAL_CHAIN: &str = "aura-local-1";
@@ -48,6 +48,10 @@ impl SignerUnderTest for LocalnetKeysUnderTest {
         KeyLabel::parse("tenant").unwrap()
     }
 
+    fn second_label(&self) -> Option<KeyLabel> {
+        Some(KeyLabel::parse("agent").unwrap())
+    }
+
     fn chain_id(&self) -> String {
         LOCAL_CHAIN.to_owned()
     }
@@ -66,6 +70,7 @@ impl SignerUnderTest for LocalnetKeysUnderTest {
 fn the_localnet_keys_conform() {
     let directory = tempfile::tempdir().unwrap();
     write_key(directory.path(), "tenant", 0o600);
+    write_key_text(directory.path(), "agent", AGENT_KEY, 0o600);
 
     block_on(check_signer(&mut LocalnetKeysUnderTest { directory })).unwrap();
 }
@@ -79,11 +84,7 @@ fn a_chain_of_a_network_that_is_not_local_is_refused() {
     let keys = LocalnetKeys::new(directory.path().to_owned(), vec![LOCAL_CHAIN.to_owned()]);
     let key = block_on(keys.key(&KeyLabel::parse("tenant").unwrap())).unwrap();
 
-    let refused = block_on(keys.approve(Approval::Transaction {
-        public_key: key.public_key,
-        sign_doc: sign_doc(&key.public_key, "aura-1"),
-    }))
-    .unwrap_err();
+    let refused = block_on(keys.approve(approval(&[key.public_key], "aura-1"))).unwrap_err();
 
     assert_eq!(refused.code, "key_for_another_chain");
 }
@@ -98,10 +99,7 @@ fn a_key_file_open_to_others_makes_that_key_alone_unusable() {
     let refused = block_on(keys.key(&KeyLabel::parse("tenant").unwrap())).unwrap_err();
     let listed = block_on(keys.keys()).unwrap();
     let agent = block_on(keys.key(&KeyLabel::parse("agent").unwrap())).unwrap();
-    let approved = block_on(keys.approve(Approval::Transaction {
-        public_key: agent.public_key,
-        sign_doc: sign_doc(&agent.public_key, LOCAL_CHAIN),
-    }));
+    let approved = block_on(keys.approve(approval(&[agent.public_key], LOCAL_CHAIN)));
 
     assert_eq!(refused.code, "key_unreadable");
     assert_eq!(listed, vec![agent.clone()]);

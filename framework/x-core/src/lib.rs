@@ -3,7 +3,8 @@
 //!
 //! An operation gets three things: its context, its ports and its request. The context
 //! ([`CallContext`]) answers "who": the acting key ([`NamedKey`]) or none and every other key the
-//! request names by a field of the type [`KeyLabel`]; it also carries the cancellation signal
+//! request names by a field of the type [`KeyLabel`], each with the scope of a delegated key
+//! ([`Delegation`]); it also carries the cancellation signal
 //! ([`Cancellation`]) and the list of effects the changing port calls reported ([`Effect`]). It
 //! gives no access to the surroundings and no authority: the ports of a call are bound to the
 //! call's network ([`Network`]) and to its context, and they are what reaches the surroundings.
@@ -20,6 +21,7 @@ pub mod cancellation;
 pub mod chain_types;
 pub mod context;
 pub mod decimal;
+pub mod delegation;
 pub mod effect;
 pub mod failures;
 pub mod key;
@@ -31,6 +33,7 @@ pub use cancellation::Cancellation;
 pub use chain_types::{Coin, Transaction};
 pub use context::{CallContext, CallContextOptions};
 pub use decimal::Decimal;
+pub use delegation::{Delegated, Delegation};
 pub use effect::{Effect, EffectKind, PortName};
 pub use key::{ADDRESS_PREFIX, Address, KeyLabel, PublicKey};
 /// The honest integers of a contract: a number checked to fit 2^53 − 1, and a decimal integer

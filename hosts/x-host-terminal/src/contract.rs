@@ -627,7 +627,7 @@ mod tests {
     #[test]
     fn a_field_of_a_schema_of_its_own_takes_its_value() {
         let schemas = json!({
-            "KeyLabel": {"type": "string", "pattern": "^[a-z][a-z0-9_-]{0,71}$"},
+            "KeyLabel": {"type": "string", "pattern": "^[a-z][a-z0-9_-]{0,79}$"},
             "KoreaSafeInteger": {"type": "integer"},
         });
         let schemas = schemas.as_object().unwrap();

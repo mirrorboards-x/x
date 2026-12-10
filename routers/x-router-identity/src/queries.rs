@@ -1,19 +1,18 @@
 //! The queries of the identity module this router asks, each declared once with its types
-//! (decision X-9), and the module's refusals it turns into its own codes.
+//! (decision X-9), and the module's refusals it turns into its own codes. `IdentityByName` and
+//! `identity not found`, which the framework reads too, are declared once in
+//! `x_ports::chain::identity`.
 
 use aura_chain_sdk::aura::identity::v1::{
     QueryIdentitiesByControlKeyRequest, QueryIdentitiesByControlKeyResponse,
-    QueryIdentityByActiveKeyRequest, QueryIdentityByActiveKeyResponse, QueryIdentityByNameRequest,
-    QueryIdentityByNameResponse, QueryIdentityRequest, QueryIdentityResponse,
-    QueryNamePriceRequest, QueryNamePriceResponse,
+    QueryIdentityByActiveKeyRequest, QueryIdentityByActiveKeyResponse, QueryIdentityRequest,
+    QueryIdentityResponse, QueryNamePriceRequest, QueryNamePriceResponse,
 };
+use x_ports::chain::identity::{CODESPACE, IDENTITY_NOT_FOUND};
 use x_ports::chain::{ChainRefusal, QueryMethod, RegisteredError};
 
 pub const IDENTITY: QueryMethod<QueryIdentityRequest, QueryIdentityResponse> =
     QueryMethod::new("/aura.identity.v1.Query/Identity");
-
-pub const IDENTITY_BY_NAME: QueryMethod<QueryIdentityByNameRequest, QueryIdentityByNameResponse> =
-    QueryMethod::new("/aura.identity.v1.Query/IdentityByName");
 
 pub const IDENTITY_BY_ACTIVE_KEY: QueryMethod<
     QueryIdentityByActiveKeyRequest,
@@ -28,9 +27,6 @@ pub const IDENTITIES_BY_CONTROL_KEY: QueryMethod<
 pub const NAME_PRICE: QueryMethod<QueryNamePriceRequest, QueryNamePriceResponse> =
     QueryMethod::new("/aura.identity.v1.Query/NamePrice");
 
-/// The codespace of the identity module.
-pub const CODESPACE: &str = "identity";
-
 const fn error(code: u32, description: &'static str) -> RegisteredError {
     RegisteredError {
         codespace: CODESPACE,
@@ -39,8 +35,8 @@ const fn error(code: u32, description: &'static str) -> RegisteredError {
     }
 }
 
-/// The errors of the identity module, as its `types/errors.go` registers them.
-pub const IDENTITY_NOT_FOUND: RegisteredError = error(2, "identity not found");
+/// The errors of the identity module, as its `types/errors.go` registers them; the first,
+/// `identity not found`, is [`IDENTITY_NOT_FOUND`] of the framework, which reads it too.
 pub const INVALID_NAME: RegisteredError = error(3, "invalid name");
 pub const NAME_TAKEN: RegisteredError = error(4, "name taken");
 pub const KEY_IN_USE: RegisteredError = error(5, "key in use");

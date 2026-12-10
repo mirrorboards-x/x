@@ -8,12 +8,12 @@ use utoipa::ToSchema;
 use x_core::plan::refuse_a_changed_plan;
 use x_core::{CallContext, Failure, Transaction};
 use x_ports::chain::failures::NODE_ANSWER_UNREADABLE;
+use x_ports::chain::identity::{IDENTITY_BY_NAME, IDENTITY_NOT_FOUND};
 use x_ports::chain::{ChainError, ChainRead};
 
 use crate::ports::IdentityPorts;
 use crate::queries::{
-    ERRORS, IDENTITY, IDENTITY_BY_ACTIVE_KEY, IDENTITY_BY_NAME, IDENTITY_NOT_FOUND, KEY_IN_USE,
-    NO_KEY_OFFER, is_identity_not_found,
+    ERRORS, IDENTITY, IDENTITY_BY_ACTIVE_KEY, KEY_IN_USE, NO_KEY_OFFER, is_identity_not_found,
 };
 use crate::routes::key::_query::accept::planned;
 
@@ -129,7 +129,7 @@ pub(crate) async fn checked_offers(
     chain: &ChainRead,
     request: &Request,
 ) -> Result<Offers, Refused<Error>> {
-    let key = context.required_acting_key()?.address().to_string();
+    let key = context.required_acting_key()?.acting_address().to_string();
 
     let query = QueryIdentityByNameRequest {
         name: request.name.clone(),
@@ -290,7 +290,8 @@ pub async fn handler(
 
     let submitted = ports
         .chain
-        .submit(&acting.label,
+        .submit(
+            std::slice::from_ref(&acting.label),
             planned.messages,
             &planned.estimate,
         )

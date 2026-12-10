@@ -25,7 +25,9 @@
 //!   (a key of the signer named by its label) is funded in the first and accepts its offer in a
 //!   second, signed by itself, with the gas the plan assumes times the network's adjustment,
 //!   and pays exactly the planned fee;
-//! - an active key that is no key label is `key_label_invalid` before anything is read;
+//! - an active key that is no key label is `key_label_invalid` before anything is read, and a
+//!   delegated key, even one that acts for the acting key, is `active_key_delegated` before
+//!   anything is simulated or sent;
 //! - the flow resolves the active key before anything is sent: `key_not_found` for one the
 //!   signer does not hold and `key_for_another_chain` for one bound to another chain; the plan
 //!   refuses the active key of another identity with `active_key_in_use`, and no key is asked
@@ -55,7 +57,7 @@ use aura_chain_sdk::aura::identity::v1::KeyRole;
 use korea_core::neutral::CallError;
 use serde_json::{Value, json};
 use x_core::network::LOCALNET;
-use x_core::{Cancellation, ErrorKind, Failure, KeyLabel, Network, PublicKey};
+use x_core::{Cancellation, Delegation, ErrorKind, Failure, KeyLabel, Network, PublicKey};
 use x_flow::{
     CallFlow, CallOptions, Consent, ConsentAnswer, ConsentQuestion, PersonAtHost, example_calls,
 };
@@ -674,6 +676,48 @@ async fn an_active_key_that_is_no_label_is_key_label_invalid() {
     assert!(world.network.calls().is_empty());
 }
 
+/// A delegated key is never an identity's key: as the active key it is `active_key_delegated`,
+/// though it acts for the acting key, `alice`, the active key of `acme`, and nothing is
+/// simulated or sent.
+#[scenario]
+async fn a_delegated_key_as_the_active_key_is_active_key_delegated() {
+    let world = ExampleWorld::new();
+    let signer = SubstituteSigner::with_keys(&["alice", "bob"]).delegating(
+        "deploy",
+        Delegation {
+            identity: "acme".to_owned(),
+            messages: vec!["/aura.identity.v1.MsgCreateIdentity".to_owned()],
+        },
+    );
+    let simple = SimplePorts {
+        signer: Rc::new(signer),
+        ..world.simple_ports()
+    };
+    let flow = CallFlow::new(simple, world.networks()).mount::<XIdentityRouter>();
+
+    for operation in ["identity.query.create", "identity.command.create"] {
+        let refused = flow
+            .call(options(
+                operation,
+                json!({"name": "beta-team", "active_key": "deploy"}),
+                Some("alice"),
+                Consent::GivenInAdvance,
+            ))
+            .await
+            .unwrap_err();
+
+        assert_eq!(
+            (refused.code.as_str(), refused.error_type.as_str()),
+            ("active_key_delegated", "bad_request"),
+            "{operation}: {}",
+            refused.message
+        );
+        assert!(refused.message.contains("identity acme"), "{refused:?}");
+    }
+    assert_eq!(simulations(&world), 0);
+    assert_eq!(changing_calls(&world), 0);
+}
+
 /// A signer that holds the world's keys and refuses every approval by `bob`, as a person who
 /// says no at the signer.
 struct BobSaysNo(SubstituteSigner);
@@ -692,7 +736,10 @@ impl SignerRead for BobSaysNo {
 #[async_trait(?Send)]
 impl Signer for BobSaysNo {
     async fn approve(&self, approval: Approval) -> Result<Approved, Failure> {
-        if *approval.public_key() == substitute_public_key("bob") {
+        if approval
+            .public_keys()
+            .contains(&substitute_public_key("bob"))
+        {
             return Err(Failure::new(
                 ErrorKind::Forbidden,
                 "approval_refused",
@@ -773,7 +820,7 @@ impl SignerRead for AliceSpendsFirst {
 impl Signer for AliceSpendsFirst {
     async fn approve(&self, approval: Approval) -> Result<Approved, Failure> {
         let alice = substitute_public_key("alice");
-        if *approval.public_key() == alice {
+        if approval.public_keys().contains(&alice) {
             let sequence = self.node.account(&alice.address()).unwrap().sequence;
             self.node.set_account(
                 &alice.address(),
@@ -1031,8 +1078,10 @@ impl SignerRead for Watched {
 #[async_trait(?Send)]
 impl Signer for Watched {
     async fn approve(&self, approval: Approval) -> Result<Approved, Failure> {
-        self.asked.borrow_mut().push(*approval.public_key());
-        (self.when_asked)(approval.public_key());
+        for public_key in approval.public_keys() {
+            self.asked.borrow_mut().push(public_key);
+            (self.when_asked)(&public_key);
+        }
 
         self.inner.approve(approval).await
     }

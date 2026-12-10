@@ -8,12 +8,15 @@
 //! ([`CallBinding`]), and the call flow builds it so for every call ([`PortSet::for_call`]). The
 //! network's RPC, chain id, fee denomination, gas price and gas adjustment come from the binding
 //! and from nowhere else. No call of the port takes a context: the cancellation it reacts to and
-//! the effects it reports are the bound context's, the call's own. The key that signs is an
-//! argument of [`ChainRead::estimate`] and [`Chain::submit`]: the label of a key the call names,
-//! the acting key or a key a field of the request points at, e.g. the active key that accepts
-//! its offer in `identity create`. Any other label is `key_not_named` before anything is
-//! simulated or signed (decision X-11). Nothing reachable from the port widens or rebinds the
-//! binding, so an operation signs only with a key its call names and only for its call's chain.
+//! the effects it reports are the bound context's, the call's own. The keys that sign are an
+//! argument of [`ChainRead::estimate`] and [`Chain::submit`]: the ordered list of the labels of
+//! keys the call names, the acting key or a key a field of the request points at, e.g. the
+//! active key that accepts its offer in `identity create` (decision X-28). Any other label is
+//! `key_not_named` before anything is simulated or signed (decision X-11). Nothing reachable
+//! from the port widens or rebinds the binding, so an operation signs only with keys its call
+//! names and only for its call's chain. A delegated key's transaction carries the router's
+//! messages in its `MsgExec`, and the key it acts for pays its fee through a fee grant
+//! ([`delegation`], decision X-29).
 //!
 //! Every call of the port first asks whether its call still runs: once the call has ended, it is
 //! `call_ended` before anything is read, simulated, signed or sent, so a port an operation kept
@@ -38,8 +41,10 @@
 //! of its own module into its own codes through the module's table of [`RegisteredError`]s
 //! ([`ChainRefusal::registered_in`]) and lets the rest become `chain_refused`.
 
+pub mod delegation;
 pub mod effects;
 pub mod failures;
+pub mod identity;
 mod rpc;
 mod transaction;
 
@@ -53,6 +58,7 @@ use std::time::Duration;
 use aura_chain_sdk::cosmos::auth::v1beta1::{
     BaseAccount, ModuleAccount, QueryAccountRequest, QueryAccountResponse,
 };
+use aura_chain_sdk::cosmos::authz::v1beta1::MsgExecResponse;
 use aura_chain_sdk::cosmos::base::query::v1beta1::{PageRequest, PageResponse};
 use aura_chain_sdk::cosmos::tx::v1beta1::{SimulateRequest, SimulateResponse};
 use aura_chain_sdk::cosmos::vesting::v1beta1::{
@@ -65,18 +71,19 @@ use pbjson_types::Any;
 use prost::{Message, Name};
 use serde_json::{Value, json};
 use x_core::{
-    Address, CallContext, Coin, DecimalString, Failure, KeyLabel, Network, PublicKey, SafeInteger,
-    Transaction,
+    Address, CallContext, Coin, DecimalString, Failure, KeyLabel, NamedKey, Network, PublicKey,
+    SafeInteger, Transaction,
 };
 
+use self::delegation::{Carried, carried};
 use self::effects::{TX_BROADCAST, TxBroadcast};
 use self::failures::{
     ACCOUNT_CANNOT_SIGN, ACCOUNT_NOT_FOUND, CHAIN_ID_MISMATCH, CHAIN_REFUSED, FEE_NOT_COMPUTABLE,
-    NODE_ANSWER_UNREADABLE, TX_NOT_INCLUDED,
+    NODE_ANSWER_UNREADABLE, SIGNATURES_MISMATCHED, SIGNERS_INVALID, TX_NOT_INCLUDED,
 };
 use self::rpc::{RpcAnswer, number_at, text_at};
 pub use self::transaction::TxMessage;
-use self::transaction::{UnsignedTx, hash_of};
+use self::transaction::{TxSigner, UnsignedTx, hash_of};
 use crate::clock::Clock;
 use crate::network::effects::COMMAND_SENT;
 use crate::network::failures::{CONNECTION_FAILED, REQUEST_FAILED, REQUEST_TIMED_OUT};
@@ -84,7 +91,7 @@ use crate::network::{Network as NetworkPort, NetworkRead};
 use crate::port_set::BoundCall;
 #[cfg(doc)]
 use crate::port_set::{CallBinding, PortSet};
-use crate::signer::{Approval, Signer};
+use crate::signer::{Approval, Approved, Signature, Signer};
 
 /// The codespace of the Cosmos SDK's own errors.
 pub const SDK_CODESPACE: &str = "sdk";
@@ -116,8 +123,8 @@ impl Default for ChainLimits {
 /// A query method of the chain, declared once with its request and response types.
 ///
 /// ```ignore
-/// pub const IDENTITY_BY_NAME: QueryMethod<QueryIdentityByNameRequest, QueryIdentityByNameResponse> =
-///     QueryMethod::new("/aura.identity.v1.Query/IdentityByName");
+/// pub const ALL_BALANCES: QueryMethod<QueryAllBalancesRequest, QueryAllBalancesResponse> =
+///     QueryMethod::new("/cosmos.bank.v1beta1.Query/AllBalances");
 /// ```
 pub struct QueryMethod<Request, Response> {
     path: &'static str,
@@ -502,28 +509,44 @@ pub struct Submitted {
     pub gas_wanted: u64,
     pub gas_used: u64,
     pub fee: Coin,
-    /// The responses of the messages, in their order (`TxMsgData.msg_responses`).
-    pub msg_responses: Vec<Any>,
+    /// The responses of the messages the router gave, in their order.
+    responses: Vec<MessageResponse>,
+}
+
+/// The response of one message a router gave.
+#[derive(Debug, Clone, PartialEq)]
+enum MessageResponse {
+    /// A message of the transaction's body: its response with its type
+    /// (`TxMsgData.msg_responses`).
+    Typed(Any),
+    /// A message a delegated key's `MsgExec` carried: the protobuf of its response, which
+    /// `MsgExecResponse.results` holds without its type.
+    Untyped(Vec<u8>),
 }
 
 impl Submitted {
-    /// The response of the message at `index`, of the type `M`.
+    /// The response of the message at `index`, of the type `M`. A response with its type must
+    /// be of `M`; one a delegated key's `MsgExec` gave carries no type, and is read as `M`.
     pub fn response<M: Message + Name + Default>(&self, index: usize) -> Result<M, Failure> {
         let unreadable = |problem: String| NODE_ANSWER_UNREADABLE.failure(problem);
 
-        let any = self
-            .msg_responses
+        let response = self
+            .responses
             .get(index)
             .ok_or_else(|| unreadable(format!("the transaction has no response {index}")))?;
-        if any.type_url != M::type_url() {
-            return Err(unreadable(format!(
-                "the response {index} is {}, not {}",
-                any.type_url,
-                M::type_url()
-            )));
-        }
+        let bytes = match response {
+            MessageResponse::Typed(any) if any.type_url != M::type_url() => {
+                return Err(unreadable(format!(
+                    "the response {index} is {}, not {}",
+                    any.type_url,
+                    M::type_url()
+                )));
+            }
+            MessageResponse::Typed(any) => any.value.as_ref(),
+            MessageResponse::Untyped(bytes) => bytes.as_slice(),
+        };
 
-        M::decode(any.value.as_ref())
+        M::decode(bytes)
             .map_err(|error| unreadable(format!("the response {index} is no {}: {error}", M::NAME)))
     }
 
@@ -783,31 +806,85 @@ impl ChainRead {
         Ok(account)
     }
 
-    /// What a transaction of `messages` signed by the key `signer` names uses: it is simulated
-    /// with an empty signature and a fee of one unit of the network's fee denomination, and its
-    /// gas and fee follow the bound network's adjustment and price. A command's plan shows it,
-    /// and the command signs it ([`Chain::submit`]). A key the call does not name is
-    /// `key_not_named`.
+    /// The keys of `labels`, in their order, among the keys the call names: `signers_invalid`
+    /// for no label or one public key twice, under one label or two, `key_not_named` for a label
+    /// the call does not name.
+    fn signing_keys(&self, labels: &[KeyLabel]) -> Result<Vec<&NamedKey>, Failure> {
+        if labels.is_empty() {
+            return Err(SIGNERS_INVALID.failure("the transaction names no signer"));
+        }
+        let mut keys: Vec<&NamedKey> = Vec::new();
+        for label in labels {
+            let key = self.call.key(label)?;
+            if let Some(named) = keys.iter().find(|named| named.public_key == key.public_key) {
+                return Err(SIGNERS_INVALID.failure(format!(
+                    "the transaction names the key {} twice, as `{}` and as `{label}`",
+                    key.public_key, named.label
+                )));
+            }
+            keys.push(key);
+        }
+
+        Ok(keys)
+    }
+
+    /// The transaction `labels` sign with `messages`: the signers among the keys the call names,
+    /// what the transaction carries, checked against a delegated key's scope before anything
+    /// reaches the node and, once the node's chain id is checked, against its grants on the
+    /// chain at the host's time, and each signer's account.
+    async fn prepared(
+        &self,
+        labels: &[KeyLabel],
+        messages: &[TxMessage],
+    ) -> Result<Prepared, ChainError> {
+        let keys = self.signing_keys(labels)?;
+        let carried = carried(&keys, messages)?;
+        self.check_chain_id().await?;
+        if let Some(delegated) = &carried.delegated {
+            self.refuse_what_the_grants_do_not_allow(delegated, self.clock.now())
+                .await?;
+        }
+
+        let mut signers = Vec::new();
+        for key in keys {
+            let account = self.signing_account(&key.public_key).await?;
+            signers.push(TxSigner {
+                public_key: key.public_key,
+                account_number: account.account_number,
+                sequence: account.sequence,
+            });
+        }
+
+        Ok(Prepared { signers, carried })
+    }
+
+    /// What a transaction of `messages` signed by the keys `signers` names, in their order,
+    /// uses: it is simulated with an empty signature of each and a fee of one unit of the
+    /// network's fee denomination, paid by the first signer or, for a delegated key, by the fee
+    /// grant of the key it acts for, and its gas and fee follow the bound network's adjustment
+    /// and price. A command's plan shows it, and the command signs it ([`Chain::submit`]).
+    /// `signers_invalid` for no signer or one twice, `key_not_named` for a key the call does not
+    /// name, `approval_out_of_scope` for what a delegated key may not sign (decision X-29), and
+    /// `account_not_found` for a signer without an account.
     ///
     /// The fee is there because the SDK's ante handler takes a fee only when it is not zero
     /// (`x/auth/ante/fee.go`): a simulation without one leaves out the gas of taking it, which
     /// every block uses, and a transaction that asks for its simulated gas runs out of it.
     pub async fn estimate(
         &self,
-        signer: &KeyLabel,
+        signers: &[KeyLabel],
         messages: &[TxMessage],
     ) -> Result<Estimate, ChainError> {
         let network = self.network()?;
-        let signing_key = self.call.key(signer)?.public_key;
-        let account = self.signing_account(&signing_key).await?;
+        let prepared = self.prepared(signers, messages).await?;
 
         let fee = Coin {
             denom: network.fee_denom.clone(),
             amount: DecimalString::from(SIMULATION_FEE),
         };
-        let unsigned = UnsignedTx::new(messages, &signing_key, account.sequence, &fee, 0);
+        let unsigned = prepared.unsigned(&fee, 0);
         let request = SimulateRequest {
-            tx_bytes: unsigned.with_empty_signature().into(),
+            tx_bytes: unsigned.with_empty_signatures().into(),
             ..Default::default()
         };
 
@@ -876,6 +953,62 @@ impl ChainRead {
     }
 }
 
+/// A transaction's signers, in their order, with their accounts' numbers and sequences, and what
+/// it carries.
+struct Prepared {
+    signers: Vec<TxSigner>,
+    carried: Carried,
+}
+
+impl Prepared {
+    /// The transaction with `fee` and the gas limit `gas_limit`.
+    fn unsigned(&self, fee: &Coin, gas_limit: u64) -> UnsignedTx {
+        UnsignedTx::new(
+            &self.carried.messages,
+            &self.signers,
+            fee,
+            self.carried.fee_granter(),
+            gas_limit,
+        )
+    }
+
+    /// The signatures of `approved` in the order of the signers: `signatures_mismatched` unless
+    /// it holds one signature of each signer's key, in their order.
+    fn signatures_of(&self, approved: Approved) -> Result<Vec<Signature>, Failure> {
+        let asked: Vec<PublicKey> = self
+            .signers
+            .iter()
+            .map(|signer| signer.public_key)
+            .collect();
+        let given: Vec<PublicKey> = approved
+            .signatures
+            .iter()
+            .map(|signed| signed.public_key)
+            .collect();
+        if given != asked {
+            let keys = |keys: &[PublicKey]| {
+                keys.iter()
+                    .map(ToString::to_string)
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            };
+
+            return Err(SIGNATURES_MISMATCHED.failure(format!(
+                "the signer answered signatures of [{}] for the signers [{}]; nothing was \
+                 broadcast",
+                keys(&given),
+                keys(&asked)
+            )));
+        }
+
+        Ok(approved
+            .signatures
+            .into_iter()
+            .map(|signed| signed.signature)
+            .collect())
+    }
+}
+
 /// A failure of the network after which a look for a transaction is tried again.
 fn is_transient(failure: &Failure) -> bool {
     [CONNECTION_FAILED, REQUEST_TIMED_OUT, REQUEST_FAILED]
@@ -924,65 +1057,58 @@ impl Chain {
         self.read.clone()
     }
 
-    /// Sends a transaction of `messages`, signed by the key `signer` names, with the gas and fee
-    /// of `estimate`, the one its plan showed, and waits for its block. It never simulates
-    /// again, so the fee signed is the fee shown:
+    /// Sends a transaction of `messages`, signed by the keys `signers` names, in their order
+    /// (decision X-28), with the gas and fee of `estimate`, the one its plan showed, and waits
+    /// for its block. It never simulates again, so the fee signed is the fee shown:
     ///
-    /// 1. refuses an ended call, `call_ended`, finds the key among the keys the call names,
-    ///    `key_not_named` for any other (the acting key or a key a field of the request points
-    ///    at, decision X-11), and checks the node's `chain_id` against the bound network's,
-    ///    `chain_id_mismatch`, before anything is signed;
-    /// 2. reads the signing key's account, `account_not_found` without one and
+    /// 1. refuses an ended call, `call_ended`, no signer or one twice, `signers_invalid`, finds
+    ///    each key among the keys the call names, `key_not_named` for any other (the acting key
+    ///    or a key a field of the request points at, decision X-11), and refuses what a delegated
+    ///    key may not sign, `approval_out_of_scope` (decision X-29), before anything reaches the
+    ///    node;
+    /// 2. checks the node's `chain_id` against the bound network's, `chain_id_mismatch`, and
+    ///    reads each signing key's account, `account_not_found` without one and
     ///    `account_cannot_sign` for a module's;
-    /// 3. asks the signer to approve the `SignDoc` (decision X-12) until the call is cancelled:
-    ///    a call cancelled before the approval or while the signer is asked ends here with
-    ///    `cancelled` at once, the signer's question is dropped (the vault closes its window),
-    ///    and nothing is broadcast;
+    /// 3. asks the signer to approve the `SignDoc` of every signer at once (decision X-12) until
+    ///    the call is cancelled: a call cancelled before the approval or while the signer is
+    ///    asked ends here with `cancelled` at once, the signer's question is dropped (the vault
+    ///    closes its window), and nothing is broadcast; an answer without one signature of each
+    ///    key, in their order, is `signatures_mismatched`;
     /// 4. broadcasts the `TxRaw` with `broadcast_tx_sync`, through the network port, which
     ///    checks the cancellation right before the request leaves; every outcome but a readable
     ///    refusal of `check_tx` and a request that never left reports `tx_broadcast` with the
     ///    transaction's hash, once the network reported that the call may have reached the node;
-    /// 5. waits for the block and gives the hash, height, gas, fee and message responses; a
-    ///    refusal in the block is [`ChainError::RefusedInBlock`].
+    /// 5. waits for the block and gives the hash, height, gas, fee and the responses of the
+    ///    messages the router gave; a refusal in the block is [`ChainError::RefusedInBlock`].
     ///
     /// A failure after the broadcast, but a refusal in the block, is
     /// [`ChainError::OutcomeUnknown`]: the transaction may still be in a block, cancelled or
     /// not.
     pub async fn submit(
         &self,
-        signer: &KeyLabel,
+        signers: &[KeyLabel],
         messages: Vec<TxMessage>,
         estimate: &Estimate,
     ) -> Result<Submitted, ChainError> {
         let network = self.read.network()?.clone();
-        let signing_key = self.read.call.key(signer)?.public_key;
+        let prepared = self.read.prepared(signers, &messages).await?;
         let context = self.read.context();
 
-        self.read.check_chain_id().await?;
-        let account = self.read.signing_account(&signing_key).await?;
-
-        let unsigned = UnsignedTx::new(
-            &messages,
-            &signing_key,
-            account.sequence,
-            &estimate.fee,
-            estimate.gas_wanted,
-        );
-        let sign_doc = unsigned.sign_doc(&network.chain_id, account.account_number);
+        let unsigned = prepared.unsigned(&estimate.fee, estimate.gas_wanted);
+        let approval = Approval::Transaction {
+            signers: unsigned.sign_docs(&network.chain_id, &prepared.signers),
+        };
         // Ctrl-C before or while the signer is asked ends the question at once: its future is
         // dropped, so the signer gives no signature, and nothing is broadcast.
         let approved = context
-            .until_cancelled(self.signer.approve(Approval::Transaction {
-                public_key: signing_key,
-                sign_doc,
-            }))
+            .until_cancelled(self.signer.approve(approval))
             .await?;
-        let tx_bytes = unsigned.signed(&approved.signature);
+        let tx_bytes = unsigned.signed(&prepared.signatures_of(approved)?);
         let hash = hash_of(&tx_bytes);
 
         self.broadcast(context, &network, &tx_bytes, &hash).await?;
 
-        self.included(&hash, estimate)
+        self.included(&hash, estimate, prepared.carried.delegated.is_some())
             .await
             .map_err(|error| match error {
                 ChainError::Failed(failure) => ChainError::OutcomeUnknown {
@@ -994,8 +1120,14 @@ impl Chain {
     }
 
     /// The broadcast transaction `hash` once a block took it: its refusal in the block, or
-    /// what it gave. Every failure here comes after the broadcast; the caller tells so.
-    async fn included(&self, hash: &str, estimate: &Estimate) -> Result<Submitted, ChainError> {
+    /// what it gave, the responses of the messages a delegated key's `MsgExec` carried when it
+    /// is `executed`. Every failure here comes after the broadcast; the caller tells so.
+    async fn included(
+        &self,
+        hash: &str,
+        estimate: &Estimate,
+        executed: bool,
+    ) -> Result<Submitted, ChainError> {
         let included = self.read.wait_for_block(hash).await?;
         let method = "tx";
         let result = included.get("tx_result").ok_or_else(|| {
@@ -1024,13 +1156,23 @@ impl Chain {
                     ))
                 })?;
 
+        let responses = if executed {
+            results_of_exec(&msg_data.msg_responses)?
+        } else {
+            msg_data
+                .msg_responses
+                .into_iter()
+                .map(MessageResponse::Typed)
+                .collect()
+        };
+
         Ok(Submitted {
             hash: hash.to_owned(),
             height: number_at(&included, "/height", method)?,
             gas_wanted: number_at(result, "/gas_wanted", method)?,
             gas_used: number_at(result, "/gas_used", method)?,
             fee: estimate.fee.clone(),
-            msg_responses: msg_data.msg_responses,
+            responses,
         })
     }
 
@@ -1098,6 +1240,32 @@ impl Chain {
     }
 }
 
+/// The responses of the messages a delegated key's one `MsgExec` carried: the results of its
+/// response, `node_answer_unreadable` for any other answer.
+fn results_of_exec(msg_responses: &[Any]) -> Result<Vec<MessageResponse>, Failure> {
+    let unreadable = |problem: String| NODE_ANSWER_UNREADABLE.failure(problem);
+    let [response] = msg_responses else {
+        return Err(unreadable(format!(
+            "the delegated key's transaction has {} responses, not the one of its MsgExec",
+            msg_responses.len()
+        )));
+    };
+    if response.type_url != MsgExecResponse::type_url() {
+        return Err(unreadable(format!(
+            "the response of the delegated key's MsgExec is {}",
+            response.type_url
+        )));
+    }
+    let exec = MsgExecResponse::decode(response.value.as_ref())
+        .map_err(|error| unreadable(format!("the response is no MsgExecResponse: {error}")))?;
+
+    Ok(exec
+        .results
+        .into_iter()
+        .map(|result| MessageResponse::Untyped(result.to_vec()))
+        .collect())
+}
+
 /// Whether the ante handler passed in the block whose `tx_result` is `result`: the SDK keeps the
 /// ante handler's events only when it passed (`baseapp.runTx`), and its fee decorator always
 /// emits a `tx` event with `fee` and `fee_payer` (`x/auth/ante/fee.go`). A refusal in the block
@@ -1152,11 +1320,7 @@ mod tests {
     use super::*;
 
     const IDENTITY: &[RegisteredError] = &[
-        RegisteredError {
-            codespace: "identity",
-            code: 2,
-            description: "identity not found",
-        },
+        identity::IDENTITY_NOT_FOUND,
         RegisteredError {
             codespace: "identity",
             code: 3,

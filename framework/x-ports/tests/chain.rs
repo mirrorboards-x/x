@@ -14,7 +14,6 @@ use std::rc::Rc;
 use async_trait::async_trait;
 use aura_chain_sdk::aura::identity::v1::{
     MsgCreateIdentity, MsgCreateIdentityResponse, QueryIdentityByNameRequest,
-    QueryIdentityByNameResponse,
 };
 use aura_chain_sdk::cosmos::bank::v1beta1::{
     MsgSend, QueryAllBalancesRequest, QueryAllBalancesResponse,
@@ -27,6 +26,7 @@ use prost::Message as _;
 use serde_json::{Value, json};
 use x_core::network::LOCALNET;
 use x_core::{CallContext, CallContextOptions, Cancellation, KeyLabel, NamedKey, Network};
+use x_ports::chain::identity::{IDENTITY_BY_NAME, IDENTITY_NOT_FOUND};
 use x_ports::chain::{AccountType, ChainError, Estimate, QueryMethod, RegisteredError, TxMessage};
 use x_ports::network::{
     HttpAnswer, HttpCommand, HttpMethod, HttpRead, Network as NetworkPort, NetworkRead,
@@ -41,19 +41,12 @@ use x_ports_substitute::signer::substitute_public_key;
 use x_ports_substitute::{ExampleWorld, SubstituteNode};
 use x_scenario::scenario;
 
-const IDENTITY_BY_NAME: QueryMethod<QueryIdentityByNameRequest, QueryIdentityByNameResponse> =
-    QueryMethod::new("/aura.identity.v1.Query/IdentityByName");
-
 const ALL_BALANCES: QueryMethod<QueryAllBalancesRequest, QueryAllBalancesResponse> =
     QueryMethod::new("/cosmos.bank.v1beta1.Query/AllBalances");
 
 /// The identity module's errors as a router lists them.
 const IDENTITY_ERRORS: &[RegisteredError] = &[
-    RegisteredError {
-        codespace: "identity",
-        code: 2,
-        description: "identity not found",
-    },
+    IDENTITY_NOT_FOUND,
     RegisteredError {
         codespace: "identity",
         code: 3,
@@ -75,6 +68,7 @@ fn named(text: &str) -> NamedKey {
     NamedKey {
         label: label(text),
         public_key: substitute_public_key(text),
+        delegated: None,
     }
 }
 
@@ -415,7 +409,7 @@ async fn a_vesting_account_signs_with_the_number_and_sequence_of_its_base_accoun
         .ports
         .chain
         .submit(
-            &label("bob"),
+            &[label("bob")],
             vec![create("beta-team", "bob")],
             &shown_fee(&call.ports),
         )
@@ -438,7 +432,7 @@ async fn a_transaction_is_signed_by_the_named_key_the_operation_passes() {
     call.ports
         .chain
         .submit(
-            &label("bob"),
+            &[label("bob")],
             vec![create("beta-team", "bob")],
             &shown_fee(&call.ports),
         )
@@ -460,13 +454,13 @@ async fn a_key_the_call_does_not_name_signs_nothing() {
         .ports
         .chain
         .reading()
-        .estimate(&label("carol"), &[create("beta-team", "carol")])
+        .estimate(&[label("carol")], &[create("beta-team", "carol")])
         .await;
     let submitted = call
         .ports
         .chain
         .submit(
-            &label("carol"),
+            &[label("carol")],
             vec![create("beta-team", "carol")],
             &shown_fee(&call.ports),
         )
@@ -517,7 +511,7 @@ async fn the_bound_network_decides_the_node_and_the_chain() {
         ports
             .chain
             .submit(
-                &label("bob"),
+                &[label("bob")],
                 vec![send_one("bob", "alice")],
                 &shown_fee(&ports),
             )
@@ -593,7 +587,7 @@ async fn every_operation_of_an_ended_call_is_call_ended() {
         chain.account(&bob).await.unwrap_err().code,
         x_core::Failure::from(
             chain
-                .estimate(&label("bob"), &[send_one("bob", "alice")])
+                .estimate(&[label("bob")], &[send_one("bob", "alice")])
                 .await
                 .unwrap_err(),
         )
@@ -602,7 +596,7 @@ async fn every_operation_of_an_ended_call_is_call_ended() {
         x_core::Failure::from(
             ports
                 .chain
-                .submit(&label("bob"), vec![send_one("bob", "alice")], &fee)
+                .submit(&[label("bob")], vec![send_one("bob", "alice")], &fee)
                 .await
                 .unwrap_err(),
         )
@@ -656,10 +650,10 @@ async fn a_chain_port_kept_from_an_earlier_call_signs_nothing_in_a_later_one() {
     );
     let estimated = kept
         .reading()
-        .estimate(&label("bob"), &[send_one("bob", "alice")])
+        .estimate(&[label("bob")], &[send_one("bob", "alice")])
         .await;
     let submitted = kept
-        .submit(&label("bob"), vec![send_one("bob", "alice")], &fee)
+        .submit(&[label("bob")], vec![send_one("bob", "alice")], &fee)
         .await;
 
     for refused in [estimated.map(|_| ()), submitted.map(|_| ())] {
@@ -737,7 +731,7 @@ async fn a_call_cancelled_while_the_signer_is_asked_ends_at_once_and_broadcasts_
         .ports
         .chain
         .submit(
-            &label("bob"),
+            &[label("bob")],
             vec![send_one("bob", "alice")],
             &shown_fee(&call.ports),
         )
@@ -808,7 +802,7 @@ async fn a_call_cancelled_before_the_transaction_leaves_broadcasts_nothing() {
         .ports
         .chain
         .submit(
-            &label("bob"),
+            &[label("bob")],
             vec![send_one("bob", "alice")],
             &shown_fee(&call.ports),
         )
@@ -843,7 +837,7 @@ async fn a_module_account_cannot_sign() {
         .ports
         .chain
         .submit(
-            &label("bob"),
+            &[label("bob")],
             vec![create("beta-team", "bob")],
             &shown_fee(&call.ports),
         )
@@ -919,7 +913,7 @@ async fn a_transaction_is_signed_with_the_fee_given_sent_and_taken_by_a_block() 
         .ports
         .chain
         .submit(
-            &label("bob"),
+            &[label("bob")],
             vec![create("beta-team", "bob")],
             &shown_fee(&call.ports),
         )
@@ -980,13 +974,13 @@ async fn a_simulation_pays_one_unit_of_fee_so_the_substitute_block_takes_its_gas
         .ports
         .chain
         .reading()
-        .estimate(&label("bob"), &messages)
+        .estimate(&[label("bob")], &messages)
         .await
         .unwrap();
     let submitted = call
         .ports
         .chain
-        .submit(&label("bob"), messages, &estimate)
+        .submit(&[label("bob")], messages, &estimate)
         .await
         .unwrap();
 
@@ -1015,7 +1009,7 @@ async fn a_node_of_another_chain_is_refused_before_anything_is_signed() {
         .ports
         .chain
         .submit(
-            &label("alice"),
+            &[label("alice")],
             vec![create("beta-team", "alice")],
             &shown_fee(&call.ports),
         )
@@ -1037,7 +1031,7 @@ async fn a_key_without_an_account_is_refused() {
         .ports
         .chain
         .submit(
-            &label("carol"),
+            &[label("carol")],
             vec![create("carol-team", "carol")],
             &shown_fee(&call.ports),
         )
@@ -1060,7 +1054,7 @@ async fn a_refusal_in_the_block_comes_back_with_its_codespace() {
         .ports
         .chain
         .submit(
-            &label("alice"),
+            &[label("alice")],
             vec![create("acme", "alice")],
             &shown_fee(&call.ports),
         )
@@ -1127,7 +1121,7 @@ async fn a_refusal_of_the_ante_handler_in_the_block_took_no_fee() {
         .ports
         .chain
         .submit(
-            &label("bob"),
+            &[label("bob")],
             vec![send_one("bob", "alice")],
             &shown_fee(&call.ports),
         )
@@ -1170,7 +1164,7 @@ async fn a_refusal_in_the_block_without_its_events_is_unreadable() {
         .ports
         .chain
         .submit(
-            &label("bob"),
+            &[label("bob")],
             vec![send_one("bob", "alice")],
             &shown_fee(&call.ports),
         )
@@ -1191,7 +1185,7 @@ async fn a_simulation_refuses_as_the_chain_does() {
         .ports
         .chain
         .reading()
-        .estimate(&label("alice"), &[create("acme", "alice")])
+        .estimate(&[label("alice")], &[create("acme", "alice")])
         .await;
 
     let Err(ChainError::Refused(refusal)) = refused else {
@@ -1226,7 +1220,7 @@ async fn a_readable_refusal_of_check_tx_reports_no_broadcast() {
         .ports
         .chain
         .submit(
-            &label("bob"),
+            &[label("bob")],
             vec![create("beta-team", "bob")],
             &shown_fee(&call.ports),
         )
@@ -1256,7 +1250,7 @@ async fn a_fee_the_signer_cannot_pay_is_refused_at_check_tx() {
         .ports
         .chain
         .submit(
-            &label("bob"),
+            &[label("bob")],
             vec![create("beta-team", "bob")],
             &shown_fee(&call.ports),
         )
@@ -1288,7 +1282,7 @@ async fn a_block_takes_the_fee_and_what_the_messages_cost() {
     call.ports
         .chain
         .submit(
-            &label("bob"),
+            &[label("bob")],
             vec![create("beta-team", "bob")],
             &shown_fee(&call.ports),
         )
@@ -1350,7 +1344,7 @@ async fn every_other_outcome_of_the_broadcast_reports_its_hash() {
             .ports
             .chain
             .submit(
-                &label("bob"),
+                &[label("bob")],
                 vec![create("beta-team", "bob")],
                 &shown_fee(&call.ports),
             )
@@ -1392,7 +1386,7 @@ async fn a_look_for_the_block_that_failed_is_tried_again() {
         .ports
         .chain
         .submit(
-            &label("bob"),
+            &[label("bob")],
             vec![create("beta-team", "bob")],
             &shown_fee(&call.ports),
         )
@@ -1413,7 +1407,7 @@ async fn a_transaction_no_block_takes_ends_with_tx_not_included_and_its_effect()
         .ports
         .chain
         .submit(
-            &label("bob"),
+            &[label("bob")],
             vec![create("beta-team", "bob")],
             &shown_fee(&call.ports),
         )
@@ -1442,7 +1436,7 @@ async fn a_node_that_stops_answering_after_the_broadcast_ends_with_tx_not_includ
         .ports
         .chain
         .submit(
-            &label("bob"),
+            &[label("bob")],
             vec![create("beta-team", "bob")],
             &shown_fee(&call.ports),
         )

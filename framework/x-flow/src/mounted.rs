@@ -395,7 +395,7 @@ mod tests {
 
     /// The key label's schema as utoipa copies it where it inlines it: its format marks it.
     fn inlined_label() -> Value {
-        json!({"type": "string", "format": "key-label", "pattern": "^[a-z][a-z0-9_-]{0,71}$"})
+        json!({"type": "string", "format": "key-label", "pattern": "^[a-z][a-z0-9_-]{0,79}$"})
     }
 
     /// The components of a contract: `schemas`, and the key label's own schema.

@@ -43,7 +43,7 @@ pub(crate) async fn planned(
     request: &Request,
 ) -> Result<Planned, Refused<Error>> {
     let acting = context.required_acting_key()?;
-    let key = acting.address().to_string();
+    let key = acting.acting_address().to_string();
     let offers = checked_offers(context, chain, request).await?;
     let messages: Vec<TxMessage> = offers
         .accepted
@@ -52,7 +52,7 @@ pub(crate) async fn planned(
         .collect();
 
     let estimate = chain
-        .estimate(&acting.label, &messages)
+        .estimate(std::slice::from_ref(&acting.label), &messages)
         .await
         .map_err(|error| refusal_of(error, request, &key))?;
     let gas = SafeInteger::try_from(estimate.gas_wanted())?;
