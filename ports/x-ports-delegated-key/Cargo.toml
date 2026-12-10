@@ -1,0 +1,36 @@
+# The signer port of one delegated key from the file the vault exports (decision X-32,
+# xvault-spec XV-62): for CI, without the vault's daemon. It approves only the one transaction the
+# vault signs without asking (XV-61), for the file's chain. The terminal takes it when the
+# environment names a file in X_DELEGATED_KEY_FILE.
+[package]
+name = "x-ports-delegated-key"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+async-trait = "0.1"
+# The transaction it approves: its body, auth info and the messages of its MsgExec.
+aura-chain-sdk = { path = "../../../../mirrorboards-aura/aura-chain-sdk/rs" }
+hex = "0.4"
+# secp256k1 over SHA-256, RFC 6979, low s: the signature of decision X-12.
+k256 = { version = "0.14", default-features = false, features = ["ecdsa", "sha256"] }
+prost = "0.13"
+serde_json = "1"
+x-core = { path = "../../framework/x-core" }
+x-ports = { path = "../../framework/x-ports" }
+# The file's format, only from the vault's own client in the mirror (decision X-26), never
+# copied: `DelegatedKeyFile` and its format's name.
+xvault-client = { path = "../../../../mirrorboards-xvault/xvault/clients/xvault-client" }
+# The file's bytes and its key are wiped when dropped; the SigningKey wipes itself.
+zeroize = { version = "1", default-features = false, features = ["alloc"] }
+
+[dev-dependencies]
+futures = { version = "0.3", default-features = false, features = ["std", "executor"] }
+pbjson-types = "0.7"
+tempfile = "3"
+x-ports-conformance = { path = "../../framework/x-ports-conformance" }

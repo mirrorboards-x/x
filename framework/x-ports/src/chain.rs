@@ -44,6 +44,7 @@
 pub mod delegation;
 pub mod effects;
 pub mod failures;
+pub mod grants;
 pub mod identity;
 mod rpc;
 mod transaction;

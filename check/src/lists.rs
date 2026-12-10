@@ -55,7 +55,7 @@ impl Layer {
 /// The routers of x (decision X-1): the scope of each, in the order the hosts mount them. The
 /// crate is `x-router-<scope>`, the router type `X<Scope>Router`, its ports `<Scope>PortsRead`
 /// and `<Scope>Ports`, its contract `contracts/<scope>.openapi.json`.
-pub const ROUTERS: &[&str] = &["chain", "key", "account", "identity", "service"];
+pub const ROUTERS: &[&str] = &["chain", "key", "account", "identity", "service", "grant"];
 
 pub const ROUTER_CRATE_PREFIX: &str = "x-router-";
 

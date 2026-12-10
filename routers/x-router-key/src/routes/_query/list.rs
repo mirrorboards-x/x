@@ -31,6 +31,21 @@ pub struct Key {
     /// Where the key signs. The call flow refuses a key for another chain before anything is
     /// sent.
     pub signs_for: SignsFor,
+    /// The scope of a delegated key (decision X-29): the identity whose active key it acts for
+    /// and the types of messages it may send; `null` for any other key.
+    pub delegation: Option<Delegation>,
+}
+
+/// What a delegated key may do, as its signer lists it. Whom it acts for, the identity's current
+/// active key, and which grants it holds, the chain says.
+#[derive(Debug, Serialize, ToSchema)]
+#[schema(as = KeyDelegation)]
+pub struct Delegation {
+    /// The name of the identity whose active key it acts for, e.g. `acme`.
+    pub identity: String,
+    /// The types of messages it may carry in its `MsgExec`, e.g.
+    /// `/aura.service.v1.MsgCreateService`.
+    pub messages: Vec<String>,
 }
 
 /// Where a key signs, one of three kinds.
@@ -61,8 +76,8 @@ impl From<&x_ports::signer::SignsFor> for SignsFor {
 #[derive(Debug, OperationError)]
 pub enum Error {}
 
-/// The keys the host's signer port holds. The list never leaves this computer: it reaches no
-/// network.
+/// The keys the host's signer port holds, each with where it signs and, for a delegated key,
+/// its scope. The list never leaves this computer: it reaches no network.
 #[operation(
     summary = "List the keys this host signs with",
     identity = "none",
@@ -84,6 +99,10 @@ pub async fn handler(
             public_key: key.public_key.to_hex(),
             address: key.public_key.address().to_string(),
             signs_for: SignsFor::from(&key.signs_for),
+            delegation: key.delegation.map(|delegation| Delegation {
+                identity: delegation.identity,
+                messages: delegation.messages,
+            }),
         })
         .collect();
 

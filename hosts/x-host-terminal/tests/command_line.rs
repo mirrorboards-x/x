@@ -452,12 +452,12 @@ fn a_main_list_has_its_names_and_its_csv() {
     let names = run(&["key", "list", "-o", "name"]);
     let csv = run(&["key", "list", "-o", "csv"]);
 
-    assert_eq!(names.standard_output, "alice\nbob\n");
+    assert_eq!(names.standard_output, "alice\nbob\nrelease\n");
     assert_eq!(
         csv.standard_output.lines().next(),
-        Some("label,public_key,address,signs_for")
+        Some("label,public_key,address,signs_for,delegation")
     );
-    assert_eq!(csv.standard_output.lines().count(), 3);
+    assert_eq!(csv.standard_output.lines().count(), 4);
 }
 
 #[test]

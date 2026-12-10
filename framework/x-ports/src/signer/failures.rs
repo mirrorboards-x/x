@@ -21,11 +21,13 @@ pub const KEY_UNREADABLE: ErrorCode = ErrorCode {
     description: "The signer cannot read a key it holds.",
 };
 
-/// The approval's list of signers does not check ([`crate::signer::Approval::bytes_to_sign`]).
+/// The approval does not check: x's own checks of its list of signers
+/// ([`crate::signer::Approval::bytes_to_sign`]), and the vault's, which reads the transaction
+/// before it shows it (xvault-spec XV-19, XV-63).
 pub const APPROVAL_INVALID: ErrorCode = ErrorCode {
     code: "approval_invalid",
     kind: ErrorKind::BadRequest,
-    description: "The approval names no signer or one key twice, its SignDocs differ in body, auth info or chain, or a key is not one of the auth info's signers in SIGN_MODE_DIRECT; nothing was signed.",
+    description: "The approval does not check, and nothing was signed: it names no signer or one key twice, its SignDocs differ in anything but the account number, or a key is not one of the auth info's signers in SIGN_MODE_DIRECT; or, as the vault reads it, the bytes of a SignDoc, its body or its auth info are not their canonical protobuf, a signer info is no secp256k1 key in SIGN_MODE_DIRECT or names a key twice, the fee's amount or granter does not read, or an address is not canonical lower-case bech32 of Aura.",
 };
 
 /// The key signs only for another chain than the approval's `SignDoc` names: a localnet key
@@ -37,12 +39,22 @@ pub const KEY_FOR_ANOTHER_CHAIN: ErrorCode = ErrorCode {
     description: "The key signs only for another chain than the SignDoc names: a localnet key for a chain of a network of the kind `local`, a vault's key for the chain it was made for; nothing was signed.",
 };
 
-/// The vault's answer to an approval does not check (decision X-26): x gives out no signature
-/// it did not verify.
+/// A signature of the vault's answer to an approval does not check (decision X-26): x gives out
+/// no signature it did not verify. Its shape, one signature of each key asked for, in order,
+/// the vault's client checks (`answer_unreadable`).
 pub const VAULT_SIGNATURE_INVALID: ErrorCode = ErrorCode {
     code: "vault_signature_invalid",
     kind: ErrorKind::BadGateway,
-    description: "The vault's answer to an approval names another key than asked, or its signature is no 64 bytes r || s with a low s that verifies over the SHA-256 of the SignDoc; x gives no signature.",
+    description: "A signature of the vault's answer to an approval has r or s out of range or a high s, or does not verify with its key over the SHA-256 of its SignDoc; x gives no signature.",
+};
+
+/// The file of a delegated key the terminal signs with (decision X-32) is not one to take: not
+/// of the vault's export format, open to other users than its owner, or with an address that is
+/// not its private key's.
+pub const DELEGATED_KEY_FILE_INVALID: ErrorCode = ErrorCode {
+    code: "delegated_key_file_invalid",
+    kind: ErrorKind::BadRequest,
+    description: "The file of the delegated key X_DELEGATED_KEY_FILE names does not read, is open to other users than its owner (chmod 600 it), is not of the format xvault/delegated-key/v1, or holds no secp256k1 private key of its address; x signs nothing with it.",
 };
 
 /// A label both of the terminal's sources of keys hold, the vault and the localnet keys, or a
@@ -98,9 +110,10 @@ pub const MESSAGE_NOT_SHOWN: ErrorCode = ErrorCode {
     description: "The transaction holds something the vault's window cannot show, so the vault does not sign it.",
 };
 
-/// What a delegated key may not sign, which x refuses before simulating (decision X-29) and the
-/// vault before signing (xvault-spec XV-59 to XV-63), and a grant off the vault's rules of
-/// delegation, which the vault refuses.
+/// What a delegated key may not sign, which x refuses before simulating (decision X-29), the
+/// signer of a delegated key's file before signing (decision X-32) and the vault before signing
+/// (xvault-spec XV-59 to XV-63), and a grant off the vault's rules of delegation, which the vault
+/// refuses.
 pub const APPROVAL_OUT_OF_SCOPE: ErrorCode = ErrorCode {
     code: "approval_out_of_scope",
     kind: ErrorKind::Forbidden,
@@ -303,7 +316,7 @@ pub const DAEMON_CONNECTION_FAILED: ErrorCode = ErrorCode {
 pub const ANSWER_UNREADABLE: ErrorCode = ErrorCode {
     code: "answer_unreadable",
     kind: ErrorKind::BadGateway,
-    description: "The vault daemon's answer is not one of its protocol, or ends with a code outside the signer's list.",
+    description: "The vault daemon's answer is not one of its protocol: e.g. an approval's answer without one signature of each key asked for, in their order, or a code outside the signer's list.",
 };
 
 /// The vault's own codes, which its signer passes through one to one (decision X-26).
@@ -356,6 +369,7 @@ pub const ALL: &[ErrorCode] = &[
     APPROVAL_INVALID,
     KEY_FOR_ANOTHER_CHAIN,
     VAULT_SIGNATURE_INVALID,
+    DELEGATED_KEY_FILE_INVALID,
     KEY_LABEL_AMBIGUOUS,
     VAULT_ABSENT,
     VAULT_LOCKED,

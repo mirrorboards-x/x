@@ -26,6 +26,7 @@ x-ports-system = { path = "../../ports/x-ports-system" }
 # The routers this host mounts, one line each, the terminal's.
 x-router-account = { path = "../../routers/x-router-account" }
 x-router-chain = { path = "../../routers/x-router-chain" }
+x-router-grant = { path = "../../routers/x-router-grant" }
 x-router-identity = { path = "../../routers/x-router-identity" }
 x-router-key = { path = "../../routers/x-router-key" }
 x-router-service = { path = "../../routers/x-router-service" }

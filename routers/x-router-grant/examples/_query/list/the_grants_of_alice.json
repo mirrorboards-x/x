@@ -1,0 +1,31 @@
+{
+  "request": {
+    "granter": "aura1dp3qa77cvdc6rzytlu96aftw7exzp0ekrzz07u"
+  },
+  "response": {
+    "grants": [
+      {
+        "granter": "aura1dp3qa77cvdc6rzytlu96aftw7exzp0ekrzz07u",
+        "grantee": "aura1urk6zxq4kfhfhskhcdkggfnedcvecusjmftk26",
+        "authorization": "/cosmos.authz.v1beta1.GenericAuthorization",
+        "message": "/aura.service.v1.MsgCreateService",
+        "expiration": {
+          "kind": "until_revoked"
+        }
+      }
+    ],
+    "allowances": [
+      {
+        "granter": "aura1dp3qa77cvdc6rzytlu96aftw7exzp0ekrzz07u",
+        "grantee": "aura1urk6zxq4kfhfhskhcdkggfnedcvecusjmftk26",
+        "spend_limit": "5000000uakt",
+        "expiration": {
+          "kind": "until_revoked"
+        },
+        "allowed_messages": [
+          "/cosmos.authz.v1beta1.MsgExec"
+        ]
+      }
+    ]
+  }
+}

@@ -12,6 +12,7 @@ use x_host_terminal::program::{Configuration, TerminalHost, run_program};
 use x_host_terminal::show::ExitStatus;
 use x_host_terminal::terminal::{Terminal, cancel_on_interrupt};
 use x_ports::signer::Signer;
+use x_ports_delegated_key::DelegatedKeyFileSigner;
 use x_ports_system::{SystemClock, SystemNetwork, SystemNetworkOptions};
 use x_ports_xvault::XvaultSigner;
 use xvault_client::Client;
@@ -62,11 +63,23 @@ fn main() -> ExitCode {
     status.into()
 }
 
-/// The networks of the built-in list and of `networks.toml`, and the signer: the vault, whose
-/// daemon's socket the environment gives, and with the cargo feature `localnet-keys` the
-/// localnet keys on the data directory beside it.
+/// The variable of the environment that names the file of a delegated key to sign with alone
+/// (X-32).
+const DELEGATED_KEY_FILE: &str = "X_DELEGATED_KEY_FILE";
+
+/// The networks of the built-in list and of `networks.toml`, and the signer: the delegated key
+/// of the file `X_DELEGATED_KEY_FILE` names, alone (X-32); without it the vault, whose daemon's
+/// socket the environment gives, and with the cargo feature `localnet-keys` the localnet keys on
+/// the data directory beside it.
 fn configuration() -> Result<Configuration, String> {
     let networks = known_networks(configuration_directory().as_deref())?;
+    // Set and empty is a mistake, which the file's signer refuses on every call, never a silent
+    // fall back to the vault.
+    if let Some(path) = std::env::var_os(DELEGATED_KEY_FILE) {
+        let signer: Rc<dyn Signer> = Rc::new(DelegatedKeyFileSigner::new(path.into()));
+
+        return Ok(Configuration { networks, signer });
+    }
     let data_directory = data_directory().ok_or(
         "neither XDG_DATA_HOME nor HOME is set, so x has no place for its data".to_owned(),
     )?;

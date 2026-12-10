@@ -1,12 +1,15 @@
-//! The queries of the identity module this router asks, each declared once with its types
-//! (decision X-9), and the module's refusals it turns into its own codes. `IdentityByName` and
-//! `identity not found`, which the framework reads too, are declared once in
-//! `x_ports::chain::identity`.
+//! The queries of the identity module this router asks, and the bank's spendable balance of the
+//! controller that pays a key replacement, each declared once with its types
+//! (decision X-9), and the module's refusals it turns into its own codes. `IdentityByName`,
+//! `IdentityByActiveKey` and `identity not found`, which other layers read too, are declared once
+//! in `x_ports::chain::identity`.
 
 use aura_chain_sdk::aura::identity::v1::{
-    QueryIdentitiesByControlKeyRequest, QueryIdentitiesByControlKeyResponse,
-    QueryIdentityByActiveKeyRequest, QueryIdentityByActiveKeyResponse, QueryIdentityRequest,
+    QueryIdentitiesByControlKeyRequest, QueryIdentitiesByControlKeyResponse, QueryIdentityRequest,
     QueryIdentityResponse, QueryNamePriceRequest, QueryNamePriceResponse,
+};
+use aura_chain_sdk::cosmos::bank::v1beta1::{
+    QuerySpendableBalanceByDenomRequest, QuerySpendableBalanceByDenomResponse,
 };
 use x_ports::chain::identity::{CODESPACE, IDENTITY_NOT_FOUND};
 use x_ports::chain::{ChainRefusal, QueryMethod, RegisteredError};
@@ -14,15 +17,16 @@ use x_ports::chain::{ChainRefusal, QueryMethod, RegisteredError};
 pub const IDENTITY: QueryMethod<QueryIdentityRequest, QueryIdentityResponse> =
     QueryMethod::new("/aura.identity.v1.Query/Identity");
 
-pub const IDENTITY_BY_ACTIVE_KEY: QueryMethod<
-    QueryIdentityByActiveKeyRequest,
-    QueryIdentityByActiveKeyResponse,
-> = QueryMethod::new("/aura.identity.v1.Query/IdentityByActiveKey");
-
 pub const IDENTITIES_BY_CONTROL_KEY: QueryMethod<
     QueryIdentitiesByControlKeyRequest,
     QueryIdentitiesByControlKeyResponse,
 > = QueryMethod::new("/aura.identity.v1.Query/IdentitiesByControlKey");
+
+/// What an account may spend of one denomination: its balance less what vesting still locks.
+pub const SPENDABLE_BALANCE: QueryMethod<
+    QuerySpendableBalanceByDenomRequest,
+    QuerySpendableBalanceByDenomResponse,
+> = QueryMethod::new("/cosmos.bank.v1beta1.Query/SpendableBalanceByDenom");
 
 pub const NAME_PRICE: QueryMethod<QueryNamePriceRequest, QueryNamePriceResponse> =
     QueryMethod::new("/aura.identity.v1.Query/NamePrice");

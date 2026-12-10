@@ -1,0 +1,614 @@
+//! The grants of `x/authz` and the allowances of `x/feegrant` where more than one layer of `x`
+//! reads or writes them (decisions X-29, X-30 and X-31): the chain port checks a delegated key's
+//! grants, the routers `grant` and `identity` grant, renew, revoke and move them, and the
+//! substitute node answers the same queries. Each query is declared here once, with the
+//! readers of the chain's answers and the builders of the messages, so the two routers grant in
+//! one shape.
+//!
+//! A fee allowance `x` grants never carries a term: `x/feegrant` v0.2.0 leaves a revoked
+//! allowance's expiration in its queue, and at that time its `EndBlocker` deletes whatever
+//! allowance the pair holds then, one granted after the revocation too (x-spec, the substitute
+//! node). The term of a delegation is the term of its `authz` grants.
+
+use aura_chain_sdk::cosmos::authz::v1beta1::{
+    GenericAuthorization, Grant, GrantAuthorization, MsgExec, MsgGrant, MsgRevoke,
+    QueryGranteeGrantsRequest, QueryGranteeGrantsResponse, QueryGranterGrantsRequest,
+    QueryGranterGrantsResponse, QueryGrantsRequest, QueryGrantsResponse,
+};
+use aura_chain_sdk::cosmos::bank::v1beta1::{MsgSend, SendAuthorization};
+use aura_chain_sdk::cosmos::base::v1beta1::Coin as ChainCoin;
+use aura_chain_sdk::cosmos::feegrant::v1beta1::{
+    AllowedMsgAllowance, BasicAllowance, Grant as FeeGrant, MsgGrantAllowance, MsgRevokeAllowance,
+    PeriodicAllowance, QueryAllowanceRequest, QueryAllowanceResponse,
+    QueryAllowancesByGranterRequest, QueryAllowancesByGranterResponse, QueryAllowancesRequest,
+    QueryAllowancesResponse,
+};
+use pbjson_types::{Any, Timestamp};
+use prost::{Message, Name};
+use x_core::{Address, Failure, GrantExpiration};
+
+use super::failures::NODE_ANSWER_UNREADABLE;
+use super::{ChainError, ChainRead, QueryMethod, RegisteredError};
+use crate::clock::UnixTime;
+
+/// The grants of a granter to a grantee, of one type when the request names it.
+pub const GRANTS: QueryMethod<QueryGrantsRequest, QueryGrantsResponse> =
+    QueryMethod::new("/cosmos.authz.v1beta1.Query/Grants");
+
+/// Every grant of a granter.
+pub const GRANTER_GRANTS: QueryMethod<QueryGranterGrantsRequest, QueryGranterGrantsResponse> =
+    QueryMethod::new("/cosmos.authz.v1beta1.Query/GranterGrants");
+
+/// Every grant to a grantee.
+pub const GRANTEE_GRANTS: QueryMethod<QueryGranteeGrantsRequest, QueryGranteeGrantsResponse> =
+    QueryMethod::new("/cosmos.authz.v1beta1.Query/GranteeGrants");
+
+/// The allowance of a granter to a grantee.
+pub const ALLOWANCE: QueryMethod<QueryAllowanceRequest, QueryAllowanceResponse> =
+    QueryMethod::new("/cosmos.feegrant.v1beta1.Query/Allowance");
+
+/// Every allowance to a grantee.
+pub const ALLOWANCES: QueryMethod<QueryAllowancesRequest, QueryAllowancesResponse> =
+    QueryMethod::new("/cosmos.feegrant.v1beta1.Query/Allowances");
+
+/// Every allowance of a granter.
+pub const ALLOWANCES_BY_GRANTER: QueryMethod<
+    QueryAllowancesByGranterRequest,
+    QueryAllowancesByGranterResponse,
+> = QueryMethod::new("/cosmos.feegrant.v1beta1.Query/AllowancesByGranter");
+
+/// The `authz` module's error of a missing grant (`x/authz/errors.go`).
+pub const AUTHORIZATION_NOT_FOUND: RegisteredError = RegisteredError {
+    codespace: "authz",
+    code: 2,
+    description: "authorization not found",
+};
+
+/// The one message an allowance `x` grants pays for: a delegated key's `MsgExec`.
+pub fn exec_type_url() -> String {
+    MsgExec::type_url()
+}
+
+/// An `authz` grant on the chain.
+#[derive(Debug, Clone, PartialEq)]
+pub struct GrantOnChain {
+    pub granter: Address,
+    pub grantee: Address,
+    /// The authorization as the chain holds it.
+    pub authorization: Any,
+    /// The type of the messages it allows, as `MsgRevoke` names them: a
+    /// `GenericAuthorization`'s `msg`, `/cosmos.bank.v1beta1.MsgSend` of a `SendAuthorization`;
+    /// `None` for an authorization whose type x cannot derive from `aura-chain-sdk`, which x
+    /// neither revokes nor moves.
+    pub message: Option<String>,
+    /// Until when it holds; `None` until it is revoked.
+    pub expiration: Option<UnixTime>,
+}
+
+impl GrantOnChain {
+    fn of_chain(grant: GrantAuthorization) -> Result<Self, Failure> {
+        let authorization = grant.authorization.ok_or_else(|| {
+            NODE_ANSWER_UNREADABLE.failure("the chain answered a grant without an authorization")
+        })?;
+        let message = match authorization.type_url.as_str() {
+            url if url == GenericAuthorization::type_url() => Some(
+                GenericAuthorization::decode(authorization.value.as_ref())
+                    .map_err(|error| {
+                        NODE_ANSWER_UNREADABLE.failure(format!(
+                            "a grant's authorization is no {}: {error}",
+                            GenericAuthorization::NAME
+                        ))
+                    })?
+                    .msg,
+            ),
+            url if url == SendAuthorization::type_url() => Some(MsgSend::type_url()),
+            _ => None,
+        };
+
+        Ok(Self {
+            granter: address_of(&grant.granter, "a grant's granter")?,
+            grantee: address_of(&grant.grantee, "a grant's grantee")?,
+            authorization,
+            message,
+            expiration: grant.expiration.as_ref().map(time_of),
+        })
+    }
+
+    /// Whether it is a `GenericAuthorization`, the only authorization x grants.
+    pub fn is_generic(&self) -> bool {
+        self.authorization.type_url == GenericAuthorization::type_url()
+    }
+
+    /// The type of the messages it allows, or its authorization's type when x cannot derive
+    /// them: what a plan says of it.
+    pub fn described(&self) -> String {
+        self.message
+            .clone()
+            .unwrap_or_else(|| format!("an authorization {}", self.authorization.type_url))
+    }
+
+    /// The grant from `granter`, of the same authorization to the same grantee, until
+    /// `expiration`: a renewal's new term, or the same term from a new key.
+    pub fn granted_by(&self, granter: &Address, expiration: Option<UnixTime>) -> MsgGrant {
+        MsgGrant {
+            granter: granter.to_string(),
+            grantee: self.grantee.to_string(),
+            grant: Some(Grant {
+                authorization: Some(self.authorization.clone()),
+                expiration: expiration.map(timestamp_of),
+            }),
+        }
+    }
+
+    /// Its revocation, which its granter signs, by the type of the messages it allows; `None`
+    /// when x cannot derive that type: `MsgRevoke` never names an authorization's own type.
+    pub fn revoked(&self) -> Option<MsgRevoke> {
+        self.message.as_ref().map(|message| MsgRevoke {
+            granter: self.granter.to_string(),
+            grantee: self.grantee.to_string(),
+            msg_type_url: message.clone(),
+        })
+    }
+}
+
+/// The grants x gives delegated keys from one granter (decisions X-30, X-31): each grantee that
+/// holds from it a fee allowance for `MsgExec` alone, the shape x grants, with that pair's
+/// `GenericAuthorization` grants. A renewal and a move touch these only; every other grant and
+/// allowance of the granter stays as it is.
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct DelegationGrants {
+    pub pairs: Vec<DelegationPair>,
+    /// The granter's other grants, which x leaves untouched.
+    pub untouched_grants: Vec<GrantOnChain>,
+    /// The granter's other allowances, which x leaves untouched.
+    pub untouched_allowances: Vec<AllowanceOnChain>,
+}
+
+/// One delegated key's grants from one granter.
+#[derive(Debug, Clone, PartialEq)]
+pub struct DelegationPair {
+    pub grantee: Address,
+    pub allowance: AllowanceOnChain,
+    /// Its `GenericAuthorization` grants.
+    pub grants: Vec<GrantOnChain>,
+}
+
+impl DelegationGrants {
+    /// The grants and allowances of one granter, sorted into x's delegations and the rest.
+    pub fn of(grants: Vec<GrantOnChain>, allowances: Vec<AllowanceOnChain>) -> Self {
+        let mut sorted = Self::default();
+        for allowance in allowances {
+            if allowance.pays_only_exec() {
+                sorted.pairs.push(DelegationPair {
+                    grantee: allowance.grantee.clone(),
+                    allowance,
+                    grants: Vec::new(),
+                });
+            } else {
+                sorted.untouched_allowances.push(allowance);
+            }
+        }
+        for grant in grants {
+            let pair = sorted
+                .pairs
+                .iter_mut()
+                .find(|pair| pair.grantee == grant.grantee && grant.is_generic());
+            match pair {
+                Some(pair) => pair.grants.push(grant),
+                None => sorted.untouched_grants.push(grant),
+            }
+        }
+
+        sorted
+    }
+}
+
+/// A fee allowance on the chain.
+#[derive(Debug, Clone, PartialEq)]
+pub struct AllowanceOnChain {
+    pub granter: Address,
+    pub grantee: Address,
+    /// The allowance as the chain holds it.
+    pub allowance: Any,
+    /// What it may still pay: the chain lowers it by every fee it paid; empty for no limit, as
+    /// the chain holds it.
+    pub spend_limit: Vec<ChainCoin>,
+    /// Until when it pays; `None` until it is revoked.
+    pub expiration: Option<UnixTime>,
+    /// The types of messages it pays for; empty for every type.
+    pub allowed_messages: Vec<String>,
+}
+
+impl AllowanceOnChain {
+    fn of_chain(grant: FeeGrant) -> Result<Self, Failure> {
+        let allowance = grant.allowance.ok_or_else(|| {
+            NODE_ANSWER_UNREADABLE.failure("the chain answered a fee grant without an allowance")
+        })?;
+        let (basic, allowed_messages) = basic_of(&allowance)?;
+
+        Ok(Self {
+            granter: address_of(&grant.granter, "a fee grant's granter")?,
+            grantee: address_of(&grant.grantee, "a fee grant's grantee")?,
+            spend_limit: basic.spend_limit,
+            expiration: basic.expiration.as_ref().map(time_of),
+            allowed_messages,
+            allowance,
+        })
+    }
+
+    /// The grant from `granter` of the same allowance to the same grantee, with the spend
+    /// limit `spend_limit` and no term: a renewal's new limit, or what is left of it from a new
+    /// key. The types it pays for stay.
+    pub fn granted_by(&self, granter: &Address, spend_limit: Vec<ChainCoin>) -> MsgGrantAllowance {
+        MsgGrantAllowance {
+            granter: granter.to_string(),
+            grantee: self.grantee.to_string(),
+            allowance: Some(without_term(&self.allowance, spend_limit)),
+        }
+    }
+
+    /// Whether it is the allowance x grants a delegated key: an `AllowedMsgAllowance` that pays
+    /// for `MsgExec` alone.
+    pub fn pays_only_exec(&self) -> bool {
+        self.allowance.type_url == AllowedMsgAllowance::type_url()
+            && self.allowed_messages == [exec_type_url()]
+    }
+
+    /// Its revocation, which its granter signs.
+    pub fn revoked(&self) -> MsgRevokeAllowance {
+        MsgRevokeAllowance {
+            granter: self.granter.to_string(),
+            grantee: self.grantee.to_string(),
+        }
+    }
+}
+
+/// The allowance `x` grants a delegated key (decision X-30): only its `MsgExec`, up to
+/// `spend_limit`, without a term.
+pub fn allowance_for_exec(
+    granter: &Address,
+    grantee: &Address,
+    spend_limit: Vec<ChainCoin>,
+) -> MsgGrantAllowance {
+    let basic = BasicAllowance {
+        spend_limit,
+        expiration: None,
+    };
+
+    MsgGrantAllowance {
+        granter: granter.to_string(),
+        grantee: grantee.to_string(),
+        allowance: Some(any_of(&AllowedMsgAllowance {
+            allowance: Some(any_of(&basic)),
+            allowed_messages: vec![exec_type_url()],
+        })),
+    }
+}
+
+/// The `authz` grant of `message` from `granter` to `grantee` until `expiration`, or until it is
+/// revoked: a `GenericAuthorization`, the only authorization `x` grants.
+pub fn generic_grant(
+    granter: &Address,
+    grantee: &Address,
+    message: &str,
+    expiration: Option<UnixTime>,
+) -> MsgGrant {
+    MsgGrant {
+        granter: granter.to_string(),
+        grantee: grantee.to_string(),
+        grant: Some(Grant {
+            authorization: Some(any_of(&GenericAuthorization {
+                msg: message.to_owned(),
+            })),
+            expiration: expiration.map(timestamp_of),
+        }),
+    }
+}
+
+/// The contract's expiration of a grant that ends at `expiration`, or holds until it is revoked.
+pub fn expiration_of(expiration: Option<UnixTime>) -> GrantExpiration {
+    match expiration {
+        None => GrantExpiration::UntilRevoked,
+        Some(time) => GrantExpiration::At {
+            time: time.to_string(),
+        },
+    }
+}
+
+/// A term as a plan says it: `until revoked` or `until <time>`.
+pub fn term_text(expiration: Option<UnixTime>) -> String {
+    match expiration {
+        None => "until revoked".to_owned(),
+        Some(time) => format!("until {time}"),
+    }
+}
+
+/// `coins` as the chain writes them, `5000000uakt,7uatom`.
+pub fn coins_text(coins: &[ChainCoin]) -> String {
+    coins
+        .iter()
+        .map(|coin| format!("{}{}", coin.amount, coin.denom))
+        .collect::<Vec<_>>()
+        .join(",")
+}
+
+/// The limit of an allowance as a contract shows it: its coins as the chain writes them, or
+/// `None` for an allowance without a limit.
+pub fn limit_text(coins: &[ChainCoin]) -> Option<String> {
+    (!coins.is_empty()).then(|| coins_text(coins))
+}
+
+impl ChainRead {
+    /// The time of the chain's last block, from its node's status: the time its queries and its
+    /// next block's `BeginBlocker` and `EndBlocker` measure a grant's expiration against.
+    pub async fn last_block_time(&self) -> Result<UnixTime, Failure> {
+        let status = self.status().await?;
+
+        UnixTime::parse(&status.block_time).map_err(|problem| {
+            NODE_ANSWER_UNREADABLE.failure(format!("the time of the node's last block: {problem}"))
+        })
+    }
+
+    /// The grants and allowances of `granter`, sorted into the delegations x gives and the rest.
+    pub async fn delegation_grants_of(
+        &self,
+        granter: &Address,
+    ) -> Result<DelegationGrants, ChainError> {
+        Ok(DelegationGrants::of(
+            self.grants_of_granter(granter).await?,
+            self.allowances_of_granter(granter).await?,
+        ))
+    }
+
+    /// Every `authz` grant of `granter`, through every page.
+    pub async fn grants_of_granter(
+        &self,
+        granter: &Address,
+    ) -> Result<Vec<GrantOnChain>, ChainError> {
+        let grants = self
+            .query_every_page(
+                GRANTER_GRANTS,
+                |pagination| QueryGranterGrantsRequest {
+                    granter: granter.to_string(),
+                    pagination: Some(pagination),
+                },
+                |answer| (answer.grants, answer.pagination),
+            )
+            .await?;
+
+        Ok(grants
+            .into_iter()
+            .map(GrantOnChain::of_chain)
+            .collect::<Result<_, _>>()?)
+    }
+
+    /// Every `authz` grant to `grantee`, through every page.
+    pub async fn grants_of_grantee(
+        &self,
+        grantee: &Address,
+    ) -> Result<Vec<GrantOnChain>, ChainError> {
+        let grants = self
+            .query_every_page(
+                GRANTEE_GRANTS,
+                |pagination| QueryGranteeGrantsRequest {
+                    grantee: grantee.to_string(),
+                    pagination: Some(pagination),
+                },
+                |answer| (answer.grants, answer.pagination),
+            )
+            .await?;
+
+        Ok(grants
+            .into_iter()
+            .map(GrantOnChain::of_chain)
+            .collect::<Result<_, _>>()?)
+    }
+
+    /// Every fee allowance of `granter`, through every page.
+    pub async fn allowances_of_granter(
+        &self,
+        granter: &Address,
+    ) -> Result<Vec<AllowanceOnChain>, ChainError> {
+        let allowances = self
+            .query_every_page(
+                ALLOWANCES_BY_GRANTER,
+                |pagination| QueryAllowancesByGranterRequest {
+                    granter: granter.to_string(),
+                    pagination: Some(pagination),
+                },
+                |answer| (answer.allowances, answer.pagination),
+            )
+            .await?;
+
+        Ok(allowances
+            .into_iter()
+            .map(AllowanceOnChain::of_chain)
+            .collect::<Result<_, _>>()?)
+    }
+
+    /// Every fee allowance to `grantee`, through every page.
+    pub async fn allowances_of_grantee(
+        &self,
+        grantee: &Address,
+    ) -> Result<Vec<AllowanceOnChain>, ChainError> {
+        let allowances = self
+            .query_every_page(
+                ALLOWANCES,
+                |pagination| QueryAllowancesRequest {
+                    grantee: grantee.to_string(),
+                    pagination: Some(pagination),
+                },
+                |answer| (answer.allowances, answer.pagination),
+            )
+            .await?;
+
+        Ok(allowances
+            .into_iter()
+            .map(AllowanceOnChain::of_chain)
+            .collect::<Result<_, _>>()?)
+    }
+}
+
+/// The `BasicAllowance` at the heart of `allowance` and the types it pays for: a
+/// `BasicAllowance` itself, the `basic` of a `PeriodicAllowance`, or either inside an
+/// `AllowedMsgAllowance`. `node_answer_unreadable` for any other.
+fn basic_of(allowance: &Any) -> Result<(BasicAllowance, Vec<String>), Failure> {
+    let unreadable = |problem: String| NODE_ANSWER_UNREADABLE.failure(problem);
+    let decoded = |name: &str, error: prost::DecodeError| {
+        unreadable(format!("a fee grant's allowance is no {name}: {error}"))
+    };
+    let value = allowance.value.as_ref();
+
+    match allowance.type_url.as_str() {
+        url if url == BasicAllowance::type_url() => Ok((
+            BasicAllowance::decode(value).map_err(|error| decoded(BasicAllowance::NAME, error))?,
+            Vec::new(),
+        )),
+        url if url == PeriodicAllowance::type_url() => Ok((
+            PeriodicAllowance::decode(value)
+                .map_err(|error| decoded(PeriodicAllowance::NAME, error))?
+                .basic
+                .unwrap_or_default(),
+            Vec::new(),
+        )),
+        url if url == AllowedMsgAllowance::type_url() => {
+            let allowed = AllowedMsgAllowance::decode(value)
+                .map_err(|error| decoded(AllowedMsgAllowance::NAME, error))?;
+            let inner = allowed.allowance.ok_or_else(|| {
+                unreadable("an AllowedMsgAllowance of the chain holds no allowance".to_owned())
+            })?;
+            if inner.type_url == AllowedMsgAllowance::type_url() {
+                return Err(unreadable(
+                    "an AllowedMsgAllowance of the chain holds another".to_owned(),
+                ));
+            }
+            let (basic, _) = basic_of(&inner)?;
+
+            Ok((basic, allowed.allowed_messages))
+        }
+        other => Err(unreadable(format!(
+            "a fee grant's allowance is a {other}, which x does not read"
+        ))),
+    }
+}
+
+/// `allowance` with the spend limit `spend_limit` and no term: the `BasicAllowance` at its heart
+/// changed, every allowance around it kept.
+fn without_term(allowance: &Any, spend_limit: Vec<ChainCoin>) -> Any {
+    let value = allowance.value.as_ref();
+    let basic_without_term = || BasicAllowance {
+        spend_limit: spend_limit.clone(),
+        expiration: None,
+    };
+
+    match allowance.type_url.as_str() {
+        url if url == PeriodicAllowance::type_url() => {
+            let periodic = PeriodicAllowance::decode(value).unwrap_or_default();
+            any_of(&PeriodicAllowance {
+                basic: Some(basic_without_term()),
+                ..periodic
+            })
+        }
+        url if url == AllowedMsgAllowance::type_url() => {
+            let allowed = AllowedMsgAllowance::decode(value).unwrap_or_default();
+            let inner = allowed
+                .allowance
+                .as_ref()
+                .map(|inner| without_term(inner, spend_limit.clone()));
+            any_of(&AllowedMsgAllowance {
+                allowance: inner,
+                ..allowed
+            })
+        }
+        _ => any_of(&basic_without_term()),
+    }
+}
+
+fn any_of<M: Message + Name>(message: &M) -> Any {
+    Any {
+        type_url: M::type_url(),
+        value: message.encode_to_vec().into(),
+    }
+}
+
+/// The address the chain answered in `field`.
+fn address_of(text: &str, field: &str) -> Result<Address, Failure> {
+    Address::parse(text)
+        .map_err(|problem| NODE_ANSWER_UNREADABLE.failure(format!("{field}: {problem}")))
+}
+
+/// The moment of a protobuf timestamp of the chain.
+pub fn time_of(timestamp: &Timestamp) -> UnixTime {
+    UnixTime {
+        seconds: timestamp.seconds,
+        nanoseconds: u32::try_from(timestamp.nanos).unwrap_or(0),
+    }
+}
+
+/// The protobuf timestamp of a moment.
+pub fn timestamp_of(time: UnixTime) -> Timestamp {
+    Timestamp {
+        seconds: time.seconds,
+        nanos: i32::try_from(time.nanoseconds).unwrap_or(0),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn uakt(amount: &str) -> ChainCoin {
+        ChainCoin {
+            denom: "uakt".to_owned(),
+            amount: amount.to_owned(),
+        }
+    }
+
+    #[test]
+    fn an_allowance_moves_with_its_types_its_new_limit_and_no_term() {
+        let basic = BasicAllowance {
+            spend_limit: vec![uakt("5")],
+            expiration: Some(Timestamp {
+                seconds: 9,
+                nanos: 0,
+            }),
+        };
+        let allowed = any_of(&AllowedMsgAllowance {
+            allowance: Some(any_of(&basic)),
+            allowed_messages: vec![exec_type_url()],
+        });
+        let (read, types) = basic_of(&allowed).unwrap();
+        assert_eq!(read, basic);
+        assert_eq!(types, [exec_type_url()]);
+
+        let moved = without_term(&allowed, vec![uakt("3")]);
+        let (moved_basic, moved_types) = basic_of(&moved).unwrap();
+        assert_eq!(moved.type_url, AllowedMsgAllowance::type_url());
+        assert_eq!(moved_types, [exec_type_url()]);
+        assert_eq!(moved_basic.spend_limit, [uakt("3")]);
+        assert_eq!(moved_basic.expiration, None);
+
+        let periodic = any_of(&PeriodicAllowance {
+            basic: Some(basic.clone()),
+            period_spend_limit: vec![uakt("1")],
+            ..Default::default()
+        });
+        let moved = without_term(&periodic, vec![uakt("2")]);
+        let kept = PeriodicAllowance::decode(moved.value.as_ref()).unwrap();
+        assert_eq!(kept.period_spend_limit, [uakt("1")]);
+        assert_eq!(kept.basic.unwrap().expiration, None);
+    }
+
+    #[test]
+    fn an_allowance_x_does_not_read_is_node_answer_unreadable() {
+        let other = Any {
+            type_url: "/cosmos.feegrant.v1beta1.Unknown".to_owned(),
+            value: Vec::new().into(),
+        };
+
+        assert_eq!(
+            basic_of(&other).unwrap_err().code,
+            NODE_ANSWER_UNREADABLE.code
+        );
+    }
+}

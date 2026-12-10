@@ -1,0 +1,48 @@
+{
+  "request": {
+    "spend_limit": "7000000uakt"
+  },
+  "response": {
+    "plan": {
+      "steps": [
+        "let aura1urk6zxq4kfhfhskhcdkggfnedcvecusjmftk26 send /aura.service.v1.MsgCreateService as aura1dp3qa77cvdc6rzytlu96aftw7exzp0ekrzz07u again, until revoked",
+        "revoke the fee allowance of aura1urk6zxq4kfhfhskhcdkggfnedcvecusjmftk26, which may still pay 5000000uakt, and grant it again to pay up to 7000000uakt of its MsgExec, without a term",
+        "pay a fee of 6750 uakt for 270000 gas, signed by `alice`"
+      ],
+      "consent": "required",
+      "digest": "4705c7f7d44fc8b25b08f578f927a9ed73b040c967242b6cde5112188e05d576"
+    },
+    "granter": "aura1dp3qa77cvdc6rzytlu96aftw7exzp0ekrzz07u",
+    "grants": [
+      {
+        "granter": "aura1dp3qa77cvdc6rzytlu96aftw7exzp0ekrzz07u",
+        "grantee": "aura1urk6zxq4kfhfhskhcdkggfnedcvecusjmftk26",
+        "authorization": "/cosmos.authz.v1beta1.GenericAuthorization",
+        "message": "/aura.service.v1.MsgCreateService",
+        "expiration": {
+          "kind": "until_revoked"
+        }
+      }
+    ],
+    "allowances": [
+      {
+        "granter": "aura1dp3qa77cvdc6rzytlu96aftw7exzp0ekrzz07u",
+        "grantee": "aura1urk6zxq4kfhfhskhcdkggfnedcvecusjmftk26",
+        "spend_limit": "7000000uakt",
+        "expiration": {
+          "kind": "until_revoked"
+        },
+        "allowed_messages": [
+          "/cosmos.authz.v1beta1.MsgExec"
+        ]
+      }
+    ],
+    "untouched_grants": [],
+    "untouched_allowances": [],
+    "gas": 270000,
+    "fee": {
+      "denom": "uakt",
+      "amount": "6750"
+    }
+  }
+}

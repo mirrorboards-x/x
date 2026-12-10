@@ -1,0 +1,26 @@
+{
+  "components": {
+    "schemas": {
+      "GrantShowRequest": {
+        "properties": {
+          "name": { "type": "string" }
+        },
+        "type": "object"
+      }
+    }
+  },
+  "paths": {
+    "/query/show": {
+      "post": {
+        "operationId": "grant.query.show",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": { "$ref": "#/components/schemas/GrantShowRequest" }
+            }
+          }
+        }
+      }
+    }
+  }
+}

@@ -26,10 +26,11 @@ use x_core::{
     CallContext, CallContextOptions, Cancellation, Delegated, Delegation, Failure, KeyLabel,
     NamedKey, Network,
 };
+use x_ports::chain::grants::ALLOWANCE;
 use x_ports::chain::{ChainError, TxMessage};
 use x_ports::port_set::{CallBinding, CallLife, CallPorts, PortSet, SimplePorts};
 use x_ports::signer::{Approval, Approved, KeyInfo, Signer, SignerRead};
-use x_ports_substitute::chain_node::{ALLOWANCE, NodeAccount};
+use x_ports_substitute::chain_node::NodeAccount;
 use x_ports_substitute::clock::START_SECONDS;
 use x_ports_substitute::signer::substitute_public_key;
 use x_ports_substitute::{ExampleWorld, SubstituteNode, SubstituteSigner};

@@ -19,6 +19,45 @@
         ],
         "type": "object"
       },
+      "GrantExpiration": {
+        "description": "Until when a grant of `x/authz` or `x/feegrant` holds, one of two kinds: until it is\nrevoked, or until a time.",
+        "oneOf": [
+          {
+            "description": "No term: the grant holds until it is revoked.",
+            "properties": {
+              "kind": {
+                "enum": [
+                  "until_revoked"
+                ],
+                "type": "string"
+              }
+            },
+            "required": [
+              "kind"
+            ],
+            "type": "object"
+          },
+          {
+            "description": "The grant ends at `time`, RFC 3339 in UTC, e.g. `2027-01-10T00:00:00.000000000Z`.",
+            "properties": {
+              "time": {
+                "type": "string"
+              },
+              "kind": {
+                "enum": [
+                  "at"
+                ],
+                "type": "string"
+              }
+            },
+            "required": [
+              "time",
+              "kind"
+            ],
+            "type": "object"
+          }
+        ]
+      },
       "Identity": {
         "description": "An identity of the registry.",
         "properties": {
@@ -558,6 +597,339 @@
         ],
         "type": "object"
       },
+      "IdentityKeyMovedAllowance": {
+        "description": "A fee allowance the new active key gives again.",
+        "properties": {
+          "grantee": {
+            "type": "string"
+          },
+          "spend_limit": {
+            "description": "What it may still pay, as the chain writes coins, e.g. `4996250uakt`; `null` for no\nlimit.",
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "grantee",
+          "spend_limit"
+        ],
+        "type": "object"
+      },
+      "IdentityKeyMovedGrant": {
+        "description": "An `authz` grant the new active key gives again.",
+        "properties": {
+          "grantee": {
+            "type": "string"
+          },
+          "message": {
+            "description": "The type of the messages, e.g. `/aura.service.v1.MsgCreateService`.",
+            "type": "string"
+          },
+          "expiration": {
+            "$ref": "#/components/schemas/GrantExpiration",
+            "description": "The grant's expiration, kept."
+          }
+        },
+        "required": [
+          "grantee",
+          "message",
+          "expiration"
+        ],
+        "type": "object"
+      },
+      "IdentityKeyReplaceError": {
+        "description": "An error of `identity.key.command.replace`.",
+        "properties": {
+          "error_type": {
+            "$ref": "#/components/schemas/KoreaErrorKind"
+          },
+          "code": {
+            "anyOf": [
+              {
+                "description": "`identity_not_found` (not_found): No identity has this name.\n`identity_not_top_level` (bad_request): Only a top-level identity has a control key.\n`not_control_key` (forbidden): The acting key is not the identity's controller, which alone offers its keys.\n`new_key_delegated` (bad_request): The new key is a delegated key, which is never the key of an identity.\n`new_key_in_use` (conflict): The chain would not take the new key in the role: it holds the role, or another identity acts with it.\n`new_key_funds_invalid` (bad_request): The funds of the new key are no whole amount of at least 1.\n`replaced_key_invalid` (bad_request): `--replaced-key` names another key than the chain's current active key, or is given for the control role.\n`controller_funds_insufficient` (conflict): The controller cannot spend, in the fee denomination, the funds of the new key and the fees of both transactions; nothing was sent.\n`replacement_gas_over_expected` (conflict): The new key holds its funds, and the simulation of the replacement used more gas than the plan assumed; nothing of the second transaction was signed.\n`key_not_replaced` (conflict): The new key holds its funds, and the replacement is known not to have happened: a signer, the simulation, `check_tx` or the block refused it.",
+                "enum": [
+                  "identity_not_found",
+                  "identity_not_top_level",
+                  "not_control_key",
+                  "new_key_delegated",
+                  "new_key_in_use",
+                  "new_key_funds_invalid",
+                  "replaced_key_invalid",
+                  "controller_funds_insufficient",
+                  "replacement_gas_over_expected",
+                  "key_not_replaced"
+                ],
+                "type": "string"
+              },
+              {
+                "description": "A code of the framework or of a port, e.g. `invalid_request` or `unavailable`.",
+                "type": "string"
+              }
+            ],
+            "description": "The operation's own code, or a code from outside the operation."
+          },
+          "message": {
+            "type": "string"
+          },
+          "effects": {
+            "description": "What happened before the operation failed.",
+            "items": {},
+            "type": "array"
+          }
+        },
+        "required": [
+          "error_type",
+          "code",
+          "message",
+          "effects"
+        ],
+        "type": "object"
+      },
+      "IdentityKeyReplacePlan": {
+        "description": "What replacing the key does and costs.",
+        "properties": {
+          "plan": {
+            "$ref": "#/components/schemas/KoreaPlanWithConsent",
+            "description": "Replacing a key changes who acts for the identity, so it asks the person first."
+          },
+          "name": {
+            "type": "string"
+          },
+          "role": {
+            "$ref": "#/components/schemas/IdentityKeyRole"
+          },
+          "controller": {
+            "description": "The identity's controller, the acting key, which offers the role and pays, `aura1…`.",
+            "type": "string"
+          },
+          "replaced_key_address": {
+            "description": "The address of the key that holds the role now, `aura1…`; `null` when the identity has\nno active key.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "new_key_address": {
+            "description": "The address of the key that takes the role, `aura1…`.",
+            "type": "string"
+          },
+          "new_key_funds": {
+            "$ref": "#/components/schemas/Coin",
+            "description": "What the first transaction sends the new key."
+          },
+          "gas": {
+            "$ref": "#/components/schemas/KoreaSafeInteger",
+            "description": "The gas the first transaction, the acting key's transfer, asks for."
+          },
+          "fee": {
+            "$ref": "#/components/schemas/Coin",
+            "description": "The fee of the first transaction."
+          },
+          "replacement": {
+            "$ref": "#/components/schemas/IdentityKeyReplacement",
+            "description": "The second transaction, which offers and accepts the role and moves the grants."
+          },
+          "moved_grants": {
+            "description": "The grants of the delegated keys the new key gives again, with `--replaced-key` only: the\n`GenericAuthorization` grants of each key that holds from the replaced key a fee allowance\nfor `MsgExec` alone. The replaced key revokes them.",
+            "items": {
+              "$ref": "#/components/schemas/IdentityKeyMovedGrant"
+            },
+            "type": "array"
+          },
+          "moved_allowances": {
+            "description": "The fee allowances of those keys the new key gives again, with what the plan read they\nmay still pay and no term; the replaced key revokes them.",
+            "items": {
+              "$ref": "#/components/schemas/IdentityKeyMovedAllowance"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "plan",
+          "name",
+          "role",
+          "controller",
+          "replaced_key_address",
+          "new_key_address",
+          "new_key_funds",
+          "gas",
+          "fee",
+          "replacement",
+          "moved_grants",
+          "moved_allowances"
+        ],
+        "type": "object",
+        "x-korea-presentation": {}
+      },
+      "IdentityKeyReplacePlanError": {
+        "description": "An error of `identity.key.query.replace`.",
+        "properties": {
+          "error_type": {
+            "$ref": "#/components/schemas/KoreaErrorKind"
+          },
+          "code": {
+            "anyOf": [
+              {
+                "description": "`identity_not_found` (not_found): No identity has this name.\n`identity_not_top_level` (bad_request): Only a top-level identity has a control key.\n`not_control_key` (forbidden): The acting key is not the identity's controller, which alone offers its keys.\n`new_key_delegated` (bad_request): The new key is a delegated key, which is never the key of an identity.\n`new_key_in_use` (conflict): The chain would not take the new key in the role: it holds the role, or another identity acts with it.\n`new_key_funds_invalid` (bad_request): The funds of the new key are no whole amount of at least 1.\n`replaced_key_invalid` (bad_request): `--replaced-key` names another key than the chain's current active key, or is given for the control role.\n`controller_funds_insufficient` (conflict): The controller cannot spend, in the fee denomination, the funds of the new key and the fees of both transactions; nothing was sent.\n`replacement_gas_over_expected` (conflict): The new key holds its funds, and the simulation of the replacement used more gas than the plan assumed; nothing of the second transaction was signed.\n`key_not_replaced` (conflict): The new key holds its funds, and the replacement is known not to have happened: a signer, the simulation, `check_tx` or the block refused it.",
+                "enum": [
+                  "identity_not_found",
+                  "identity_not_top_level",
+                  "not_control_key",
+                  "new_key_delegated",
+                  "new_key_in_use",
+                  "new_key_funds_invalid",
+                  "replaced_key_invalid",
+                  "controller_funds_insufficient",
+                  "replacement_gas_over_expected",
+                  "key_not_replaced"
+                ],
+                "type": "string"
+              },
+              {
+                "description": "A code of the framework or of a port, e.g. `invalid_request` or `unavailable`.",
+                "type": "string"
+              }
+            ],
+            "description": "The operation's own code, or a code from outside the operation."
+          },
+          "message": {
+            "type": "string"
+          },
+          "effects": {
+            "description": "What happened before the operation failed.",
+            "items": {},
+            "type": "array"
+          }
+        },
+        "required": [
+          "error_type",
+          "code",
+          "message",
+          "effects"
+        ],
+        "type": "object"
+      },
+      "IdentityKeyReplaceRequest": {
+        "additionalProperties": false,
+        "description": "The command and its plan take this request.",
+        "properties": {
+          "name": {
+            "description": "The name of the identity whose key is replaced, e.g. `acme`.",
+            "type": "string"
+          },
+          "role": {
+            "$ref": "#/components/schemas/IdentityKeyRole",
+            "description": "The role replaced: `active` or `control`."
+          },
+          "new_key": {
+            "$ref": "#/components/schemas/KeyLabel",
+            "description": "The label of the signer's key that takes the role, e.g. `acme_active-2`."
+          },
+          "new_key_funds": {
+            "$ref": "#/components/schemas/KoreaDecimalString",
+            "description": "What the acting key sends the new key first, in the network's fee denomination, e.g.\n`1000000`; at least 1, since the transfer creates the new key's account, which the\nsecond transaction needs."
+          },
+          "replaced_key": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/KeyLabel",
+                "description": "The label of the identity's current active key, for the active role only: the new key\nthen gives again the delegations x gives (the grants of each delegated key that holds\nfrom it a fee allowance for `MsgExec` alone, and that allowance), and this key revokes\nthem, signing the second transaction when it is not the acting key. Without it nothing\nmoves: every grant stays with the replaced key, as when it is lost or compromised."
+              }
+            ]
+          },
+          "plan_digest": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/KoreaPlanDigest",
+                "description": "The digest of the plan the person saw; the host fills it."
+              }
+            ]
+          }
+        },
+        "required": [
+          "name",
+          "role",
+          "new_key",
+          "new_key_funds"
+        ],
+        "type": "object",
+        "x-korea-words": [
+          "name"
+        ]
+      },
+      "IdentityKeyReplaceResponse": {
+        "description": "The key replaced.",
+        "properties": {
+          "name": {
+            "type": "string"
+          },
+          "role": {
+            "$ref": "#/components/schemas/IdentityKeyRole"
+          },
+          "new_key_address": {
+            "description": "The address of the key that holds the role now, `aura1…`.",
+            "type": "string"
+          },
+          "funding": {
+            "$ref": "#/components/schemas/Transaction",
+            "description": "The first transaction, which funded the new key, signed by the acting key."
+          },
+          "replacement": {
+            "$ref": "#/components/schemas/Transaction",
+            "description": "The second transaction, which offered and accepted the role and moved the grants."
+          }
+        },
+        "required": [
+          "name",
+          "role",
+          "new_key_address",
+          "funding",
+          "replacement"
+        ],
+        "type": "object",
+        "x-korea-presentation": {}
+      },
+      "IdentityKeyReplacement": {
+        "description": "The second transaction of a replacement, before it is signed.",
+        "properties": {
+          "signers": {
+            "description": "The labels of its signers, in the order of its messages; the first pays.",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "gas": {
+            "$ref": "#/components/schemas/KoreaSafeInteger",
+            "description": "The gas it asks for: the gas the plan assumes it uses times the network's adjustment,\nsince nothing can simulate it before the first transaction is in a block."
+          },
+          "fee": {
+            "$ref": "#/components/schemas/Coin"
+          }
+        },
+        "required": [
+          "signers",
+          "gas",
+          "fee"
+        ],
+        "type": "object"
+      },
+      "IdentityKeyRole": {
+        "description": "The role of a key of an identity.",
+        "enum": [
+          "active",
+          "control"
+        ],
+        "type": "string"
+      },
       "IdentityListError": {
         "description": "An error of `identity.query.list`.",
         "properties": {
@@ -972,6 +1344,90 @@
         "x-korea-identity": "required"
       }
     },
+    "/key/command/replace": {
+      "post": {
+        "description": "Replaces the key of a role of an identity in two transactions. The first, of the acting key, the identity's controller, sends the new key its funds, which create its account. The second, once the first is in a block, is one transaction of several signers, the controller first, which pays: `MsgOfferKey` of the controller and `MsgAcceptKey` of the new key, and for the active role with `--replaced-key` the delegations x gives of the current active key given again by the new key and revoked by the current one. The command computes its plan as the plan query does and signs the fees that plan shows; with the digest of the plan the person saw, a plan that changed since is `plan_changed` and nothing is signed.",
+        "operationId": "identity.key.command.replace",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "examples": {
+                "the_active_key_of_acme_to_bob": {
+                  "value": {
+                    "name": "acme",
+                    "role": "active",
+                    "new_key": "bob",
+                    "new_key_funds": "1000000",
+                    "replaced_key": "alice"
+                  }
+                }
+              },
+              "schema": {
+                "$ref": "#/components/schemas/IdentityKeyReplaceRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "examples": {
+                  "the_active_key_of_acme_to_bob": {
+                    "value": {
+                      "name": "acme",
+                      "role": "active",
+                      "new_key_address": "aura1lm34hgxcg0pmxhvghyg65axhhqj4u3kxqczcd4",
+                      "funding": {
+                        "hash": "850E3C0078F06E2CC1F32AAF86AB096AFFD8A8B75AB666E6A74793D808D98E8B",
+                        "height": 1201,
+                        "gas_wanted": 150000,
+                        "gas_used": 100000,
+                        "fee": {
+                          "denom": "uakt",
+                          "amount": "3750"
+                        }
+                      },
+                      "replacement": {
+                        "hash": "E6B52D379690EF031C6FDA558202D5309FF25F580A0E80A27449E408092EEC38",
+                        "height": 1202,
+                        "gas_wanted": 465000,
+                        "gas_used": 300000,
+                        "fee": {
+                          "denom": "uakt",
+                          "amount": "11625"
+                        }
+                      }
+                    }
+                  }
+                },
+                "schema": {
+                  "$ref": "#/components/schemas/IdentityKeyReplaceResponse"
+                }
+              }
+            },
+            "description": "Successful response"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/IdentityKeyReplaceError"
+                }
+              }
+            },
+            "description": "Error response"
+          }
+        },
+        "summary": "Replace the key of a role of an identity",
+        "tags": [
+          "key"
+        ],
+        "x-korea-audience": "person",
+        "x-korea-identity": "required"
+      }
+    },
     "/key/query/accept": {
       "post": {
         "description": "The plan of `identity key accept`: the offers the identity makes to the acting key that the chain would accept, those it skips with the reason, and the fee of a simulated transaction, which the command signs.",
@@ -1041,6 +1497,119 @@
           }
         },
         "summary": "Plan the acceptance of the key roles an identity offers",
+        "tags": [
+          "key"
+        ],
+        "x-korea-audience": "person",
+        "x-korea-identity": "required"
+      }
+    },
+    "/key/query/replace": {
+      "post": {
+        "description": "The plan of `identity key replace`: the transfer that creates the new key's account and its fee, then the second transaction's signers, the offer and acceptance, the grants and fee allowances it moves for the active role, and its fee at the gas the plan assumes; the command signs both.",
+        "operationId": "identity.key.query.replace",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "examples": {
+                "the_active_key_of_acme_to_bob": {
+                  "value": {
+                    "name": "acme",
+                    "role": "active",
+                    "new_key": "bob",
+                    "new_key_funds": "1000000",
+                    "replaced_key": "alice"
+                  }
+                }
+              },
+              "schema": {
+                "$ref": "#/components/schemas/IdentityKeyReplaceRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "examples": {
+                  "the_active_key_of_acme_to_bob": {
+                    "value": {
+                      "plan": {
+                        "steps": [
+                          "send `bob` (aura1lm34hgxcg0pmxhvghyg65axhhqj4u3kxqczcd4) 1000000 uakt, which creates its account, and pay a fee of 3750 uakt for 150000 gas, signed by `alice`",
+                          "then, in a second transaction, offer aura1lm34hgxcg0pmxhvghyg65axhhqj4u3kxqczcd4 (`bob`) the active key of `acme` and accept it with its signature, in place of aura1dp3qa77cvdc6rzytlu96aftw7exzp0ekrzz07u",
+                          "let aura1urk6zxq4kfhfhskhcdkggfnedcvecusjmftk26 send /aura.service.v1.MsgCreateService as the new key, until revoked, and revoke the same grant of aura1dp3qa77cvdc6rzytlu96aftw7exzp0ekrzz07u",
+                          "pay the fees of aura1urk6zxq4kfhfhskhcdkggfnedcvecusjmftk26's MsgExec from the new key up to what the chain shows is left now, 5000000uakt, without a term, and revoke the fee allowance of aura1dp3qa77cvdc6rzytlu96aftw7exzp0ekrzz07u",
+                          "pay a fee of 11625 uakt for 465000 gas for the second transaction, which `alice` and `bob` sign; `alice`, the first, pays it",
+                          "from then on, the delegated keys whose grants moved act for `acme` through the new key"
+                        ],
+                        "consent": "required",
+                        "digest": "bdefda5b343ef9cb38d53e90e39fe03cd370e0980fc45857890ce054dd468c54"
+                      },
+                      "name": "acme",
+                      "role": "active",
+                      "controller": "aura1dp3qa77cvdc6rzytlu96aftw7exzp0ekrzz07u",
+                      "replaced_key_address": "aura1dp3qa77cvdc6rzytlu96aftw7exzp0ekrzz07u",
+                      "new_key_address": "aura1lm34hgxcg0pmxhvghyg65axhhqj4u3kxqczcd4",
+                      "new_key_funds": {
+                        "denom": "uakt",
+                        "amount": "1000000"
+                      },
+                      "gas": 150000,
+                      "fee": {
+                        "denom": "uakt",
+                        "amount": "3750"
+                      },
+                      "replacement": {
+                        "signers": [
+                          "alice",
+                          "bob"
+                        ],
+                        "gas": 465000,
+                        "fee": {
+                          "denom": "uakt",
+                          "amount": "11625"
+                        }
+                      },
+                      "moved_grants": [
+                        {
+                          "grantee": "aura1urk6zxq4kfhfhskhcdkggfnedcvecusjmftk26",
+                          "message": "/aura.service.v1.MsgCreateService",
+                          "expiration": {
+                            "kind": "until_revoked"
+                          }
+                        }
+                      ],
+                      "moved_allowances": [
+                        {
+                          "grantee": "aura1urk6zxq4kfhfhskhcdkggfnedcvecusjmftk26",
+                          "spend_limit": "5000000uakt"
+                        }
+                      ]
+                    }
+                  }
+                },
+                "schema": {
+                  "$ref": "#/components/schemas/IdentityKeyReplacePlan"
+                }
+              }
+            },
+            "description": "Successful response"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/IdentityKeyReplacePlanError"
+                }
+              }
+            },
+            "description": "Error response"
+          }
+        },
+        "summary": "Plan the replacement of the key of a role of an identity",
         "tags": [
           "key"
         ],
@@ -1294,7 +1863,7 @@
       "name": "identity"
     },
     {
-      "description": "The keys of an identity: accept the roles it offers the acting key.",
+      "description": "The keys of an identity: accept the roles it offers the acting key, and replace the key of a role.",
       "name": "key"
     }
   ]

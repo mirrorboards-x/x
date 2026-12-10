@@ -161,3 +161,235 @@ fn help_version_and_completion_need_no_home_and_no_good_networks_toml() {
     let told = String::from_utf8_lossy(&networks.stderr);
     assert!(told.contains("networks.toml"), "{told}");
 }
+
+/// With `X_DELEGATED_KEY_FILE` the terminal signs with the file's delegated key alone (X-32): the
+/// list of keys is that key, with its chain and scope, and no vault is asked; a file open to
+/// others makes every call that reaches the signer `delegated_key_file_invalid`.
+#[test]
+fn a_delegated_key_s_file_is_the_terminal_s_one_key() {
+    use std::os::unix::fs::PermissionsExt as _;
+
+    let data = tempfile::tempdir().unwrap();
+    let file = data.path().join("ci-demo.json");
+    let json = serde_json::json!({
+        "format": "xvault/delegated-key/v1",
+        "chain_id": "aura-local-1",
+        "label": "ci-demo",
+        "address": "aura1j2spud8qnkvexw0wnuhyny0pcft3ul54u9feye",
+        "identity": "demo-7",
+        "messages": ["/aura.service.v1.MsgCreateService"],
+        "private_key": "66".repeat(32),
+    });
+    std::fs::write(&file, serde_json::to_vec(&json).unwrap()).unwrap();
+    let list = |mode: u32| {
+        std::fs::set_permissions(&file, std::fs::Permissions::from_mode(mode)).unwrap();
+        x().args(["key", "list", "-o", "json"])
+            .env("X_DELEGATED_KEY_FILE", &file)
+            .env("XDG_CONFIG_HOME", data.path().join("config"))
+            .env("XDG_DATA_HOME", data.path().join("data"))
+            .env("XDG_RUNTIME_DIR", data.path().join("no-vault-here"))
+            .stdin(Stdio::null())
+            .output()
+            .unwrap()
+    };
+
+    let listed = list(0o600);
+    assert_eq!(listed.status.code(), Some(0), "{listed:?}");
+    let keys: Value = serde_json::from_slice(&listed.stdout).unwrap();
+    assert_eq!(
+        keys,
+        serde_json::json!({"keys": [{
+            "label": "ci-demo",
+            "public_key": keys["keys"][0]["public_key"],
+            "address": "aura1j2spud8qnkvexw0wnuhyny0pcft3ul54u9feye",
+            "signs_for": {"kind": "chain", "chain_id": "aura-local-1"},
+            "delegation": {
+                "identity": "demo-7",
+                "messages": ["/aura.service.v1.MsgCreateService"],
+            },
+        }]})
+    );
+
+    let refused = list(0o644);
+    assert_eq!(refused.status.code(), Some(1), "{refused:?}");
+    let error: Value = serde_json::from_slice(&refused.stdout).unwrap();
+    assert_eq!(
+        error["error"]["code"], "delegated_key_file_invalid",
+        "{error}"
+    );
+}
+
+/// The substitute node `node` behind a minimal HTTP server on `listener`, for the program `x`
+/// that `child` runs: one request a connection, answered and closed, until the program ends.
+fn serve_until_it_ends(
+    listener: &std::net::TcpListener,
+    node: &x_ports_substitute::SubstituteNode,
+    child: &mut Child,
+) -> ExitStatus {
+    use std::io::{BufRead as _, BufReader, Write as _};
+    use x_ports_substitute::network::{ReceivedCall, ServerAnswer, SubstituteServer as _};
+
+    listener.set_nonblocking(true).unwrap();
+    let deadline = Instant::now() + PATIENCE;
+    loop {
+        if let Some(status) = child.try_wait().unwrap() {
+            return status;
+        }
+        assert!(Instant::now() < deadline, "x still runs after {PATIENCE:?}");
+        let Ok((stream, _)) = listener.accept() else {
+            std::thread::sleep(Duration::from_millis(5));
+            continue;
+        };
+        stream.set_nonblocking(false).unwrap();
+        let mut reader = BufReader::new(stream.try_clone().unwrap());
+        let mut request_line = String::new();
+        reader.read_line(&mut request_line).unwrap();
+        let mut length = 0;
+        loop {
+            let mut header = String::new();
+            reader.read_line(&mut header).unwrap();
+            if header.trim().is_empty() {
+                break;
+            }
+            if let Some((name, value)) = header.split_once(':')
+                && name.eq_ignore_ascii_case("content-length")
+            {
+                length = value.trim().parse().unwrap();
+            }
+        }
+        let mut body = vec![0; length];
+        std::io::Read::read_exact(&mut reader, &mut body).unwrap();
+        let method: Value = serde_json::from_slice(&body).unwrap_or(Value::Null);
+        let call = ReceivedCall {
+            method: request_line
+                .split(' ')
+                .next()
+                .unwrap_or_default()
+                .to_owned(),
+            address: String::new(),
+            content_type: "application/json".to_owned(),
+            headers: Vec::new(),
+            changing: method["method"] == "broadcast_tx_sync",
+            body,
+        };
+        let ServerAnswer::Answer(answer) = node.answer(&call) else {
+            panic!("the substitute node answers every call");
+        };
+        let mut stream = stream;
+        let head = format!(
+            "HTTP/1.1 {} OK\r\ncontent-type: application/json\r\ncontent-length: {}\r\n\
+             connection: close\r\n\r\n",
+            answer.status,
+            answer.body.len()
+        );
+        stream.write_all(head.as_bytes()).unwrap();
+        stream.write_all(&answer.body).unwrap();
+    }
+}
+
+/// With `X_DELEGATED_KEY_FILE` the terminal signs with the file's key alone (X-32): the delegated
+/// key of `demo-7` creates a service as its identity's active key, which the flow reads from the
+/// node, through that key's grant, its fee paid by that key's allowance; no vault is asked.
+#[test]
+fn the_terminal_signs_with_the_delegated_key_s_file_alone() {
+    use std::os::unix::fs::PermissionsExt as _;
+    use x_ports_substitute::chain_node::NodeAccount;
+    use x_ports_substitute::signer::substitute_public_key;
+    use x_ports_substitute::{SubstituteAura, SubstituteNode};
+
+    let data = tempfile::tempdir().unwrap();
+    let delegated = x_core::Address::parse("aura1j2spud8qnkvexw0wnuhyny0pcft3ul54u9feye").unwrap();
+    let file = data.path().join("ci-demo.json");
+    let json = serde_json::json!({
+        "format": "xvault/delegated-key/v1",
+        "chain_id": "aura-local-1",
+        "label": "ci-demo",
+        "address": delegated.to_string(),
+        "identity": "demo-7",
+        "messages": ["/aura.service.v1.MsgCreateService"],
+        "private_key": "66".repeat(32),
+    });
+    std::fs::write(&file, serde_json::to_vec(&json).unwrap()).unwrap();
+    std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o600)).unwrap();
+
+    let node = SubstituteNode::new("aura-local-1", 100);
+    let active = substitute_public_key("demo-7-active").address();
+    node.set_account(
+        &active,
+        NodeAccount::base(1, 0, vec![("uakt".to_owned(), 100_000_000)]),
+    );
+    let aura = SubstituteAura::mount_on(&node);
+    aura.add_identity(
+        "demo-7",
+        &substitute_public_key("demo-7-control").address(),
+        &active,
+    );
+    node.set_grant(
+        &active,
+        &delegated,
+        "/aura.service.v1.MsgCreateService",
+        None,
+    );
+    node.set_allowance(
+        &active,
+        &delegated,
+        &[("uakt", 1_000_000)],
+        None,
+        &["/cosmos.authz.v1beta1.MsgExec".to_owned()],
+    );
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let configuration = data.path().join("config");
+    std::fs::create_dir_all(configuration.join("x")).unwrap();
+    std::fs::write(
+        configuration.join("x/networks.toml"),
+        format!(
+            "[[network]]\nname = \"substitute\"\nchain_id = \"aura-local-1\"\n\
+             rpc = \"http://127.0.0.1:{port}\"\nfee_denom = \"uakt\"\ngas_price = \"0.025\"\n\
+             gas_adjustment = \"1.5\"\nkind = \"local\"\n"
+        ),
+    )
+    .unwrap();
+
+    let mut child = x()
+        .args([
+            "service",
+            "create",
+            "demo-7:agent",
+            "--kind",
+            "xmcp",
+            "--capabilities-hash",
+            &"ab".repeat(32),
+            "--key",
+            "ci-demo",
+            "--network",
+            "substitute",
+            "--yes",
+            "-o",
+            "json",
+        ])
+        .env("X_DELEGATED_KEY_FILE", &file)
+        .env("XDG_CONFIG_HOME", &configuration)
+        .env("XDG_DATA_HOME", data.path().join("data"))
+        .env("XDG_RUNTIME_DIR", data.path().join("no-vault-here"))
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let status = serve_until_it_ends(&listener, &node, &mut child);
+
+    let mut output = String::new();
+    child
+        .stdout
+        .take()
+        .unwrap()
+        .read_to_string(&mut output)
+        .unwrap();
+    assert_eq!(status.code(), Some(0), "{output}");
+    let created: Value = serde_json::from_str(&output).unwrap();
+    assert_eq!(created["address"], "demo-7:agent", "{created}");
+    let fee = node.delivered_fees().pop().unwrap();
+    assert_eq!(fee.granter, active.to_string());
+    assert_eq!(node.account(&delegated).unwrap().sequence, 1);
+}

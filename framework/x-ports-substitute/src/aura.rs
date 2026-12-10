@@ -1,5 +1,6 @@
 //! The identity and service modules of Aura on the substitute node, in memory: the queries and
-//! messages the routers of `x` use, with the rules that decide their answers (aura-spec,
+//! messages the routers of `x` use (`MsgCreateIdentity`, `MsgOfferKey`, `MsgAcceptKey`,
+//! `MsgCreateService`), with the rules that decide their answers (aura-spec,
 //! `identities.typ` and `services.typ`, as far as `x` sees them). A creation takes what it costs
 //! from the signer, as the modules do: an identity its name's price and its deposit, a service
 //! its deposit. The node keeps the modules' state, so a transaction a message of fails changes
@@ -12,7 +13,9 @@ use aura_chain_sdk::aura::identity::v1 as identity;
 use aura_chain_sdk::aura::service::v1 as service;
 use aura_chain_sdk::cosmos::base::v1beta1::Coin as ChainCoin;
 use x_core::Address;
-use x_ports::chain::identity::{CODESPACE as IDENTITY_CODESPACE, IDENTITY_BY_NAME};
+use x_ports::chain::identity::{
+    CODESPACE as IDENTITY_CODESPACE, IDENTITY_BY_ACTIVE_KEY, IDENTITY_BY_NAME,
+};
 use x_ports::chain::{QueryMethod, RegisteredError};
 
 use crate::chain_node::{
@@ -52,6 +55,18 @@ pub const IDENTITY_NAME_TAKEN: NodeError =
     module_error(IDENTITY_CODESPACE, 4, "name taken", GrpcCode::AlreadyExists);
 pub const IDENTITY_KEY_IN_USE: NodeError =
     module_error(IDENTITY_CODESPACE, 5, "key in use", GrpcCode::AlreadyExists);
+pub const IDENTITY_NOT_ALLOWED: NodeError = module_error(
+    IDENTITY_CODESPACE,
+    6,
+    "not allowed",
+    GrpcCode::PermissionDenied,
+);
+pub const IDENTITY_NOT_TOP_LEVEL: NodeError = module_error(
+    IDENTITY_CODESPACE,
+    7,
+    "not a top-level identity",
+    GrpcCode::FailedPrecondition,
+);
 pub const IDENTITY_NO_KEY_OFFER: NodeError = module_error(
     IDENTITY_CODESPACE,
     13,
@@ -106,10 +121,6 @@ pub const SERVICE_KINDS: [&str; 4] = ["xagent", "xautomation", "xmcp", "xserver"
 
 const IDENTITY: QueryMethod<identity::QueryIdentityRequest, identity::QueryIdentityResponse> =
     QueryMethod::new("/aura.identity.v1.Query/Identity");
-const IDENTITY_BY_ACTIVE_KEY: QueryMethod<
-    identity::QueryIdentityByActiveKeyRequest,
-    identity::QueryIdentityByActiveKeyResponse,
-> = QueryMethod::new("/aura.identity.v1.Query/IdentityByActiveKey");
 const IDENTITIES_BY_CONTROL_KEY: QueryMethod<
     identity::QueryIdentitiesByControlKeyRequest,
     identity::QueryIdentitiesByControlKeyResponse,
@@ -265,6 +276,29 @@ impl SubstituteAura {
             active_key: active_key.as_str().to_owned(),
             status: identity::IdentityStatus::Enabled as i32,
             deposit: Some(coin(TOP_LEVEL_DEPOSIT)),
+            ..Default::default()
+        });
+
+        id
+    }
+
+    /// Adds an identity of the space of the identity `owner`, as if its owner's active key had
+    /// created it: enabled, with no control key, its active key accepted.
+    pub fn add_owned_identity(&self, name: &str, owner: &str, active_key: &Address) -> u64 {
+        let mut registry = self.registry.borrow_mut();
+        let owner_id = registry
+            .identity_named(owner)
+            .map(|owner| owner.id)
+            .expect("an owned identity's owner exists");
+        let id = registry.identities.len() as u64 + 1;
+
+        registry.identities.push(identity::Identity {
+            id,
+            name: name.to_owned(),
+            owner_id,
+            active_key: active_key.as_str().to_owned(),
+            status: identity::IdentityStatus::Enabled as i32,
+            deposit: Some(coin(0)),
             ..Default::default()
         });
 
@@ -462,6 +496,88 @@ impl SubstituteAura {
 
         let registry = self.registry.clone();
         node.answer_message(
+            |message: &identity::MsgOfferKey| message.signer.clone(),
+            validate_offer_key,
+            move |signer: &Address, _bank: &Bank<'_>, message: identity::MsgOfferKey| {
+                let mut registry = registry.borrow_mut();
+                let role = identity::KeyRole::try_from(message.role)
+                    .unwrap_or(identity::KeyRole::Unspecified);
+                let found = registry
+                    .identities
+                    .iter()
+                    .find(|identity| identity.id == message.identity_id)
+                    .cloned()
+                    .ok_or_else(|| {
+                        IDENTITY_NOT_FOUND.wrap(format!("identity {}", message.identity_id))
+                    })?;
+                // `controlledIdentity`: live, top-level for a control key, offered by its
+                // controller (ID-43, ID-44).
+                if found.status == identity::IdentityStatus::Deleted as i32 {
+                    return Err(IDENTITY_DELETED.wrap(format!("identity {}", found.id)));
+                }
+                if role == identity::KeyRole::Control && found.owner_id != 0 {
+                    return Err(IDENTITY_NOT_TOP_LEVEL
+                        .wrap(format!("identity {} has no control key", found.id)));
+                }
+                if registry.controller_of(&found) != signer.as_str() {
+                    return Err(IDENTITY_NOT_ALLOWED
+                        .wrap(format!("{signer} does not control identity {}", found.id)));
+                }
+                match role {
+                    identity::KeyRole::Active => {
+                        let is_in_use = registry
+                            .identities
+                            .iter()
+                            .any(|identity| identity.active_key == message.key);
+                        if is_in_use {
+                            return Err(IDENTITY_KEY_IN_USE
+                                .wrap(format!("{} is an active key", message.key)));
+                        }
+                    }
+                    _ => {
+                        if found.control_key == message.key {
+                            return Err(IDENTITY_KEY_IN_USE.wrap(format!(
+                                "{} is the control key of identity {}",
+                                message.key, found.id
+                            )));
+                        }
+                    }
+                }
+
+                let offered = registry
+                    .identities
+                    .iter_mut()
+                    .find(|identity| identity.id == message.identity_id)
+                    .expect("the identity was found above");
+                // ID-47: a key that signs its own offer accepts it at once.
+                let accepted_at_once = message.key == signer.as_str();
+                match (role, accepted_at_once) {
+                    (identity::KeyRole::Active, true) => {
+                        offered.active_key = message.key;
+                        offered.pending_active_key.clear();
+                        offered.pending_active_issuer.clear();
+                    }
+                    (identity::KeyRole::Active, false) => {
+                        offered.pending_active_key = message.key;
+                        offered.pending_active_issuer = signer.to_string();
+                    }
+                    (_, true) => {
+                        offered.control_key = message.key;
+                        offered.pending_control_key.clear();
+                        offered.pending_control_issuer.clear();
+                    }
+                    (_, false) => {
+                        offered.pending_control_key = message.key;
+                        offered.pending_control_issuer = signer.to_string();
+                    }
+                }
+
+                Ok(identity::MsgOfferKeyResponse {})
+            },
+        );
+
+        let registry = self.registry.clone();
+        node.answer_message(
             |message: &identity::MsgAcceptKey| message.key.clone(),
             validate_accept_key,
             move |_signer: &Address, _bank: &Bank<'_>, message: identity::MsgAcceptKey| {
@@ -629,6 +745,20 @@ impl SubstituteAura {
             },
         );
     }
+}
+
+/// `ValidateBasic` of `MsgOfferKey`: two addresses and a role.
+fn validate_offer_key(message: &identity::MsgOfferKey) -> Result<(), NodeRefusal> {
+    Address::parse(&message.signer)
+        .map_err(|reason| SDK_INVALID_ADDRESS.wrap(format!("signer: {reason}")))?;
+    Address::parse(&message.key)
+        .map_err(|reason| SDK_INVALID_ADDRESS.wrap(format!("key: {reason}")))?;
+    let role = identity::KeyRole::try_from(message.role).unwrap_or(identity::KeyRole::Unspecified);
+    if role == identity::KeyRole::Unspecified {
+        return Err(IDENTITY_INVALID_KEY_ROLE.wrap(format!("role {}", message.role)));
+    }
+
+    Ok(())
 }
 
 /// `ValidateBasic` of `MsgAcceptKey`: an address, a name and a role.

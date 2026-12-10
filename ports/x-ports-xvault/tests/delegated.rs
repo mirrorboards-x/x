@@ -13,14 +13,25 @@ use aura_chain_sdk::cosmos::base::v1beta1::Coin;
 use aura_chain_sdk::cosmos::tx::v1beta1::{Fee, TxBody};
 use pbjson_types::Any;
 use prost::{Message, Name};
-use x_core::{Delegation, KeyLabel, PublicKey};
-use x_ports::signer::{Approval, Signer as _, SignerRead as _};
+use std::rc::Rc;
+use std::sync::Arc;
+
+use x_core::network::LOCALNET;
+use x_core::{
+    CallContext, CallContextOptions, Cancellation, Delegation, KeyLabel, NamedKey, Network,
+    PublicKey,
+};
+use x_ports::chain::TxMessage;
+use x_ports::port_set::{CallBinding, PortSet, SimplePorts};
+use x_ports::signer::{Signer as _, SignerRead as _};
 use x_ports_conformance::signer::{SuiteTransaction, approval_of};
+use x_ports_substitute::chain_node::NodeAccount;
+use x_ports_substitute::{SteeredClock, SubstituteAura, SubstituteNetwork, SubstituteNode};
 use x_ports_xvault::XvaultSigner;
 use xvault_client::NewKey;
 use xvault_host_test::{TEST_IDENTITY, TestVault};
 
-use common::{run, vault_key, verifies_over};
+use common::{run, vault_key};
 
 /// The label of the test's delegated key.
 const DELEGATED: &str = "ci-demo";
@@ -122,33 +133,93 @@ fn the_vault_lists_a_delegated_key_with_its_scope() {
     }
 }
 
-/// The transaction x's chain port builds for a delegated key (X-29), signed by the key alone, is
-/// signed without a window.
+/// The transaction x's chain port builds for a delegated key (X-29), from x's own builder, is
+/// signed by the key alone without a window: the delegated key acts for the vault's active key,
+/// which the port reads from the substitute node, and its `MsgExec` creates a service there,
+/// its fee paid by the active key's allowance.
 #[test]
 fn a_delegated_key_signs_its_msg_exec_without_a_window() {
     let (vault, delegated) = vault_with_a_delegated_key();
-    let signer = XvaultSigner::new(vault.client());
     let active = vault_key(vault.active_key());
-    let asked = approval_of(
-        &transaction(
-            vec![exec(&delegated, vec![create_service(&active)])],
-            Some(&active),
-        ),
-        &[delegated],
-        vault.chain_id(),
+    let control = vault_key(vault.control_key());
+    let localnet = Network::built_in(LOCALNET).unwrap();
+    assert_eq!(localnet.chain_id, vault.chain_id());
+    let clock = SteeredClock::new();
+    let node = Rc::new(SubstituteNode::new(&localnet.chain_id, 100));
+    node.set_account(
+        &active.address(),
+        NodeAccount::base(1, 0, vec![("uakt".to_owned(), 100_000_000)]),
     );
-    let Approval::Transaction { signers } = &asked;
-    let sign_doc = signers[0].sign_doc.encode_to_vec();
+    let aura = SubstituteAura::mount_on(&node);
+    aura.add_identity(TEST_IDENTITY, &control.address(), &active.address());
+    node.set_grant(&active.address(), &delegated.address(), &in_scope(), None);
+    node.set_allowance(
+        &active.address(),
+        &delegated.address(),
+        &[("uakt", 1_000_000)],
+        None,
+        &[MsgExec::type_url()],
+    );
+    let network = Rc::new(SubstituteNetwork::with_clock(clock.clone()));
+    network.place(&localnet.rpc, node.clone());
+    let port_set = PortSet::new(SimplePorts {
+        network,
+        clock: Arc::new(clock),
+        signer: Rc::new(XvaultSigner::new(vault.client())),
+    });
+    let binding = |keys: Vec<NamedKey>| CallBinding {
+        network: Some(localnet.clone()),
+        context: Rc::new(CallContext::new(CallContextOptions {
+            acting_key: None,
+            named_keys: keys,
+            cancellation: Cancellation::new(),
+        })),
+    };
+    let label = KeyLabel::parse(DELEGATED).unwrap();
 
-    let approved = run(signer.approve(asked.clone())).unwrap();
+    let submitted = run(async {
+        let (reading, _reading_life) = port_set.for_call(binding(Vec::new()));
+        let acts_for = reading
+            .chain
+            .reading()
+            .delegated(
+                &label,
+                Delegation {
+                    identity: TEST_IDENTITY.to_owned(),
+                    messages: vec![in_scope()],
+                },
+            )
+            .await
+            .unwrap();
+        assert_eq!(acts_for.acts_for, active.address());
+        let key = NamedKey {
+            label: label.clone(),
+            public_key: delegated,
+            delegated: Some(acts_for),
+        };
+        let (ports, _life) = port_set.for_call(binding(vec![key]));
+        let messages = vec![TxMessage::of(&MsgCreateService {
+            signer: active.address().to_string(),
+            name: "billing".to_owned(),
+            kind: "xmcp".to_owned(),
+            capabilities_hash: vec![0xcd; 32].into(),
+            sealed: false,
+        })];
+        let labels = [label.clone()];
+        let estimate = ports
+            .chain
+            .reading()
+            .estimate(&labels, &messages)
+            .await
+            .unwrap();
 
-    assert_eq!(approved.signatures.len(), 1);
-    assert_eq!(approved.signatures[0].public_key, delegated);
-    assert!(verifies_over(
-        &delegated,
-        &sign_doc,
-        &approved.signatures[0].signature
-    ));
+        ports.chain.submit(&labels, messages, &estimate).await
+    })
+    .unwrap();
+
+    assert!(submitted.transaction().is_ok());
+    let fee = node.delivered_fees().pop().unwrap();
+    assert_eq!(fee.granter, active.address().to_string());
     let shown = vault.window().take_shown();
     assert!(shown.is_empty(), "{shown:?}");
 }

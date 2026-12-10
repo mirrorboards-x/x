@@ -26,6 +26,7 @@ use x_ports::signer::NoSigner;
 use x_ports_browser::{BrowserClock, BrowserNetwork, BrowserNetworkOptions};
 use x_router_account::XAccountRouter;
 use x_router_chain::XChainRouter;
+use x_router_grant::XGrantRouter;
 use x_router_identity::XIdentityRouter;
 use x_router_key::XKeyRouter;
 use x_router_service::XServiceRouter;
@@ -39,6 +40,7 @@ pub fn with_the_browsers_routers(flow: CallFlow) -> CallFlow {
         .mount::<XAccountRouter>()
         .mount::<XIdentityRouter>()
         .mount::<XServiceRouter>()
+        .mount::<XGrantRouter>()
 }
 
 /// The engine of a page: `Engine` in JavaScript.

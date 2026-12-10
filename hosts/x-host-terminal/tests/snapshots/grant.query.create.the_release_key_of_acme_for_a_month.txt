@@ -1,0 +1,21 @@
+plan:
+  1. revoke the fee allowance aura1dp3qa77cvdc6rzytlu96aftw7exzp0ekrzz07u gives aura1urk6zxq4kfhfhskhcdkggfnedcvecusjmftk26 now, which may still pay 5000000uakt
+  2. let `release` (aura1urk6zxq4kfhfhskhcdkggfnedcvecusjmftk26) send /aura.service.v1.MsgCreateService as acme's active key aura1dp3qa77cvdc6rzytlu96aftw7exzp0ekrzz07u, until 2027-01-10T00:00:00.000000000Z
+  3. pay up to 5000000uakt of the fees of `release`'s MsgExec, without a term: the grants above carry the delegation's. x cannot read the chain's queue of fee allowance expirations: if an allowance of this pair with a term was revoked before, the chain may still delete this allowance at that term
+  4. pay a fee of 6750 uakt for 270000 gas, signed by `alice`
+
+granter: aura1dp3qa77cvdc6rzytlu96aftw7exzp0ekrzz07u
+grantee: aura1urk6zxq4kfhfhskhcdkggfnedcvecusjmftk26
+identity: acme
+messages: /aura.service.v1.MsgCreateService
+expiration: kind: at, time: 2027-01-10T00:00:00.000000000Z
+spend_limit: 5000000uakt
+gas: 270000
+fee: denom: uakt, amount: 6750
+
+revoked_allowance:
+  granter: aura1dp3qa77cvdc6rzytlu96aftw7exzp0ekrzz07u
+  grantee: aura1urk6zxq4kfhfhskhcdkggfnedcvecusjmftk26
+  spend_limit: 5000000uakt
+  expiration: kind: until_revoked
+  allowed_messages: /cosmos.authz.v1beta1.MsgExec

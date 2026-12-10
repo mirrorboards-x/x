@@ -19,13 +19,46 @@
           "signs_for": {
             "$ref": "#/components/schemas/KeySignsFor",
             "description": "Where the key signs. The call flow refuses a key for another chain before anything is\nsent."
+          },
+          "delegation": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/KeyDelegation",
+                "description": "The scope of a delegated key (decision X-29): the identity whose active key it acts for\nand the types of messages it may send; `null` for any other key."
+              }
+            ]
           }
         },
         "required": [
           "label",
           "public_key",
           "address",
-          "signs_for"
+          "signs_for",
+          "delegation"
+        ],
+        "type": "object"
+      },
+      "KeyDelegation": {
+        "description": "What a delegated key may do, as its signer lists it. Whom it acts for, the identity's current\nactive key, and which grants it holds, the chain says.",
+        "properties": {
+          "identity": {
+            "description": "The name of the identity whose active key it acts for, e.g. `acme`.",
+            "type": "string"
+          },
+          "messages": {
+            "description": "The types of messages it may carry in its `MsgExec`, e.g.\n`/aura.service.v1.MsgCreateService`.",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "identity",
+          "messages"
         ],
         "type": "object"
       },
@@ -163,7 +196,7 @@
   "paths": {
     "/query/list": {
       "post": {
-        "description": "The keys the host's signer port holds. The list never leaves this computer: it reaches no network.",
+        "description": "The keys the host's signer port holds, each with where it signs and, for a delegated key, its scope. The list never leaves this computer: it reaches no network.",
         "operationId": "key.query.list",
         "requestBody": {
           "content": {
@@ -194,7 +227,8 @@
                           "address": "aura1dp3qa77cvdc6rzytlu96aftw7exzp0ekrzz07u",
                           "signs_for": {
                             "kind": "every_chain"
-                          }
+                          },
+                          "delegation": null
                         },
                         {
                           "label": "bob",
@@ -202,6 +236,21 @@
                           "address": "aura1lm34hgxcg0pmxhvghyg65axhhqj4u3kxqczcd4",
                           "signs_for": {
                             "kind": "every_chain"
+                          },
+                          "delegation": null
+                        },
+                        {
+                          "label": "release",
+                          "public_key": "03ba3210198fa4d7fa7d5a4dff31d516757e5522194603890dc2b2a8a7d3673440",
+                          "address": "aura1urk6zxq4kfhfhskhcdkggfnedcvecusjmftk26",
+                          "signs_for": {
+                            "kind": "every_chain"
+                          },
+                          "delegation": {
+                            "identity": "acme",
+                            "messages": [
+                              "/aura.service.v1.MsgCreateService"
+                            ]
                           }
                         }
                       ]

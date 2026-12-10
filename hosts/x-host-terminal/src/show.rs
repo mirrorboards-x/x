@@ -6,7 +6,7 @@
 //! is for people and follows the shape of the response:
 //!
 //! - simple fields first, one `name: value` line each, in field order; a `null` field and an
-//!   empty list are not written, and an object of simple values is one line,
+//!   empty list are not written, and an object of simple values and lists of them is one line,
 //!   `fee: denom: uakt, amount: 3750`;
 //! - then, a blank line apart, the blocks: any other nested object as its own lines, indented,
 //!   and a list of objects as a table when every cell is one short value and the line fits, or
@@ -216,7 +216,7 @@ fn text_of_object(object: &Map<String, Value>, main_list: Option<&str>) -> Strin
 
     for (name, value) in object {
         match value {
-            Value::Object(nested) if !nested.values().all(is_simple) => {
+            Value::Object(nested) if !nested.values().all(is_flat) => {
                 let inner = text_of_object(nested, None);
                 parts.push(format!("{name}:\n{}", indented(&inner, "  ")));
             }
@@ -236,13 +236,13 @@ fn text_of_object(object: &Map<String, Value>, main_list: Option<&str>) -> Strin
 }
 
 /// The `name: value` lines of the simple fields: no `null`, no empty list, no object with an
-/// object or a list in it and no list of objects.
+/// object or a list of objects in it and no list of objects.
 fn simple_lines(object: &Map<String, Value>) -> Vec<String> {
     object
         .iter()
         .filter_map(|(name, value)| match value {
             Value::Null => None,
-            Value::Object(nested) if !nested.values().all(is_simple) => None,
+            Value::Object(nested) if !nested.values().all(is_flat) => None,
             Value::Array(elements) if elements.is_empty() || is_a_list_of_objects(elements) => None,
             value => Some(format!("{name}: {}", line_of(value))),
         })
@@ -253,14 +253,14 @@ fn is_a_list_of_objects(elements: &[Value]) -> bool {
     !elements.is_empty() && elements.iter().all(Value::is_object)
 }
 
-/// A value on one line: text as it is, a list a comma apart, an object of simple values as
-/// `name: value` a comma apart, anything else as compact JSON.
+/// A value on one line: text as it is, a list a comma apart, an object of simple values and
+/// lists of them as `name: value` a comma apart, anything else as compact JSON.
 fn line_of(value: &Value) -> String {
     match value {
         Value::String(text) => text.clone(),
         Value::Null => String::new(),
         Value::Array(elements) => elements.iter().map(line_of).collect::<Vec<_>>().join(", "),
-        Value::Object(object) if object.values().all(is_simple) => object
+        Value::Object(object) if object.values().all(is_flat) => object
             .iter()
             .filter(|(_, value)| !value.is_null())
             .map(|(name, value)| format!("{name}: {}", line_of(value)))
@@ -272,6 +272,14 @@ fn line_of(value: &Value) -> String {
 
 fn is_simple(value: &Value) -> bool {
     !matches!(value, Value::Object(_) | Value::Array(_))
+}
+
+/// A simple value or a list of simple values: what one line of an object holds.
+fn is_flat(value: &Value) -> bool {
+    match value {
+        Value::Array(elements) => elements.iter().all(is_simple),
+        value => is_simple(value),
+    }
 }
 
 /// A list of objects as a table when every cell is one value and the line fits, or as records.
@@ -286,7 +294,7 @@ fn list_text(elements: &[Value]) -> String {
         match object.get(column) {
             None | Some(Value::Null) => Some(String::new()),
             Some(Value::Array(_)) => None,
-            Some(Value::Object(nested)) if !nested.values().all(is_simple) => None,
+            Some(Value::Object(nested)) if !nested.values().all(is_flat) => None,
             Some(value) => Some(line_of(value)),
         }
     };

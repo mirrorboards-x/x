@@ -9,12 +9,12 @@ use x_core::plan::refuse_a_changed_plan;
 use x_core::{
     CallContext, Coin, DecimalString, ErrorKind, Failure, KeyLabel, NamedKey, Transaction,
 };
-use x_ports::chain::identity::IDENTITY_BY_NAME;
+use x_ports::chain::identity::{IDENTITY_BY_ACTIVE_KEY, IDENTITY_BY_NAME};
 use x_ports::chain::{Chain, ChainError, ChainRead, TxMessage};
 
 use crate::ports::IdentityPorts;
 use crate::queries::{
-    ERRORS, IDENTITY_BY_ACTIVE_KEY, INVALID_NAME, KEY_IN_USE, NAME_TAKEN, is_identity_not_found,
+    ERRORS, INVALID_NAME, KEY_IN_USE, NAME_TAKEN, is_identity_not_found,
 };
 use crate::routes::_query::create::{PlannedAcceptance, planned};
 

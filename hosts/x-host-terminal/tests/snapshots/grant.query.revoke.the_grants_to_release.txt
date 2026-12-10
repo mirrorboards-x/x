@@ -1,0 +1,23 @@
+plan:
+  1. stop letting aura1urk6zxq4kfhfhskhcdkggfnedcvecusjmftk26 send /aura.service.v1.MsgCreateService as aura1dp3qa77cvdc6rzytlu96aftw7exzp0ekrzz07u
+  2. revoke the fee allowance aura1dp3qa77cvdc6rzytlu96aftw7exzp0ekrzz07u gives aura1urk6zxq4kfhfhskhcdkggfnedcvecusjmftk26, which may still pay 5000000uakt
+  3. pay a fee of 5250 uakt for 210000 gas, signed by `alice`
+
+granter: aura1dp3qa77cvdc6rzytlu96aftw7exzp0ekrzz07u
+grantee: aura1urk6zxq4kfhfhskhcdkggfnedcvecusjmftk26
+gas: 210000
+fee: denom: uakt, amount: 5250
+
+grants:
+  - granter: aura1dp3qa77cvdc6rzytlu96aftw7exzp0ekrzz07u
+    grantee: aura1urk6zxq4kfhfhskhcdkggfnedcvecusjmftk26
+    authorization: /cosmos.authz.v1beta1.GenericAuthorization
+    message: /aura.service.v1.MsgCreateService
+    expiration: kind: until_revoked
+
+allowance:
+  granter: aura1dp3qa77cvdc6rzytlu96aftw7exzp0ekrzz07u
+  grantee: aura1urk6zxq4kfhfhskhcdkggfnedcvecusjmftk26
+  spend_limit: 5000000uakt
+  expiration: kind: until_revoked
+  allowed_messages: /cosmos.authz.v1beta1.MsgExec

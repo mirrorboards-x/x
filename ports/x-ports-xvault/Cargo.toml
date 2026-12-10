@@ -28,8 +28,11 @@ aura-chain-sdk = { path = "../../../../mirrorboards-aura/aura-chain-sdk/rs" }
 pbjson-types = "0.7"
 # The suite's SignDoc as the bytes a signature covers.
 prost = "0.13"
+# tests/answer.rs: the protocol's lines of a daemon of the test's own.
+serde_json = "1"
 tempfile = "3"
-tokio = { version = "1", features = ["rt", "time"] }
+# `io-util` and `net`: tests/answer.rs answers the client as a daemon of its own on a socket.
+tokio = { version = "1", features = ["io-util", "net", "rt", "time"] }
 x-ports-conformance = { path = "../../framework/x-ports-conformance" }
 x-ports-substitute = { path = "../../framework/x-ports-substitute" }
 # The test vault: the daemon in the test's process on substitute ports (XV-26). A test crate,

@@ -13,13 +13,14 @@
 //! finds no grant on the chain and is refused there.
 
 use aura_chain_sdk::aura::identity::v1::QueryIdentityByNameRequest;
-use aura_chain_sdk::cosmos::authz::v1beta1::{MsgExec, QueryGrantsRequest, QueryGrantsResponse};
+use aura_chain_sdk::cosmos::authz::v1beta1::{MsgExec, QueryGrantsRequest};
 use pbjson_types::Any;
 use prost::{Message, Name};
 use x_core::{Address, Delegated, Delegation, Failure, KeyLabel, NamedKey};
 
+use super::grants::{AUTHORIZATION_NOT_FOUND, GRANTS, time_of};
 use super::identity::{IDENTITY_BY_NAME, IDENTITY_NOT_FOUND};
-use super::{ChainError, ChainRead, QueryMethod, RegisteredError, TxMessage};
+use super::{ChainError, ChainRead, TxMessage};
 use crate::clock::UnixTime;
 use crate::signer::failures::APPROVAL_OUT_OF_SCOPE;
 
@@ -54,17 +55,6 @@ fn at_every_depth(messages: &[Any]) -> Vec<Any> {
 
     every
 }
-
-/// The grants of a granter to a grantee, of one type when the request names it.
-pub const GRANTS: QueryMethod<QueryGrantsRequest, QueryGrantsResponse> =
-    QueryMethod::new("/cosmos.authz.v1beta1.Query/Grants");
-
-/// The `authz` module's error of a missing grant (`x/authz/errors.go`).
-const AUTHORIZATION_NOT_FOUND: RegisteredError = RegisteredError {
-    codespace: "authz",
-    code: 2,
-    description: "authorization not found",
-};
 
 /// What a transaction of its signers carries: the messages a router gave, or one `MsgExec` of a
 /// delegated key with them, and the delegated key, whose grants the chain must hold.
@@ -272,12 +262,7 @@ impl ChainRead {
 
             let expirations: Vec<Option<UnixTime>> = grants
                 .iter()
-                .map(|grant| {
-                    grant.expiration.as_ref().map(|expiration| UnixTime {
-                        seconds: expiration.seconds,
-                        nanoseconds: u32::try_from(expiration.nanos).unwrap_or(0),
-                    })
-                })
+                .map(|grant| grant.expiration.as_ref().map(time_of))
                 .collect();
             if expirations.is_empty() {
                 return Err(refuse(format!(

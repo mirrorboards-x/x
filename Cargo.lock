@@ -2926,6 +2926,7 @@ dependencies = [
  "x-ports-substitute",
  "x-router-account",
  "x-router-chain",
+ "x-router-grant",
  "x-router-identity",
  "x-router-key",
  "x-router-service",
@@ -2949,6 +2950,7 @@ dependencies = [
  "x-ports-system",
  "x-router-account",
  "x-router-chain",
+ "x-router-grant",
  "x-router-identity",
  "x-router-key",
  "x-router-service",
@@ -2975,12 +2977,14 @@ dependencies = [
  "x-core",
  "x-flow",
  "x-ports",
+ "x-ports-delegated-key",
  "x-ports-localnet-keys",
  "x-ports-substitute",
  "x-ports-system",
  "x-ports-xvault",
  "x-router-account",
  "x-router-chain",
+ "x-router-grant",
  "x-router-identity",
  "x-router-key",
  "x-router-service",
@@ -3041,6 +3045,26 @@ dependencies = [
 ]
 
 [[package]]
+name = "x-ports-delegated-key"
+version = "0.1.0"
+dependencies = [
+ "async-trait",
+ "aura-chain-sdk",
+ "futures",
+ "hex",
+ "k256",
+ "pbjson-types",
+ "prost",
+ "serde_json",
+ "tempfile",
+ "x-core",
+ "x-ports",
+ "x-ports-conformance",
+ "xvault-client",
+ "zeroize",
+]
+
+[[package]]
 name = "x-ports-localnet-keys"
 version = "0.1.0"
 dependencies = [
@@ -3098,6 +3122,7 @@ dependencies = [
  "k256",
  "pbjson-types",
  "prost",
+ "serde_json",
  "tempfile",
  "tokio",
  "x-core",
@@ -3131,6 +3156,25 @@ dependencies = [
 name = "x-router-chain"
 version = "0.1.0"
 dependencies = [
+ "futures",
+ "korea-build",
+ "korea-core",
+ "serde",
+ "serde_json",
+ "utoipa",
+ "wasm-bindgen-test",
+ "x-core",
+ "x-flow",
+ "x-ports",
+ "x-ports-substitute",
+ "x-scenario",
+]
+
+[[package]]
+name = "x-router-grant"
+version = "0.1.0"
+dependencies = [
+ "aura-chain-sdk",
  "futures",
  "korea-build",
  "korea-core",

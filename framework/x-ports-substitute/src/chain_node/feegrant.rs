@@ -34,7 +34,8 @@ use aura_chain_sdk::cosmos::feegrant::v1beta1::{
 use pbjson_types::{Any, Timestamp};
 use prost::Name;
 use x_core::Address;
-use x_ports::chain::{ChainRefusal, QueryMethod, RegisteredError};
+use x_ports::chain::grants::{ALLOWANCE, ALLOWANCES, ALLOWANCES_BY_GRANTER};
+use x_ports::chain::{ChainRefusal, RegisteredError};
 use x_ports::clock::UnixTime;
 
 use super::{
@@ -60,16 +61,6 @@ pub const FEEGRANT_FEE_LIMIT_EXPIRED: NodeError = feegrant_error(3, "fee allowan
 pub const FEEGRANT_NO_ALLOWANCE: NodeError = feegrant_error(5, "no allowance");
 pub const FEEGRANT_NO_MESSAGES: NodeError = feegrant_error(6, "allowed messages are empty");
 pub const FEEGRANT_MESSAGE_NOT_ALLOWED: NodeError = feegrant_error(7, "message not allowed");
-
-/// The module's queries.
-pub const ALLOWANCE: QueryMethod<QueryAllowanceRequest, QueryAllowanceResponse> =
-    QueryMethod::new("/cosmos.feegrant.v1beta1.Query/Allowance");
-pub const ALLOWANCES: QueryMethod<QueryAllowancesRequest, QueryAllowancesResponse> =
-    QueryMethod::new("/cosmos.feegrant.v1beta1.Query/Allowances");
-pub const ALLOWANCES_BY_GRANTER: QueryMethod<
-    QueryAllowancesByGranterRequest,
-    QueryAllowancesByGranterResponse,
-> = QueryMethod::new("/cosmos.feegrant.v1beta1.Query/AllowancesByGranter");
 
 /// How many keys of the queue the `EndBlocker` takes in one block (`module/abci.go`).
 const EXPIRED_PER_BLOCK: usize = 200;

@@ -40,14 +40,14 @@ use x_core::{
     Network,
 };
 use x_ports::chain::delegation::OUTSIDE_AUTHZ;
+use x_ports::chain::grants::{ALLOWANCE, GRANTEE_GRANTS};
 use x_ports::chain::{ChainError, Submitted, TxMessage};
 use x_ports::clock::UnixTime;
 use x_ports::network::HttpAnswer;
 use x_ports::port_set::{CallBinding, CallLife, CallPorts, PortSet, SimplePorts};
 use x_ports::signer::{Approval, Signer as _, TransactionSigner};
 use x_ports_substitute::chain_node::{
-    ALLOWANCE, BLOCK_INTERVAL_SECONDS, GAS_OF_THE_ANTE_HANDLER, GAS_OF_THE_FEE_DEDUCTION,
-    GRANTEE_GRANTS, NodeAccount,
+    BLOCK_INTERVAL_SECONDS, GAS_OF_THE_ANTE_HANDLER, GAS_OF_THE_FEE_DEDUCTION, NodeAccount,
 };
 use x_ports_substitute::clock::START_SECONDS;
 use x_ports_substitute::network::{ReceivedCall, ServerAnswer, SubstituteServer as _};

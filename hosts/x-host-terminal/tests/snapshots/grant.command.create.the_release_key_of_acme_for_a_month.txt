@@ -1,0 +1,10 @@
+granter: aura1dp3qa77cvdc6rzytlu96aftw7exzp0ekrzz07u
+grantee: aura1urk6zxq4kfhfhskhcdkggfnedcvecusjmftk26
+messages: /aura.service.v1.MsgCreateService
+
+transaction:
+  hash: 5660600F324631FD94DA6E05E7D361A3026EAA55A8F6CA88BDE169F7356D7AAF
+  height: 1201
+  gas_wanted: 270000
+  gas_used: 180000
+  fee: denom: uakt, amount: 6750

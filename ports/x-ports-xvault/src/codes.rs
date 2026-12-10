@@ -3,8 +3,8 @@
 //! and `key_for_another_chain` are the port's own codes of the same meaning, and `cancelled` and
 //! `internal` Korea's. Every other code of the vault's closed list is one a client that speaks
 //! the protocol never gets from `keys` or `approve` (a malformed message, an unknown operation,
-//! a second call on a connection, a change of the vault, the adding, export or removal of a key,
-//! the envelope store, which neither reaches), so it is `answer_unreadable`.
+//! a second call on a connection, a change of the vault, the adding or export of a key, the
+//! envelope store, which neither reaches), so it is `answer_unreadable`.
 
 use x_core::{ErrorCode, ErrorKind, Failure};
 use x_ports::signer::failures::{
@@ -101,38 +101,22 @@ mod tests {
         );
     }
 
+    /// Every code of the client's closed list outside the signer's: neither the vault's of
+    /// [`VAULT`], nor the port's own of [`SHARED`], nor Korea's `cancelled` and `internal`.
     #[test]
     fn a_code_keys_and_approve_never_end_with_is_answer_unreadable() {
-        let unknown = [
-            Code::InvalidRequest,
-            Code::UnknownOperation,
-            Code::WrongKind,
-            Code::MessageInvalid,
-            Code::CallIdInUse,
-            Code::TooManyCalls,
-            Code::IdentityExists,
-            Code::VaultExists,
-            Code::HardwareKeyFull,
-            Code::HardwareKeyCredProtectUnsupported,
-            Code::RejoinRequired,
-            Code::GuardiansChangedElsewhere,
-            Code::RotationLost,
-            Code::RotationPending,
-            Code::RotationNeedsStore,
-            Code::IdentityNotFound,
-            Code::KeyLabelInvalid,
-            Code::KeyLabelTaken,
-            Code::MessageNotDelegable,
-            Code::DestinationInvalid,
-            Code::VaultInStore,
-            Code::StoreUnconfigured,
-            Code::VaultNotInStore,
-            Code::StoreUnavailable,
-            Code::StoreFailed,
-            Code::StoreRefused,
-        ];
+        let outside: Vec<Code> = Code::ALL
+            .iter()
+            .copied()
+            .filter(|code| signer_code(code.as_str()).is_none())
+            .filter(|code| ![CANCELLED, INTERNAL].contains(&code.as_str()))
+            .collect();
+        assert!(
+            outside.contains(&Code::RejoinRequired) && outside.contains(&Code::StoreFailed),
+            "{outside:?}"
+        );
 
-        for code in unknown {
+        for code in outside {
             let failure = failure_of(refusal(code));
 
             assert_eq!(failure.code, "answer_unreadable", "{code}");

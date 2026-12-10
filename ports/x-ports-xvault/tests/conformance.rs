@@ -2,8 +2,8 @@
 //! (decisions X-18 and X-26, xvault-spec XV-26), and keeps the vault's refusals: a refusal in
 //! the window is `window_refused`, a dropped approval cancels the vault's call and closes its
 //! window, a locked vault is `vault_locked`, and no daemon is `daemon_not_running`. A list of
-//! several of its keys is one approval: one call, one window, a signature of each key in the
-//! list's order (XV-63).
+//! several of its keys is one approval: one call, the transaction shown once, one question by the
+//! stronger key, a signature of each key in the list's order (XV-63).
 
 mod common;
 
@@ -37,8 +37,8 @@ impl SignerUnderTest for XvaultSignerUnderTest {
     }
 
     /// The control key, which signs after the content and a fresh proof.
-    fn second_label(&self) -> KeyLabel {
-        KeyLabel::parse(&self.vault.control_key().label).unwrap()
+    fn second_label(&self) -> Option<KeyLabel> {
+        Some(KeyLabel::parse(&self.vault.control_key().label).unwrap())
     }
 
     fn chain_id(&self) -> String {
@@ -158,11 +158,13 @@ fn no_daemon_on_the_socket_is_daemon_not_running() {
     assert_eq!(approved.code, "daemon_not_running");
 }
 
-/// A list of the vault's two keys is one approval: the vault shows the transaction once, names
-/// both keys in the list's order, asks once by the stronger key, and gives a signature of each,
-/// in the list's order, each over its own `SignDoc`.
+/// A list of the vault's two keys is one approval (XV-63): one call of the vault, one window that
+/// shows the transaction and names both keys in the list's order, and one question, by the
+/// stronger key: the control key's fresh proof, a PIN of the hardware key, and no consent of the
+/// active key of its own. A signature of each key comes back, in the list's order, each over its
+/// own `SignDoc`.
 #[test]
-fn a_list_of_two_vault_keys_is_one_approval_in_one_window() {
+fn a_list_of_two_vault_keys_is_one_approval_shown_once_and_asked_once_by_the_stronger_key() {
     let vault = TestVault::start().unwrap();
     let signer = XvaultSigner::new(vault.client());
     let active = vault_key(vault.active_key());
@@ -190,18 +192,25 @@ fn a_list_of_two_vault_keys_is_one_approval_in_one_window() {
             &signed.signature
         ));
     }
-    let shown: String = vault
-        .window()
-        .take_shown()
-        .iter()
-        .map(|seen| seen.description.clone())
-        .collect();
+    let shown = vault.window().take_shown();
+    let [transaction, question] = shown.as_slice() else {
+        panic!("one window of the transaction and one question: {shown:?}");
+    };
     for (place, key) in [(1, vault.active_key()), (2, vault.control_key())] {
         assert!(
-            shown.contains(&format!("Key {place} of 2: {}", key.label)),
-            "{shown}"
+            transaction
+                .description
+                .contains(&format!("Key {place} of 2: {}", key.label)),
+            "{transaction:?}"
         );
     }
+    assert!(
+        question
+            .description
+            .contains(&format!("the control key {}", vault.control_key().label)),
+        "{question:?}"
+    );
+    assert!(question.label.contains("PIN"), "{question:?}");
     let receipts = vault.harness().receipts();
     let approvals = receipts
         .iter()

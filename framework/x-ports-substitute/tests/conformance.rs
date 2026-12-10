@@ -138,8 +138,8 @@ impl SignerUnderTest for SubstituteSignerUnderTest {
         KeyLabel::parse("alice").unwrap()
     }
 
-    fn second_label(&self) -> KeyLabel {
-        KeyLabel::parse("bob").unwrap()
+    fn second_label(&self) -> Option<KeyLabel> {
+        Some(KeyLabel::parse("bob").unwrap())
     }
 
     fn chain_id(&self) -> String {
@@ -228,8 +228,8 @@ impl SignerUnderTest for ListsOtherwiseUnderTest {
         KeyLabel::parse("alice").unwrap()
     }
 
-    fn second_label(&self) -> KeyLabel {
-        KeyLabel::parse("bob").unwrap()
+    fn second_label(&self) -> Option<KeyLabel> {
+        Some(KeyLabel::parse("bob").unwrap())
     }
 
     fn chain_id(&self) -> String {

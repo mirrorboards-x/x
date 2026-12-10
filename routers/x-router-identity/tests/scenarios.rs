@@ -47,7 +47,20 @@
 //!   transaction, the active first; it skips an offer the chain would refuse, with the reason,
 //!   so that offer no longer blocks the other: one whose issuer no longer controls the identity,
 //!   and an active offer to a key that is the active key of another identity; without an offer
-//!   the chain would accept it is `key_offer_not_found`, listing the reasons.
+//!   the chain would accept it is `key_offer_not_found`, listing the reasons;
+//! - `identity key replace` funds the new key in a first transaction and replaces the key of the
+//!   role in a second of several signers, the controller first: for the active role with
+//!   `--replaced-key` the new key gives the delegations x gives of the current active key again,
+//!   the allowance with what is left and no term, and the current key, signing third when it is
+//!   not the controller, revokes them, leaving the rest and grants that end within the margin; a
+//!   delegated key then acts for the new key, read from the chain. Without `--replaced-key`
+//!   nothing moves and the plan says how to grant again. A control key's replacement is signed
+//!   by the old and the new control key and moves nothing. `--replaced-key` of another key or
+//!   for the control role is `replaced_key_invalid`; an acting key that is not the controller, a
+//!   delegated or used new key, a new key that holds or gives a moved delegation, no funds, funds
+//!   and fees beyond what the controller can spend, a missing identity and the control key of an
+//!   owned identity are refused before anything is signed; after the funding, a simulation above
+//!   the plan's assumption and a refusal of the second say that the new key holds its funds.
 
 use std::cell::RefCell;
 use std::rc::Rc;
@@ -1720,4 +1733,592 @@ async fn an_active_offer_to_a_key_active_elsewhere_is_skipped() {
     let shown = flow.call(show("gamma-team")).await.unwrap();
     assert_eq!(shown["identity"]["control_key"], json!(bob.to_string()));
     assert_eq!(world.node.delivered_fees().len(), 1);
+}
+
+/// The type of the messages of the delegated keys of the replacements.
+const CREATE_SERVICE: &str = "/aura.service.v1.MsgCreateService";
+
+/// `identity key replace` of `name`'s key of `role` to `new_key` with 1000000 uakt, acting with
+/// `key`, with `fields` besides.
+fn replace(name: &str, role: &str, key: &str, new_key: &str, fields: Value) -> CallOptions {
+    let mut request = json!({
+        "name": name, "role": role, "new_key": new_key, "new_key_funds": "1000000",
+    });
+    request
+        .as_object_mut()
+        .unwrap()
+        .extend(fields.as_object().unwrap().clone());
+
+    options(
+        "identity.key.command.replace",
+        request,
+        Some(key),
+        Consent::GivenInAdvance,
+    )
+}
+
+/// A signer of `alice`, `bob`, `carol`, `dave` and the delegated key `release` of `acme`.
+fn four_keys() -> SubstituteSigner {
+    SubstituteSigner::with_keys(&["alice", "bob", "carol", "dave"]).delegating(
+        ExampleWorld::DELEGATED_KEY,
+        Delegation {
+            identity: "acme".to_owned(),
+            messages: vec![CREATE_SERVICE.to_owned()],
+        },
+    )
+}
+
+/// The world's ports with the signer of [`four_keys`].
+fn simple_of(world: &ExampleWorld) -> SimplePorts {
+    SimplePorts {
+        signer: Rc::new(four_keys()),
+        ..world.simple_ports()
+    }
+}
+
+/// The world and a flow on [`simple_of`] it.
+fn world_of_four() -> (ExampleWorld, CallFlow) {
+    let world = ExampleWorld::new();
+    let flow = CallFlow::new(simple_of(&world), world.networks()).mount::<XIdentityRouter>();
+
+    (world, flow)
+}
+
+/// The port set of the world with the signer of [`four_keys`], and the context of a call that
+/// names `keys`.
+fn port_set_of(world: &ExampleWorld) -> x_ports::port_set::PortSet {
+    x_ports::port_set::PortSet::new(simple_of(world))
+}
+
+fn binding(keys: Vec<x_core::NamedKey>) -> x_ports::port_set::CallBinding {
+    x_ports::port_set::CallBinding {
+        network: Network::built_in(LOCALNET),
+        context: Rc::new(x_core::CallContext::new(x_core::CallContextOptions {
+            acting_key: None,
+            named_keys: keys,
+            cancellation: Cancellation::new(),
+        })),
+    }
+}
+
+/// The delegated key `label` of `identity` creates the service `<identity>:<name>` through the
+/// chain port, as the router `service` does: the flow's reading of the active key it acts for,
+/// then one `MsgExec` whose fee the allowance of that key pays. The address it acted for.
+async fn delegated_creates(
+    world: &ExampleWorld,
+    label: &str,
+    identity: &str,
+    name: &str,
+) -> Result<String, Failure> {
+    use x_ports::chain::TxMessage;
+
+    let port_set = port_set_of(world);
+    let label = KeyLabel::parse(label).unwrap();
+    let (reading, _reading_life) = port_set.for_call(binding(Vec::new()));
+    let delegated = reading
+        .chain
+        .reading()
+        .delegated(
+            &label,
+            Delegation {
+                identity: identity.to_owned(),
+                messages: vec![CREATE_SERVICE.to_owned()],
+            },
+        )
+        .await?;
+    let acts_for = delegated.acts_for.to_string();
+    let key = x_core::NamedKey {
+        public_key: substitute_public_key(label.as_str()),
+        label: label.clone(),
+        delegated: Some(delegated),
+    };
+    let (ports, _life) = port_set.for_call(binding(vec![key]));
+    let messages = vec![TxMessage::of(
+        &aura_chain_sdk::aura::service::v1::MsgCreateService {
+            signer: acts_for.clone(),
+            name: name.to_owned(),
+            kind: "xmcp".to_owned(),
+            capabilities_hash: vec![7; 32].into(),
+            sealed: false,
+        },
+    )];
+    let labels = [label];
+    let estimate = ports.chain.reading().estimate(&labels, &messages).await?;
+    ports.chain.submit(&labels, messages, &estimate).await?;
+
+    Ok(acts_for)
+}
+
+/// The grants `granter` gives on the chain, by grantee and type.
+async fn grants_of(world: &ExampleWorld, granter: &str) -> Vec<(String, String)> {
+    let (ports, _life) = port_set_of(world).for_call(binding(Vec::new()));
+
+    ports
+        .chain
+        .reading()
+        .grants_of_granter(&substitute_public_key(granter).address())
+        .await
+        .unwrap()
+        .into_iter()
+        .map(|grant| (grant.grantee.to_string(), grant.described()))
+        .collect()
+}
+
+/// The allowances `granter` gives on the chain: grantee and spend limit; none has a term.
+async fn allowances_of(world: &ExampleWorld, granter: &str) -> Vec<(String, String)> {
+    let (ports, _life) = port_set_of(world).for_call(binding(Vec::new()));
+
+    ports
+        .chain
+        .reading()
+        .allowances_of_granter(&substitute_public_key(granter).address())
+        .await
+        .unwrap()
+        .into_iter()
+        .map(|allowance| {
+            assert_eq!(allowance.expiration, None, "a moved allowance has no term");
+            (
+                allowance.grantee.to_string(),
+                x_ports::chain::grants::coins_text(&allowance.spend_limit),
+            )
+        })
+        .collect()
+}
+
+/// The active key of `acme`, its control key too, is replaced by `bob` in two transactions: the
+/// first funds `bob`, the second, of `alice` and `bob`, offers and accepts the role and, with
+/// `--replaced-key alice`, moves the delegation x gives `release` to `bob`: its grant, and its
+/// allowance with what is left of its limit and no term. `alice`'s grant to `dave`, which is no
+/// delegation x gives (`dave` holds no allowance for `MsgExec` alone), stays with `alice`. The
+/// delegated key then acts for `bob`, read from the chain, and `bob`'s allowance pays its fee.
+#[scenario]
+async fn an_active_key_s_replacement_moves_its_grants_and_the_delegated_key_acts_for_the_new_key() {
+    let (world, flow) = world_of_four();
+    let alice = substitute_public_key("alice").address();
+    let release = substitute_public_key(ExampleWorld::DELEGATED_KEY).address();
+    let dave = substitute_public_key("dave").address();
+    world.node.set_grant(&alice, &dave, CREATE_SERVICE, None);
+    let before = delegated_creates(&world, ExampleWorld::DELEGATED_KEY, "acme", "before")
+        .await
+        .unwrap();
+    assert_eq!(before, alice.to_string());
+    let fee_paid: u128 = world.node.delivered_fees()[0].amount[0]
+        .amount
+        .parse()
+        .unwrap();
+    let left = format!("{}uakt", ExampleWorld::DELEGATED_SPEND_LIMIT - fee_paid);
+
+    let replaced = flow
+        .call(replace(
+            "acme",
+            "active",
+            "alice",
+            "bob",
+            json!({"replaced_key": "alice"}),
+        ))
+        .await
+        .unwrap();
+
+    assert_eq!(replaced["role"], json!("active"));
+    let shown = flow.call(show("acme")).await.unwrap();
+    let bob = substitute_public_key("bob").address().to_string();
+    assert_eq!(shown["identity"]["active_key"], json!(bob));
+    assert_eq!(shown["identity"]["control_key"], json!(alice.to_string()));
+    assert_eq!(
+        grants_of(&world, "alice").await,
+        [(dave.to_string(), CREATE_SERVICE.to_owned())]
+    );
+    assert_eq!(
+        grants_of(&world, "bob").await,
+        [(release.to_string(), CREATE_SERVICE.to_owned())]
+    );
+    assert_eq!(allowances_of(&world, "alice").await, []);
+    assert_eq!(
+        allowances_of(&world, "bob").await,
+        [(release.to_string(), left)]
+    );
+
+    let after = delegated_creates(&world, ExampleWorld::DELEGATED_KEY, "acme", "after")
+        .await
+        .unwrap();
+    assert_eq!(after, bob);
+    let fee = world.node.delivered_fees().pop().unwrap();
+    assert_eq!(fee.granter, bob);
+}
+
+/// Without `--replaced-key` nothing moves, as when the controller replaces a lost or compromised
+/// active key: the old key keeps its grants, the plan says so and how to grant the delegated keys
+/// again, and the delegated key acts for nobody it holds a grant of until then.
+#[scenario]
+async fn without_the_replaced_key_nothing_moves_and_the_plan_says_how_to_grant_again() {
+    let (world, flow) = world_of_four();
+
+    let plan = flow
+        .call(options(
+            "identity.key.query.replace",
+            json!({"name": "acme", "role": "active", "new_key": "bob", "new_key_funds": "1000000"}),
+            Some("alice"),
+            Consent::NobodyToAsk,
+        ))
+        .await
+        .unwrap();
+    flow.call(replace("acme", "active", "alice", "bob", json!({})))
+        .await
+        .unwrap();
+
+    assert_eq!(plan["moved_grants"], json!([]));
+    assert_eq!(plan["replacement"]["signers"], json!(["alice", "bob"]));
+    assert!(
+        plan["plan"]["steps"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|step| {
+                let step = step.as_str().unwrap();
+                step.contains("move no grant") && step.contains("x grant create --key bob")
+            }),
+        "{plan}"
+    );
+    assert_eq!(grants_of(&world, "alice").await.len(), 1);
+    assert_eq!(grants_of(&world, "bob").await, []);
+    let refused = delegated_creates(&world, ExampleWorld::DELEGATED_KEY, "acme", "after")
+        .await
+        .unwrap_err();
+    assert_eq!(refused.code, "approval_out_of_scope");
+}
+
+/// When the current active key is another key than the controller, `--replaced-key` names it, it
+/// signs the second transaction third and revokes its delegations there. It must be the chain's
+/// current active key. A grant that ends within the margin of the chain's last block is left
+/// with it, and the plan says so.
+#[scenario]
+async fn the_current_active_key_signs_third_and_revokes_its_grants() {
+    let (world, flow) = world_of_four();
+    let alice = substitute_public_key("alice").address();
+    let carol = substitute_public_key("carol").address();
+    let deploy = substitute_public_key("deploy").address();
+    world.node.set_account(
+        &carol,
+        NodeAccount::base(9, 0, vec![("uakt".to_owned(), 5_000_000)]),
+    );
+    world.aura.add_identity("beta-team", &alice, &carol);
+    world.node.set_grant(&carol, &deploy, CREATE_SERVICE, None);
+    let soon = x_ports::clock::UnixTime {
+        seconds: world.node.block_time().seconds + 60,
+        nanoseconds: 0,
+    };
+    world
+        .node
+        .set_grant(&carol, &deploy, "/cosmos.bank.v1beta1.MsgSend", Some(soon));
+    world.node.set_allowance(
+        &carol,
+        &deploy,
+        &[("uakt", 1_000_000)],
+        None,
+        &["/cosmos.authz.v1beta1.MsgExec".to_owned()],
+    );
+
+    let another = flow
+        .call(replace(
+            "beta-team",
+            "active",
+            "alice",
+            "dave",
+            json!({"replaced_key": "bob"}),
+        ))
+        .await
+        .unwrap_err();
+    assert_eq!(another.code, "replaced_key_invalid", "{}", another.message);
+    assert_eq!(changing_calls(&world), 0);
+
+    let plan = flow
+        .call(options(
+            "identity.key.query.replace",
+            json!({"name": "beta-team", "role": "active", "new_key": "dave",
+                   "new_key_funds": "1000000", "replaced_key": "carol"}),
+            Some("alice"),
+            Consent::NobodyToAsk,
+        ))
+        .await
+        .unwrap();
+    assert_eq!(
+        plan["replacement"]["signers"],
+        json!(["alice", "dave", "carol"])
+    );
+    assert_eq!(plan["moved_grants"].as_array().unwrap().len(), 1);
+    assert!(
+        plan["plan"]["steps"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|step| step.as_str().unwrap().contains("within 10 minutes")),
+        "{plan}"
+    );
+    flow.call(replace(
+        "beta-team",
+        "active",
+        "alice",
+        "dave",
+        json!({"replaced_key": "carol"}),
+    ))
+    .await
+    .unwrap();
+
+    assert_eq!(changing_calls(&world), 2);
+    let shown = flow.call(show("beta-team")).await.unwrap();
+    assert_eq!(
+        shown["identity"]["active_key"],
+        json!(substitute_public_key("dave").address().to_string())
+    );
+    assert_eq!(
+        grants_of(&world, "dave").await,
+        [(deploy.to_string(), CREATE_SERVICE.to_owned())]
+    );
+    assert_eq!(
+        grants_of(&world, "carol").await,
+        [(
+            deploy.to_string(),
+            "/cosmos.bank.v1beta1.MsgSend".to_owned()
+        )],
+        "carol's moved grant is revoked, the one ending soon stays"
+    );
+    assert_eq!(allowances_of(&world, "carol").await, []);
+}
+
+/// A control key's replacement is the offer of the old control key and the acceptance of the
+/// new one, signed by both; it moves no grant and takes no `--replaced-key`.
+#[scenario]
+async fn a_control_key_s_replacement_is_signed_by_the_old_and_the_new_control_key() {
+    let (world, flow) = world_of_four();
+
+    let with_replaced = flow
+        .call(replace(
+            "acme",
+            "control",
+            "alice",
+            "bob",
+            json!({"replaced_key": "alice"}),
+        ))
+        .await
+        .unwrap_err();
+    assert_eq!(with_replaced.code, "replaced_key_invalid");
+    let plan = flow
+        .call(options(
+            "identity.key.query.replace",
+            json!({"name": "acme", "role": "control", "new_key": "bob", "new_key_funds": "1"}),
+            Some("alice"),
+            Consent::NobodyToAsk,
+        ))
+        .await
+        .unwrap();
+    flow.call(replace("acme", "control", "alice", "bob", json!({})))
+        .await
+        .unwrap();
+
+    assert_eq!(plan["replacement"]["signers"], json!(["alice", "bob"]));
+    assert_eq!(plan["moved_grants"], json!([]));
+    let shown = flow.call(show("acme")).await.unwrap();
+    let alice = substitute_public_key("alice").address().to_string();
+    assert_eq!(
+        shown["identity"]["control_key"],
+        json!(substitute_public_key("bob").address().to_string())
+    );
+    assert_eq!(shown["identity"]["active_key"], json!(alice));
+    assert_eq!(grants_of(&world, "alice").await.len(), 1);
+}
+
+/// Every refusal of a replacement the plan can see comes before anything is signed.
+#[scenario]
+async fn a_replacement_that_does_not_check_is_refused_before_anything_is_signed() {
+    let (world, flow) = world_of_four();
+    world.aura.add_identity(
+        "initech",
+        &substitute_public_key("initech-control").address(),
+        &substitute_public_key("carol").address(),
+    );
+    world.aura.add_owned_identity(
+        "acme/agent",
+        "acme",
+        &substitute_public_key("dave").address(),
+    );
+    let cases = [
+        (
+            replace("acme", "active", "bob", "dave", json!({})),
+            "not_control_key",
+        ),
+        (
+            replace("acme", "active", "alice", "release", json!({})),
+            "new_key_delegated",
+        ),
+        (
+            replace("acme", "active", "alice", "carol", json!({})),
+            "new_key_in_use",
+        ),
+        (
+            replace("acme", "active", "alice", "alice", json!({})),
+            "new_key_in_use",
+        ),
+        (
+            replace("acme", "control", "alice", "alice", json!({})),
+            "new_key_in_use",
+        ),
+        (
+            replace(
+                "acme",
+                "active",
+                "alice",
+                "dave",
+                json!({"new_key_funds": "0"}),
+            ),
+            "new_key_funds_invalid",
+        ),
+        (
+            replace("nobody-here", "active", "alice", "dave", json!({})),
+            "identity_not_found",
+        ),
+        (
+            replace("acme/agent", "control", "alice", "bob", json!({})),
+            "identity_not_top_level",
+        ),
+        // `alice` holds 1000000000 uakt: the transfer alone passes its simulation, the transfer
+        // and both fees do not fit.
+        (
+            replace(
+                "acme",
+                "active",
+                "alice",
+                "bob",
+                json!({"new_key_funds": "999995000"}),
+            ),
+            "controller_funds_insufficient",
+        ),
+    ];
+
+    for (call, code) in cases {
+        let request = call.request.clone();
+        let refused = flow.call(call).await.unwrap_err();
+
+        assert_eq!(refused.code, code, "{request}: {}", refused.message);
+    }
+    assert_eq!(changing_calls(&world), 0);
+}
+
+/// An owned identity's active key is replaced by its owner's active key, its controller.
+#[scenario]
+async fn an_owned_identity_s_active_key_is_replaced_by_its_owner_s_active_key() {
+    let (world, flow) = world_of_four();
+    world.aura.add_owned_identity(
+        "acme/agent",
+        "acme",
+        &substitute_public_key("carol").address(),
+    );
+
+    flow.call(replace("acme/agent", "active", "alice", "dave", json!({})))
+        .await
+        .unwrap();
+
+    let shown = flow.call(show("acme/agent")).await.unwrap();
+    assert_eq!(
+        shown["identity"]["active_key"],
+        json!(substitute_public_key("dave").address().to_string())
+    );
+    assert_eq!(changing_calls(&world), 2);
+}
+
+/// After the first transaction, a simulation of the replacement above the plan's assumption
+/// signs nothing more, and a signer's refusal of the second is `key_not_replaced`; both say that
+/// the new key holds its funds.
+#[scenario]
+async fn after_the_funding_a_replacement_that_cannot_go_says_the_new_key_holds_its_funds() {
+    let world = ExampleWorld::new();
+    let flow = flow_on(&world);
+    world.node.script_simulated_gas(vec![100_000, 50_000_000]);
+
+    let over = flow
+        .call(replace("acme", "active", "alice", "bob", json!({})))
+        .await
+        .unwrap_err();
+
+    assert_eq!(
+        over.code, "replacement_gas_over_expected",
+        "{}",
+        over.message
+    );
+    assert!(
+        over.message.contains("received 1000000 uakt"),
+        "{}",
+        over.message
+    );
+    assert_eq!(changing_calls(&world), 1);
+
+    let refusing = ExampleWorld::new();
+    let simple = SimplePorts {
+        signer: Rc::new(BobSaysNo(SubstituteSigner::with_keys(&["alice", "bob"]))),
+        ..refusing.simple_ports()
+    };
+    let flow = CallFlow::new(simple, refusing.networks()).mount::<XIdentityRouter>();
+    let refused = flow
+        .call(replace("acme", "active", "alice", "bob", json!({})))
+        .await
+        .unwrap_err();
+
+    assert_eq!(refused.code, "key_not_replaced", "{}", refused.message);
+    assert!(
+        refused.message.contains("approval_refused"),
+        "{}",
+        refused.message
+    );
+    assert_eq!(changing_calls(&refusing), 1);
+    let shown = flow.call(show("acme")).await.unwrap();
+    assert_eq!(
+        shown["identity"]["active_key"],
+        json!(substitute_public_key("alice").address().to_string())
+    );
+}
+
+/// The chain would refuse a moved delegation after the funding when the new key is itself a
+/// delegated key of the replaced key (a key grants nothing to itself), or gives a moved delegated
+/// key a fee allowance already (a pair holds one); the plan refuses both first.
+#[scenario]
+async fn a_new_key_that_holds_or_gives_a_moved_delegation_is_refused() {
+    let exec = ["/cosmos.authz.v1beta1.MsgExec".to_owned()];
+    let alice = substitute_public_key("alice").address();
+    let dave = substitute_public_key("dave").address();
+    let release = substitute_public_key(ExampleWorld::DELEGATED_KEY).address();
+    let with_alice = json!({"replaced_key": "alice"});
+
+    let (holding, flow) = world_of_four();
+    holding.node.set_grant(&alice, &dave, CREATE_SERVICE, None);
+    holding
+        .node
+        .set_allowance(&alice, &dave, &[("uakt", 1_000)], None, &exec);
+    let holds = flow
+        .call(replace(
+            "acme",
+            "active",
+            "alice",
+            "dave",
+            with_alice.clone(),
+        ))
+        .await
+        .unwrap_err();
+    assert_eq!(holds.code, "new_key_in_use", "{}", holds.message);
+    assert!(
+        holds.message.contains("holds a delegation"),
+        "{}",
+        holds.message
+    );
+    assert_eq!(changing_calls(&holding), 0);
+
+    let (giving, flow) = world_of_four();
+    giving
+        .node
+        .set_allowance(&dave, &release, &[("uakt", 1_000)], None, &exec);
+    let gives = flow
+        .call(replace("acme", "active", "alice", "dave", with_alice))
+        .await
+        .unwrap_err();
+    assert_eq!(gives.code, "new_key_in_use", "{}", gives.message);
+    assert!(gives.message.contains("gives"), "{}", gives.message);
+    assert_eq!(changing_calls(&giving), 0);
 }

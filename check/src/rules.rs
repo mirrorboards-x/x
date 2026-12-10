@@ -172,9 +172,9 @@ pub const RULES: &[Rule] = &[
     Rule {
         number: 10,
         sentence: "Routery pochodzą z zamkniętej listy sprawdzarki (`chain`, `key`, `account`, \
-                   `identity`, `service`) i mają nazwy z reguł: kratka `x-router-<zakres>`, typ \
-                   `X<Zakres>Router`, porty `<Zakres>PortsRead` i `<Zakres>Ports`, migawka \
-                   `contracts/<zakres>.openapi.json`; host montuje tylko routery z listy.",
+                   `identity`, `service`, `grant`) i mają nazwy z reguł: kratka \
+                   `x-router-<zakres>`, typ `X<Zakres>Router`, porty `<Zakres>PortsRead` \
+                   i `<Zakres>Ports`, migawka `contracts/<zakres>.openapi.json`; host montuje tylko routery z listy.",
         decisions: &["X-1"],
         fix: "name the router as the rules say, or add its scope to ROUTERS in check/src/lists.rs \
               with a decision of x-spec (X-1)",

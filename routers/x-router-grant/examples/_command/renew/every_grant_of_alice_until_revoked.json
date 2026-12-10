@@ -1,0 +1,42 @@
+{
+  "request": {
+    "spend_limit": "7000000uakt"
+  },
+  "response": {
+    "granter": "aura1dp3qa77cvdc6rzytlu96aftw7exzp0ekrzz07u",
+    "grants": [
+      {
+        "granter": "aura1dp3qa77cvdc6rzytlu96aftw7exzp0ekrzz07u",
+        "grantee": "aura1urk6zxq4kfhfhskhcdkggfnedcvecusjmftk26",
+        "authorization": "/cosmos.authz.v1beta1.GenericAuthorization",
+        "message": "/aura.service.v1.MsgCreateService",
+        "expiration": {
+          "kind": "until_revoked"
+        }
+      }
+    ],
+    "allowances": [
+      {
+        "granter": "aura1dp3qa77cvdc6rzytlu96aftw7exzp0ekrzz07u",
+        "grantee": "aura1urk6zxq4kfhfhskhcdkggfnedcvecusjmftk26",
+        "spend_limit": "7000000uakt",
+        "expiration": {
+          "kind": "until_revoked"
+        },
+        "allowed_messages": [
+          "/cosmos.authz.v1beta1.MsgExec"
+        ]
+      }
+    ],
+    "transaction": {
+      "hash": "7B9FCE6AB925EF8BFFD833C8222A608435BBD996FBE40BFF702D18EE52C6C20B",
+      "height": 1201,
+      "gas_wanted": 270000,
+      "gas_used": 180000,
+      "fee": {
+        "denom": "uakt",
+        "amount": "6750"
+      }
+    }
+  }
+}

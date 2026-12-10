@@ -1,7 +1,14 @@
-//! The chain port on the shared `ax` localnet `aura-local-1` (x-spec, decisions X-28 and X-29),
-//! through the system's network and clock: a delegated key's `MsgExec` whose fee the allowance
-//! of the active key it acts for pays, and a transaction of two signers. It needs the running
-//! localnet (RPC at `http://localhost:26657`, validator container
+//! The chain port and the routers on the shared `ax` localnet `aura-local-1` (x-spec, decisions
+//! X-28 to X-31), through the system's network and clock:
+//!
+//! - the chain port alone: a delegated key's `MsgExec` whose fee the allowance of the active key
+//!   it acts for pays, and a transaction of two signers;
+//! - the terminal's routers through the call flow: `grant create`, a service the delegated key
+//!   creates, `grant renew`, the replacement of the active key with its grants moved, a service
+//!   the delegated key creates for the new active key, `grant revoke`, the delegated key refused
+//!   after it, and the replacement of the control key.
+//!
+//! It needs the running localnet (RPC at `http://localhost:26657`, validator container
 //! `ax-aura-local-1-validator-0`, whose keyring holds the funded key `tenant`), so it is ignored
 //! by default:
 //!
@@ -9,9 +16,10 @@
 //! cargo test -p x-host-terminal --test localnet -- --ignored --nocapture
 //! ```
 //!
-//! It acts with fresh keys of random labels, funds them from `tenant` with the node's own CLI in
-//! the validator container, creates an identity of a random name and stops, restarts or
-//! reconfigures nothing. It prints the gas and fees it measured.
+//! It acts with fresh keys of random labels, funds them from `tenant` (the first test with the
+//! node's own CLI in the validator container, the second with `ax fund`), creates identities of
+//! random names and stops, restarts or reconfigures nothing. It prints the gas and fees it
+//! measured.
 
 use std::process::Command;
 use std::rc::Rc;
@@ -24,12 +32,12 @@ use aura_chain_sdk::cosmos::bank::v1beta1::MsgSend;
 use aura_chain_sdk::cosmos::base::v1beta1::Coin;
 use aura_chain_sdk::cosmos::feegrant::v1beta1::{
     AllowedMsgAllowance, BasicAllowance, MsgGrantAllowance, QueryAllowanceRequest,
-    QueryAllowanceResponse,
 };
 use x_core::network::LOCALNET;
 use x_core::{
     CallContext, CallContextOptions, Cancellation, Delegation, KeyLabel, NamedKey, Network,
 };
+use x_ports::chain::grants::ALLOWANCE;
 use x_ports::chain::{ChainRead, QueryMethod, Submitted, TxMessage};
 use x_ports::port_set::{CallBinding, CallLife, CallPorts, PortSet, SimplePorts};
 use x_ports_substitute::SubstituteSigner;
@@ -40,9 +48,6 @@ const VALIDATOR: &str = "ax-aura-local-1-validator-0";
 
 const SEND: &str = "/cosmos.bank.v1beta1.MsgSend";
 const EXEC: &str = "/cosmos.authz.v1beta1.MsgExec";
-
-const ALLOWANCE: QueryMethod<QueryAllowanceRequest, QueryAllowanceResponse> =
-    QueryMethod::new("/cosmos.feegrant.v1beta1.Query/Allowance");
 
 /// The spend limit of the allowance the active key gives the delegated key, in uakt.
 const SPEND_LIMIT: u128 = 2_000_000;
@@ -366,4 +371,281 @@ async fn on_the_localnet() {
         (before.0 + 1, before.1 + 1)
     );
     assert_eq!(balance(&chain, &other).await, other_balance - fee);
+}
+
+/// The topology of the shared localnet, for `ax fund`.
+const CHAIN_YAML: &str = concat!(
+    env!("CARGO_MANIFEST_DIR"),
+    "/../../../../mirrorboards-aura/aura-dev/localnet/chain.yaml"
+);
+
+/// The program `ax` of the localnet.
+const AX: &str = concat!(
+    env!("CARGO_MANIFEST_DIR"),
+    "/../../../../mirrorboards-aura/aura-ax/bin/ax"
+);
+
+/// Sends `amount` uakt from the network's `tenant` to `address` with `ax fund`, which waits for
+/// its block.
+fn ax_fund(address: &str, amount: u128) {
+    let output = Command::new(AX)
+        .args(["fund", "-f", CHAIN_YAML, address, &format!("{amount}uakt")])
+        .output()
+        .expect("ax runs");
+    assert!(
+        output.status.success(),
+        "ax fund {address} failed: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+}
+
+/// One call of the flow on the localnet with `request`, acting with `key`, consent given.
+async fn called(
+    flow: &x_flow::CallFlow,
+    operation: &str,
+    request: serde_json::Value,
+    key: Option<&str>,
+) -> Result<serde_json::Value, korea_core::neutral::CallError> {
+    flow.call(x_flow::CallOptions {
+        operation_id: operation.to_owned(),
+        request,
+        network: Some(LOCALNET.to_owned()),
+        key: key.map(|label| KeyLabel::parse(label).unwrap()),
+        cancellation: Cancellation::new(),
+        person: x_flow::PersonAtHost {
+            show_who_acts: None,
+            consent: x_flow::Consent::GivenInAdvance,
+        },
+    })
+    .await
+}
+
+/// Prints the transaction `what` of a response: its gas and fee.
+fn measured(what: &str, transaction: &serde_json::Value) {
+    eprintln!(
+        "{what}: gas wanted {}, used {} in the block, fee {} uakt, {}",
+        transaction["gas_wanted"],
+        transaction["gas_used"],
+        transaction["fee"]["amount"],
+        transaction["hash"]
+    );
+}
+
+#[test]
+#[ignore = "needs the running ax localnet aura-local-1"]
+fn grants_and_a_key_replacement_on_the_localnet() {
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    runtime.block_on(grants_and_a_replacement());
+}
+
+async fn grants_and_a_replacement() {
+    use serde_json::json;
+
+    const CREATE_SERVICE: &str = "/aura.service.v1.MsgCreateService";
+    let suffix = suffix();
+    let identity = format!("lng-{suffix}");
+    let control = format!("lng-{suffix}-control");
+    let active = format!("lng-{suffix}-active");
+    let renewed_active = format!("lng-{suffix}-active2");
+    let renewed_control = format!("lng-{suffix}-control2");
+    let delegated = format!("lng-{suffix}-deploy");
+    let signer = Rc::new(
+        SubstituteSigner::with_keys(&[&control, &active, &renewed_active, &renewed_control])
+            .delegating(
+                &delegated,
+                Delegation {
+                    identity: identity.clone(),
+                    messages: vec![CREATE_SERVICE.to_owned()],
+                },
+            ),
+    );
+    let flow = x_host_terminal::with_the_terminals_routers(x_flow::CallFlow::new(
+        SimplePorts {
+            network: Rc::new(SystemNetwork::new(SystemNetworkOptions::default()).unwrap()),
+            clock: Arc::new(SystemClock::new()),
+            signer,
+        },
+        Network::built_in_networks(),
+    ));
+    eprintln!("identity {identity}, keys {control}, {active}, {delegated}");
+    ax_fund(&address(&control), 50_000_000);
+
+    let created = called(
+        &flow,
+        "identity.command.create",
+        json!({"name": identity, "active_key": active, "active_key_funds": "20000000"}),
+        Some(&control),
+    )
+    .await
+    .unwrap();
+    measured("identity create", &created["transaction"]);
+
+    let term = SystemTime::now()
+        .checked_add(Duration::from_secs(30 * 86_400))
+        .unwrap()
+        .duration_since(UNIX_EPOCH)
+        .unwrap()
+        .as_secs();
+    let expires = x_ports::clock::UnixTime {
+        seconds: i64::try_from(term).unwrap(),
+        nanoseconds: 0,
+    }
+    .to_string();
+    let granted = called(
+        &flow,
+        "grant.command.create",
+        json!({"grantee": address(&delegated), "spend_limit": "2000000uakt", "expires": expires}),
+        Some(&active),
+    )
+    .await
+    .unwrap();
+    measured("grant create", &granted["transaction"]);
+
+    let service = |name: &str| {
+        json!({"address": format!("{identity}:{name}"), "kind": "xmcp",
+               "capabilities_hash": "2c26b46b68ffc68ff99b453c1d30413413422d706483bfa0f98a5e886266e7ae"})
+    };
+    let first = called(
+        &flow,
+        "service.command.create",
+        service("first"),
+        Some(&delegated),
+    )
+    .await
+    .unwrap();
+    measured("service create by the delegated key", &first["transaction"]);
+
+    let renewed = called(
+        &flow,
+        "grant.command.renew",
+        json!({"spend_limit": "3000000uakt"}),
+        Some(&active),
+    )
+    .await
+    .unwrap();
+    measured("grant renew", &renewed["transaction"]);
+
+    let plan = called(
+        &flow,
+        "identity.key.query.replace",
+        json!({"name": identity, "role": "active", "new_key": renewed_active,
+               "new_key_funds": "5000000", "replaced_key": active}),
+        Some(&control),
+    )
+    .await
+    .unwrap();
+    eprintln!(
+        "identity key replace, active: the plan assumes {} gas wanted for {} moved grants and {} \
+         moved allowances",
+        plan["replacement"]["gas"],
+        plan["moved_grants"].as_array().unwrap().len(),
+        plan["moved_allowances"].as_array().unwrap().len()
+    );
+    let replaced = called(
+        &flow,
+        "identity.key.command.replace",
+        json!({"name": identity, "role": "active", "new_key": renewed_active,
+               "new_key_funds": "5000000", "replaced_key": active}),
+        Some(&control),
+    )
+    .await
+    .unwrap();
+    measured(
+        "identity key replace, active: the funding",
+        &replaced["funding"],
+    );
+    measured(
+        "identity key replace, active: the replacement of three signers",
+        &replaced["replacement"],
+    );
+    let shown = called(
+        &flow,
+        "identity.query.show",
+        json!({"name": identity}),
+        None,
+    )
+    .await
+    .unwrap();
+    assert_eq!(
+        shown["identity"]["active_key"],
+        json!(address(&renewed_active))
+    );
+    let listed = called(
+        &flow,
+        "grant.query.list",
+        json!({"grantee": address(&delegated)}),
+        None,
+    )
+    .await
+    .unwrap();
+    assert_eq!(
+        listed["grants"][0]["granter"],
+        json!(address(&renewed_active))
+    );
+    assert_eq!(
+        listed["allowances"][0]["granter"],
+        json!(address(&renewed_active))
+    );
+
+    let second = called(
+        &flow,
+        "service.command.create",
+        service("second"),
+        Some(&delegated),
+    )
+    .await
+    .unwrap();
+    measured(
+        "service create by the delegated key for the new active key",
+        &second["transaction"],
+    );
+
+    let revoked = called(
+        &flow,
+        "grant.command.revoke",
+        json!({"grantee": address(&delegated)}),
+        Some(&renewed_active),
+    )
+    .await
+    .unwrap();
+    measured("grant revoke", &revoked["transaction"]);
+    let refused = called(
+        &flow,
+        "service.command.create",
+        service("third"),
+        Some(&delegated),
+    )
+    .await
+    .unwrap_err();
+    assert_eq!(refused.code, "approval_out_of_scope", "{}", refused.message);
+    eprintln!("after the revocation: {}", refused.message);
+
+    let control_replaced = called(
+        &flow,
+        "identity.key.command.replace",
+        json!({"name": identity, "role": "control", "new_key": renewed_control,
+               "new_key_funds": "1000000"}),
+        Some(&control),
+    )
+    .await
+    .unwrap();
+    measured(
+        "identity key replace, control: the replacement of two signers",
+        &control_replaced["replacement"],
+    );
+    let shown = called(
+        &flow,
+        "identity.query.show",
+        json!({"name": identity}),
+        None,
+    )
+    .await
+    .unwrap();
+    assert_eq!(
+        shown["identity"]["control_key"],
+        json!(address(&renewed_control))
+    );
 }

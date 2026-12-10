@@ -11,8 +11,9 @@
 //!   ([`Approval::bytes_to_sign`]), then sent whole in one call: every key of the list with its
 //!   `SignDoc`'s protobuf bytes, in the list's order (XV-63). The vault decodes, shows and signs
 //!   exactly those bytes, once for the whole list. x shows no plan of the vault's approval, so it
-//!   sends no plan digest. The answer is verified (module `answer`): a signature of each key, in
-//!   the list's order; x gives out no signature it did not verify.
+//!   sends no plan digest. The client gives an answer only with a signature of each key, in the
+//!   list's order (`answer_unreadable` otherwise), and x verifies each signature (module
+//!   `answer`): x gives out no signature it did not verify.
 //! - Dropping the future of [`Signer::approve`] cancels the vault's call through the client,
 //!   and the vault closes its window without a consent.
 //! - A refusal of the vault keeps its code (module `codes`): the vault's own codes are those of
@@ -135,5 +136,64 @@ impl Signer for XvaultSigner {
             .map_err(failure_of)?;
 
         verified(&to_sign, &answer)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn listed(role: Role, delegation: Option<xvault_client::Delegation>) -> xvault_client::Key {
+        xvault_client::Key {
+            label: "ci-demo".to_owned(),
+            public_key: "0279be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798"
+                .to_owned(),
+            role,
+            chain_id: "aura-local-1".to_owned(),
+            delegation,
+        }
+    }
+
+    fn scope() -> xvault_client::Delegation {
+        xvault_client::Delegation {
+            identity: "demo-7".to_owned(),
+            messages: vec!["/aura.service.v1.MsgCreateService".to_owned()],
+        }
+    }
+
+    /// A delegated key comes with its scope and every other key without one; a listing where
+    /// the role and the scope disagree is `answer_unreadable`.
+    #[test]
+    fn a_key_s_role_and_scope_agree_or_the_answer_is_unreadable() {
+        let delegated = key_info(listed(Role::Delegated, Some(scope()))).unwrap();
+        assert_eq!(
+            delegated.delegation,
+            Some(Delegation {
+                identity: "demo-7".to_owned(),
+                messages: vec!["/aura.service.v1.MsgCreateService".to_owned()],
+            })
+        );
+        for role in [Role::Active, Role::Control] {
+            assert_eq!(key_info(listed(role, None)).unwrap().delegation, None);
+        }
+
+        for (case, key) in [
+            (
+                "a delegated key without a scope",
+                listed(Role::Delegated, None),
+            ),
+            (
+                "an active key with a scope",
+                listed(Role::Active, Some(scope())),
+            ),
+            (
+                "a control key with a scope",
+                listed(Role::Control, Some(scope())),
+            ),
+        ] {
+            let refused = key_info(key).unwrap_err();
+
+            assert_eq!(refused.code, "answer_unreadable", "{case}");
+        }
     }
 }

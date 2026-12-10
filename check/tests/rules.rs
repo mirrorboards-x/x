@@ -278,7 +278,7 @@ fn r14_refuses_a_test_crate_under_a_rename() {
         "r14-release-with-a-renamed-test-crate",
         14,
         &[
-            "hosts/x-host-terminal/Cargo.toml:31: the release of `x-host-terminal` contains the \
+            "hosts/x-host-terminal/Cargo.toml:32: the release of `x-host-terminal` contains the \
              test crate `x-ports-substitute` (x-host-terminal → x-ports-substitute)",
         ],
         |_| {},

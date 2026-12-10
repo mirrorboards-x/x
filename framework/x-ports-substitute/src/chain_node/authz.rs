@@ -20,7 +20,8 @@ use aura_chain_sdk::cosmos::authz::v1beta1::{
 use pbjson_types::{Any, Timestamp};
 use prost::{Message, Name};
 use x_core::Address;
-use x_ports::chain::{QueryMethod, RegisteredError};
+use x_ports::chain::RegisteredError;
+use x_ports::chain::grants::{GRANTEE_GRANTS, GRANTER_GRANTS, GRANTS};
 use x_ports::clock::UnixTime;
 
 use super::{
@@ -56,6 +57,9 @@ pub(super) struct StoredGrant {
     pub(super) granter: String,
     pub(super) grantee: String,
     pub(super) msg_type_url: String,
+    /// The authorization of a grant a test set of another kind than `GenericAuthorization`,
+    /// whose messages are of `msg_type_url`; `None` for a `GenericAuthorization`.
+    pub(super) authorization: Option<Any>,
     pub(super) expiration: Option<Timestamp>,
 }
 
@@ -63,8 +67,10 @@ impl StoredGrant {
     /// The grant as a query shows it.
     fn grant(&self) -> Grant {
         Grant {
-            authorization: Some(any_of(&GenericAuthorization {
-                msg: self.msg_type_url.clone(),
+            authorization: Some(self.authorization.clone().unwrap_or_else(|| {
+                any_of(&GenericAuthorization {
+                    msg: self.msg_type_url.clone(),
+                })
             })),
             expiration: self.expiration,
         }
@@ -140,10 +146,35 @@ impl SubstituteNode {
             granter: granter.to_string(),
             grantee: grantee.to_string(),
             msg_type_url: msg_type_url.to_owned(),
+            authorization: None,
             expiration: expiration.map(|until| Timestamp {
                 seconds: until.seconds,
                 nanos: i32::try_from(until.nanoseconds).unwrap_or(0),
             }),
+        };
+        let mut state = self.state.borrow_mut();
+        state.grants.retain(|kept| !same_key(kept, &stored));
+        state.grants.push(stored);
+    }
+
+    /// Sets a grant of `authorization`, an authorization of another kind than
+    /// `GenericAuthorization`, whose messages are of `msg_type_url` (its `MsgTypeURL`), from
+    /// `granter` to `grantee` until revoked, as if the SDK's `MsgGrant` had made it: the node's
+    /// own `MsgGrant` takes `GenericAuthorization` only. `MsgRevoke` of `msg_type_url` revokes it.
+    pub fn set_authorization(
+        &self,
+        granter: &Address,
+        grantee: &Address,
+        msg_type_url: &str,
+        authorization: Any,
+    ) {
+        self.create_account(grantee);
+        let stored = StoredGrant {
+            granter: granter.to_string(),
+            grantee: grantee.to_string(),
+            msg_type_url: msg_type_url.to_owned(),
+            authorization: Some(authorization),
+            expiration: None,
         };
         let mut state = self.state.borrow_mut();
         state.grants.retain(|kept| !same_key(kept, &stored));
@@ -210,6 +241,7 @@ impl SubstituteNode {
             granter: message.granter,
             grantee: message.grantee,
             msg_type_url,
+            authorization: None,
             expiration: grant.expiration,
         };
         let mut state = self.state.borrow_mut();
@@ -232,6 +264,7 @@ impl SubstituteNode {
             granter: message.granter,
             grantee: message.grantee,
             msg_type_url: message.msg_type_url,
+            authorization: None,
             expiration: None,
         };
         let mut state = self.state.borrow_mut();
@@ -409,11 +442,3 @@ fn same_key(left: &StoredGrant, right: &StoredGrant) -> bool {
         && left.grantee == right.grantee
         && left.msg_type_url == right.msg_type_url
 }
-
-/// The module's queries.
-pub const GRANTS: QueryMethod<QueryGrantsRequest, QueryGrantsResponse> =
-    x_ports::chain::delegation::GRANTS;
-pub const GRANTER_GRANTS: QueryMethod<QueryGranterGrantsRequest, QueryGranterGrantsResponse> =
-    QueryMethod::new("/cosmos.authz.v1beta1.Query/GranterGrants");
-pub const GRANTEE_GRANTS: QueryMethod<QueryGranteeGrantsRequest, QueryGranteeGrantsResponse> =
-    QueryMethod::new("/cosmos.authz.v1beta1.Query/GranteeGrants");

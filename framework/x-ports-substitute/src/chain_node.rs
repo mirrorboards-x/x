@@ -37,7 +37,7 @@
 //! signer's `acc_seq` and `signature`. A refusal of the ante handler itself in the block carries
 //! none (`baseapp.runTx`). The messages emit no events of their own.
 //!
-//! The auth module's `Account`, the bank's `AllBalances` and `MsgSend`, the tx service's
+//! The auth module's `Account`, the bank's `AllBalances`, `SpendableBalanceByDenom` and `MsgSend`, the tx service's
 //! `Simulate`, and `x/authz` and `x/feegrant` with their messages and queries (modules `authz`
 //! and `feegrant`) are built in. `MsgExec` runs its messages by their own signers, the granter,
 //! through the same handlers as a transaction's messages, and its response holds the protobuf of
@@ -64,12 +64,11 @@ mod feegrant;
 
 pub use self::authz::{
     AUTHZ_AUTHORIZATION_EXPIRED, AUTHZ_GRANTEE_IS_GRANTER, AUTHZ_INVALID_EXPIRATION_TIME,
-    AUTHZ_NO_AUTHORIZATION_FOUND, GRANTEE_GRANTS, GRANTER_GRANTS, GRANTS,
+    AUTHZ_NO_AUTHORIZATION_FOUND,
 };
 pub use self::feegrant::{
-    ALLOWANCE, ALLOWANCES, ALLOWANCES_BY_GRANTER, FEEGRANT_FEE_LIMIT_EXCEEDED,
-    FEEGRANT_FEE_LIMIT_EXPIRED, FEEGRANT_MESSAGE_NOT_ALLOWED, FEEGRANT_NO_ALLOWANCE,
-    FEEGRANT_NO_MESSAGES,
+    FEEGRANT_FEE_LIMIT_EXCEEDED, FEEGRANT_FEE_LIMIT_EXPIRED, FEEGRANT_MESSAGE_NOT_ALLOWED,
+    FEEGRANT_NO_ALLOWANCE, FEEGRANT_NO_MESSAGES,
 };
 
 use std::cell::RefCell;
@@ -81,6 +80,7 @@ use aura_chain_sdk::cosmos::auth::v1beta1::{
 };
 use aura_chain_sdk::cosmos::bank::v1beta1::{
     MsgSend, MsgSendResponse, QueryAllBalancesRequest, QueryAllBalancesResponse,
+    QuerySpendableBalanceByDenomRequest, QuerySpendableBalanceByDenomResponse,
 };
 use aura_chain_sdk::cosmos::base::abci::v1beta1::{GasInfo, TxMsgData};
 use aura_chain_sdk::cosmos::base::query::v1beta1::{PageRequest, PageResponse};
@@ -710,6 +710,9 @@ impl SubstituteNode {
             "/cosmos.bank.v1beta1.Query/AllBalances" => self
                 .query_balances(&data)
                 .map_err(|refusal| refusal.of_query()),
+            "/cosmos.bank.v1beta1.Query/SpendableBalanceByDenom" => {
+                Ok(self.query_spendable_balance(&data))
+            }
             path if let Some(answer) = self.query_authz(path, &data) => {
                 answer.map_err(|refusal| refusal.of_query())
             }
@@ -754,6 +757,33 @@ impl SubstituteNode {
             account: Some(any_of_account(&request.address, account)),
         }
         .encode_to_vec())
+    }
+
+    /// `SpendableBalanceByDenom`: the node locks no coin, so what an account may spend is its
+    /// balance; zero of a denomination it holds none of.
+    fn query_spendable_balance(&self, data: &[u8]) -> Vec<u8> {
+        let request = QuerySpendableBalanceByDenomRequest::decode(data).unwrap_or_default();
+        let amount = self
+            .state
+            .borrow()
+            .accounts
+            .get(&request.address)
+            .and_then(|account| {
+                account
+                    .balances
+                    .iter()
+                    .find(|(denom, _)| *denom == request.denom)
+                    .map(|(_, amount)| *amount)
+            })
+            .unwrap_or(0);
+
+        QuerySpendableBalanceByDenomResponse {
+            balance: Some(ChainCoin {
+                denom: request.denom,
+                amount: amount.to_string(),
+            }),
+        }
+        .encode_to_vec()
     }
 
     fn query_balances(&self, data: &[u8]) -> Result<Vec<u8>, NodeRefusal> {

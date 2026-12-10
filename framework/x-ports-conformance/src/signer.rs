@@ -6,7 +6,8 @@
 //! succeeds exactly when the key's listing ([`SignsFor`](x_ports::signer::SignsFor)) admits that
 //! chain, and is `key_for_another_chain` otherwise. A list of several keys is approved whole or
 //! not at all: with a key the signer lacks, no signature comes back; with two keys it holds, a
-//! signature of each, in the list's order, each over its own `SignDoc`.
+//! signature of each, in the list's order, each over its own `SignDoc`. A signer of one key, e.g.
+//! the file of one delegated key, lists that one key alone.
 //!
 //! The suite's `SignDoc` is a real transaction, as a signer that decodes and shows what it signs
 //! expects. By default it is a `TxBody` with one `MsgSend` from each signer's own address and an
@@ -93,8 +94,8 @@ pub trait SignerUnderTest {
 
     /// The label of a second key the signer holds, which signs for
     /// [`SignerUnderTest::chain_id`] too, for the promise that a list of two keys gets a signature
-    /// of each.
-    fn second_label(&self) -> KeyLabel;
+    /// of each; `None` for a signer of one key, whose list of keys must then hold that key alone.
+    fn second_label(&self) -> Option<KeyLabel>;
 
     /// A chain the signer approves transactions for, one the key's [`SignsFor`](x_ports::signer::SignsFor) admits.
     fn chain_id(&self) -> String;
@@ -549,13 +550,24 @@ pub async fn a_list_with_a_key_the_signer_lacks_gets_no_signature(
 
 /// A list of two keys the signer holds ([`SignerUnderTest::label`] and
 /// [`SignerUnderTest::second_label`]) gets a signature of each, in the list's order, each over its
-/// own `SignDoc`, whichever key comes first.
+/// own `SignDoc`, whichever key comes first. A signer of one key has no second: its list of keys
+/// holds that key alone, so no list of two of its keys exists.
 pub async fn a_list_of_two_keys_gets_a_signature_of_each_in_its_order(
     under_test: &mut dyn SignerUnderTest,
 ) -> Result<(), Broken> {
     let signer = under_test.signer();
     let first = signer.key(&under_test.label()).await?.public_key;
-    let second = signer.key(&under_test.second_label()).await?.public_key;
+    let Some(second_label) = under_test.second_label() else {
+        let keys: Vec<PublicKey> = signer
+            .keys()
+            .await?
+            .iter()
+            .map(|key| key.public_key)
+            .collect();
+
+        return expect_equal("the keys of a signer of one key", keys, vec![first]);
+    };
+    let second = signer.key(&second_label).await?.public_key;
     expect(first != second, "the second key is another key")?;
 
     for signers in [[first, second], [second, first]] {

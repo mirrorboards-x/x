@@ -6,3 +6,8 @@
   public_key: 0378ebb3fa90fdccade9e947d899a0eb38d884160ef473f6df74791063d258c109
   address: aura1lm34hgxcg0pmxhvghyg65axhhqj4u3kxqczcd4
   signs_for: kind: every_chain
+- label: release
+  public_key: 03ba3210198fa4d7fa7d5a4dff31d516757e5522194603890dc2b2a8a7d3673440
+  address: aura1urk6zxq4kfhfhskhcdkggfnedcvecusjmftk26
+  signs_for: kind: every_chain
+  delegation: identity: acme, messages: /aura.service.v1.MsgCreateService

@@ -8,12 +8,12 @@ use utoipa::ToSchema;
 use x_core::plan::refuse_a_changed_plan;
 use x_core::{CallContext, Failure, Transaction};
 use x_ports::chain::failures::NODE_ANSWER_UNREADABLE;
-use x_ports::chain::identity::{IDENTITY_BY_NAME, IDENTITY_NOT_FOUND};
+use x_ports::chain::identity::{IDENTITY_BY_ACTIVE_KEY, IDENTITY_BY_NAME, IDENTITY_NOT_FOUND};
 use x_ports::chain::{ChainError, ChainRead};
 
 use crate::ports::IdentityPorts;
 use crate::queries::{
-    ERRORS, IDENTITY, IDENTITY_BY_ACTIVE_KEY, KEY_IN_USE, NO_KEY_OFFER, is_identity_not_found,
+    ERRORS, IDENTITY, KEY_IN_USE, NO_KEY_OFFER, is_identity_not_found,
 };
 use crate::routes::key::_query::accept::planned;
 

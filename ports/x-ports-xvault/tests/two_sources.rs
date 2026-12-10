@@ -59,8 +59,8 @@ impl SignerUnderTest for TwoSourcesUnderTest {
     }
 
     /// A key of the other source, so a list of two keys has a key of each source.
-    fn second_label(&self) -> KeyLabel {
-        KeyLabel::parse(&self.second_label).unwrap()
+    fn second_label(&self) -> Option<KeyLabel> {
+        Some(KeyLabel::parse(&self.second_label).unwrap())
     }
 
     fn chain_id(&self) -> String {

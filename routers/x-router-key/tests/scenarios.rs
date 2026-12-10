@@ -55,7 +55,7 @@ async fn the_list_reaches_no_network_and_takes_no_key() {
     let with_a_network = flow.call(list(Some("localnet"), None)).await.unwrap_err();
     let with_a_key = flow.call(list(None, Some("alice"))).await.unwrap_err();
 
-    assert_eq!(listed["keys"].as_array().unwrap().len(), 2);
+    assert_eq!(listed["keys"].as_array().unwrap().len(), 3);
     assert_eq!(with_a_network.code, "network_not_taken");
     assert_eq!(with_a_key.code, "key_not_taken");
     assert!(world.network.calls().is_empty());

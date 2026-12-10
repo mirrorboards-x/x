@@ -12,15 +12,20 @@ This is the skeleton: it proves the architecture end to end on the `ax` localnet
 | Command | What it does |
 |---------|--------------|
 | `x chain status` | the node of the network: chain, height, block time, version |
-| `x key list` | the keys this host signs with and where each signs (`signs_for`); reaches no network |
+| `x key list` | the keys this host signs with, where each signs (`signs_for`) and a delegated key's scope (`delegation`: identity and types of messages); reaches no network |
 | `x account show <ADDRESS>` | an account's type (`base`, `module`, `continuous_vesting`, `delayed_vesting`, `periodic_vesting`, `permanent_locked`), number, sequence and balances |
 | `x identity show <NAME>` | the identity of a name |
 | `x identity list --control-key <ADDRESS>` | the identities of a control key |
 | `x identity create <NAME>` | `MsgCreateIdentity` by the acting key, the control key; with `--active-key <LABEL>` of another key also a `MsgSend` of `--active-key-funds` and the fee of a second transaction, `MsgAcceptKey`, which that key signs; a plan that needs consent |
 | `x identity key accept <NAME>` | `MsgAcceptKey` of every role the identity offers the acting key that the chain would accept; a plan that skips an offer the chain would refuse (a stale issuer, an active key in use) with its reason and needs consent |
+| `x identity key replace <NAME>` | the key of `--role active\|control` replaced by `--new-key`: a first transaction sends it `--new-key-funds` and creates its account, a second of several signers offers and accepts the role and, for the active role with `--replaced-key <LABEL>` (the current active key), moves the delegations x gives to the new key; without it nothing moves; the plan checks the controller can spend the funds and both fees, and needs consent |
 | `x service show <ADDRESS>` | the service of an address `<identity>:<name>` |
 | `x service list <IDENTITY>` | the services of an identity |
 | `x service create <ADDRESS>` | `MsgCreateService` with `--kind` and `--capabilities-hash`; a plan that needs consent |
+| `x grant create` | the grants of the delegated key of the signer at `--grantee <ADDRESS>`: `MsgGrant` of each type of its scope until `--expires` or until revoked, and an allowance for its `MsgExec` of `--spend-limit` in the fee denomination, without a term; the acting key is its identity's active key; a plan that needs consent |
+| `x grant renew` | every delegation x gives of the acting key (a key holding from it an allowance for `MsgExec` alone, and that pair's generic grants), or the one of `--grantee <ADDRESS>`, granted again with a new term and `--spend-limit`; everything else stays, listed; a plan that needs consent |
+| `x grant revoke` | every grant of the acting key to `--grantee <ADDRESS>` whose type of messages x derives, and its allowance, revoked; a plan that needs consent |
+| `x grant list` | the grants and allowances of `--granter` or `--grantee` |
 | `x version`, `x completion <SHELL>`, `x network list` | the program's own commands |
 
 Every command takes `-o text|json` and `-h`/`--help`; one whose response has a main list also
@@ -33,6 +38,10 @@ call, a question included, with the error `cancelled`. Exit codes: 0 a response,
 (also a missing field without a terminal, `field_missing`, and a wrong `--key`,
 `key_label_invalid`), 2 what the command line itself refuses (an unknown command or flag, a value
 outside its list), 3 a response that waits.
+
+With `X_DELEGATED_KEY_FILE` naming the file `xvault key export` wrote (`0600`), `x` signs with that
+one delegated key alone, without the vault's daemon and the localnet keys: CI acts for its
+identity's active key through its grants.
 
 Networks: the built-in `localnet` and `[[network]]` entries of
 `$XDG_CONFIG_HOME/x/networks.toml`. Data: `$XDG_DATA_HOME/x/`. Only a call and `x network list`
@@ -53,7 +62,8 @@ framework/
   x-scenario/           #[scenario]: one test, natively and as WASM
   clippy.toml           the lists of decision X-8 for the framework
 routers/
-  x-router-<scope>/     one router in Korea's neutral form: chain, key, account, identity, service
+  x-router-<scope>/     one router in Korea's neutral form: chain, key, account, identity, service,
+                        grant
   clippy.toml           the lists of decision X-8 for the routers
 ports/
   x-ports-system/       network (reqwest, rustls) and clock of the operating system
@@ -61,6 +71,7 @@ ports/
   x-ports-localnet-keys/  the localnet keys, for tests only (cargo feature localnet-keys)
   x-ports-xvault/       the vault xvault over its daemon's socket, and the terminal's two
                         sources of keys: the vault and the localnet keys
+  x-ports-delegated-key/  one delegated key from the vault's export file, for CI
 hosts/
   x-host-terminal/      the program x
   x-host-browser/       the engine as a WASM module (wasm-bindgen): `new Engine(networks)`

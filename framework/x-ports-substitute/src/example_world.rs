@@ -1,6 +1,6 @@
 //! The one state every example of the routers describes (decision X-19): a substitute node of
-//! the built-in `localnet` with Aura's modules, the test keys `alice` and `bob`, and what the
-//! examples read. A router's scenarios and the terminal's tests run every example on it, with
+//! the built-in `localnet` with Aura's modules, the test keys `alice` and `bob`, the delegated
+//! key `release`, and what the examples read. A router's scenarios and the terminal's tests run every example on it, with
 //! the network [`ExampleWorld::NETWORK`] and, where an operation takes a key,
 //! [`ExampleWorld::KEY`].
 //!
@@ -9,6 +9,7 @@
 //! | node | `aura-local-1` at height 1200 |
 //! | `alice` | account 7, sequence 3, 1000000000 uakt; control and active key of `acme` |
 //! | `bob` | account 8, sequence 0, 25000000 uakt |
+//! | `release` | the delegated key of `acme` that may create services (decision X-29): `alice` grants it `MsgCreateService` until revoked and an allowance of 5000000 uakt for its `MsgExec`, without a term; its account, created by the grant, holds nothing |
 //! | `acme` | identity 1, top level |
 //! | `acme:public` | service 1, kind `xmcp`, capabilities hash [`ExampleWorld::CAPABILITIES_HASH`] |
 //! | `globex` | identity 2, top level, of keys nobody holds here; offers `alice` its control key |
@@ -18,8 +19,8 @@ use std::rc::Rc;
 use aura_chain_sdk::aura::identity::v1::KeyRole;
 use std::sync::Arc;
 
-use x_core::Network;
 use x_core::network::LOCALNET;
+use x_core::{Delegation, Network};
 use x_ports::port_set::SimplePorts;
 
 use crate::aura::SubstituteAura;
@@ -43,6 +44,15 @@ impl ExampleWorld {
 
     /// The key every example that takes one acts with.
     pub const KEY: &'static str = "alice";
+
+    /// The delegated key of `acme` in the signer of the examples.
+    pub const DELEGATED_KEY: &'static str = "release";
+
+    /// The type of the messages the delegated key may send for `acme`.
+    pub const DELEGATED_MESSAGE: &'static str = "/aura.service.v1.MsgCreateService";
+
+    /// The spend limit of the allowance `alice` gives the delegated key, in uakt.
+    pub const DELEGATED_SPEND_LIMIT: u128 = 5_000_000;
 
     /// The capabilities hash of `acme:public`, hex.
     pub const CAPABILITIES_HASH: &'static str =
@@ -75,6 +85,15 @@ impl ExampleWorld {
             &substitute_public_key("globex-active").address(),
         );
         aura.offer_key("globex", KeyRole::Control, &alice);
+        let release = substitute_public_key(Self::DELEGATED_KEY).address();
+        node.set_grant(&alice, &release, Self::DELEGATED_MESSAGE, None);
+        node.set_allowance(
+            &alice,
+            &release,
+            &[("uakt", Self::DELEGATED_SPEND_LIMIT)],
+            None,
+            &[x_ports::chain::grants::exec_type_url()],
+        );
 
         let network = Rc::new(SubstituteNetwork::with_clock(clock.clone()));
         network.place(&localnet.rpc, node.clone());
@@ -84,7 +103,13 @@ impl ExampleWorld {
             node,
             aura,
             clock,
-            signer: Rc::new(SubstituteSigner::with_keys(&["alice", "bob"])),
+            signer: Rc::new(SubstituteSigner::with_keys(&["alice", "bob"]).delegating(
+                Self::DELEGATED_KEY,
+                Delegation {
+                    identity: "acme".to_owned(),
+                    messages: vec![Self::DELEGATED_MESSAGE.to_owned()],
+                },
+            )),
         }
     }
 

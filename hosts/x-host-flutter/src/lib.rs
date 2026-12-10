@@ -23,6 +23,7 @@ pub use engine::{BuildEnginePorts, EnginePorts, FlutterEngine};
 use x_flow::CallFlow;
 use x_router_account::XAccountRouter;
 use x_router_chain::XChainRouter;
+use x_router_grant::XGrantRouter;
 use x_router_identity::XIdentityRouter;
 use x_router_key::XKeyRouter;
 use x_router_service::XServiceRouter;
@@ -36,4 +37,5 @@ pub fn with_the_apps_routers(flow: CallFlow) -> CallFlow {
         .mount::<XAccountRouter>()
         .mount::<XIdentityRouter>()
         .mount::<XServiceRouter>()
+        .mount::<XGrantRouter>()
 }

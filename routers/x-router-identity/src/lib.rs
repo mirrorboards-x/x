@@ -12,7 +12,13 @@
 //! - `identity key accept <NAME>` accepts every key role the identity offers the acting key and
 //!   the chain would accept, active and control, in one transaction; its plan shows the roles,
 //!   the offers it skips because their issuer no longer controls the identity or because the
-//!   acting key is the active key of another identity, and the fee, and needs consent.
+//!   acting key is the active key of another identity, and the fee, and needs consent;
+//! - `identity key replace <NAME> --role active|control --new-key <LABEL> --new-key-funds
+//!   <AMOUNT> [--active-key <LABEL>]` replaces the key of a role (decision X-31): the acting key,
+//!   the controller, funds the new key in a first transaction, then offers it the role in a
+//!   second of several signers, in which the new key accepts it, and for the active role the new
+//!   key gives every grant and fee allowance of the current active key again and the current
+//!   key revokes them. Its plan reads from the chain who holds each role and needs consent.
 
 #![forbid(unsafe_code)]
 
@@ -28,6 +34,6 @@ korea_core::neutral_router! {
     namespace: "identity",
     description: "Show, list and create the identities of Aura's registry.",
     groups: {
-        "key": "The keys of an identity: accept the roles it offers the acting key.",
+        "key": "The keys of an identity: accept the roles it offers the acting key, and replace the key of a role.",
     },
 }

@@ -1,0 +1,1597 @@
+{
+  "components": {
+    "schemas": {
+      "Coin": {
+        "description": "An amount of one denomination.",
+        "properties": {
+          "denom": {
+            "description": "The denomination, e.g. `uakt`.",
+            "type": "string"
+          },
+          "amount": {
+            "$ref": "#/components/schemas/KoreaDecimalString",
+            "description": "The amount in the smallest unit, a decimal integer as text, e.g. `5000000`."
+          }
+        },
+        "required": [
+          "denom",
+          "amount"
+        ],
+        "type": "object"
+      },
+      "Grant": {
+        "description": "An `authz` grant: one type of message a granter lets a grantee send in its name.",
+        "properties": {
+          "granter": {
+            "description": "The key that granted it, `aura1…`.",
+            "type": "string"
+          },
+          "grantee": {
+            "description": "The key that may send the messages, `aura1…`.",
+            "type": "string"
+          },
+          "authorization": {
+            "description": "The type of the authorization, e.g. `/cosmos.authz.v1beta1.GenericAuthorization`, the\nonly one x grants.",
+            "type": "string"
+          },
+          "message": {
+            "description": "The type of the messages it allows, e.g. `/aura.service.v1.MsgCreateService`; `null` for\nan authorization whose type x cannot derive, which x neither revokes nor renews.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "expiration": {
+            "$ref": "#/components/schemas/GrantExpiration"
+          }
+        },
+        "required": [
+          "granter",
+          "grantee",
+          "authorization",
+          "message",
+          "expiration"
+        ],
+        "type": "object"
+      },
+      "GrantAllowance": {
+        "description": "A fee allowance: what a granter pays of a grantee's fees.",
+        "properties": {
+          "granter": {
+            "description": "The key that pays, `aura1…`.",
+            "type": "string"
+          },
+          "grantee": {
+            "description": "The key whose fees it pays, `aura1…`.",
+            "type": "string"
+          },
+          "spend_limit": {
+            "description": "What it may still pay, as the chain writes coins, e.g. `5000000uakt`; `null` for no\nlimit.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "expiration": {
+            "$ref": "#/components/schemas/GrantExpiration"
+          },
+          "allowed_messages": {
+            "description": "The types of messages it pays for; empty for every type.",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "granter",
+          "grantee",
+          "spend_limit",
+          "expiration",
+          "allowed_messages"
+        ],
+        "type": "object"
+      },
+      "GrantCreateError": {
+        "description": "An error of `grant.command.create`.",
+        "properties": {
+          "error_type": {
+            "$ref": "#/components/schemas/KoreaErrorKind"
+          },
+          "code": {
+            "anyOf": [
+              {
+                "description": "`address_invalid` (bad_request): The grantee is no account address of Aura.\n`grantee_not_delegated` (bad_request): No key of the signer's list at the grantee's address is a delegated key of the acting key's identity, or its scope holds no type of message to grant.\n`not_active_key` (forbidden): The acting key is not the current active key of an identity, which alone grants for its delegated keys.\n`spend_limit_invalid` (bad_request): The spend limit is no positive amount of the network's fee denomination.\n`expires_invalid` (bad_request): The term is no time in RFC 3339, or it has passed.\n`allowance_expiry_pending` (conflict): The pair holds an allowance with an expiration the chain has not passed: `x/feegrant` v0.2.0 keeps that expiration queued after a revocation and deletes at that time the allowance granted now.",
+                "enum": [
+                  "address_invalid",
+                  "grantee_not_delegated",
+                  "not_active_key",
+                  "spend_limit_invalid",
+                  "expires_invalid",
+                  "allowance_expiry_pending"
+                ],
+                "type": "string"
+              },
+              {
+                "description": "A code of the framework or of a port, e.g. `invalid_request` or `unavailable`.",
+                "type": "string"
+              }
+            ],
+            "description": "The operation's own code, or a code from outside the operation."
+          },
+          "message": {
+            "type": "string"
+          },
+          "effects": {
+            "description": "What happened before the operation failed.",
+            "items": {},
+            "type": "array"
+          }
+        },
+        "required": [
+          "error_type",
+          "code",
+          "message",
+          "effects"
+        ],
+        "type": "object"
+      },
+      "GrantCreatePlan": {
+        "description": "What granting does and costs.",
+        "properties": {
+          "plan": {
+            "$ref": "#/components/schemas/KoreaPlanWithConsent",
+            "description": "A grant lets another key act for the identity, so it asks the person first."
+          },
+          "granter": {
+            "description": "The acting key, the identity's active key, which grants, `aura1…`.",
+            "type": "string"
+          },
+          "grantee": {
+            "description": "The delegated key, `aura1…`.",
+            "type": "string"
+          },
+          "identity": {
+            "description": "The identity whose active key grants, from the delegated key's scope.",
+            "type": "string"
+          },
+          "messages": {
+            "description": "The types of messages granted, from the delegated key's scope.",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "expiration": {
+            "$ref": "#/components/schemas/GrantExpiration",
+            "description": "Until when the grants hold."
+          },
+          "spend_limit": {
+            "description": "What the allowance pays at most, as the chain writes coins.",
+            "type": "string"
+          },
+          "revoked_allowance": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/GrantAllowance",
+                "description": "The allowance the pair holds already, which the transaction revokes first; `null` when it\nholds none."
+              }
+            ]
+          },
+          "gas": {
+            "$ref": "#/components/schemas/KoreaSafeInteger",
+            "description": "The gas the transaction asks for."
+          },
+          "fee": {
+            "$ref": "#/components/schemas/Coin"
+          }
+        },
+        "required": [
+          "plan",
+          "granter",
+          "grantee",
+          "identity",
+          "messages",
+          "expiration",
+          "spend_limit",
+          "revoked_allowance",
+          "gas",
+          "fee"
+        ],
+        "type": "object",
+        "x-korea-presentation": {}
+      },
+      "GrantCreatePlanError": {
+        "description": "An error of `grant.query.create`.",
+        "properties": {
+          "error_type": {
+            "$ref": "#/components/schemas/KoreaErrorKind"
+          },
+          "code": {
+            "anyOf": [
+              {
+                "description": "`address_invalid` (bad_request): The grantee is no account address of Aura.\n`grantee_not_delegated` (bad_request): No key of the signer's list at the grantee's address is a delegated key of the acting key's identity, or its scope holds no type of message to grant.\n`not_active_key` (forbidden): The acting key is not the current active key of an identity, which alone grants for its delegated keys.\n`spend_limit_invalid` (bad_request): The spend limit is no positive amount of the network's fee denomination.\n`expires_invalid` (bad_request): The term is no time in RFC 3339, or it has passed.\n`allowance_expiry_pending` (conflict): The pair holds an allowance with an expiration the chain has not passed: `x/feegrant` v0.2.0 keeps that expiration queued after a revocation and deletes at that time the allowance granted now.",
+                "enum": [
+                  "address_invalid",
+                  "grantee_not_delegated",
+                  "not_active_key",
+                  "spend_limit_invalid",
+                  "expires_invalid",
+                  "allowance_expiry_pending"
+                ],
+                "type": "string"
+              },
+              {
+                "description": "A code of the framework or of a port, e.g. `invalid_request` or `unavailable`.",
+                "type": "string"
+              }
+            ],
+            "description": "The operation's own code, or a code from outside the operation."
+          },
+          "message": {
+            "type": "string"
+          },
+          "effects": {
+            "description": "What happened before the operation failed.",
+            "items": {},
+            "type": "array"
+          }
+        },
+        "required": [
+          "error_type",
+          "code",
+          "message",
+          "effects"
+        ],
+        "type": "object"
+      },
+      "GrantCreateRequest": {
+        "additionalProperties": false,
+        "description": "The command and its plan take this request.",
+        "properties": {
+          "grantee": {
+            "description": "The address of the delegated key that gets the grants, `aura1…`: a key of the signer's\nlist whose scope names the identity of the acting key, its current active key, and gives\nthe types of messages.",
+            "type": "string"
+          },
+          "spend_limit": {
+            "description": "What the acting key pays at most of the delegated key's fees: a positive amount of the\nnetwork's fee denomination, e.g. `5000000uakt`.",
+            "type": "string"
+          },
+          "expires": {
+            "description": "When the grants end, RFC 3339 in UTC, e.g. `2027-01-10T00:00:00Z`; later than now.\nWithout it they hold until they are revoked.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "plan_digest": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/KoreaPlanDigest",
+                "description": "The digest of the plan the person saw; the host fills it."
+              }
+            ]
+          }
+        },
+        "required": [
+          "grantee",
+          "spend_limit"
+        ],
+        "type": "object",
+        "x-korea-words": []
+      },
+      "GrantCreateResponse": {
+        "description": "The grants made.",
+        "properties": {
+          "granter": {
+            "description": "The acting key, which granted, `aura1…`.",
+            "type": "string"
+          },
+          "grantee": {
+            "description": "The delegated key, `aura1…`.",
+            "type": "string"
+          },
+          "messages": {
+            "description": "The types of messages granted.",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "transaction": {
+            "$ref": "#/components/schemas/Transaction",
+            "description": "The transaction that granted them, signed by the acting key."
+          }
+        },
+        "required": [
+          "granter",
+          "grantee",
+          "messages",
+          "transaction"
+        ],
+        "type": "object",
+        "x-korea-presentation": {}
+      },
+      "GrantExpiration": {
+        "description": "Until when a grant of `x/authz` or `x/feegrant` holds, one of two kinds: until it is\nrevoked, or until a time.",
+        "oneOf": [
+          {
+            "description": "No term: the grant holds until it is revoked.",
+            "properties": {
+              "kind": {
+                "enum": [
+                  "until_revoked"
+                ],
+                "type": "string"
+              }
+            },
+            "required": [
+              "kind"
+            ],
+            "type": "object"
+          },
+          {
+            "description": "The grant ends at `time`, RFC 3339 in UTC, e.g. `2027-01-10T00:00:00.000000000Z`.",
+            "properties": {
+              "time": {
+                "type": "string"
+              },
+              "kind": {
+                "enum": [
+                  "at"
+                ],
+                "type": "string"
+              }
+            },
+            "required": [
+              "time",
+              "kind"
+            ],
+            "type": "object"
+          }
+        ]
+      },
+      "GrantListError": {
+        "description": "An error of `grant.query.list`.",
+        "properties": {
+          "error_type": {
+            "$ref": "#/components/schemas/KoreaErrorKind"
+          },
+          "code": {
+            "anyOf": [
+              {
+                "description": "`granter_or_grantee_required` (bad_request): The request names neither side, or both.\n`address_invalid` (bad_request): The granter or the grantee is no account address of Aura.",
+                "enum": [
+                  "granter_or_grantee_required",
+                  "address_invalid"
+                ],
+                "type": "string"
+              },
+              {
+                "description": "A code of the framework or of a port, e.g. `invalid_request` or `unavailable`.",
+                "type": "string"
+              }
+            ],
+            "description": "The operation's own code, or a code from outside the operation."
+          },
+          "message": {
+            "type": "string"
+          },
+          "effects": {
+            "description": "What happened before the operation failed.",
+            "items": {},
+            "type": "array"
+          }
+        },
+        "required": [
+          "error_type",
+          "code",
+          "message",
+          "effects"
+        ],
+        "type": "object"
+      },
+      "GrantListRequest": {
+        "additionalProperties": false,
+        "description": "`grant list --granter <ADDRESS>` or `grant list --grantee <ADDRESS>`: exactly one side.",
+        "properties": {
+          "granter": {
+            "description": "The key whose grants and allowances to others are listed, `aura1…`.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "grantee": {
+            "description": "The key whose grants and allowances from others are listed, `aura1…`.",
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "type": "object",
+        "x-korea-words": []
+      },
+      "GrantListResponse": {
+        "description": "The grants and allowances of one side, from the chain.",
+        "properties": {
+          "grants": {
+            "description": "The `authz` grants, one for each type of message, in the order of the chain.",
+            "items": {
+              "$ref": "#/components/schemas/Grant"
+            },
+            "type": "array"
+          },
+          "allowances": {
+            "description": "The fee allowances, in the order of the chain.",
+            "items": {
+              "$ref": "#/components/schemas/GrantAllowance"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "grants",
+          "allowances"
+        ],
+        "type": "object",
+        "x-korea-presentation": {
+          "list": "grants"
+        }
+      },
+      "GrantRenewError": {
+        "description": "An error of `grant.command.renew`.",
+        "properties": {
+          "error_type": {
+            "$ref": "#/components/schemas/KoreaErrorKind"
+          },
+          "code": {
+            "anyOf": [
+              {
+                "description": "`address_invalid` (bad_request): The grantee is no account address of Aura.\n`not_active_key` (forbidden): The acting key is a delegated key, which grants nothing.\n`grant_not_found` (not_found): The chain shows no delegation of the acting key to renew.\n`spend_limit_invalid` (bad_request): The spend limit is no positive amount of the network's fee denomination.\n`expires_invalid` (bad_request): The term is no time in RFC 3339, or it has passed.\n`allowance_expiry_pending` (conflict): A grantee's allowance has an expiration the chain has not passed: `x/feegrant` v0.2.0 keeps that expiration queued after a revocation and deletes at that time the allowance granted now.",
+                "enum": [
+                  "address_invalid",
+                  "not_active_key",
+                  "grant_not_found",
+                  "spend_limit_invalid",
+                  "expires_invalid",
+                  "allowance_expiry_pending"
+                ],
+                "type": "string"
+              },
+              {
+                "description": "A code of the framework or of a port, e.g. `invalid_request` or `unavailable`.",
+                "type": "string"
+              }
+            ],
+            "description": "The operation's own code, or a code from outside the operation."
+          },
+          "message": {
+            "type": "string"
+          },
+          "effects": {
+            "description": "What happened before the operation failed.",
+            "items": {},
+            "type": "array"
+          }
+        },
+        "required": [
+          "error_type",
+          "code",
+          "message",
+          "effects"
+        ],
+        "type": "object"
+      },
+      "GrantRenewPlan": {
+        "description": "What renewing does and costs.",
+        "properties": {
+          "plan": {
+            "$ref": "#/components/schemas/KoreaPlanWithConsent",
+            "description": "A grant lets another key act for the identity, so it asks the person first."
+          },
+          "granter": {
+            "description": "The acting key, which grants again, `aura1…`.",
+            "type": "string"
+          },
+          "grants": {
+            "description": "The grants as they will be: the same types to the same delegated keys, with the new term.",
+            "items": {
+              "$ref": "#/components/schemas/Grant"
+            },
+            "type": "array"
+          },
+          "allowances": {
+            "description": "The allowances as they will be: each delegated key's, with the new limit and no term.",
+            "items": {
+              "$ref": "#/components/schemas/GrantAllowance"
+            },
+            "type": "array"
+          },
+          "untouched_grants": {
+            "description": "The acting key's other grants, which x does not give delegated keys and leaves as they\nare.",
+            "items": {
+              "$ref": "#/components/schemas/Grant"
+            },
+            "type": "array"
+          },
+          "untouched_allowances": {
+            "description": "The acting key's other allowances, left as they are.",
+            "items": {
+              "$ref": "#/components/schemas/GrantAllowance"
+            },
+            "type": "array"
+          },
+          "gas": {
+            "$ref": "#/components/schemas/KoreaSafeInteger",
+            "description": "The gas the transaction asks for."
+          },
+          "fee": {
+            "$ref": "#/components/schemas/Coin"
+          }
+        },
+        "required": [
+          "plan",
+          "granter",
+          "grants",
+          "allowances",
+          "untouched_grants",
+          "untouched_allowances",
+          "gas",
+          "fee"
+        ],
+        "type": "object",
+        "x-korea-presentation": {}
+      },
+      "GrantRenewPlanError": {
+        "description": "An error of `grant.query.renew`.",
+        "properties": {
+          "error_type": {
+            "$ref": "#/components/schemas/KoreaErrorKind"
+          },
+          "code": {
+            "anyOf": [
+              {
+                "description": "`address_invalid` (bad_request): The grantee is no account address of Aura.\n`not_active_key` (forbidden): The acting key is a delegated key, which grants nothing.\n`grant_not_found` (not_found): The chain shows no delegation of the acting key to renew.\n`spend_limit_invalid` (bad_request): The spend limit is no positive amount of the network's fee denomination.\n`expires_invalid` (bad_request): The term is no time in RFC 3339, or it has passed.\n`allowance_expiry_pending` (conflict): A grantee's allowance has an expiration the chain has not passed: `x/feegrant` v0.2.0 keeps that expiration queued after a revocation and deletes at that time the allowance granted now.",
+                "enum": [
+                  "address_invalid",
+                  "not_active_key",
+                  "grant_not_found",
+                  "spend_limit_invalid",
+                  "expires_invalid",
+                  "allowance_expiry_pending"
+                ],
+                "type": "string"
+              },
+              {
+                "description": "A code of the framework or of a port, e.g. `invalid_request` or `unavailable`.",
+                "type": "string"
+              }
+            ],
+            "description": "The operation's own code, or a code from outside the operation."
+          },
+          "message": {
+            "type": "string"
+          },
+          "effects": {
+            "description": "What happened before the operation failed.",
+            "items": {},
+            "type": "array"
+          }
+        },
+        "required": [
+          "error_type",
+          "code",
+          "message",
+          "effects"
+        ],
+        "type": "object"
+      },
+      "GrantRenewRequest": {
+        "additionalProperties": false,
+        "description": "The command and its plan take this request.",
+        "properties": {
+          "spend_limit": {
+            "description": "The new limit of each delegated key's fee allowance: a positive amount of the network's\nfee denomination, e.g. `5000000uakt`.",
+            "type": "string"
+          },
+          "expires": {
+            "description": "When the renewed grants end, RFC 3339 in UTC, e.g. `2027-01-10T00:00:00Z`; later than\nnow. Without it they hold until they are revoked.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "grantee": {
+            "description": "Only the delegation of this key, `aura1…`; without it every delegation of the acting\nkey the chain shows.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "plan_digest": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/KoreaPlanDigest",
+                "description": "The digest of the plan the person saw; the host fills it."
+              }
+            ]
+          }
+        },
+        "required": [
+          "spend_limit"
+        ],
+        "type": "object",
+        "x-korea-words": []
+      },
+      "GrantRenewResponse": {
+        "description": "The grants renewed.",
+        "properties": {
+          "granter": {
+            "description": "The acting key, which granted again, `aura1…`.",
+            "type": "string"
+          },
+          "grants": {
+            "description": "The grants as they are now.",
+            "items": {
+              "$ref": "#/components/schemas/Grant"
+            },
+            "type": "array"
+          },
+          "allowances": {
+            "description": "The allowances as they are now.",
+            "items": {
+              "$ref": "#/components/schemas/GrantAllowance"
+            },
+            "type": "array"
+          },
+          "transaction": {
+            "$ref": "#/components/schemas/Transaction",
+            "description": "The transaction that renewed them, signed by the acting key."
+          }
+        },
+        "required": [
+          "granter",
+          "grants",
+          "allowances",
+          "transaction"
+        ],
+        "type": "object",
+        "x-korea-presentation": {}
+      },
+      "GrantRevokeError": {
+        "description": "An error of `grant.command.revoke`.",
+        "properties": {
+          "error_type": {
+            "$ref": "#/components/schemas/KoreaErrorKind"
+          },
+          "code": {
+            "anyOf": [
+              {
+                "description": "`address_invalid` (bad_request): The grantee is no account address of Aura.\n`grant_not_found` (not_found): The chain shows no grant x revokes and no allowance of the pair.",
+                "enum": [
+                  "address_invalid",
+                  "grant_not_found"
+                ],
+                "type": "string"
+              },
+              {
+                "description": "A code of the framework or of a port, e.g. `invalid_request` or `unavailable`.",
+                "type": "string"
+              }
+            ],
+            "description": "The operation's own code, or a code from outside the operation."
+          },
+          "message": {
+            "type": "string"
+          },
+          "effects": {
+            "description": "What happened before the operation failed.",
+            "items": {},
+            "type": "array"
+          }
+        },
+        "required": [
+          "error_type",
+          "code",
+          "message",
+          "effects"
+        ],
+        "type": "object"
+      },
+      "GrantRevokePlan": {
+        "description": "What revoking does and costs.",
+        "properties": {
+          "plan": {
+            "$ref": "#/components/schemas/KoreaPlanWithConsent",
+            "description": "Revoking ends what another key may do for the identity, so it asks the person first."
+          },
+          "granter": {
+            "description": "The acting key, which revokes, `aura1…`.",
+            "type": "string"
+          },
+          "grantee": {
+            "type": "string"
+          },
+          "grants": {
+            "description": "The grants it revokes.",
+            "items": {
+              "$ref": "#/components/schemas/Grant"
+            },
+            "type": "array"
+          },
+          "not_revocable": {
+            "description": "The grants of the pair x cannot revoke: their authorization's type of messages is none x\nderives from `aura-chain-sdk`, and `MsgRevoke` names a type of messages. They stay.",
+            "items": {
+              "$ref": "#/components/schemas/Grant"
+            },
+            "type": "array"
+          },
+          "allowance": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/GrantAllowance",
+                "description": "The fee allowance it revokes; `null` when the pair holds none."
+              }
+            ]
+          },
+          "gas": {
+            "$ref": "#/components/schemas/KoreaSafeInteger",
+            "description": "The gas the transaction asks for."
+          },
+          "fee": {
+            "$ref": "#/components/schemas/Coin"
+          }
+        },
+        "required": [
+          "plan",
+          "granter",
+          "grantee",
+          "grants",
+          "not_revocable",
+          "allowance",
+          "gas",
+          "fee"
+        ],
+        "type": "object",
+        "x-korea-presentation": {}
+      },
+      "GrantRevokePlanError": {
+        "description": "An error of `grant.query.revoke`.",
+        "properties": {
+          "error_type": {
+            "$ref": "#/components/schemas/KoreaErrorKind"
+          },
+          "code": {
+            "anyOf": [
+              {
+                "description": "`address_invalid` (bad_request): The grantee is no account address of Aura.\n`grant_not_found` (not_found): The chain shows no grant x revokes and no allowance of the pair.",
+                "enum": [
+                  "address_invalid",
+                  "grant_not_found"
+                ],
+                "type": "string"
+              },
+              {
+                "description": "A code of the framework or of a port, e.g. `invalid_request` or `unavailable`.",
+                "type": "string"
+              }
+            ],
+            "description": "The operation's own code, or a code from outside the operation."
+          },
+          "message": {
+            "type": "string"
+          },
+          "effects": {
+            "description": "What happened before the operation failed.",
+            "items": {},
+            "type": "array"
+          }
+        },
+        "required": [
+          "error_type",
+          "code",
+          "message",
+          "effects"
+        ],
+        "type": "object"
+      },
+      "GrantRevokeRequest": {
+        "additionalProperties": false,
+        "description": "The command and its plan take this request.",
+        "properties": {
+          "grantee": {
+            "description": "The key whose grants from the acting key end, `aura1…`.",
+            "type": "string"
+          },
+          "plan_digest": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/KoreaPlanDigest",
+                "description": "The digest of the plan the person saw; the host fills it."
+              }
+            ]
+          }
+        },
+        "required": [
+          "grantee"
+        ],
+        "type": "object",
+        "x-korea-words": []
+      },
+      "GrantRevokeResponse": {
+        "description": "The grants revoked.",
+        "properties": {
+          "granter": {
+            "description": "The acting key, which revoked, `aura1…`.",
+            "type": "string"
+          },
+          "grantee": {
+            "type": "string"
+          },
+          "messages": {
+            "description": "The types of messages no longer granted.",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "allowance_revoked": {
+            "description": "Whether the fee allowance was revoked too.",
+            "type": "boolean"
+          },
+          "transaction": {
+            "$ref": "#/components/schemas/Transaction",
+            "description": "The transaction that revoked them, signed by the acting key."
+          }
+        },
+        "required": [
+          "granter",
+          "grantee",
+          "messages",
+          "allowance_revoked",
+          "transaction"
+        ],
+        "type": "object",
+        "x-korea-presentation": {}
+      },
+      "KoreaDecimalString": {
+        "description": "A whole number of any size in decimal digits, written as text so every host reads it exactly.",
+        "examples": [
+          "18446744073709551615"
+        ],
+        "format": "decimal_integer",
+        "pattern": "^(0|-?[1-9][0-9]*)$",
+        "type": "string"
+      },
+      "KoreaErrorKind": {
+        "description": "Rodzaj błędu: dziesięć rodzajów standardu Korea i przerwanie, jedyne bez statusu HTTP.",
+        "enum": [
+          "bad_request",
+          "unauthorized",
+          "forbidden",
+          "not_found",
+          "conflict",
+          "gone",
+          "payload_too_large",
+          "internal",
+          "bad_gateway",
+          "unavailable",
+          "cancelled"
+        ],
+        "type": "string"
+      },
+      "KoreaPlanDigest": {
+        "description": "The digest of a plan: 64 lowercase hex digits. The host fills it after the person consented to the plan; a person never types it.",
+        "format": "plan_digest",
+        "type": "string"
+      },
+      "KoreaPlanWithConsent": {
+        "description": "The fixed part of a plan: its steps, whether running it needs a person's consent, and its digest, which the command takes back as `plan_digest`.",
+        "properties": {
+          "steps": {
+            "description": "What the command changes, in order: one English sentence per step.",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "consent": {
+            "description": "`required`: the host shows the plan and asks the person before the command runs.",
+            "enum": [
+              "required"
+            ],
+            "type": "string"
+          },
+          "digest": {
+            "$ref": "#/components/schemas/KoreaPlanDigest"
+          }
+        },
+        "required": [
+          "steps",
+          "consent",
+          "digest"
+        ],
+        "type": "object"
+      },
+      "KoreaSafeInteger": {
+        "description": "A whole number within ±(2^53 − 1), which every host reads exactly.",
+        "maximum": 9007199254740991,
+        "minimum": -9007199254740991,
+        "type": "integer"
+      },
+      "Transaction": {
+        "description": "A transaction a block took.",
+        "properties": {
+          "hash": {
+            "description": "The transaction's hash, upper-case hex, as the node names it.",
+            "type": "string"
+          },
+          "height": {
+            "$ref": "#/components/schemas/KoreaSafeInteger",
+            "description": "The height of the block that took it."
+          },
+          "gas_wanted": {
+            "$ref": "#/components/schemas/KoreaSafeInteger",
+            "description": "The gas the transaction asked for."
+          },
+          "gas_used": {
+            "$ref": "#/components/schemas/KoreaSafeInteger",
+            "description": "The gas it used."
+          },
+          "fee": {
+            "$ref": "#/components/schemas/Coin",
+            "description": "The fee it paid."
+          }
+        },
+        "required": [
+          "hash",
+          "height",
+          "gas_wanted",
+          "gas_used",
+          "fee"
+        ],
+        "type": "object"
+      }
+    }
+  },
+  "info": {
+    "description": "Grant, renew, revoke and list the grants an identity's active key gives its delegated keys.",
+    "title": "grant",
+    "version": "0.1.0"
+  },
+  "openapi": "3.1.0",
+  "paths": {
+    "/command/create": {
+      "post": {
+        "description": "Grants a delegated key of the signer each type of its scope and an allowance for its `MsgExec`, in one transaction of the acting key, the current active key of the delegated key's identity; an allowance the pair holds already is revoked first. The command computes its plan as the plan query does and signs the fee that plan shows; with the digest of the plan the person saw, a plan that changed since is `plan_changed` and nothing is signed.",
+        "operationId": "grant.command.create",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "examples": {
+                "the_release_key_of_acme_for_a_month": {
+                  "value": {
+                    "grantee": "aura1urk6zxq4kfhfhskhcdkggfnedcvecusjmftk26",
+                    "spend_limit": "5000000uakt",
+                    "expires": "2027-01-10T00:00:00Z"
+                  }
+                }
+              },
+              "schema": {
+                "$ref": "#/components/schemas/GrantCreateRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "examples": {
+                  "the_release_key_of_acme_for_a_month": {
+                    "value": {
+                      "granter": "aura1dp3qa77cvdc6rzytlu96aftw7exzp0ekrzz07u",
+                      "grantee": "aura1urk6zxq4kfhfhskhcdkggfnedcvecusjmftk26",
+                      "messages": [
+                        "/aura.service.v1.MsgCreateService"
+                      ],
+                      "transaction": {
+                        "hash": "5660600F324631FD94DA6E05E7D361A3026EAA55A8F6CA88BDE169F7356D7AAF",
+                        "height": 1201,
+                        "gas_wanted": 270000,
+                        "gas_used": 180000,
+                        "fee": {
+                          "denom": "uakt",
+                          "amount": "6750"
+                        }
+                      }
+                    }
+                  }
+                },
+                "schema": {
+                  "$ref": "#/components/schemas/GrantCreateResponse"
+                }
+              }
+            },
+            "description": "Successful response"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/GrantCreateError"
+                }
+              }
+            },
+            "description": "Error response"
+          }
+        },
+        "summary": "Grant a delegated key its scope and an allowance",
+        "tags": [
+          "grant"
+        ],
+        "x-korea-audience": "person",
+        "x-korea-identity": "required"
+      }
+    },
+    "/command/renew": {
+      "post": {
+        "description": "Renews every delegation the acting key gives, or the one of a grantee: the `GenericAuthorization` grants of each delegated key that holds from it a fee allowance for `MsgExec` alone, with the new term, and that allowance with the new limit and no term, in one transaction of the acting key; every other grant stays as it is. The command computes its plan as the plan query does and signs the fee that plan shows; with the digest of the plan the person saw, a plan that changed since is `plan_changed` and nothing is signed.",
+        "operationId": "grant.command.renew",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "examples": {
+                "every_grant_of_alice_until_revoked": {
+                  "value": {
+                    "spend_limit": "7000000uakt"
+                  }
+                }
+              },
+              "schema": {
+                "$ref": "#/components/schemas/GrantRenewRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "examples": {
+                  "every_grant_of_alice_until_revoked": {
+                    "value": {
+                      "granter": "aura1dp3qa77cvdc6rzytlu96aftw7exzp0ekrzz07u",
+                      "grants": [
+                        {
+                          "granter": "aura1dp3qa77cvdc6rzytlu96aftw7exzp0ekrzz07u",
+                          "grantee": "aura1urk6zxq4kfhfhskhcdkggfnedcvecusjmftk26",
+                          "authorization": "/cosmos.authz.v1beta1.GenericAuthorization",
+                          "message": "/aura.service.v1.MsgCreateService",
+                          "expiration": {
+                            "kind": "until_revoked"
+                          }
+                        }
+                      ],
+                      "allowances": [
+                        {
+                          "granter": "aura1dp3qa77cvdc6rzytlu96aftw7exzp0ekrzz07u",
+                          "grantee": "aura1urk6zxq4kfhfhskhcdkggfnedcvecusjmftk26",
+                          "spend_limit": "7000000uakt",
+                          "expiration": {
+                            "kind": "until_revoked"
+                          },
+                          "allowed_messages": [
+                            "/cosmos.authz.v1beta1.MsgExec"
+                          ]
+                        }
+                      ],
+                      "transaction": {
+                        "hash": "7B9FCE6AB925EF8BFFD833C8222A608435BBD996FBE40BFF702D18EE52C6C20B",
+                        "height": 1201,
+                        "gas_wanted": 270000,
+                        "gas_used": 180000,
+                        "fee": {
+                          "denom": "uakt",
+                          "amount": "6750"
+                        }
+                      }
+                    }
+                  }
+                },
+                "schema": {
+                  "$ref": "#/components/schemas/GrantRenewResponse"
+                }
+              }
+            },
+            "description": "Successful response"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/GrantRenewError"
+                }
+              }
+            },
+            "description": "Error response"
+          }
+        },
+        "summary": "Renew the grants of the acting key",
+        "tags": [
+          "grant"
+        ],
+        "x-korea-audience": "person",
+        "x-korea-identity": "required"
+      }
+    },
+    "/command/revoke": {
+      "post": {
+        "description": "Revokes every `authz` grant of the acting key to the grantee whose type of messages x derives (a `GenericAuthorization`'s, a `SendAuthorization`'s `MsgSend`) and its fee allowance, in one transaction of the acting key; a grant of another authorization stays. The command computes its plan as the plan query does and signs the fee that plan shows; with the digest of the plan the person saw, a plan that changed since is `plan_changed` and nothing is signed.",
+        "operationId": "grant.command.revoke",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "examples": {
+                "the_grants_to_release": {
+                  "value": {
+                    "grantee": "aura1urk6zxq4kfhfhskhcdkggfnedcvecusjmftk26"
+                  }
+                }
+              },
+              "schema": {
+                "$ref": "#/components/schemas/GrantRevokeRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "examples": {
+                  "the_grants_to_release": {
+                    "value": {
+                      "granter": "aura1dp3qa77cvdc6rzytlu96aftw7exzp0ekrzz07u",
+                      "grantee": "aura1urk6zxq4kfhfhskhcdkggfnedcvecusjmftk26",
+                      "messages": [
+                        "/aura.service.v1.MsgCreateService"
+                      ],
+                      "allowance_revoked": true,
+                      "transaction": {
+                        "hash": "D88C69177319655DB76B97B614A3352024EE925D5F82A86E4BCD197CB8423F38",
+                        "height": 1201,
+                        "gas_wanted": 210000,
+                        "gas_used": 140000,
+                        "fee": {
+                          "denom": "uakt",
+                          "amount": "5250"
+                        }
+                      }
+                    }
+                  }
+                },
+                "schema": {
+                  "$ref": "#/components/schemas/GrantRevokeResponse"
+                }
+              }
+            },
+            "description": "Successful response"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/GrantRevokeError"
+                }
+              }
+            },
+            "description": "Error response"
+          }
+        },
+        "summary": "Revoke the grants of the acting key to a grantee",
+        "tags": [
+          "grant"
+        ],
+        "x-korea-audience": "person",
+        "x-korea-identity": "required"
+      }
+    },
+    "/query/create": {
+      "post": {
+        "description": "The plan of `grant create`: the types of the delegated key's scope, until when, the allowance's limit without a term, an existing allowance revoked first, and the fee of a simulated transaction, which the command signs.",
+        "operationId": "grant.query.create",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "examples": {
+                "the_release_key_of_acme_for_a_month": {
+                  "value": {
+                    "grantee": "aura1urk6zxq4kfhfhskhcdkggfnedcvecusjmftk26",
+                    "spend_limit": "5000000uakt",
+                    "expires": "2027-01-10T00:00:00Z"
+                  }
+                }
+              },
+              "schema": {
+                "$ref": "#/components/schemas/GrantCreateRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "examples": {
+                  "the_release_key_of_acme_for_a_month": {
+                    "value": {
+                      "plan": {
+                        "steps": [
+                          "revoke the fee allowance aura1dp3qa77cvdc6rzytlu96aftw7exzp0ekrzz07u gives aura1urk6zxq4kfhfhskhcdkggfnedcvecusjmftk26 now, which may still pay 5000000uakt",
+                          "let `release` (aura1urk6zxq4kfhfhskhcdkggfnedcvecusjmftk26) send /aura.service.v1.MsgCreateService as acme's active key aura1dp3qa77cvdc6rzytlu96aftw7exzp0ekrzz07u, until 2027-01-10T00:00:00.000000000Z",
+                          "pay up to 5000000uakt of the fees of `release`'s MsgExec, without a term: the grants above carry the delegation's. x cannot read the chain's queue of fee allowance expirations: if an allowance of this pair with a term was revoked before, the chain may still delete this allowance at that term",
+                          "pay a fee of 6750 uakt for 270000 gas, signed by `alice`"
+                        ],
+                        "consent": "required",
+                        "digest": "e9e32b4055d6de9c9fedca4bb0aadf9415803c4a2ca07fe8ebf71bd4ae68b55a"
+                      },
+                      "granter": "aura1dp3qa77cvdc6rzytlu96aftw7exzp0ekrzz07u",
+                      "grantee": "aura1urk6zxq4kfhfhskhcdkggfnedcvecusjmftk26",
+                      "identity": "acme",
+                      "messages": [
+                        "/aura.service.v1.MsgCreateService"
+                      ],
+                      "expiration": {
+                        "kind": "at",
+                        "time": "2027-01-10T00:00:00.000000000Z"
+                      },
+                      "spend_limit": "5000000uakt",
+                      "revoked_allowance": {
+                        "granter": "aura1dp3qa77cvdc6rzytlu96aftw7exzp0ekrzz07u",
+                        "grantee": "aura1urk6zxq4kfhfhskhcdkggfnedcvecusjmftk26",
+                        "spend_limit": "5000000uakt",
+                        "expiration": {
+                          "kind": "until_revoked"
+                        },
+                        "allowed_messages": [
+                          "/cosmos.authz.v1beta1.MsgExec"
+                        ]
+                      },
+                      "gas": 270000,
+                      "fee": {
+                        "denom": "uakt",
+                        "amount": "6750"
+                      }
+                    }
+                  }
+                },
+                "schema": {
+                  "$ref": "#/components/schemas/GrantCreatePlan"
+                }
+              }
+            },
+            "description": "Successful response"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/GrantCreatePlanError"
+                }
+              }
+            },
+            "description": "Error response"
+          }
+        },
+        "summary": "Plan the grants of a delegated key",
+        "tags": [
+          "grant"
+        ],
+        "x-korea-audience": "person",
+        "x-korea-identity": "required"
+      }
+    },
+    "/query/list": {
+      "post": {
+        "description": "The grants and fee allowances of a granter or of a grantee, every page of them: each grant's type of message and expiration, \"until revoked\" when it has none, and each allowance's limit left, expiration and types.",
+        "operationId": "grant.query.list",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "examples": {
+                "the_grants_of_alice": {
+                  "value": {
+                    "granter": "aura1dp3qa77cvdc6rzytlu96aftw7exzp0ekrzz07u"
+                  }
+                }
+              },
+              "schema": {
+                "$ref": "#/components/schemas/GrantListRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "examples": {
+                  "the_grants_of_alice": {
+                    "value": {
+                      "grants": [
+                        {
+                          "granter": "aura1dp3qa77cvdc6rzytlu96aftw7exzp0ekrzz07u",
+                          "grantee": "aura1urk6zxq4kfhfhskhcdkggfnedcvecusjmftk26",
+                          "authorization": "/cosmos.authz.v1beta1.GenericAuthorization",
+                          "message": "/aura.service.v1.MsgCreateService",
+                          "expiration": {
+                            "kind": "until_revoked"
+                          }
+                        }
+                      ],
+                      "allowances": [
+                        {
+                          "granter": "aura1dp3qa77cvdc6rzytlu96aftw7exzp0ekrzz07u",
+                          "grantee": "aura1urk6zxq4kfhfhskhcdkggfnedcvecusjmftk26",
+                          "spend_limit": "5000000uakt",
+                          "expiration": {
+                            "kind": "until_revoked"
+                          },
+                          "allowed_messages": [
+                            "/cosmos.authz.v1beta1.MsgExec"
+                          ]
+                        }
+                      ]
+                    }
+                  }
+                },
+                "schema": {
+                  "$ref": "#/components/schemas/GrantListResponse"
+                }
+              }
+            },
+            "description": "Successful response"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/GrantListError"
+                }
+              }
+            },
+            "description": "Error response"
+          }
+        },
+        "summary": "List the grants of a granter or of a grantee",
+        "tags": [
+          "grant"
+        ],
+        "x-korea-audience": "person"
+      }
+    },
+    "/query/renew": {
+      "post": {
+        "description": "The plan of `grant renew`: the grants of the acting key the chain shows with their new term, each grantee's allowance with its new limit and no term, and the fee of a simulated transaction, which the command signs.",
+        "operationId": "grant.query.renew",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "examples": {
+                "every_grant_of_alice_until_revoked": {
+                  "value": {
+                    "spend_limit": "7000000uakt"
+                  }
+                }
+              },
+              "schema": {
+                "$ref": "#/components/schemas/GrantRenewRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "examples": {
+                  "every_grant_of_alice_until_revoked": {
+                    "value": {
+                      "plan": {
+                        "steps": [
+                          "let aura1urk6zxq4kfhfhskhcdkggfnedcvecusjmftk26 send /aura.service.v1.MsgCreateService as aura1dp3qa77cvdc6rzytlu96aftw7exzp0ekrzz07u again, until revoked",
+                          "revoke the fee allowance of aura1urk6zxq4kfhfhskhcdkggfnedcvecusjmftk26, which may still pay 5000000uakt, and grant it again to pay up to 7000000uakt of its MsgExec, without a term",
+                          "pay a fee of 6750 uakt for 270000 gas, signed by `alice`"
+                        ],
+                        "consent": "required",
+                        "digest": "4705c7f7d44fc8b25b08f578f927a9ed73b040c967242b6cde5112188e05d576"
+                      },
+                      "granter": "aura1dp3qa77cvdc6rzytlu96aftw7exzp0ekrzz07u",
+                      "grants": [
+                        {
+                          "granter": "aura1dp3qa77cvdc6rzytlu96aftw7exzp0ekrzz07u",
+                          "grantee": "aura1urk6zxq4kfhfhskhcdkggfnedcvecusjmftk26",
+                          "authorization": "/cosmos.authz.v1beta1.GenericAuthorization",
+                          "message": "/aura.service.v1.MsgCreateService",
+                          "expiration": {
+                            "kind": "until_revoked"
+                          }
+                        }
+                      ],
+                      "allowances": [
+                        {
+                          "granter": "aura1dp3qa77cvdc6rzytlu96aftw7exzp0ekrzz07u",
+                          "grantee": "aura1urk6zxq4kfhfhskhcdkggfnedcvecusjmftk26",
+                          "spend_limit": "7000000uakt",
+                          "expiration": {
+                            "kind": "until_revoked"
+                          },
+                          "allowed_messages": [
+                            "/cosmos.authz.v1beta1.MsgExec"
+                          ]
+                        }
+                      ],
+                      "untouched_grants": [],
+                      "untouched_allowances": [],
+                      "gas": 270000,
+                      "fee": {
+                        "denom": "uakt",
+                        "amount": "6750"
+                      }
+                    }
+                  }
+                },
+                "schema": {
+                  "$ref": "#/components/schemas/GrantRenewPlan"
+                }
+              }
+            },
+            "description": "Successful response"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/GrantRenewPlanError"
+                }
+              }
+            },
+            "description": "Error response"
+          }
+        },
+        "summary": "Plan the renewal of the grants of the acting key",
+        "tags": [
+          "grant"
+        ],
+        "x-korea-audience": "person",
+        "x-korea-identity": "required"
+      }
+    },
+    "/query/revoke": {
+      "post": {
+        "description": "The plan of `grant revoke`: every grant of the acting key to the grantee, its allowance, and the fee of a simulated transaction, which the command signs.",
+        "operationId": "grant.query.revoke",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "examples": {
+                "the_grants_to_release": {
+                  "value": {
+                    "grantee": "aura1urk6zxq4kfhfhskhcdkggfnedcvecusjmftk26"
+                  }
+                }
+              },
+              "schema": {
+                "$ref": "#/components/schemas/GrantRevokeRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "examples": {
+                  "the_grants_to_release": {
+                    "value": {
+                      "plan": {
+                        "steps": [
+                          "stop letting aura1urk6zxq4kfhfhskhcdkggfnedcvecusjmftk26 send /aura.service.v1.MsgCreateService as aura1dp3qa77cvdc6rzytlu96aftw7exzp0ekrzz07u",
+                          "revoke the fee allowance aura1dp3qa77cvdc6rzytlu96aftw7exzp0ekrzz07u gives aura1urk6zxq4kfhfhskhcdkggfnedcvecusjmftk26, which may still pay 5000000uakt",
+                          "pay a fee of 5250 uakt for 210000 gas, signed by `alice`"
+                        ],
+                        "consent": "required",
+                        "digest": "d0107ad00402e70bf917e6f530a7db686d30b572efa28a5fb946e9d306ba5544"
+                      },
+                      "granter": "aura1dp3qa77cvdc6rzytlu96aftw7exzp0ekrzz07u",
+                      "grantee": "aura1urk6zxq4kfhfhskhcdkggfnedcvecusjmftk26",
+                      "grants": [
+                        {
+                          "granter": "aura1dp3qa77cvdc6rzytlu96aftw7exzp0ekrzz07u",
+                          "grantee": "aura1urk6zxq4kfhfhskhcdkggfnedcvecusjmftk26",
+                          "authorization": "/cosmos.authz.v1beta1.GenericAuthorization",
+                          "message": "/aura.service.v1.MsgCreateService",
+                          "expiration": {
+                            "kind": "until_revoked"
+                          }
+                        }
+                      ],
+                      "not_revocable": [],
+                      "allowance": {
+                        "granter": "aura1dp3qa77cvdc6rzytlu96aftw7exzp0ekrzz07u",
+                        "grantee": "aura1urk6zxq4kfhfhskhcdkggfnedcvecusjmftk26",
+                        "spend_limit": "5000000uakt",
+                        "expiration": {
+                          "kind": "until_revoked"
+                        },
+                        "allowed_messages": [
+                          "/cosmos.authz.v1beta1.MsgExec"
+                        ]
+                      },
+                      "gas": 210000,
+                      "fee": {
+                        "denom": "uakt",
+                        "amount": "5250"
+                      }
+                    }
+                  }
+                },
+                "schema": {
+                  "$ref": "#/components/schemas/GrantRevokePlan"
+                }
+              }
+            },
+            "description": "Successful response"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/GrantRevokePlanError"
+                }
+              }
+            },
+            "description": "Error response"
+          }
+        },
+        "summary": "Plan the revocation of the grants to a grantee",
+        "tags": [
+          "grant"
+        ],
+        "x-korea-audience": "person",
+        "x-korea-identity": "required"
+      }
+    }
+  },
+  "tags": [
+    {
+      "description": "Grant, renew, revoke and list the grants an identity's active key gives its delegated keys.",
+      "name": "grant"
+    }
+  ]
+}
