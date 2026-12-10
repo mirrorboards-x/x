@@ -28,8 +28,10 @@
 use std::rc::Rc;
 use std::time::Duration;
 
+use aura_chain_sdk::aura::escrow::v1::DepositAuthorization;
 use aura_chain_sdk::aura::service::v1::MsgCreateService;
 use aura_chain_sdk::cosmos::bank::v1beta1::SendAuthorization;
+use aura_chain_sdk::cosmos::feegrant::v1beta1::AllowedMsgAllowance;
 use serde_json::{Value, json};
 use x_core::network::LOCALNET;
 use x_core::{
@@ -48,6 +50,9 @@ use x_scenario::scenario;
 const CREATE_SERVICE: &str = "/aura.service.v1.MsgCreateService";
 const SEND: &str = "/cosmos.bank.v1beta1.MsgSend";
 
+/// The deposits of the escrow module, which a `DepositAuthorization` allows.
+const DEPOSIT: &str = "/aura.escrow.v1.MsgAccountDeposit";
+
 /// An authorization x cannot read: the staking module's, which `aura-chain-sdk` does not have.
 const STAKE_AUTHORIZATION: &str = "/cosmos.staking.v1beta1.StakeAuthorization";
 
@@ -57,16 +62,23 @@ const DEPLOY: &str = "deploy";
 /// The term of the scenarios' grants, after the steered clock's start.
 const TERM: &str = "2027-01-10T00:00:00Z";
 
-/// The signer of the world with the delegated key `deploy` of `acme`, which may create
-/// services and send coins.
+/// The signer of the world with the delegated keys of `acme`: `release`, the world's, which may
+/// create services, `deploy`, which may create services and send coins, and `idle`, whose scope
+/// holds nothing; and `outsider`, a delegated key of `globex`.
 fn signer_with_deploy() -> SubstituteSigner {
-    SubstituteSigner::with_keys(&["alice", "bob"]).delegating(
-        DEPLOY,
-        Delegation {
-            identity: "acme".to_owned(),
-            messages: vec![CREATE_SERVICE.to_owned(), SEND.to_owned()],
-        },
-    )
+    let of = |identity: &str, messages: &[&str]| Delegation {
+        identity: identity.to_owned(),
+        messages: messages
+            .iter()
+            .map(|message| (*message).to_owned())
+            .collect(),
+    };
+
+    SubstituteSigner::with_keys(&["alice", "bob"])
+        .delegating(ExampleWorld::DELEGATED_KEY, of("acme", &[CREATE_SERVICE]))
+        .delegating(DEPLOY, of("acme", &[CREATE_SERVICE, SEND]))
+        .delegating("idle", of("acme", &[]))
+        .delegating("outsider", of("globex", &[CREATE_SERVICE]))
 }
 
 fn simple_ports(world: &ExampleWorld) -> SimplePorts {
@@ -248,6 +260,7 @@ async fn a_grant_lets_the_delegated_key_act_until_its_term_by_the_host_s_clock()
         json!({
             "granter": address("alice"),
             "grantee": deploy,
+            "allowance": "/cosmos.feegrant.v1beta1.AllowedMsgAllowance",
             "spend_limit": "2000000uakt",
             "expiration": {"kind": "until_revoked"},
             "allowed_messages": [exec_type_url()],
@@ -294,6 +307,17 @@ async fn a_grant_that_does_not_check_is_refused_before_anything_is_signed() {
             "address_invalid",
         ),
         ("bob", with(json!({})), "not_active_key"),
+        (DEPLOY, with(json!({})), "acting_key_delegated"),
+        (
+            "alice",
+            with(json!({"grantee": address("outsider")})),
+            "grantee_not_delegated",
+        ),
+        (
+            "alice",
+            with(json!({"grantee": address("idle")})),
+            "grantee_not_delegated",
+        ),
         (
             "alice",
             with(json!({"spend_limit": "0uakt"})),
@@ -334,9 +358,10 @@ async fn a_grant_that_does_not_check_is_refused_before_anything_is_signed() {
     assert_eq!(broadcasts(&world), 0);
 }
 
-/// An allowance of the pair that ends after the chain's last block keeps its expiration queued
-/// in `x/feegrant` v0.2.0 through a revocation, so `grant create` and `grant renew` refuse to
-/// grant it again. Once a block passed the expiration, which removed it, the allowance granted
+/// An allowance of the pair with an expiration keeps it queued in `x/feegrant` v0.2.0 through a
+/// revocation, also once the time has passed, until an end-of-block cleanup takes it, so
+/// `grant create` and `grant renew` refuse to grant it again whenever the chain shows it, whether
+/// its expiration is to come or passed. Once a block's cleanup removed it, the allowance granted
 /// again outlives the old expiration.
 #[scenario]
 async fn an_allowance_whose_expiration_the_chain_still_queues_is_not_granted_again() {
@@ -382,6 +407,7 @@ async fn an_allowance_whose_expiration_the_chain_still_queues_is_not_granted_aga
         seconds: ends.seconds + 1,
         nanoseconds: 0,
     });
+    let create_again = create.clone();
     flow.call(options("grant.command.create", create, Some("alice")))
         .await
         .unwrap();
@@ -402,6 +428,55 @@ async fn an_allowance_whose_expiration_the_chain_still_queues_is_not_granted_aga
             ),
         "{allowances}"
     );
+
+    // A block's cleanup takes at most 200 expirations, the earliest first: with 200 of others
+    // before it, the pair's allowance outlives its expiration on the chain for a block.
+    let world = ExampleWorld::new();
+    let flow = flow_on(&world);
+    let start = world.node.block_time().seconds;
+    let mallory = substitute_public_key("mallory").address();
+    for index in 0..200 {
+        let other = substitute_public_key(&format!("other-{index}")).address();
+        world.node.set_allowance(
+            &mallory,
+            &other,
+            &[("uakt", 1)],
+            Some(UnixTime {
+                seconds: start + 10,
+                nanoseconds: 0,
+            }),
+            &[],
+        );
+    }
+    let passed = UnixTime {
+        seconds: start + 20,
+        nanoseconds: 0,
+    };
+    world
+        .node
+        .set_allowance(&alice, &deploy, &[("uakt", 1_000)], Some(passed), &[]);
+    world.node.commit_block_at(UnixTime {
+        seconds: start + 30,
+        nanoseconds: 0,
+    });
+    assert!(
+        listed(&flow).await["allowances"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|allowance| allowance["grantee"] == json!(deploy.to_string())),
+        "the chain still shows the pair's allowance after its expiration"
+    );
+    let refused = flow
+        .call(options("grant.command.create", create_again, Some("alice")))
+        .await
+        .unwrap_err();
+    assert_eq!(
+        refused.code, "allowance_expiry_pending",
+        "{}",
+        refused.message
+    );
+    assert_eq!(broadcasts(&world), 0);
 }
 
 /// `grant renew` grants every delegation of the acting key again, its grants with the new term
@@ -474,6 +549,8 @@ async fn a_renewal_grants_every_grant_again_with_the_new_term_and_limit() {
         "{list}"
     );
 
+    let bob = substitute_public_key("bob").address();
+    world.aura.add_identity("bob-team", &bob, &bob);
     let nothing = flow
         .call(options(
             "grant.command.renew",
@@ -548,13 +625,15 @@ async fn a_list_is_of_one_side() {
     }
 }
 
-/// `grant renew` touches only the delegations x gives: a key that holds from the acting key a fee
-/// allowance for `MsgExec` alone, and that pair's `GenericAuthorization` grants. `bob`, which
-/// holds a `GenericAuthorization`, a `SendAuthorization`, a staking authorization and a plain
-/// allowance from `alice`, keeps them all, listed as untouched. `grant revoke` of `bob` revokes
-/// the `GenericAuthorization` by its message and the `SendAuthorization` by `MsgSend`, never by
-/// the authorization's own type, revokes the allowance, and leaves the staking authorization, whose
-/// messages x cannot derive, listed as not revocable.
+/// `grant renew` touches only the delegations of the acting key's identity: the
+/// `GenericAuthorization` grants of types of the scope of a delegated key of `acme` on the
+/// signer's list of keys, and the pair's allowance. `bob`, no delegated key, keeps its
+/// `GenericAuthorization`, `SendAuthorization`, `DepositAuthorization`, staking authorization and
+/// allowance from `alice`, and `release` its grant of a type outside its scope, all listed as
+/// untouched. `grant revoke` of `bob` revokes the `GenericAuthorization` by its message, the
+/// `SendAuthorization` by `MsgSend` and the `DepositAuthorization` by `MsgAccountDeposit`, never by
+/// the authorization's own type, revokes the allowance, and leaves the staking authorization,
+/// whose messages x cannot derive, listed as not revocable.
 #[scenario]
 async fn renew_and_revoke_touch_only_what_they_can_name() {
     let world = ExampleWorld::new();
@@ -573,9 +652,19 @@ async fn renew_and_revoke_touch_only_what_they_can_name() {
     world
         .node
         .set_authorization(&alice, &bob, "/cosmos.staking.v1beta1.MsgDelegate", stake);
+    world.node.set_authorization(
+        &alice,
+        &bob,
+        DEPOSIT,
+        TxMessage::of(&DepositAuthorization::default())
+            .as_any()
+            .clone(),
+    );
     world
         .node
         .set_allowance(&alice, &bob, &[("uakt", 1_000)], None, &[]);
+    let release = substitute_public_key(ExampleWorld::DELEGATED_KEY).address();
+    world.node.set_grant(&alice, &release, SEND, None);
 
     let renewed = flow
         .call(options(
@@ -587,7 +676,16 @@ async fn renew_and_revoke_touch_only_what_they_can_name() {
         .unwrap();
     assert_eq!(renewed["grants"].as_array().unwrap().len(), 1);
     assert_eq!(renewed["grants"][0]["grantee"], json!(address("release")));
-    assert_eq!(renewed["untouched_grants"].as_array().unwrap().len(), 3);
+    assert_eq!(renewed["grants"][0]["message"], json!(CREATE_SERVICE));
+    let untouched = renewed["untouched_grants"].as_array().unwrap();
+    assert_eq!(untouched.len(), 5, "{untouched:?}");
+    assert!(
+        untouched
+            .iter()
+            .any(|grant| grant["grantee"] == json!(release.to_string())
+                && grant["message"] == json!(SEND)),
+        "a grant of a type outside release's scope stays: {untouched:?}"
+    );
     assert_eq!(
         renewed["untouched_allowances"][0]["grantee"],
         json!(bob.to_string())
@@ -612,7 +710,10 @@ async fn renew_and_revoke_touch_only_what_they_can_name() {
         .iter()
         .map(|grant| &grant["message"])
         .collect();
-    assert_eq!(messages, [&json!(CREATE_SERVICE), &json!(SEND)]);
+    assert_eq!(
+        messages,
+        [&json!(CREATE_SERVICE), &json!(SEND), &json!(DEPOSIT)]
+    );
     assert_eq!(
         plan["not_revocable"][0]["authorization"],
         json!(STAKE_AUTHORIZATION)
@@ -632,4 +733,173 @@ async fn renew_and_revoke_touch_only_what_they_can_name() {
         json!(STAKE_AUTHORIZATION)
     );
     assert_eq!(left["allowances"], json!([]));
+}
+
+/// `grant renew` and `grant revoke` refuse what does not check before anything is signed: no
+/// address, a spend limit outside the fee denomination, a past term, a key that is the active key
+/// of no identity, and a delegated key acting.
+#[scenario]
+async fn renew_and_revoke_refuse_what_does_not_check() {
+    let world = ExampleWorld::new();
+    let flow = flow_on(&world);
+    let cases = [
+        (
+            "grant.command.renew",
+            "alice",
+            json!({"spend_limit": "1uakt", "grantee": "x"}),
+            "address_invalid",
+        ),
+        (
+            "grant.command.renew",
+            "alice",
+            json!({"spend_limit": "1uatom"}),
+            "spend_limit_invalid",
+        ),
+        (
+            "grant.command.renew",
+            "alice",
+            json!({"spend_limit": "1uakt", "expires": "2026-12-01T00:00:00Z"}),
+            "expires_invalid",
+        ),
+        (
+            "grant.command.renew",
+            "bob",
+            json!({"spend_limit": "1uakt"}),
+            "not_active_key",
+        ),
+        (
+            "grant.command.renew",
+            DEPLOY,
+            json!({"spend_limit": "1uakt"}),
+            "acting_key_delegated",
+        ),
+        (
+            "grant.command.revoke",
+            DEPLOY,
+            json!({"grantee": address("release")}),
+            "acting_key_delegated",
+        ),
+    ];
+
+    for (operation, key, request, code) in cases {
+        let refused = flow
+            .call(options(operation, request.clone(), Some(key)))
+            .await
+            .unwrap_err();
+
+        assert_eq!(
+            refused.code, code,
+            "{operation} {request}: {}",
+            refused.message
+        );
+    }
+    assert_eq!(broadcasts(&world), 0);
+}
+
+/// An allowance of a shape x does not read, an `AllowedMsgAllowance` inside another, breaks
+/// nothing: from an outsider to `deploy` it neither stops `grant create` of `alice`, which reads
+/// its own pair alone, nor `grant list`, which shows it as of an unknown kind; from `alice` itself
+/// `grant create` refuses to grant over it with `allowance_unreadable`.
+#[scenario]
+async fn an_allowance_of_a_shape_x_does_not_read_breaks_neither_create_nor_list() {
+    let nested = || {
+        let inner = TxMessage::of(&AllowedMsgAllowance {
+            allowance: None,
+            allowed_messages: vec![exec_type_url()],
+        })
+        .as_any()
+        .clone();
+        TxMessage::of(&AllowedMsgAllowance {
+            allowance: Some(inner),
+            allowed_messages: vec![exec_type_url()],
+        })
+        .as_any()
+        .clone()
+    };
+    let deploy = substitute_public_key(DEPLOY).address();
+    let create = json!({"grantee": deploy.to_string(), "spend_limit": "1000uakt"});
+
+    let world = ExampleWorld::new();
+    let flow = flow_on(&world);
+    let outsider = substitute_public_key("mallory").address();
+    world
+        .node
+        .set_foreign_allowance(&outsider, &deploy, nested());
+    flow.call(options(
+        "grant.command.create",
+        create.clone(),
+        Some("alice"),
+    ))
+    .await
+    .unwrap();
+    let listed = flow
+        .call(options(
+            "grant.query.list",
+            json!({"grantee": deploy.to_string()}),
+            None,
+        ))
+        .await
+        .unwrap();
+    let foreign = listed["allowances"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|allowance| allowance["granter"] == json!(outsider.to_string()))
+        .unwrap()
+        .clone();
+    assert_eq!(foreign["expiration"], json!({"kind": "unknown"}));
+    assert_eq!(foreign["spend_limit"], Value::Null);
+
+    let world = ExampleWorld::new();
+    let flow = flow_on(&world);
+    let alice = substitute_public_key("alice").address();
+    world.node.set_foreign_allowance(&alice, &deploy, nested());
+    let refused = flow
+        .call(options("grant.command.create", create, Some("alice")))
+        .await
+        .unwrap_err();
+    assert_eq!(refused.code, "allowance_unreadable", "{}", refused.message);
+    assert_eq!(broadcasts(&world), 0);
+}
+
+/// The plan of `grant revoke` warns of an allowance with an expiration: the chain keeps it queued
+/// after the revocation, and an allowance granted to the pair before it is taken would go.
+#[scenario]
+async fn a_revocation_of_an_allowance_with_an_expiration_warns_of_the_queue() {
+    let world = ExampleWorld::new();
+    let flow = flow_on(&world);
+    let alice = substitute_public_key("alice").address();
+    let deploy = substitute_public_key(DEPLOY).address();
+    let ends = UnixTime {
+        seconds: world.node.block_time().seconds + 3_600,
+        nanoseconds: 0,
+    };
+    world.node.set_allowance(
+        &alice,
+        &deploy,
+        &[("uakt", 1_000)],
+        Some(ends),
+        &[exec_type_url()],
+    );
+
+    let plan = flow
+        .call(options(
+            "grant.query.revoke",
+            json!({"grantee": deploy.to_string()}),
+            Some("alice"),
+        ))
+        .await
+        .unwrap();
+
+    assert!(
+        plan["plan"]["steps"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|step| {
+                let step = step.as_str().unwrap();
+                step.contains("keeps queued") && step.contains(&ends.to_string())
+            }),
+        "{plan}"
+    );
 }

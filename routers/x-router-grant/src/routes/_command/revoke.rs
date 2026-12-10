@@ -39,6 +39,15 @@ pub enum Error {
     #[refusal(bad_request, code = "address_invalid", message = "{reason}")]
     AddressInvalid { reason: String },
 
+    /// The acting key is a delegated key, which grants and revokes nothing: an identity's key
+    /// acts here.
+    #[refusal(
+        forbidden,
+        code = "acting_key_delegated",
+        message = "`{label}` is a delegated key, which grants and revokes nothing; act with a key of an identity, its active key"
+    )]
+    ActingKeyDelegated { label: String },
+
     /// The chain shows no grant x revokes and no allowance of the pair.
     #[refusal(not_found, code = "grant_not_found", message = "{reason}")]
     GrantNotFound { reason: String },

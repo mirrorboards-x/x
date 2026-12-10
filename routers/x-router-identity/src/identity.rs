@@ -1,7 +1,7 @@
-//! An identity as the router's contract shows it.
+//! An identity and the role of a key of it, as the router's contract shows them.
 
 use aura_chain_sdk::aura::identity::v1::{Identity as ChainIdentity, IdentityStatus};
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use utoipa::ToSchema;
 use x_core::{Coin, DecimalString, Failure};
 use x_ports::chain::failures::NODE_ANSWER_UNREADABLE;
@@ -60,4 +60,24 @@ pub fn coin_of(coin: Option<aura_chain_sdk::cosmos::base::v1beta1::Coin>) -> Res
             .map_err(|problem| NODE_ANSWER_UNREADABLE.failure(problem))?,
         denom: coin.denom,
     })
+}
+
+/// The role of a key of an identity.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, Serialize, ToSchema)]
+#[schema(as = IdentityKeyRole)]
+#[serde(rename_all = "snake_case")]
+pub enum Role {
+    /// The key that acts for the identity and grants its delegated keys.
+    Active,
+    /// The key that replaces the identity's keys; a top-level identity's only.
+    Control,
+}
+
+impl Role {
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Active => "active",
+            Self::Control => "control",
+        }
+    }
 }

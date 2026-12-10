@@ -25,9 +25,14 @@
 #    `approval_out_of_scope` before anything is sent;
 # 10. checks on the chain that the identity's active key is the next one.
 #
-# The control key must hold enough for the funds of the next active key and the fees, and the
-# active key enough for the fee allowance it grants and its fees; the script funds nothing. On
-# failure it names the step, x's error code and message, and ends with 1; on success with 0.
+# The script funds nothing. The control key pays the funds of the next active key, the fee of
+# the funding and the fee of the replacement, whose first signer it is. The active key pays its
+# own fees and, through the delegated key, the fees of the delegated key's transactions (through
+# the allowance) and the deposits of the services created through it, `<name>:delegated-1` and
+# `<name>:delegated-2`. After the replacement the next active key pays them instead: its funds
+# must cover the deposit of `<name>:delegated-3`, the fee of that transaction and the fee of the
+# revocation. On failure it names the step, x's error code and message, and ends with 1; on
+# success with 0.
 #
 # Usage:
 #   bin/localnet-delegation-demo.sh --rpc <URL> --name <NAME> --key <CONTROL LABEL>
@@ -47,6 +52,9 @@
 #
 # Needs jq and shasum; it checks them before anything else.
 set -eu
+# A delegated key's file in the environment would make every call of x sign with it alone; the
+# script names the file only where a step means it.
+unset X_DELEGATED_KEY_FILE
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 

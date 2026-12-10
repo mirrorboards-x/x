@@ -1,15 +1,18 @@
 //! The signer of a delegated key's file (decision X-32): a file it cannot take ends every call
 //! with `delegated_key_file_invalid`; the listing carries the key's chain and scope; and of every
 //! transaction only the one shape of a delegated key, as the vault signs it without asking
-//! (xvault-spec XV-61), is signed: each departure from it is `approval_out_of_scope`.
+//! (xvault-spec XV-61), is signed: the vault's own check refuses each departure from it with the
+//! vault's code, the same `SignDoc` bytes the vault refuses.
 
 mod common;
 
-use aura_chain_sdk::aura::service::v1::{MsgCreateService, MsgRenameService};
+use aura_chain_sdk::aura::service::v1::{
+    LeaseId, MsgConfirmBinding, MsgCreateService, MsgRenameService,
+};
 use aura_chain_sdk::cosmos::authz::v1beta1::MsgExec;
 use aura_chain_sdk::cosmos::tx::v1beta1::{AuthInfo, Tip};
 use pbjson_types::Timestamp;
-use prost::Message;
+use prost::{Message, Name};
 use tempfile::TempDir;
 use x_core::{Delegation, KeyLabel, PublicKey};
 use x_ports::signer::{Approval, Signer, SignerRead, SignsFor};
@@ -121,6 +124,16 @@ fn a_file_x_cannot_take_is_delegated_key_file_invalid_on_every_call() {
             0o600,
         ),
         ("with no chain", with("chain_id", "".into()), 0o600),
+        ("with no identity", with("identity", "".into()), 0o600),
+        (
+            "with a scope the vault does not delegate",
+            with(
+                "messages",
+                serde_json::json!(["/cosmos.bank.v1beta1.MsgSend"]),
+            ),
+            0o600,
+        ),
+        ("readable by its owner only, not 0600", file_json(), 0o400),
     ];
 
     for (case, json, mode) in cases {
@@ -180,7 +193,7 @@ fn the_one_shape_of_a_delegated_key_s_transaction_is_signed_with_a_memo_and_a_ti
 }
 
 #[test]
-fn every_other_transaction_is_approval_out_of_scope() {
+fn every_other_transaction_is_refused_with_the_vault_s_code() {
     let key = the_key();
     let active = active_key().to_string();
     let change = |change: &dyn Fn(&mut SuiteTransaction)| {
@@ -188,16 +201,21 @@ fn every_other_transaction_is_approval_out_of_scope() {
         change(&mut transaction);
         transaction
     };
-    let cases: Vec<(&str, SuiteTransaction)> = vec![
+    let out = "approval_out_of_scope";
+    let not_shown = "message_not_shown";
+    let invalid = "approval_invalid";
+    let cases: Vec<(&str, SuiteTransaction, &str)> = vec![
         (
             "no MsgExec",
             change(&|tx| tx.body.messages = vec![create_service(&active)]),
+            out,
         ),
         (
             "two MsgExec",
             change(&|tx| {
                 tx.body.messages = [tx.body.messages.clone(), tx.body.messages.clone()].concat()
             }),
+            out,
         ),
         (
             "a MsgExec of another grantee",
@@ -207,6 +225,7 @@ fn every_other_transaction_is_approval_out_of_scope() {
                     msgs: vec![create_service(&active)],
                 })];
             }),
+            out,
         ),
         (
             "a grantee in upper case",
@@ -216,14 +235,16 @@ fn every_other_transaction_is_approval_out_of_scope() {
                     msgs: vec![create_service(&active)],
                 })];
             }),
+            not_shown,
         ),
-        ("an empty MsgExec", carrying(Vec::new())),
+        ("an empty MsgExec", carrying(Vec::new()), out),
         (
             "a type outside the scope",
             carrying(vec![any_of(&MsgRenameService {
                 signer: active.clone(),
                 ..Default::default()
             })]),
+            out,
         ),
         (
             "a message of ID-67",
@@ -231,6 +252,7 @@ fn every_other_transaction_is_approval_out_of_scope() {
                 type_url: x_ports::chain::delegation::OUTSIDE_AUTHZ[0].to_owned(),
                 value: Vec::new().into(),
             }]),
+            out,
         ),
         (
             "a MsgExec inside the MsgExec",
@@ -238,6 +260,7 @@ fn every_other_transaction_is_approval_out_of_scope() {
                 grantee: key.address().to_string(),
                 msgs: vec![create_service(&active)],
             })]),
+            out,
         ),
         (
             "messages of two signers",
@@ -245,50 +268,68 @@ fn every_other_transaction_is_approval_out_of_scope() {
                 create_service(&active),
                 create_service(&key.address().to_string()),
             ]),
+            out,
         ),
         (
             "a signer in upper case",
             carrying(vec![create_service(&active.to_uppercase())]),
+            not_shown,
         ),
         (
             "no fee granter",
             change(&|tx| tx.fee.granter = String::new()),
+            out,
         ),
         (
             "another fee granter",
             change(&|tx| tx.fee.granter = key.address().to_string()),
+            out,
         ),
-        ("a fee payer", change(&|tx| tx.fee.payer = active.clone())),
+        (
+            "a fee payer",
+            change(&|tx| tx.fee.payer = active.clone()),
+            out,
+        ),
+        (
+            "a fee amount with a leading zero",
+            change(&|tx| tx.fee.amount[0].amount = "03750".to_owned()),
+            invalid,
+        ),
+        (
+            "a fee denomination the chain does not write",
+            change(&|tx| tx.fee.amount[0].denom = "U".to_owned()),
+            invalid,
+        ),
         (
             "an extension option",
             change(&|tx| tx.body.extension_options = vec![create_service(&active)]),
+            not_shown,
         ),
         (
             "a non-critical extension option",
             change(&|tx| tx.body.non_critical_extension_options = vec![create_service(&active)]),
+            not_shown,
         ),
-        ("unordered", change(&|tx| tx.body.unordered = true)),
+        ("unordered", change(&|tx| tx.body.unordered = true), out),
         (
             "a timeout timestamp",
             change(&|tx| tx.body.timeout_timestamp = Some(Timestamp::default())),
+            out,
         ),
         (
             "a memo with a line break",
             change(&|tx| tx.body.memo = "a\nb".to_owned()),
+            out,
         ),
     ];
 
-    for (case, transaction) in cases {
-        assert_eq!(
-            outcome(alone(&transaction)),
-            "approval_out_of_scope",
-            "{case}"
-        );
+    for (case, transaction, code) in cases {
+        assert_eq!(outcome(alone(&transaction)), code, "{case}");
     }
 }
 
 #[test]
-fn a_tip_or_another_signer_in_the_auth_info_is_approval_out_of_scope() {
+fn a_tip_or_another_signer_in_the_auth_info_is_refused_with_the_vault_s_code() {
     let key = the_key();
     let transaction = delegated_transaction(&key);
     let nobody = active_key();
@@ -315,9 +356,52 @@ fn a_tip_or_another_signer_in_the_auth_info_is_approval_out_of_scope() {
     signers[0].sign_doc.auth_info_bytes = auth_info.encode_to_vec().into();
     assert_eq!(
         outcome(Approval::Transaction { signers }),
-        "approval_out_of_scope",
+        "message_not_shown",
         "a tip"
     );
+
+    let Approval::Transaction { mut signers } = alone(&transaction);
+    let mut auth_info = AuthInfo::decode(signers[0].sign_doc.auth_info_bytes.as_ref()).unwrap();
+    let public_key = auth_info.signer_infos[0].public_key.as_mut().unwrap();
+    public_key.value = non_canonical(&public_key.value).into();
+    signers[0].sign_doc.auth_info_bytes = auth_info.encode_to_vec().into();
+    assert_eq!(
+        outcome(Approval::Transaction { signers }),
+        "approval_out_of_scope",
+        "a public key that is not its canonical protobuf"
+    );
+}
+
+/// An address inside a message of the scope is read as the vault reads it: a lease's owner in
+/// upper case in `MsgConfirmBinding` is `message_not_shown`, for a key whose scope holds it.
+#[test]
+fn an_address_inside_a_message_of_the_scope_is_canonical() {
+    let directory = TempDir::new().unwrap();
+    let mut json = file_json();
+    json["messages"] = serde_json::json!([CREATE_SERVICE, MsgConfirmBinding::type_url()]);
+    let signer = signer_of(&directory, &json, 0o600);
+    let active = active_key().to_string();
+    let confirm = |owner: &str| {
+        carrying(vec![any_of(&MsgConfirmBinding {
+            signer: active.clone(),
+            service_id: 1,
+            lease: Some(LeaseId {
+                owner: owner.to_owned(),
+                dseq: 1,
+                gseq: 1,
+                oseq: 1,
+                provider: active.clone(),
+                bseq: 1,
+            }),
+        })])
+    };
+    let code = |transaction: &SuiteTransaction| {
+        block_on(signer.approve(alone(transaction)))
+            .map_or_else(|failure| failure.code, |_| "signed".to_owned())
+    };
+
+    assert_eq!(code(&confirm(&active)), "signed");
+    assert_eq!(code(&confirm(&active.to_uppercase())), "message_not_shown");
 }
 
 #[test]
@@ -347,7 +431,7 @@ fn non_canonical(bytes: &[u8]) -> Vec<u8> {
 /// `approval_out_of_scope`: the body or the auth info that is not its canonical protobuf, the
 /// `MsgExec` or a message in it that is not, and the fee's granter in upper case.
 #[test]
-fn non_canonical_bytes_and_an_upper_case_fee_granter_are_approval_out_of_scope() {
+fn non_canonical_bytes_and_an_upper_case_fee_granter_are_refused_with_the_vault_s_code() {
     let key = the_key();
     let transaction = delegated_transaction(&key);
     let changed = |change: &dyn Fn(&mut x_ports::signer::TransactionSigner)| {
@@ -389,6 +473,7 @@ fn non_canonical_bytes_and_an_upper_case_fee_granter_are_approval_out_of_scope()
             changed(&|signer| {
                 signer.sign_doc.body_bytes = non_canonical(&signer.sign_doc.body_bytes).into();
             }),
+            "approval_invalid",
         ),
         (
             "an auth info that is not canonical",
@@ -396,36 +481,65 @@ fn non_canonical_bytes_and_an_upper_case_fee_granter_are_approval_out_of_scope()
                 signer.sign_doc.auth_info_bytes =
                     non_canonical(&signer.sign_doc.auth_info_bytes).into();
             }),
+            "approval_invalid",
         ),
-        ("a MsgExec that is not canonical", alone(&exec_changed)),
+        (
+            "a MsgExec that is not canonical",
+            alone(&exec_changed),
+            "message_not_shown",
+        ),
         (
             "a message in the MsgExec that is not canonical",
             alone(&inner_changed),
+            "message_not_shown",
         ),
-        ("an upper-case fee granter", alone(&upper_case_granter)),
+        (
+            "an upper-case fee granter",
+            alone(&upper_case_granter),
+            "approval_invalid",
+        ),
     ];
 
-    for (case, approval) in cases {
-        assert_eq!(outcome(approval), "approval_out_of_scope", "{case}");
+    for (case, approval, code) in cases {
+        assert_eq!(outcome(approval), code, "{case}");
     }
 }
 
-/// The file is opened once, as itself: a symbolic link to a good file and an empty name are
-/// `delegated_key_file_invalid`.
+/// The file is opened once, as itself: a symbolic link to a good file, a FIFO, whose open would
+/// wait for a writer, and an empty name are `delegated_key_file_invalid`, at once and on every
+/// call; a link in the directories above the file is followed.
 #[test]
-fn a_symbolic_link_or_an_empty_name_is_delegated_key_file_invalid() {
+fn a_symbolic_link_a_fifo_or_an_empty_name_is_delegated_key_file_invalid() {
     let directory = TempDir::new().unwrap();
     let file = write_file(directory.path(), "key.json", &file_json(), 0o600);
     let link = directory.path().join("link.json");
     std::os::unix::fs::symlink(&file, &link).unwrap();
 
+    let fifo = directory.path().join("fifo.json");
+    let made = std::process::Command::new("mkfifo")
+        .arg(&fifo)
+        .status()
+        .unwrap();
+    assert!(made.success());
+    std::fs::set_permissions(&fifo, std::os::unix::fs::PermissionsExt::from_mode(0o600)).unwrap();
+    let started = std::time::Instant::now();
+
     for signer in [
         DelegatedKeyFileSigner::new(link),
+        DelegatedKeyFileSigner::new(fifo),
         DelegatedKeyFileSigner::new(std::path::PathBuf::new()),
     ] {
         assert_eq!(
             block_on(signer.keys()).unwrap_err().code,
             "delegated_key_file_invalid"
         );
+        let approved = block_on(signer.approve(alone(&delegated_transaction(&the_key()))));
+        assert_eq!(approved.unwrap_err().code, "delegated_key_file_invalid");
     }
+    assert!(started.elapsed() < std::time::Duration::from_secs(5));
+
+    let linked_directory = directory.path().join("linked");
+    std::os::unix::fs::symlink(directory.path(), &linked_directory).unwrap();
+    let through_a_link = DelegatedKeyFileSigner::new(linked_directory.join("key.json"));
+    assert_eq!(block_on(through_a_link.keys()).unwrap().len(), 1);
 }

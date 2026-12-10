@@ -540,7 +540,7 @@ async fn grants_and_a_replacement() {
     eprintln!(
         "identity key replace, active: the plan assumes {} gas wanted for {} moved grants and {} \
          moved allowances",
-        plan["replacement"]["gas"],
+        plan["replacement_plan"]["gas"],
         plan["moved_grants"].as_array().unwrap().len(),
         plan["moved_allowances"].as_array().unwrap().len()
     );

@@ -55,6 +55,21 @@
               "kind"
             ],
             "type": "object"
+          },
+          {
+            "description": "x does not read the shape of the grant, so it does not know whether or when it ends.",
+            "properties": {
+              "kind": {
+                "enum": [
+                  "unknown"
+                ],
+                "type": "string"
+              }
+            },
+            "required": [
+              "kind"
+            ],
+            "type": "object"
           }
         ]
       },
@@ -583,8 +598,8 @@
         "description": "An offer to the acting key the chain would refuse, which the plan skips.",
         "properties": {
           "role": {
-            "description": "The role offered, `active` or `control`.",
-            "type": "string"
+            "$ref": "#/components/schemas/IdentityKeyRole",
+            "description": "The role offered."
           },
           "reason": {
             "description": "Why the chain would refuse its acceptance.",
@@ -715,9 +730,9 @@
             "description": "The address of the key that takes the role, `aura1…`.",
             "type": "string"
           },
-          "new_key_funds": {
+          "sent_to_new_key": {
             "$ref": "#/components/schemas/Coin",
-            "description": "What the first transaction sends the new key."
+            "description": "What the first transaction sends the new key, `--new-key-funds` in the network's fee\ndenomination."
           },
           "gas": {
             "$ref": "#/components/schemas/KoreaSafeInteger",
@@ -727,12 +742,12 @@
             "$ref": "#/components/schemas/Coin",
             "description": "The fee of the first transaction."
           },
-          "replacement": {
+          "replacement_plan": {
             "$ref": "#/components/schemas/IdentityKeyReplacement",
-            "description": "The second transaction, which offers and accepts the role and moves the grants."
+            "description": "The second transaction before it is signed, which offers and accepts the role and moves\nthe grants."
           },
           "moved_grants": {
-            "description": "The grants of the delegated keys the new key gives again, with `--replaced-key` only: the\n`GenericAuthorization` grants of each key that holds from the replaced key a fee allowance\nfor `MsgExec` alone. The replaced key revokes them.",
+            "description": "The grants of the delegated keys the new key gives again, with `--replaced-key` only: the\n`GenericAuthorization` grants of types of each key's scope, for each delegated key of the\nidentity on the signer's list of keys. The replaced key revokes them.",
             "items": {
               "$ref": "#/components/schemas/IdentityKeyMovedGrant"
             },
@@ -753,10 +768,10 @@
           "controller",
           "replaced_key_address",
           "new_key_address",
-          "new_key_funds",
+          "sent_to_new_key",
           "gas",
           "fee",
-          "replacement",
+          "replacement_plan",
           "moved_grants",
           "moved_allowances"
         ],
@@ -838,7 +853,7 @@
               },
               {
                 "$ref": "#/components/schemas/KeyLabel",
-                "description": "The label of the identity's current active key, for the active role only: the new key\nthen gives again the delegations x gives (the grants of each delegated key that holds\nfrom it a fee allowance for `MsgExec` alone, and that allowance), and this key revokes\nthem, signing the second transaction when it is not the acting key. Without it nothing\nmoves: every grant stays with the replaced key, as when it is lost or compromised."
+                "description": "The label of the identity's current active key, for the active role only: the new key\nthen gives again the delegations of the identity's delegated keys on the signer's list of\nkeys (their `GenericAuthorization` grants of types of their scope and their fee\nallowances), and this key revokes\nthem, signing the second transaction when it is not the acting key. Without it nothing\nmoves: every grant stays with the replaced key, as when it is lost or compromised."
               }
             ]
           },
@@ -1346,7 +1361,7 @@
     },
     "/key/command/replace": {
       "post": {
-        "description": "Replaces the key of a role of an identity in two transactions. The first, of the acting key, the identity's controller, sends the new key its funds, which create its account. The second, once the first is in a block, is one transaction of several signers, the controller first, which pays: `MsgOfferKey` of the controller and `MsgAcceptKey` of the new key, and for the active role with `--replaced-key` the delegations x gives of the current active key given again by the new key and revoked by the current one. The command computes its plan as the plan query does and signs the fees that plan shows; with the digest of the plan the person saw, a plan that changed since is `plan_changed` and nothing is signed.",
+        "description": "Replaces the key of a role of an identity in two transactions. The first, of the acting key, the identity's controller, sends the new key its funds, which create its account. The second, once the first is in a block, is one transaction of several signers, the controller first, which pays: `MsgOfferKey` of the controller and `MsgAcceptKey` of the new key, and for the active role with `--replaced-key` the delegations of the current active key to the identity's delegated keys on the signer's list of keys given again by the new key and revoked by the current one. The command computes its plan as the plan query does and signs the fees that plan shows; with the digest of the plan the person saw, a plan that changed since is `plan_changed` and nothing is signed.",
         "operationId": "identity.key.command.replace",
         "requestBody": {
           "content": {
@@ -1541,19 +1556,19 @@
                           "send `bob` (aura1lm34hgxcg0pmxhvghyg65axhhqj4u3kxqczcd4) 1000000 uakt, which creates its account, and pay a fee of 3750 uakt for 150000 gas, signed by `alice`",
                           "then, in a second transaction, offer aura1lm34hgxcg0pmxhvghyg65axhhqj4u3kxqczcd4 (`bob`) the active key of `acme` and accept it with its signature, in place of aura1dp3qa77cvdc6rzytlu96aftw7exzp0ekrzz07u",
                           "let aura1urk6zxq4kfhfhskhcdkggfnedcvecusjmftk26 send /aura.service.v1.MsgCreateService as the new key, until revoked, and revoke the same grant of aura1dp3qa77cvdc6rzytlu96aftw7exzp0ekrzz07u",
-                          "pay the fees of aura1urk6zxq4kfhfhskhcdkggfnedcvecusjmftk26's MsgExec from the new key up to what the chain shows is left now, 5000000uakt, without a term, and revoke the fee allowance of aura1dp3qa77cvdc6rzytlu96aftw7exzp0ekrzz07u",
+                          "pay the fees of aura1urk6zxq4kfhfhskhcdkggfnedcvecusjmftk26 from the new key up to what the chain shows is left now, 5000000uakt, without a term, and revoke the fee allowance of aura1dp3qa77cvdc6rzytlu96aftw7exzp0ekrzz07u",
                           "pay a fee of 11625 uakt for 465000 gas for the second transaction, which `alice` and `bob` sign; `alice`, the first, pays it",
                           "from then on, the delegated keys whose grants moved act for `acme` through the new key"
                         ],
                         "consent": "required",
-                        "digest": "bdefda5b343ef9cb38d53e90e39fe03cd370e0980fc45857890ce054dd468c54"
+                        "digest": "0ad46a7b79ca51088f90d99d8de26642ecb4ee3293b93786d6a7f251f09e9f74"
                       },
                       "name": "acme",
                       "role": "active",
                       "controller": "aura1dp3qa77cvdc6rzytlu96aftw7exzp0ekrzz07u",
                       "replaced_key_address": "aura1dp3qa77cvdc6rzytlu96aftw7exzp0ekrzz07u",
                       "new_key_address": "aura1lm34hgxcg0pmxhvghyg65axhhqj4u3kxqczcd4",
-                      "new_key_funds": {
+                      "sent_to_new_key": {
                         "denom": "uakt",
                         "amount": "1000000"
                       },
@@ -1562,7 +1577,7 @@
                         "denom": "uakt",
                         "amount": "3750"
                       },
-                      "replacement": {
+                      "replacement_plan": {
                         "signers": [
                           "alice",
                           "bob"

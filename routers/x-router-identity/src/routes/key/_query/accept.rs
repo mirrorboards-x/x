@@ -69,7 +69,9 @@ pub(crate) async fn planned(
     steps.extend(offers.skipped.iter().map(|offer| {
         format!(
             "skip the {} offer of `{}`: {}",
-            offer.role, request.name, offer.reason
+            offer.role.name(),
+            request.name,
+            offer.reason
         )
     }));
     steps.push(format!(

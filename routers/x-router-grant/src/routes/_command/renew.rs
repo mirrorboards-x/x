@@ -46,7 +46,7 @@ pub enum Error {
     #[refusal(bad_request, code = "address_invalid", message = "{reason}")]
     AddressInvalid { reason: String },
 
-    /// The acting key is a delegated key, which grants nothing.
+    /// The acting key is the active key of no identity.
     #[refusal(forbidden, code = "not_active_key", message = "{reason}")]
     NotActiveKey { reason: String },
 
@@ -62,18 +62,40 @@ pub enum Error {
     #[refusal(bad_request, code = "expires_invalid", message = "{reason}")]
     ExpiresInvalid { reason: String },
 
-    /// A grantee's allowance has an expiration the chain has not passed: `x/feegrant` v0.2.0
-    /// keeps that expiration queued after a revocation and deletes at that time the allowance
-    /// granted now.
+    /// A delegated key's allowance has an expiration, past or ahead: `x/feegrant` v0.2.0 keeps
+    /// it queued after a revocation until an end-of-block cleanup takes it and then deletes the
+    /// allowance granted now.
     #[refusal(
         conflict,
         code = "allowance_expiry_pending",
-        message = "{granter} gives {grantee} a fee allowance that ends at {expiration}; the chain's feegrant module (v0.2.0) keeps that end queued when the allowance is revoked, and at {expiration} it would delete the allowance granted now. Nothing was signed: renew after {expiration}, when the chain has removed the old allowance"
+        message = "{granter} gives {grantee} a fee allowance with the expiration {expiration}; the chain's feegrant module (v0.2.0) keeps an expiration queued, also after the allowance is revoked and after the time has passed, until an end-of-block cleanup takes it, at most 200 a block, and then deletes the allowance the pair holds, one granted now too. Nothing was signed: grant once the chain no longer shows that allowance"
     )]
     AllowanceExpiryPending {
         granter: String,
         grantee: String,
         expiration: String,
+    },
+
+    /// The acting key is a delegated key, which grants and revokes nothing: an identity's key
+    /// acts here.
+    #[refusal(
+        forbidden,
+        code = "acting_key_delegated",
+        message = "`{label}` is a delegated key, which grants and revokes nothing; act with a key of an identity, its active key"
+    )]
+    ActingKeyDelegated { label: String },
+
+    /// The pair holds a fee allowance of a shape x does not read, so x knows neither its limit
+    /// nor whether its expiration is queued.
+    #[refusal(
+        conflict,
+        code = "allowance_unreadable",
+        message = "{granter} gives {grantee} a fee allowance of the type {allowance}, whose shape x does not read, so it cannot tell whether the chain would delete an allowance granted again; nothing was signed: revoke it with `x grant revoke`, then grant once the chain no longer shows it"
+    )]
+    AllowanceUnreadable {
+        granter: String,
+        grantee: String,
+        allowance: String,
     },
 }
 
@@ -89,7 +111,14 @@ pub async fn handler(
     ports: &GrantPorts,
     request: Request,
 ) -> Result<Response, Refused<Error>> {
-    let planned = planned(context, &ports.chain.reading(), &*ports.clock, &request).await?;
+    let planned = planned(
+        context,
+        &ports.chain.reading(),
+        &*ports.clock,
+        &*ports.signer,
+        &request,
+    )
+    .await?;
     refuse_a_changed_plan(&planned.plan, request.plan_digest.as_ref())?;
 
     let submitted = ports

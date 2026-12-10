@@ -11,6 +11,7 @@ use x_ports::chain::failures::NODE_ANSWER_UNREADABLE;
 use x_ports::chain::identity::{IDENTITY_BY_ACTIVE_KEY, IDENTITY_BY_NAME, IDENTITY_NOT_FOUND};
 use x_ports::chain::{ChainError, ChainRead};
 
+use crate::identity::Role;
 use crate::ports::IdentityPorts;
 use crate::queries::{
     ERRORS, IDENTITY, KEY_IN_USE, NO_KEY_OFFER, is_identity_not_found,
@@ -82,8 +83,8 @@ pub(crate) struct Accepted {
 #[derive(Debug, Clone, Serialize, ToSchema)]
 #[schema(as = IdentityKeyAcceptSkipped)]
 pub struct Skipped {
-    /// The role offered, `active` or `control`.
-    pub role: String,
+    /// The role offered.
+    pub role: Role,
     /// Why the chain would refuse its acceptance.
     pub reason: String,
 }
@@ -154,13 +155,13 @@ pub(crate) async fn checked_offers(
     };
     let roles = [
         (
-            "active",
+            Role::Active,
             KeyRole::Active,
             &identity.pending_active_key,
             &identity.pending_active_issuer,
         ),
         (
-            "control",
+            Role::Control,
             KeyRole::Control,
             &identity.pending_control_key,
             &identity.pending_control_issuer,
@@ -172,7 +173,7 @@ pub(crate) async fn checked_offers(
         }
         if issuer.is_empty() || *issuer != controller {
             offers.skipped.push(Skipped {
-                role: name.to_owned(),
+                role: name,
                 reason: format!(
                     "its issuer {issuer} no longer controls the identity, which {controller} \
                      controls now (ID-51)"
@@ -184,7 +185,7 @@ pub(crate) async fn checked_offers(
             && let Some(other) = identity_acting_as(chain, &key).await?
         {
             offers.skipped.push(Skipped {
-                role: name.to_owned(),
+                role: name,
                 reason: format!(
                     "{key} is the active key of the identity {other} already, and a key acts \
                      for one identity (the chain refuses it: key in use)"
@@ -194,7 +195,7 @@ pub(crate) async fn checked_offers(
         }
 
         offers.accepted.push(Accepted {
-            role: name,
+            role: name.name(),
             message: MsgAcceptKey {
                 key: key.clone(),
                 name: request.name.clone(),
@@ -207,7 +208,7 @@ pub(crate) async fn checked_offers(
             [] => "no pending offer names it".to_owned(),
             skipped => skipped
                 .iter()
-                .map(|offer| format!("the {} offer: {}", offer.role, offer.reason))
+                .map(|offer| format!("the {} offer: {}", offer.role.name(), offer.reason))
                 .collect::<Vec<_>>()
                 .join("; "),
         };

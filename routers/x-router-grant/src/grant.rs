@@ -3,11 +3,14 @@
 //! last block's time, before which an allowance's expiration must lie for the pair to be granted
 //! again.
 
+use aura_chain_sdk::aura::identity::v1::QueryIdentityByActiveKeyRequest;
 use aura_chain_sdk::cosmos::base::v1beta1::Coin as ChainCoin;
 use serde::Serialize;
 use utoipa::ToSchema;
-use x_core::{Address, GrantExpiration};
+use x_core::{Address, Failure, GrantExpiration};
 use x_ports::chain::grants::{AllowanceOnChain, GrantOnChain, expiration_of, limit_text};
+use x_ports::chain::identity::{IDENTITY_BY_ACTIVE_KEY, IDENTITY_NOT_FOUND};
+use x_ports::chain::{ChainError, ChainRead};
 use x_ports::clock::UnixTime;
 
 /// An `authz` grant: one type of message a granter lets a grantee send in its name.
@@ -53,17 +56,32 @@ pub struct Allowance {
     pub granter: String,
     /// The key whose fees it pays, `aura1…`.
     pub grantee: String,
+    /// The type of the allowance, e.g. `/cosmos.feegrant.v1beta1.AllowedMsgAllowance`.
+    pub allowance: String,
     /// What it may still pay, as the chain writes coins, e.g. `5000000uakt`; `null` for no
-    /// limit.
+    /// limit, or for an allowance whose shape x does not read, whose expiration is then
+    /// `{"kind": "unknown"}`.
     pub spend_limit: Option<String>,
     pub expiration: GrantExpiration,
-    /// The types of messages it pays for; empty for every type.
+    /// The types of messages it pays for; empty for every type, or for an allowance whose shape
+    /// x does not read.
     pub allowed_messages: Vec<String>,
 }
 
 impl Allowance {
-    /// The allowance `allowance` of the chain.
+    /// The allowance `allowance` of the chain; of a shape x does not read, its pair and type.
     pub fn of(allowance: &AllowanceOnChain) -> Self {
+        if !allowance.readable {
+            return Self {
+                granter: allowance.granter.to_string(),
+                grantee: allowance.grantee.to_string(),
+                allowance: allowance.allowance.type_url.clone(),
+                spend_limit: None,
+                expiration: GrantExpiration::Unknown,
+                allowed_messages: Vec::new(),
+            };
+        }
+
         Self::with(allowance, &allowance.spend_limit, allowance.expiration)
     }
 
@@ -76,6 +94,7 @@ impl Allowance {
         Self {
             granter: allowance.granter.to_string(),
             grantee: allowance.grantee.to_string(),
+            allowance: allowance.allowance.type_url.clone(),
             spend_limit: limit_text(spend_limit),
             expiration: expiration_of(expiration),
             allowed_messages: allowance.allowed_messages.clone(),
@@ -135,14 +154,33 @@ pub fn address_of(text: &str, field: &str) -> Result<Address, String> {
     Address::parse(text).map_err(|problem| format!("--{field}: {problem}"))
 }
 
-/// The expiration of `allowance` that `x/feegrant` v0.2.0 still holds in its queue: one at or
-/// after `last_block`, the time of the chain's last block, whose `EndBlocker` removed every
-/// earlier one. A revocation leaves it there, and at that time the `EndBlocker` deletes the
-/// allowance the pair holds then, one granted again after the revocation too.
-pub fn queued_expiration(allowance: &AllowanceOnChain, last_block: UnixTime) -> Option<UnixTime> {
-    allowance
-        .expiration
-        .filter(|expiration| *expiration >= last_block)
+/// The expiration of `allowance` that `x/feegrant` v0.2.0 may still hold in its queue: any it
+/// has. The queue keeps it after a revocation until an `EndBlocker` takes it, which takes at most
+/// 200 a block and only those before the block's time, and then deletes the allowance the pair
+/// holds, one granted again after the revocation too. An allowance whose expiration passed and
+/// that the chain still shows has its entry in the queue yet.
+pub fn queued_expiration(allowance: &AllowanceOnChain) -> Option<UnixTime> {
+    allowance.expiration
+}
+
+/// The identity whose active key `key` is, or `None` when it is the active key of none.
+pub async fn identity_acting_as(
+    chain: &ChainRead,
+    key: &Address,
+) -> Result<Option<String>, Failure> {
+    let query = QueryIdentityByActiveKeyRequest {
+        address: key.to_string(),
+    };
+
+    match chain.query(IDENTITY_BY_ACTIVE_KEY, &query).await {
+        Ok(found) => Ok(found.identity.map(|identity| identity.name)),
+        Err(ChainError::Refused(refusal))
+            if refusal.is_not_found() || refusal.registered_in(&[IDENTITY_NOT_FOUND]).is_some() =>
+        {
+            Ok(None)
+        }
+        Err(error) => Err(error.into()),
+    }
 }
 
 #[cfg(test)]

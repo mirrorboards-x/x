@@ -65,8 +65,12 @@
             "description": "The key whose fees it pays, `aura1…`.",
             "type": "string"
           },
+          "allowance": {
+            "description": "The type of the allowance, e.g. `/cosmos.feegrant.v1beta1.AllowedMsgAllowance`.",
+            "type": "string"
+          },
           "spend_limit": {
-            "description": "What it may still pay, as the chain writes coins, e.g. `5000000uakt`; `null` for no\nlimit.",
+            "description": "What it may still pay, as the chain writes coins, e.g. `5000000uakt`; `null` for no\nlimit, or for an allowance whose shape x does not read, whose expiration is then\n`{\"kind\": \"unknown\"}`.",
             "type": [
               "string",
               "null"
@@ -76,7 +80,7 @@
             "$ref": "#/components/schemas/GrantExpiration"
           },
           "allowed_messages": {
-            "description": "The types of messages it pays for; empty for every type.",
+            "description": "The types of messages it pays for; empty for every type, or for an allowance whose shape\nx does not read.",
             "items": {
               "type": "string"
             },
@@ -86,6 +90,7 @@
         "required": [
           "granter",
           "grantee",
+          "allowance",
           "spend_limit",
           "expiration",
           "allowed_messages"
@@ -101,14 +106,16 @@
           "code": {
             "anyOf": [
               {
-                "description": "`address_invalid` (bad_request): The grantee is no account address of Aura.\n`grantee_not_delegated` (bad_request): No key of the signer's list at the grantee's address is a delegated key of the acting key's identity, or its scope holds no type of message to grant.\n`not_active_key` (forbidden): The acting key is not the current active key of an identity, which alone grants for its delegated keys.\n`spend_limit_invalid` (bad_request): The spend limit is no positive amount of the network's fee denomination.\n`expires_invalid` (bad_request): The term is no time in RFC 3339, or it has passed.\n`allowance_expiry_pending` (conflict): The pair holds an allowance with an expiration the chain has not passed: `x/feegrant` v0.2.0 keeps that expiration queued after a revocation and deletes at that time the allowance granted now.",
+                "description": "`address_invalid` (bad_request): The grantee is no account address of Aura.\n`grantee_not_delegated` (bad_request): No key of the signer's list at the grantee's address is a delegated key of the acting key's identity, or its scope holds no type of message to grant.\n`not_active_key` (forbidden): The acting key is not the current active key of an identity, which alone grants for its delegated keys.\n`spend_limit_invalid` (bad_request): The spend limit is no positive amount of the network's fee denomination.\n`expires_invalid` (bad_request): The term is no time in RFC 3339, or it has passed.\n`allowance_expiry_pending` (conflict): The pair holds an allowance with an expiration, past or ahead: `x/feegrant` v0.2.0 keeps it queued after a revocation until an end-of-block cleanup takes it and then deletes the allowance granted now.\n`acting_key_delegated` (forbidden): The acting key is a delegated key, which grants and revokes nothing: an identity's key acts here.\n`allowance_unreadable` (conflict): The pair holds a fee allowance of a shape x does not read, so x knows neither its limit nor whether its expiration is queued.",
                 "enum": [
                   "address_invalid",
                   "grantee_not_delegated",
                   "not_active_key",
                   "spend_limit_invalid",
                   "expires_invalid",
-                  "allowance_expiry_pending"
+                  "allowance_expiry_pending",
+                  "acting_key_delegated",
+                  "allowance_unreadable"
                 ],
                 "type": "string"
               },
@@ -213,14 +220,16 @@
           "code": {
             "anyOf": [
               {
-                "description": "`address_invalid` (bad_request): The grantee is no account address of Aura.\n`grantee_not_delegated` (bad_request): No key of the signer's list at the grantee's address is a delegated key of the acting key's identity, or its scope holds no type of message to grant.\n`not_active_key` (forbidden): The acting key is not the current active key of an identity, which alone grants for its delegated keys.\n`spend_limit_invalid` (bad_request): The spend limit is no positive amount of the network's fee denomination.\n`expires_invalid` (bad_request): The term is no time in RFC 3339, or it has passed.\n`allowance_expiry_pending` (conflict): The pair holds an allowance with an expiration the chain has not passed: `x/feegrant` v0.2.0 keeps that expiration queued after a revocation and deletes at that time the allowance granted now.",
+                "description": "`address_invalid` (bad_request): The grantee is no account address of Aura.\n`grantee_not_delegated` (bad_request): No key of the signer's list at the grantee's address is a delegated key of the acting key's identity, or its scope holds no type of message to grant.\n`not_active_key` (forbidden): The acting key is not the current active key of an identity, which alone grants for its delegated keys.\n`spend_limit_invalid` (bad_request): The spend limit is no positive amount of the network's fee denomination.\n`expires_invalid` (bad_request): The term is no time in RFC 3339, or it has passed.\n`allowance_expiry_pending` (conflict): The pair holds an allowance with an expiration, past or ahead: `x/feegrant` v0.2.0 keeps it queued after a revocation until an end-of-block cleanup takes it and then deletes the allowance granted now.\n`acting_key_delegated` (forbidden): The acting key is a delegated key, which grants and revokes nothing: an identity's key acts here.\n`allowance_unreadable` (conflict): The pair holds a fee allowance of a shape x does not read, so x knows neither its limit nor whether its expiration is queued.",
                 "enum": [
                   "address_invalid",
                   "grantee_not_delegated",
                   "not_active_key",
                   "spend_limit_invalid",
                   "expires_invalid",
-                  "allowance_expiry_pending"
+                  "allowance_expiry_pending",
+                  "acting_key_delegated",
+                  "allowance_unreadable"
                 ],
                 "type": "string"
               },
@@ -354,6 +363,21 @@
               "kind"
             ],
             "type": "object"
+          },
+          {
+            "description": "x does not read the shape of the grant, so it does not know whether or when it ends.",
+            "properties": {
+              "kind": {
+                "enum": [
+                  "unknown"
+                ],
+                "type": "string"
+              }
+            },
+            "required": [
+              "kind"
+            ],
+            "type": "object"
           }
         ]
       },
@@ -455,14 +479,16 @@
           "code": {
             "anyOf": [
               {
-                "description": "`address_invalid` (bad_request): The grantee is no account address of Aura.\n`not_active_key` (forbidden): The acting key is a delegated key, which grants nothing.\n`grant_not_found` (not_found): The chain shows no delegation of the acting key to renew.\n`spend_limit_invalid` (bad_request): The spend limit is no positive amount of the network's fee denomination.\n`expires_invalid` (bad_request): The term is no time in RFC 3339, or it has passed.\n`allowance_expiry_pending` (conflict): A grantee's allowance has an expiration the chain has not passed: `x/feegrant` v0.2.0 keeps that expiration queued after a revocation and deletes at that time the allowance granted now.",
+                "description": "`address_invalid` (bad_request): The grantee is no account address of Aura.\n`not_active_key` (forbidden): The acting key is the active key of no identity.\n`grant_not_found` (not_found): The chain shows no delegation of the acting key to renew.\n`spend_limit_invalid` (bad_request): The spend limit is no positive amount of the network's fee denomination.\n`expires_invalid` (bad_request): The term is no time in RFC 3339, or it has passed.\n`allowance_expiry_pending` (conflict): A delegated key's allowance has an expiration, past or ahead: `x/feegrant` v0.2.0 keeps it queued after a revocation until an end-of-block cleanup takes it and then deletes the allowance granted now.\n`acting_key_delegated` (forbidden): The acting key is a delegated key, which grants and revokes nothing: an identity's key acts here.\n`allowance_unreadable` (conflict): The pair holds a fee allowance of a shape x does not read, so x knows neither its limit nor whether its expiration is queued.",
                 "enum": [
                   "address_invalid",
                   "not_active_key",
                   "grant_not_found",
                   "spend_limit_invalid",
                   "expires_invalid",
-                  "allowance_expiry_pending"
+                  "allowance_expiry_pending",
+                  "acting_key_delegated",
+                  "allowance_unreadable"
                 ],
                 "type": "string"
               },
@@ -559,14 +585,16 @@
           "code": {
             "anyOf": [
               {
-                "description": "`address_invalid` (bad_request): The grantee is no account address of Aura.\n`not_active_key` (forbidden): The acting key is a delegated key, which grants nothing.\n`grant_not_found` (not_found): The chain shows no delegation of the acting key to renew.\n`spend_limit_invalid` (bad_request): The spend limit is no positive amount of the network's fee denomination.\n`expires_invalid` (bad_request): The term is no time in RFC 3339, or it has passed.\n`allowance_expiry_pending` (conflict): A grantee's allowance has an expiration the chain has not passed: `x/feegrant` v0.2.0 keeps that expiration queued after a revocation and deletes at that time the allowance granted now.",
+                "description": "`address_invalid` (bad_request): The grantee is no account address of Aura.\n`not_active_key` (forbidden): The acting key is the active key of no identity.\n`grant_not_found` (not_found): The chain shows no delegation of the acting key to renew.\n`spend_limit_invalid` (bad_request): The spend limit is no positive amount of the network's fee denomination.\n`expires_invalid` (bad_request): The term is no time in RFC 3339, or it has passed.\n`allowance_expiry_pending` (conflict): A delegated key's allowance has an expiration, past or ahead: `x/feegrant` v0.2.0 keeps it queued after a revocation until an end-of-block cleanup takes it and then deletes the allowance granted now.\n`acting_key_delegated` (forbidden): The acting key is a delegated key, which grants and revokes nothing: an identity's key acts here.\n`allowance_unreadable` (conflict): The pair holds a fee allowance of a shape x does not read, so x knows neither its limit nor whether its expiration is queued.",
                 "enum": [
                   "address_invalid",
                   "not_active_key",
                   "grant_not_found",
                   "spend_limit_invalid",
                   "expires_invalid",
-                  "allowance_expiry_pending"
+                  "allowance_expiry_pending",
+                  "acting_key_delegated",
+                  "allowance_unreadable"
                 ],
                 "type": "string"
               },
@@ -678,9 +706,10 @@
           "code": {
             "anyOf": [
               {
-                "description": "`address_invalid` (bad_request): The grantee is no account address of Aura.\n`grant_not_found` (not_found): The chain shows no grant x revokes and no allowance of the pair.",
+                "description": "`address_invalid` (bad_request): The grantee is no account address of Aura.\n`acting_key_delegated` (forbidden): The acting key is a delegated key, which grants and revokes nothing: an identity's key acts here.\n`grant_not_found` (not_found): The chain shows no grant x revokes and no allowance of the pair.",
                 "enum": [
                   "address_invalid",
+                  "acting_key_delegated",
                   "grant_not_found"
                 ],
                 "type": "string"
@@ -778,9 +807,10 @@
           "code": {
             "anyOf": [
               {
-                "description": "`address_invalid` (bad_request): The grantee is no account address of Aura.\n`grant_not_found` (not_found): The chain shows no grant x revokes and no allowance of the pair.",
+                "description": "`address_invalid` (bad_request): The grantee is no account address of Aura.\n`acting_key_delegated` (forbidden): The acting key is a delegated key, which grants and revokes nothing: an identity's key acts here.\n`grant_not_found` (not_found): The chain shows no grant x revokes and no allowance of the pair.",
                 "enum": [
                   "address_invalid",
+                  "acting_key_delegated",
                   "grant_not_found"
                 ],
                 "type": "string"
@@ -1096,6 +1126,7 @@
                         {
                           "granter": "aura1dp3qa77cvdc6rzytlu96aftw7exzp0ekrzz07u",
                           "grantee": "aura1urk6zxq4kfhfhskhcdkggfnedcvecusjmftk26",
+                          "allowance": "/cosmos.feegrant.v1beta1.AllowedMsgAllowance",
                           "spend_limit": "7000000uakt",
                           "expiration": {
                             "kind": "until_revoked"
@@ -1251,11 +1282,11 @@
                         "steps": [
                           "revoke the fee allowance aura1dp3qa77cvdc6rzytlu96aftw7exzp0ekrzz07u gives aura1urk6zxq4kfhfhskhcdkggfnedcvecusjmftk26 now, which may still pay 5000000uakt",
                           "let `release` (aura1urk6zxq4kfhfhskhcdkggfnedcvecusjmftk26) send /aura.service.v1.MsgCreateService as acme's active key aura1dp3qa77cvdc6rzytlu96aftw7exzp0ekrzz07u, until 2027-01-10T00:00:00.000000000Z",
-                          "pay up to 5000000uakt of the fees of `release`'s MsgExec, without a term: the grants above carry the delegation's. x cannot read the chain's queue of fee allowance expirations: if an allowance of this pair with a term was revoked before, the chain may still delete this allowance at that term",
+                          "pay up to 5000000uakt of the fees of `release`'s MsgExec, without a term: the grants above carry the delegation's. x cannot read the chain's queue of fee allowance expirations: if an allowance of this pair with an expiration was revoked before, the chain may still delete this allowance when an end-of-block cleanup takes that expiration",
                           "pay a fee of 6750 uakt for 270000 gas, signed by `alice`"
                         ],
                         "consent": "required",
-                        "digest": "e9e32b4055d6de9c9fedca4bb0aadf9415803c4a2ca07fe8ebf71bd4ae68b55a"
+                        "digest": "f65f6c9e13ad3f920d51c645d418a97379f1884861325ae675388ad82e7bcd94"
                       },
                       "granter": "aura1dp3qa77cvdc6rzytlu96aftw7exzp0ekrzz07u",
                       "grantee": "aura1urk6zxq4kfhfhskhcdkggfnedcvecusjmftk26",
@@ -1271,6 +1302,7 @@
                       "revoked_allowance": {
                         "granter": "aura1dp3qa77cvdc6rzytlu96aftw7exzp0ekrzz07u",
                         "grantee": "aura1urk6zxq4kfhfhskhcdkggfnedcvecusjmftk26",
+                        "allowance": "/cosmos.feegrant.v1beta1.AllowedMsgAllowance",
                         "spend_limit": "5000000uakt",
                         "expiration": {
                           "kind": "until_revoked"
@@ -1356,6 +1388,7 @@
                         {
                           "granter": "aura1dp3qa77cvdc6rzytlu96aftw7exzp0ekrzz07u",
                           "grantee": "aura1urk6zxq4kfhfhskhcdkggfnedcvecusjmftk26",
+                          "allowance": "/cosmos.feegrant.v1beta1.AllowedMsgAllowance",
                           "spend_limit": "5000000uakt",
                           "expiration": {
                             "kind": "until_revoked"
@@ -1424,11 +1457,11 @@
                       "plan": {
                         "steps": [
                           "let aura1urk6zxq4kfhfhskhcdkggfnedcvecusjmftk26 send /aura.service.v1.MsgCreateService as aura1dp3qa77cvdc6rzytlu96aftw7exzp0ekrzz07u again, until revoked",
-                          "revoke the fee allowance of aura1urk6zxq4kfhfhskhcdkggfnedcvecusjmftk26, which may still pay 5000000uakt, and grant it again to pay up to 7000000uakt of its MsgExec, without a term",
+                          "revoke the fee allowance of aura1urk6zxq4kfhfhskhcdkggfnedcvecusjmftk26, which may still pay 5000000uakt, and grant it again to pay up to 7000000uakt, without a term",
                           "pay a fee of 6750 uakt for 270000 gas, signed by `alice`"
                         ],
                         "consent": "required",
-                        "digest": "4705c7f7d44fc8b25b08f578f927a9ed73b040c967242b6cde5112188e05d576"
+                        "digest": "65d703e8c0f6cba78effc4c26135b8ca51acd327011c189227329a7cfe4fd7e0"
                       },
                       "granter": "aura1dp3qa77cvdc6rzytlu96aftw7exzp0ekrzz07u",
                       "grants": [
@@ -1446,6 +1479,7 @@
                         {
                           "granter": "aura1dp3qa77cvdc6rzytlu96aftw7exzp0ekrzz07u",
                           "grantee": "aura1urk6zxq4kfhfhskhcdkggfnedcvecusjmftk26",
+                          "allowance": "/cosmos.feegrant.v1beta1.AllowedMsgAllowance",
                           "spend_limit": "7000000uakt",
                           "expiration": {
                             "kind": "until_revoked"
@@ -1526,7 +1560,7 @@
                           "pay a fee of 5250 uakt for 210000 gas, signed by `alice`"
                         ],
                         "consent": "required",
-                        "digest": "d0107ad00402e70bf917e6f530a7db686d30b572efa28a5fb946e9d306ba5544"
+                        "digest": "59e022191149bd49dde9add688e48441c70947992c10196e13156ca1e0f2daa4"
                       },
                       "granter": "aura1dp3qa77cvdc6rzytlu96aftw7exzp0ekrzz07u",
                       "grantee": "aura1urk6zxq4kfhfhskhcdkggfnedcvecusjmftk26",
@@ -1545,6 +1579,7 @@
                       "allowance": {
                         "granter": "aura1dp3qa77cvdc6rzytlu96aftw7exzp0ekrzz07u",
                         "grantee": "aura1urk6zxq4kfhfhskhcdkggfnedcvecusjmftk26",
+                        "allowance": "/cosmos.feegrant.v1beta1.AllowedMsgAllowance",
                         "spend_limit": "5000000uakt",
                         "expiration": {
                           "kind": "until_revoked"

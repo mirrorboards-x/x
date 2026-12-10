@@ -81,6 +81,12 @@ enum Allowance {
         allowed: Vec<String>,
         basic: BasicAllowance,
     },
+    /// An allowance of another shape a test set as it is ([`SubstituteNode::set_foreign_allowance`]),
+    /// which pays no fee on the node; `basic` is an empty one, without a limit or a term.
+    Foreign {
+        any: Any,
+        basic: BasicAllowance,
+    },
 }
 
 impl Allowance {
@@ -101,7 +107,7 @@ impl Allowance {
                     allowed: allowed.allowed_messages,
                     basic,
                 },
-                Self::AllowedMessages { .. } => {
+                Self::AllowedMessages { .. } | Self::Foreign { .. } => {
                     return Err(SDK_INVALID_TYPE.wrap(
                         "the substitute node takes a BasicAllowance inside an AllowedMsgAllowance",
                     ));
@@ -126,13 +132,17 @@ impl Allowance {
 
     fn basic(&self) -> &BasicAllowance {
         match self {
-            Self::Basic(basic) | Self::AllowedMessages { basic, .. } => basic,
+            Self::Basic(basic)
+            | Self::AllowedMessages { basic, .. }
+            | Self::Foreign { basic, .. } => basic,
         }
     }
 
     fn basic_mut(&mut self) -> &mut BasicAllowance {
         match self {
-            Self::Basic(basic) | Self::AllowedMessages { basic, .. } => basic,
+            Self::Basic(basic)
+            | Self::AllowedMessages { basic, .. }
+            | Self::Foreign { basic, .. } => basic,
         }
     }
 
@@ -149,6 +159,7 @@ impl Allowance {
                 allowance: Some(any_of(basic)),
                 allowed_messages: allowed.clone(),
             }),
+            Self::Foreign { any, .. } => any.clone(),
         }
     }
 
@@ -161,6 +172,12 @@ impl Allowance {
         types: &[String],
         now: UnixTime,
     ) -> Result<bool, NodeRefusal> {
+        if let Self::Foreign { any, .. } = self {
+            return Err(FEEGRANT_MESSAGE_NOT_ALLOWED.wrap(format!(
+                "the substitute node pays no fee through a {}",
+                any.type_url
+            )));
+        }
         if let Self::AllowedMessages { allowed, .. } = self
             && !types.iter().all(|url| allowed.contains(url))
         {
@@ -412,6 +429,33 @@ impl SubstituteNode {
             granter: granter.clone(),
             grantee: grantee.clone(),
             allowance,
+        });
+    }
+
+    /// Sets an allowance of `granter` to `grantee` of any shape, `any` as it is, as if the SDK's
+    /// `MsgGrantAllowance` had made it, e.g. an `AllowedMsgAllowance` inside another, which the
+    /// node's own message refuses: its queries show it, and it pays no fee.
+    ///
+    /// # Panics
+    ///
+    /// When the pair holds an allowance already.
+    pub fn set_foreign_allowance(&self, granter: &Address, grantee: &Address, any: Any) {
+        self.create_account(grantee);
+        let mut state = self.state.borrow_mut();
+        assert!(
+            state
+                .feegrant
+                .of_pair(granter.as_str(), grantee.as_str())
+                .is_none(),
+            "the pair holds no allowance yet"
+        );
+        state.feegrant.insert(StoredAllowance {
+            granter: granter.clone(),
+            grantee: grantee.clone(),
+            allowance: Allowance::Foreign {
+                any,
+                basic: BasicAllowance::default(),
+            },
         });
     }
 

@@ -9,11 +9,11 @@
       "steps": [
         "revoke the fee allowance aura1dp3qa77cvdc6rzytlu96aftw7exzp0ekrzz07u gives aura1urk6zxq4kfhfhskhcdkggfnedcvecusjmftk26 now, which may still pay 5000000uakt",
         "let `release` (aura1urk6zxq4kfhfhskhcdkggfnedcvecusjmftk26) send /aura.service.v1.MsgCreateService as acme's active key aura1dp3qa77cvdc6rzytlu96aftw7exzp0ekrzz07u, until 2027-01-10T00:00:00.000000000Z",
-        "pay up to 5000000uakt of the fees of `release`'s MsgExec, without a term: the grants above carry the delegation's. x cannot read the chain's queue of fee allowance expirations: if an allowance of this pair with a term was revoked before, the chain may still delete this allowance at that term",
+        "pay up to 5000000uakt of the fees of `release`'s MsgExec, without a term: the grants above carry the delegation's. x cannot read the chain's queue of fee allowance expirations: if an allowance of this pair with an expiration was revoked before, the chain may still delete this allowance when an end-of-block cleanup takes that expiration",
         "pay a fee of 6750 uakt for 270000 gas, signed by `alice`"
       ],
       "consent": "required",
-      "digest": "e9e32b4055d6de9c9fedca4bb0aadf9415803c4a2ca07fe8ebf71bd4ae68b55a"
+      "digest": "f65f6c9e13ad3f920d51c645d418a97379f1884861325ae675388ad82e7bcd94"
     },
     "granter": "aura1dp3qa77cvdc6rzytlu96aftw7exzp0ekrzz07u",
     "grantee": "aura1urk6zxq4kfhfhskhcdkggfnedcvecusjmftk26",
@@ -29,6 +29,7 @@
     "revoked_allowance": {
       "granter": "aura1dp3qa77cvdc6rzytlu96aftw7exzp0ekrzz07u",
       "grantee": "aura1urk6zxq4kfhfhskhcdkggfnedcvecusjmftk26",
+      "allowance": "/cosmos.feegrant.v1beta1.AllowedMsgAllowance",
       "spend_limit": "5000000uakt",
       "expiration": {
         "kind": "until_revoked"

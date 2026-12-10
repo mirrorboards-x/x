@@ -1,13 +1,16 @@
 use korea_core::neutral::{PlanWithConsent, Refused, operation};
 use serde::Serialize;
 use utoipa::ToSchema;
-use x_core::{Address, CallContext, Coin, Failure, SafeInteger};
-use x_ports::chain::grants::{coins_text, limit_text, term_text};
+use x_core::{Address, CallContext, Coin, Failure, GrantExpiration, SafeInteger};
+use x_ports::chain::grants::{
+    allowance_for_exec, coins_text, delegated_keys_of, exec_type_url, limit_text, term_text,
+};
+use x_ports::signer::SignerRead;
 use x_ports::chain::{ChainRead, Estimate, TxMessage};
 use x_ports::clock::Clock;
 
 use crate::grant::{
-    Allowance, Grant, address_of, expiration_from, queued_expiration,
+    Allowance, Grant, address_of, expiration_from, identity_acting_as, queued_expiration,
     spend_limit_of,
 };
 use crate::ports::GrantPortsRead;
@@ -45,26 +48,24 @@ pub(crate) struct Planned {
 }
 
 /// The plan of a request, the one function of the plan query and of its command. It renews the
-/// delegations x gives (`DelegationGrants`): each delegated key that holds from the acting key a
-/// fee allowance for `MsgExec` alone, every one or the one `--grantee` names, its
-/// `GenericAuthorization` grants granted again with the new term and its allowance revoked and
-/// granted again with the new limit and no term. Every other grant and allowance stays as it
-/// is, and the plan lists it. An allowance whose expiration the chain still queues is refused.
+/// delegations of the acting key (`DelegationGrants`), the current active key of an identity: for
+/// each delegated key of that identity on the signer's list of keys, every one or the one
+/// `--grantee` names, the `GenericAuthorization` grants of types of its scope granted again with
+/// the new term, and its fee allowance revoked and granted again with the new limit and no term,
+/// or granted when it holds none. Every other grant and allowance stays as it is, and the plan
+/// lists it. An allowance with an expiration, or of a shape x does not read, is refused.
 pub(crate) async fn planned(
     context: &CallContext,
     chain: &ChainRead,
     clock: &dyn Clock,
+    signer: &dyn SignerRead,
     request: &Request,
 ) -> Result<Planned, Refused<Error>> {
     let network = chain.network()?;
     let acting = context.required_acting_key()?;
     if acting.delegated.is_some() {
-        return Err(Error::NotActiveKey {
-            reason: format!(
-                "`{}` is a delegated key, which grants nothing; renew with the active key it \
-                 acts for",
-                acting.label
-            ),
+        return Err(Error::ActingKeyDelegated {
+            label: acting.label.to_string(),
         }
         .into());
     }
@@ -79,9 +80,20 @@ pub(crate) async fn planned(
         .map_err(|reason| Error::SpendLimitInvalid { reason })?;
     let expiration = expiration_from(request.expires.as_deref(), clock.now())
         .map_err(|reason| Error::ExpiresInvalid { reason })?;
+    let Some(identity) = identity_acting_as(chain, &granter).await? else {
+        return Err(Error::NotActiveKey {
+            reason: format!(
+                "the acting key `{}` ({granter}) is the active key of no identity: only an \
+                 identity's active key renews the grants of its delegated keys",
+                acting.label
+            ),
+        }
+        .into());
+    };
+    let delegated = delegated_keys_of(signer, &identity).await?;
 
     let mut delegations = chain
-        .delegation_grants_of(&granter)
+        .delegation_grants_of(&granter, &delegated)
         .await
         .map_err(Failure::from)?;
     let (pairs, other_pairs): (Vec<_>, Vec<_>) = delegations
@@ -90,20 +102,20 @@ pub(crate) async fn planned(
         .partition(|pair| only.as_ref().is_none_or(|only| pair.grantee == *only));
     for pair in other_pairs {
         delegations.untouched_grants.extend(pair.grants);
-        delegations.untouched_allowances.push(pair.allowance);
+        delegations.untouched_allowances.extend(pair.allowance);
     }
     if pairs.is_empty() {
         let whom = only.map_or_else(String::new, |only| format!(" to {only}"));
 
         return Err(Error::GrantNotFound {
             reason: format!(
-                "the chain shows no delegation of {granter}{whom} to renew, a fee allowance for \
-                 MsgExec alone; `x grant create` grants a delegated key anew"
+                "the chain shows no grant or fee allowance of {granter}{whom} to a delegated key \
+                 of {identity} on the signer's list of keys; `x grant create` grants a \
+                 delegated key anew"
             ),
         }
         .into());
     }
-    let last_block = chain.last_block_time().await?;
 
     let limit = coins_text(&spend_limit);
     let mut messages = Vec::new();
@@ -112,11 +124,15 @@ pub(crate) async fn planned(
     let mut allowances = Vec::new();
     for pair in &pairs {
         let grantee = &pair.grantee;
-        if let Some(queued) = queued_expiration(&pair.allowance, last_block) {
-            return Err(Error::AllowanceExpiryPending {
+        if let Some(unread) = delegations
+            .untouched_allowances
+            .iter()
+            .find(|allowance| allowance.grantee == *grantee)
+        {
+            return Err(Error::AllowanceUnreadable {
                 granter: granter.to_string(),
                 grantee: grantee.to_string(),
-                expiration: queued.to_string(),
+                allowance: unread.allowance.type_url.clone(),
             }
             .into());
         }
@@ -129,27 +145,61 @@ pub(crate) async fn planned(
                 term_text(expiration)
             ));
         }
-        messages.push(TxMessage::of(&pair.allowance.revoked()));
-        messages.push(TxMessage::of(
-            &pair.allowance.granted_by(&granter, spend_limit.clone()),
-        ));
-        allowances.push(Allowance::with(&pair.allowance, &spend_limit, None));
-        steps.push(format!(
-            "revoke the fee allowance of {grantee}, which may still pay {}, and grant it again \
-             to pay up to {limit} of its MsgExec, without a term",
-            limit_text(&pair.allowance.spend_limit).unwrap_or_else(|| "without a limit".to_owned())
-        ));
+        match &pair.allowance {
+            Some(allowance) => {
+                if let Some(queued) = queued_expiration(allowance) {
+                    return Err(Error::AllowanceExpiryPending {
+                        granter: granter.to_string(),
+                        grantee: grantee.to_string(),
+                        expiration: queued.to_string(),
+                    }
+                    .into());
+                }
+                messages.push(TxMessage::of(&allowance.revoked()));
+                messages.push(TxMessage::of(
+                    &allowance.granted_by(&granter, spend_limit.clone()),
+                ));
+                allowances.push(Allowance::with(allowance, &spend_limit, None));
+                steps.push(format!(
+                    "revoke the fee allowance of {grantee}, which may still pay {}, and grant it \
+                     again to pay up to {limit}, without a term",
+                    limit_text(&allowance.spend_limit)
+                        .unwrap_or_else(|| "without a limit".to_owned())
+                ));
+            }
+            None => {
+                let granted = allowance_for_exec(&granter, grantee, spend_limit.clone());
+                let kind = granted
+                    .allowance
+                    .as_ref()
+                    .map(|allowance| allowance.type_url.clone())
+                    .unwrap_or_default();
+                messages.push(TxMessage::of(&granted));
+                allowances.push(Allowance {
+                    granter: granter.to_string(),
+                    grantee: grantee.to_string(),
+                    allowance: kind,
+                    spend_limit: Some(limit.clone()),
+                    expiration: GrantExpiration::UntilRevoked,
+                    allowed_messages: vec![exec_type_url()],
+                });
+                steps.push(format!(
+                    "grant {grantee} a fee allowance for its MsgExec of up to {limit}, without a \
+                     term"
+                ));
+            }
+        }
     }
     for grant in &delegations.untouched_grants {
         steps.push(format!(
-            "leave untouched the grant of {} to {}, which is no delegation x gives",
+            "leave untouched the grant of {} to {}, which is no delegation x renews",
             grant.described(),
             grant.grantee
         ));
     }
     for allowance in &delegations.untouched_allowances {
         steps.push(format!(
-            "leave untouched the fee allowance of {}, which is no delegation x gives",
+            "leave untouched the fee allowance of {}, which is no delegation x renews",
             allowance.grantee
         ));
     }
@@ -201,5 +251,7 @@ pub async fn handler(
     ports: &GrantPortsRead,
     request: Request,
 ) -> Result<Response, Refused<Error>> {
-    Ok(planned(context, &ports.chain, &*ports.clock, &request).await?.plan)
+    Ok(planned(context, &ports.chain, &*ports.clock, &*ports.signer, &request)
+        .await?
+        .plan)
 }

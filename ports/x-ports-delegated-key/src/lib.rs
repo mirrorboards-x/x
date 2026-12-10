@@ -5,36 +5,52 @@
 //! The file is the JSON `xvault key export` writes with the permissions `0600`:
 //! `{"format": "xvault/delegated-key/v1", "chain_id", "label", "address", "identity", "messages",
 //! "private_key"}`, its type the vault client's own [`DelegatedKeyFile`]. The signer reads it
-//! at every call of the port and wipes its bytes and its key once used. A file it cannot take
-//! (no file, open to others, another format, a label that is no key label, a private key that
-//! is no 32 bytes of lower-case hex of a secp256k1 key, an address that is not that key's) ends
-//! every call with `delegated_key_file_invalid`.
+//! at every call of the port, opening it once without following a symbolic link or waiting on a
+//! FIFO, and wipes its bytes and its key once used. A file it cannot take ends every call with
+//! `delegated_key_file_invalid`: an empty name, no file, a symbolic link, no regular file,
+//! permissions other than `0600`, another format, a label, identity, chain or scope the vault
+//! would not make a delegated key of, a private key that is no 32 bytes of lower-case hex of a
+//! secp256k1 key, an address that is not that key's.
 //!
 //! The key's listing is its label, its key, the file's chain (`signs_for` `chain`) and its scope
 //! (`delegation`: the identity and the types of messages). It approves only what the vault signs
 //! without asking (XV-61), checked in this order: the approval checks
 //! ([`Approval::bytes_to_sign`], `approval_invalid`); each key of it is the file's key
-//! (`key_not_found`); its chain is the file's (`key_for_another_chain`); and the transaction has
-//! the one shape of a delegated key ([`check_delegated`], `approval_out_of_scope`).
+//! (`key_not_found`); its chain is the file's (`key_for_another_chain`); and the vault's own check
+//! of a delegated key's transaction, `xvault_aura::approval::check_delegated`, with the file's
+//! profile, refuses with the vault's code and message: one source of the rules. The vault checks
+//! that the messages are signed by an active key of the identity it holds; the file holds none,
+//! and x's chain port has already made the identity's current active key, read from the chain,
+//! the messages' signer and the fee's granter, so the granter the transaction names stands for it.
 
 #![forbid(unsafe_code)]
-
-mod delegated;
-
-pub use delegated::check_delegated;
 
 use std::path::{Path, PathBuf};
 
 use async_trait::async_trait;
+use aura_chain_sdk::cosmos::tx::v1beta1::{AuthInfo, SignDoc};
 use k256::ecdsa::signature::Signer as _;
 use k256::ecdsa::{Signature as EcdsaSignature, SigningKey};
-use x_core::{Address, Delegation, Failure, KeyLabel, PublicKey};
-use x_ports::signer::failures::{DELEGATED_KEY_FILE_INVALID, KEY_FOR_ANOTHER_CHAIN, KEY_NOT_FOUND};
-use x_ports::signer::{
-    Approval, Approved, KeyInfo, Signature, Signed, Signer, SignerRead, SignsFor,
+use prost::Message as _;
+use x_core::{Delegation, ErrorCode, Failure, KeyLabel, PublicKey};
+use x_ports::signer::failures::{
+    APPROVAL_INVALID, APPROVAL_OUT_OF_SCOPE, DELEGATED_KEY_FILE_INVALID, GRANT_TOO_LONG,
+    KEY_FOR_ANOTHER_CHAIN, KEY_NOT_FOUND, MESSAGE_NOT_SHOWN,
 };
+use x_ports::signer::{
+    Approval, Approved, BytesToSign, KeyInfo, Signature, Signed, Signer, SignerRead, SignsFor,
+};
+use xvault_aura::approval::{Signer as VaultSigner, check_delegated};
+use xvault_aura::chain::ChainId;
+use xvault_aura::label::DelegatedLabel;
+use xvault_aura::name::IdentityName;
+use xvault_aura::profile::{Profile, Scope};
+use xvault_aura::refusal::{Refusal, RefusalCode};
 use xvault_client::{DELEGATED_KEY_FORMAT, DelegatedKeyFile};
 use zeroize::Zeroizing;
+
+/// The permissions of the file, exactly: its owner reads and writes it, nobody else (XV-62).
+const FILE_MODE: u32 = 0o600;
 
 /// The signer of the delegated key in one file.
 pub struct DelegatedKeyFileSigner {
@@ -52,44 +68,12 @@ impl DelegatedKeyFileSigner {
     }
 }
 
-/// The bytes of the regular file at `path`, which no other user may read or write: the path is
-/// no symbolic link, and the file opened is the one looked at, its mode read from the handle.
-/// The buffer holds the whole file from the start, so no copy of the key is left behind when it
-/// grows.
-fn read_owned(path: &Path) -> Result<Vec<u8>, String> {
-    use std::io::Read as _;
-    use std::os::unix::fs::{MetadataExt as _, PermissionsExt as _};
-
-    let looked = std::fs::symlink_metadata(path).map_err(|error| error.to_string())?;
-    if looked.file_type().is_symlink() {
-        return Err("it is a symbolic link; name the file itself".to_owned());
-    }
-    let mut file = std::fs::File::open(path).map_err(|error| error.to_string())?;
-    let opened = file.metadata().map_err(|error| error.to_string())?;
-    if (opened.dev(), opened.ino()) != (looked.dev(), looked.ino()) || !opened.is_file() {
-        return Err("it changed while x opened it, or is no regular file".to_owned());
-    }
-    let mode = opened.permissions().mode();
-    if mode & 0o077 != 0 {
-        return Err(format!(
-            "it is open to other users than its owner ({:o}); chmod 600 it",
-            mode & 0o777
-        ));
-    }
-    let size = usize::try_from(opened.len()).map_err(|_| "it is too large".to_owned())?;
-    let mut bytes = Vec::with_capacity(size + 1);
-    file.read_to_end(&mut bytes)
-        .map_err(|error| error.to_string())?;
-
-    Ok(bytes)
-}
-
-/// The key a file holds, checked.
+/// The key a file holds, checked, with the vault's profile of it.
 struct FileKey {
     label: KeyLabel,
     chain_id: String,
-    address: Address,
     delegation: Delegation,
+    profile: Profile,
     signing: SigningKey,
 }
 
@@ -110,9 +94,45 @@ impl FileKey {
     }
 }
 
-/// The key in the file at `path`: a regular file, never a symbolic link, readable by its owner
-/// only, of the vault's format, with a private key of its address. The file is opened once, and
-/// its permissions are read on the open handle, the file that is read.
+/// The bytes of the regular file at `path`, `0600`, which is no symbolic link: the path is
+/// opened once, without following a link (`O_NOFOLLOW`) and without waiting for a writer of a
+/// FIFO (`O_NONBLOCK`), and its type and mode are read from the open handle, the file that is
+/// read. A link in the directories above the file is followed. Reading a regular file never
+/// waits, so `O_NONBLOCK` stays set. The buffer holds the whole file from the start, so no copy
+/// of the key is left behind when it grows.
+fn read_owned(path: &Path) -> Result<Vec<u8>, String> {
+    use std::io::Read as _;
+    use std::os::unix::fs::{OpenOptionsExt as _, PermissionsExt as _};
+
+    let mut file = std::fs::OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
+        .open(path)
+        .map_err(|error| match error.raw_os_error() {
+            Some(libc::ELOOP) => "it is a symbolic link; name the file itself".to_owned(),
+            _ => error.to_string(),
+        })?;
+    let opened = file.metadata().map_err(|error| error.to_string())?;
+    if !opened.is_file() {
+        return Err("it is no regular file".to_owned());
+    }
+    let mode = opened.permissions().mode() & 0o7777;
+    if mode != FILE_MODE {
+        return Err(format!(
+            "its permissions are {mode:o}, and the key's file is {FILE_MODE:o}: its owner's \
+             alone; chmod 600 it"
+        ));
+    }
+    let size = usize::try_from(opened.len()).map_err(|_| "it is too large".to_owned())?;
+    let mut bytes = Vec::with_capacity(size + 1);
+    file.read_to_end(&mut bytes)
+        .map_err(|error| error.to_string())?;
+
+    Ok(bytes)
+}
+
+/// The key in the file at `path`, of the vault's format, with a private key of its address and a
+/// profile the vault would make of it.
 fn read_key(path: &Path) -> Result<FileKey, Failure> {
     let invalid = |problem: String| {
         DELEGATED_KEY_FILE_INVALID.failure(format!(
@@ -137,9 +157,15 @@ fn read_key(path: &Path) -> Result<FileKey, Failure> {
         )));
     }
     let label = KeyLabel::parse(&file.label).map_err(invalid)?;
-    if file.chain_id.is_empty() || file.identity.is_empty() {
-        return Err(invalid("it names no chain or no identity".to_owned()));
-    }
+    let profile = Profile::delegated(
+        IdentityName::parse(&file.identity)
+            .map_err(|problem| invalid(format!("its identity: {problem}")))?,
+        DelegatedLabel::parse(&file.label)
+            .map_err(|problem| invalid(format!("its label: {problem}")))?,
+        Scope::new(&file.messages).map_err(|problem| invalid(format!("its scope: {problem}")))?,
+        ChainId::parse(&file.chain_id)
+            .map_err(|problem| invalid(format!("its chain: {problem}")))?,
+    );
     let is_lower_hex = file.private_key.len() == 64
         && file
             .private_key
@@ -159,12 +185,11 @@ fn read_key(path: &Path) -> Result<FileKey, Failure> {
     let key = FileKey {
         label,
         chain_id: file.chain_id.clone(),
-        address: Address::parse(&file.address)
-            .map_err(|problem| invalid(format!("its address: {problem}")))?,
         delegation: Delegation {
             identity: file.identity.clone(),
             messages: file.messages.clone(),
         },
+        profile,
         signing,
     };
     if key.public_key().address().as_str() != file.address {
@@ -176,6 +201,34 @@ fn read_key(path: &Path) -> Result<FileKey, Failure> {
     }
 
     Ok(key)
+}
+
+/// The vault's refusal as the signer port's failure: its code, which the port's list has, and
+/// its message.
+fn failure_of(refusal: Refusal) -> Failure {
+    let code: ErrorCode = match refusal.code {
+        RefusalCode::ApprovalInvalid => APPROVAL_INVALID,
+        RefusalCode::KeyForAnotherChain => KEY_FOR_ANOTHER_CHAIN,
+        RefusalCode::MessageNotShown => MESSAGE_NOT_SHOWN,
+        RefusalCode::GrantTooLong => GRANT_TOO_LONG,
+        RefusalCode::ApprovalOutOfScope => APPROVAL_OUT_OF_SCOPE,
+    };
+
+    code.failure(format!("{}; nothing was signed", refusal.detail))
+}
+
+/// The key the transaction of `to_sign` names as its fee's granter, in lower case: what stands
+/// for the active key the vault would hold. It is read in lower case so that the vault's check
+/// itself judges how the transaction writes it, as the vault does with a key it holds; none when
+/// the transaction names none that reads, which the vault's check then refuses.
+fn fee_granter(to_sign: &BytesToSign) -> Vec<xvault_aura::key::Address> {
+    SignDoc::decode(to_sign.bytes.as_slice())
+        .ok()
+        .and_then(|sign_doc| AuthInfo::decode(sign_doc.auth_info_bytes.as_ref()).ok())
+        .and_then(|auth_info| auth_info.fee)
+        .and_then(|fee| xvault_aura::key::Address::parse(&fee.granter.to_lowercase()).ok())
+        .into_iter()
+        .collect()
 }
 
 #[async_trait(?Send)]
@@ -223,7 +276,14 @@ impl Signer for DelegatedKeyFileSigner {
                 key.label, key.chain_id, other.chain_id
             )));
         }
-        check_delegated(&to_sign, &key.address, &key.delegation)?;
+        for checked in &to_sign {
+            let signer = VaultSigner {
+                public_key: xvault_aura::key::PublicKey::from_bytes(checked.public_key.as_bytes())
+                    .expect("a public key of x is a compressed secp256k1 key"),
+                sign_doc: checked.bytes.clone(),
+            };
+            check_delegated(signer, &key.profile, &fee_granter(checked)).map_err(failure_of)?;
+        }
 
         let signatures = to_sign
             .into_iter()

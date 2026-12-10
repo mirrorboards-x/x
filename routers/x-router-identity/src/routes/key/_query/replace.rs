@@ -14,17 +14,18 @@ use x_core::{
 use x_ports::chain::failures::NODE_ANSWER_UNREADABLE;
 use aura_chain_sdk::cosmos::bank::v1beta1::QuerySpendableBalanceByDenomRequest;
 use x_ports::chain::grants::{
-    DelegationGrants, GrantOnChain, expiration_of, limit_text, term_text,
+    DelegatedKey, DelegationGrants, GrantOnChain, delegated_keys_of, expiration_of, limit_text,
+    term_text,
 };
+use x_ports::signer::SignerRead;
 use x_ports::chain::identity::{IDENTITY_BY_ACTIVE_KEY, IDENTITY_BY_NAME};
 use x_ports::chain::{ChainError, ChainRead, Estimate, TxMessage};
 use x_ports::clock::UnixTime;
 
 use crate::ports::IdentityPortsRead;
 use crate::queries::{IDENTITY, SPENDABLE_BALANCE, is_identity_not_found};
-use crate::routes::key::_command::replace::{
-    MOVED_MESSAGE_GAS_EXPECTED, REPLACEMENT_GAS_EXPECTED, Role,
-};
+use crate::identity::Role;
+use crate::routes::key::_command::replace::{MOVED_MESSAGE_GAS_EXPECTED, REPLACEMENT_GAS_EXPECTED};
 /// The plan shares the request and the errors of its command.
 pub use crate::routes::key::_command::replace::{Error, Request};
 
@@ -43,17 +44,19 @@ pub struct Response {
     pub replaced_key_address: Option<String>,
     /// The address of the key that takes the role, `aura1…`.
     pub new_key_address: String,
-    /// What the first transaction sends the new key.
-    pub new_key_funds: Coin,
+    /// What the first transaction sends the new key, `--new-key-funds` in the network's fee
+    /// denomination.
+    pub sent_to_new_key: Coin,
     /// The gas the first transaction, the acting key's transfer, asks for.
     pub gas: SafeInteger,
     /// The fee of the first transaction.
     pub fee: Coin,
-    /// The second transaction, which offers and accepts the role and moves the grants.
-    pub replacement: Replacement,
+    /// The second transaction before it is signed, which offers and accepts the role and moves
+    /// the grants.
+    pub replacement_plan: Replacement,
     /// The grants of the delegated keys the new key gives again, with `--replaced-key` only: the
-    /// `GenericAuthorization` grants of each key that holds from the replaced key a fee allowance
-    /// for `MsgExec` alone. The replaced key revokes them.
+    /// `GenericAuthorization` grants of types of each key's scope, for each delegated key of the
+    /// identity on the signer's list of keys. The replaced key revokes them.
     pub moved_grants: Vec<MovedGrant>,
     /// The fee allowances of those keys the new key gives again, with what the plan read they
     /// may still pay and no term; the replaced key revokes them.
@@ -119,7 +122,7 @@ pub(crate) struct Planned {
 /// whole replacement would fail after the funding; it is left to end with the replaced key.
 pub const MOVED_GRANT_MARGIN_SECONDS: i64 = 600;
 
-/// What the replaced key moves, `DelegationGrants` of the delegations x gives, its grants that
+/// What the replaced key moves, `DelegationGrants` of the identity's delegated keys, its grants that
 /// end too soon apart, and the rest of its grants and allowances, which stay.
 struct Moved {
     delegations: DelegationGrants,
@@ -135,6 +138,7 @@ struct Moved {
 pub(crate) async fn planned(
     context: &CallContext,
     chain: &ChainRead,
+    signer: &dyn SignerRead,
     request: &Request,
 ) -> Result<Planned, Refused<Error>> {
     let network = chain.network()?;
@@ -205,7 +209,10 @@ pub(crate) async fn planned(
         }
     };
     let moved = match revoking {
-        Some(key) => Some(moved_of(chain, &key.address()).await?),
+        Some(key) => {
+            let delegated = delegated_keys_of(signer, &request.name).await?;
+            Some(moved_of(chain, &key.address(), &delegated).await?)
+        }
         None => None,
     };
     if let Some(moved) = &moved {
@@ -250,8 +257,9 @@ pub(crate) async fn planned(
         (Some(moved), Some(current)) => {
             if moved.delegations.pairs.is_empty() {
                 moving_steps.push(format!(
-                    "move no grant: {current} gives no delegated key a fee allowance for MsgExec \
-                     alone, the delegation x gives, so it signs nothing"
+                    "move no grant: {current} gives no grant or fee allowance to a delegated key \
+                     of `{}` on the signer's list of keys, so it signs nothing",
+                    request.name
                 ));
             }
             for pair in &moved.delegations.pairs {
@@ -274,15 +282,17 @@ pub(crate) async fn planned(
                         grant.granter
                     ));
                 }
-                let allowance = &pair.allowance;
+                let Some(allowance) = &pair.allowance else {
+                    continue;
+                };
                 messages.push(TxMessage::of(
                     &allowance.granted_by(&new_address, allowance.spend_limit.clone()),
                 ));
                 messages.push(TxMessage::of(&allowance.revoked()));
                 let left = limit_text(&allowance.spend_limit);
                 moving_steps.push(format!(
-                    "pay the fees of {}'s MsgExec from the new key up to what the chain shows is \
-                     left now, {}, without a term, and revoke the fee allowance of {}",
+                    "pay the fees of {} from the new key up to what the chain shows is left now, \
+                     {}, without a term, and revoke the fee allowance of {}",
                     allowance.grantee,
                     left.clone().unwrap_or_else(|| "without a limit".to_owned()),
                     allowance.granter
@@ -304,14 +314,16 @@ pub(crate) async fn planned(
             }
             for grant in &moved.delegations.untouched_grants {
                 moving_steps.push(format!(
-                    "leave untouched the grant of {} to {}, which is no delegation x gives",
+                    "leave the grant of {} to {} with the replaced key: it is no grant of a type of the scope \
+                     of a delegated key of the identity on the signer's list of keys",
                     grant.described(),
                     grant.grantee
                 ));
             }
             for allowance in &moved.delegations.untouched_allowances {
                 moving_steps.push(format!(
-                    "leave untouched the fee allowance of {}, which is no delegation x gives",
+                    "leave the fee allowance of {} with the replaced key: it is no allowance of a delegated \
+                     key of the identity on the signer's list of keys, or of a shape x does not read",
                     allowance.grantee
                 ));
             }
@@ -389,10 +401,10 @@ pub(crate) async fn planned(
         controller: controller_address.to_string(),
         replaced_key_address: replaced,
         new_key_address: new_address.to_string(),
-        new_key_funds: sent.clone(),
+        sent_to_new_key: sent.clone(),
         gas: SafeInteger::try_from(funding.gas_wanted())?,
         fee: funding.fee().clone(),
-        replacement: Replacement {
+        replacement_plan: Replacement {
             signers: signers.iter().map(ToString::to_string).collect(),
             gas: SafeInteger::try_from(estimate.gas_wanted())?,
             fee: estimate.fee().clone(),
@@ -503,10 +515,15 @@ async fn refuse_an_active_key_in_use(
     }
 }
 
-/// The delegations x gives of the replaced key `current`, without the grants that end within
+/// The delegations of the replaced key `current` to `delegated`, the identity's delegated keys
+/// on the signer's list of keys, without the grants that end within
 /// [`MOVED_GRANT_MARGIN_SECONDS`] of the chain's last block.
-async fn moved_of(chain: &ChainRead, current: &Address) -> Result<Moved, Failure> {
-    let mut delegations = chain.delegation_grants_of(current).await?;
+async fn moved_of(
+    chain: &ChainRead,
+    current: &Address,
+    delegated: &[DelegatedKey],
+) -> Result<Moved, Failure> {
+    let mut delegations = chain.delegation_grants_of(current, delegated).await?;
     let last_block = chain.last_block_time().await?;
     let latest = UnixTime {
         seconds: last_block.seconds + MOVED_GRANT_MARGIN_SECONDS,
@@ -528,9 +545,10 @@ async fn moved_of(chain: &ChainRead, current: &Address) -> Result<Moved, Failure
     })
 }
 
-/// `new_key_in_use` when the chain would refuse a grant moved to the new key after the funding:
-/// a delegated key of a moved grant is the new key itself (a granter grants no grant to itself),
-/// or the new key gives a moved delegated key a fee allowance already (a pair holds one).
+/// `new_key_in_use` when the chain would refuse an allowance moved to the new key after the
+/// funding: the new key gives a moved delegated key a fee allowance already, and a pair holds one.
+/// The new key is never itself a moved delegated key: a delegated key is no new key
+/// (`new_key_delegated`).
 async fn refuse_what_the_new_key_holds(
     chain: &ChainRead,
     request: &Request,
@@ -541,18 +559,9 @@ async fn refuse_what_the_new_key_holds(
         .delegations
         .pairs
         .iter()
+        .filter(|pair| pair.allowance.is_some())
         .map(|pair| &pair.grantee)
         .collect();
-    if grantees.contains(&new_key) {
-        return Err(Error::NewKeyInUse {
-            reason: format!(
-                "`{}` ({new_key}) holds a delegation of the replaced key, which it would give \
-                 itself; the chain refuses a grant from a key to itself",
-                request.new_key
-            ),
-        }
-        .into());
-    }
     let given = chain
         .allowances_of_granter(new_key)
         .await
@@ -652,5 +661,7 @@ pub async fn handler(
     ports: &IdentityPortsRead,
     request: Request,
 ) -> Result<Response, Refused<Error>> {
-    Ok(planned(context, &ports.chain, &request).await?.plan)
+    Ok(planned(context, &ports.chain, &*ports.signer, &request)
+        .await?
+        .plan)
 }

@@ -5,6 +5,7 @@ use x_core::plan::refuse_a_changed_plan;
 use x_core::{CallContext, DecimalString, ErrorKind, Failure, KeyLabel, Transaction};
 use x_ports::chain::{Chain, ChainError};
 
+use crate::identity::Role;
 use crate::ports::IdentityPorts;
 use crate::queries::ERRORS;
 use crate::routes::key::_query::replace::{PlannedReplacement, planned};
@@ -39,26 +40,6 @@ pub const REPLACEMENT_GAS_EXPECTED: u64 = 150_000;
 /// replacement of an active key with one grant and one allowance asks for 465 000 gas.
 pub const MOVED_MESSAGE_GAS_EXPECTED: u64 = 40_000;
 
-/// The role of a key of an identity.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, Serialize, ToSchema)]
-#[schema(as = IdentityKeyRole)]
-#[serde(rename_all = "snake_case")]
-pub enum Role {
-    /// The key that acts for the identity and grants its delegated keys.
-    Active,
-    /// The key that replaces the identity's keys; a top-level identity's only.
-    Control,
-}
-
-impl Role {
-    pub fn name(self) -> &'static str {
-        match self {
-            Self::Active => "active",
-            Self::Control => "control",
-        }
-    }
-}
-
 /// The command and its plan take this request.
 #[derive(Debug, Deserialize, ToSchema, OperationRequest)]
 #[schema(as = IdentityKeyReplaceRequest)]
@@ -76,8 +57,9 @@ pub struct Request {
     /// second transaction needs.
     pub new_key_funds: DecimalString,
     /// The label of the identity's current active key, for the active role only: the new key
-    /// then gives again the delegations x gives (the grants of each delegated key that holds
-    /// from it a fee allowance for `MsgExec` alone, and that allowance), and this key revokes
+    /// then gives again the delegations of the identity's delegated keys on the signer's list of
+    /// keys (their `GenericAuthorization` grants of types of their scope and their fee
+    /// allowances), and this key revokes
     /// them, signing the second transaction when it is not the acting key. Without it nothing
     /// moves: every grant stays with the replaced key, as when it is lost or compromised.
     pub replaced_key: Option<KeyLabel>,
@@ -188,7 +170,8 @@ pub enum Error {
 /// the identity's controller, sends the new key its funds, which create its account. The second,
 /// once the first is in a block, is one transaction of several signers, the controller first,
 /// which pays: `MsgOfferKey` of the controller and `MsgAcceptKey` of the new key, and for the
-/// active role with `--replaced-key` the delegations x gives of the current active key given
+/// active role with `--replaced-key` the delegations of the current active key to the identity's
+/// delegated keys on the signer's list of keys given
 /// again by the new key and revoked by the current one. The command computes its plan as the
 /// plan query does and signs the fees that plan shows; with the digest of the plan the person
 /// saw, a plan that changed since is `plan_changed` and nothing is signed.
@@ -198,7 +181,7 @@ pub async fn handler(
     ports: &IdentityPorts,
     request: Request,
 ) -> Result<Response, Refused<Error>> {
-    let planned = planned(context, &ports.chain.reading(), &request).await?;
+    let planned = planned(context, &ports.chain.reading(), &*ports.signer, &request).await?;
     refuse_a_changed_plan(&planned.plan, request.plan_digest.as_ref())?;
     let acting = context.required_acting_key()?;
 

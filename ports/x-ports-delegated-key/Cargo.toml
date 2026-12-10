@@ -14,15 +14,21 @@ workspace = true
 
 [dependencies]
 async-trait = "0.1"
-# The transaction it approves: its body, auth info and the messages of its MsgExec.
+# The fee granter of the transaction it approves, the key its messages act for.
 aura-chain-sdk = { path = "../../../../mirrorboards-aura/aura-chain-sdk/rs" }
 hex = "0.4"
 # secp256k1 over SHA-256, RFC 6979, low s: the signature of decision X-12.
 k256 = { version = "0.14", default-features = false, features = ["ecdsa", "sha256"] }
+# The file is opened without following a link and without waiting on a FIFO (O_NOFOLLOW,
+# O_NONBLOCK).
+libc = "0.2"
 prost = "0.13"
 serde_json = "1"
 x-core = { path = "../../framework/x-core" }
 x-ports = { path = "../../framework/x-ports" }
+# The vault's own check of what a delegated key signs without asking (xvault-spec XV-61) and the
+# profile it checks against, from the mirror, never copied: one source of the rules (X-32).
+xvault-aura = { path = "../../../../mirrorboards-xvault/xvault/framework/xvault-aura" }
 # The file's format, only from the vault's own client in the mirror (decision X-26), never
 # copied: `DelegatedKeyFile` and its format's name.
 xvault-client = { path = "../../../../mirrorboards-xvault/xvault/clients/xvault-client" }

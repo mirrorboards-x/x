@@ -12,19 +12,19 @@
         "send `bob` (aura1lm34hgxcg0pmxhvghyg65axhhqj4u3kxqczcd4) 1000000 uakt, which creates its account, and pay a fee of 3750 uakt for 150000 gas, signed by `alice`",
         "then, in a second transaction, offer aura1lm34hgxcg0pmxhvghyg65axhhqj4u3kxqczcd4 (`bob`) the active key of `acme` and accept it with its signature, in place of aura1dp3qa77cvdc6rzytlu96aftw7exzp0ekrzz07u",
         "let aura1urk6zxq4kfhfhskhcdkggfnedcvecusjmftk26 send /aura.service.v1.MsgCreateService as the new key, until revoked, and revoke the same grant of aura1dp3qa77cvdc6rzytlu96aftw7exzp0ekrzz07u",
-        "pay the fees of aura1urk6zxq4kfhfhskhcdkggfnedcvecusjmftk26's MsgExec from the new key up to what the chain shows is left now, 5000000uakt, without a term, and revoke the fee allowance of aura1dp3qa77cvdc6rzytlu96aftw7exzp0ekrzz07u",
+        "pay the fees of aura1urk6zxq4kfhfhskhcdkggfnedcvecusjmftk26 from the new key up to what the chain shows is left now, 5000000uakt, without a term, and revoke the fee allowance of aura1dp3qa77cvdc6rzytlu96aftw7exzp0ekrzz07u",
         "pay a fee of 11625 uakt for 465000 gas for the second transaction, which `alice` and `bob` sign; `alice`, the first, pays it",
         "from then on, the delegated keys whose grants moved act for `acme` through the new key"
       ],
       "consent": "required",
-      "digest": "bdefda5b343ef9cb38d53e90e39fe03cd370e0980fc45857890ce054dd468c54"
+      "digest": "0ad46a7b79ca51088f90d99d8de26642ecb4ee3293b93786d6a7f251f09e9f74"
     },
     "name": "acme",
     "role": "active",
     "controller": "aura1dp3qa77cvdc6rzytlu96aftw7exzp0ekrzz07u",
     "replaced_key_address": "aura1dp3qa77cvdc6rzytlu96aftw7exzp0ekrzz07u",
     "new_key_address": "aura1lm34hgxcg0pmxhvghyg65axhhqj4u3kxqczcd4",
-    "new_key_funds": {
+    "sent_to_new_key": {
       "denom": "uakt",
       "amount": "1000000"
     },
@@ -33,7 +33,7 @@
       "denom": "uakt",
       "amount": "3750"
     },
-    "replacement": {
+    "replacement_plan": {
       "signers": [
         "alice",
         "bob"

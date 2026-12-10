@@ -7,6 +7,7 @@
 allowances:
   - granter: aura1dp3qa77cvdc6rzytlu96aftw7exzp0ekrzz07u
     grantee: aura1urk6zxq4kfhfhskhcdkggfnedcvecusjmftk26
+    allowance: /cosmos.feegrant.v1beta1.AllowedMsgAllowance
     spend_limit: 5000000uakt
     expiration: kind: until_revoked
     allowed_messages: /cosmos.authz.v1beta1.MsgExec

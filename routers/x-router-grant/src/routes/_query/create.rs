@@ -1,18 +1,16 @@
 use korea_core::neutral::{PlanWithConsent, Refused, operation};
 use serde::Serialize;
 use utoipa::ToSchema;
-use aura_chain_sdk::aura::identity::v1::QueryIdentityByActiveKeyRequest;
-use x_core::{Address, CallContext, Coin, Failure, GrantExpiration, SafeInteger};
+use x_core::{CallContext, Coin, Failure, GrantExpiration, SafeInteger};
 use x_ports::chain::grants::{
     allowance_for_exec, coins_text, expiration_of, generic_grant, limit_text, term_text,
 };
-use x_ports::chain::identity::{IDENTITY_BY_ACTIVE_KEY, IDENTITY_NOT_FOUND};
-use x_ports::chain::{ChainError, ChainRead, Estimate, TxMessage};
+use x_ports::chain::{ChainRead, Estimate, TxMessage};
 use x_ports::clock::Clock;
 use x_ports::signer::SignerRead;
 
 use crate::grant::{
-    Allowance, address_of, expiration_from, queued_expiration, spend_limit_of,
+    Allowance, address_of, expiration_from, identity_acting_as, queued_expiration, spend_limit_of,
 };
 use crate::ports::GrantPortsRead;
 /// The plan shares the request and the errors of its command.
@@ -73,9 +71,15 @@ pub(crate) async fn planned(
     let expiration = expiration_from(request.expires.as_deref(), clock.now())
         .map_err(|reason| Error::ExpiresInvalid { reason })?;
 
+    if acting.delegated.is_some() {
+        return Err(Error::ActingKeyDelegated {
+            label: acting.label.to_string(),
+        }
+        .into());
+    }
     let identity = match identity_acting_as(chain, &granter).await? {
-        Some(identity) if acting.delegated.is_none() => identity,
-        _ => {
+        Some(identity) => identity,
+        None => {
             return Err(Error::NotActiveKey {
                 reason: format!(
                     "the acting key `{}` ({granter}) is the active key of no identity: only an \
@@ -116,14 +120,19 @@ pub(crate) async fn planned(
     }
 
     let existing = chain
-        .allowances_of_grantee(&grantee)
+        .allowance_of_pair(&granter, &grantee)
         .await
-        .map_err(Failure::from)?
-        .into_iter()
-        .find(|allowance| allowance.granter == granter);
+        .map_err(Failure::from)?;
     if let Some(existing) = &existing {
-        let last_block = chain.last_block_time().await?;
-        if let Some(queued) = queued_expiration(existing, last_block) {
+        if !existing.readable {
+            return Err(Error::AllowanceUnreadable {
+                granter: granter.to_string(),
+                grantee: grantee.to_string(),
+                allowance: existing.allowance.type_url.clone(),
+            }
+            .into());
+        }
+        if let Some(queued) = queued_expiration(existing) {
             return Err(Error::AllowanceExpiryPending {
                 granter: granter.to_string(),
                 grantee: grantee.to_string(),
@@ -161,8 +170,9 @@ pub(crate) async fn planned(
     steps.push(format!(
         "pay up to {spend_limit} of the fees of `{label}`'s MsgExec, without a term: the grants \
          above carry the delegation's. x cannot read the chain's queue of fee allowance \
-         expirations: if an allowance of this pair with a term was revoked before, the chain may \
-         still delete this allowance at that term"
+         expirations: if an allowance of this pair with an expiration was revoked before, the \
+         chain may still delete this allowance when an end-of-block cleanup takes that \
+         expiration"
     ));
 
     let estimate = chain
@@ -195,24 +205,6 @@ pub(crate) async fn planned(
         messages,
         estimate,
     })
-}
-
-/// The name of the identity whose active key is `key`, or `None` when it is the active key of
-/// none.
-async fn identity_acting_as(chain: &ChainRead, key: &Address) -> Result<Option<String>, Failure> {
-    let query = QueryIdentityByActiveKeyRequest {
-        address: key.to_string(),
-    };
-
-    match chain.query(IDENTITY_BY_ACTIVE_KEY, &query).await {
-        Ok(found) => Ok(found.identity.map(|identity| identity.name)),
-        Err(ChainError::Refused(refusal))
-            if refusal.is_not_found() || refusal.registered_in(&[IDENTITY_NOT_FOUND]).is_some() =>
-        {
-            Ok(None)
-        }
-        Err(error) => Err(error.into()),
-    }
 }
 
 /// The plan of `grant create`: the types of the delegated key's scope, until when, the

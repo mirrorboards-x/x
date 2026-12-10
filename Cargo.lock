@@ -3053,6 +3053,7 @@ dependencies = [
  "futures",
  "hex",
  "k256",
+ "libc",
  "pbjson-types",
  "prost",
  "serde_json",
@@ -3060,6 +3061,7 @@ dependencies = [
  "x-core",
  "x-ports",
  "x-ports-conformance",
+ "xvault-aura",
  "xvault-client",
  "zeroize",
 ]

@@ -1757,15 +1757,28 @@ fn replace(name: &str, role: &str, key: &str, new_key: &str, fields: Value) -> C
     )
 }
 
-/// A signer of `alice`, `bob`, `carol`, `dave` and the delegated key `release` of `acme`.
+/// A signer of `alice`, `bob`, `carol`, `dave`, the delegated key `release` of `acme`, which may
+/// create services, and the delegated key `deploy` of `beta-team`, which may create services and
+/// send coins.
 fn four_keys() -> SubstituteSigner {
-    SubstituteSigner::with_keys(&["alice", "bob", "carol", "dave"]).delegating(
-        ExampleWorld::DELEGATED_KEY,
-        Delegation {
-            identity: "acme".to_owned(),
-            messages: vec![CREATE_SERVICE.to_owned()],
-        },
-    )
+    SubstituteSigner::with_keys(&["alice", "bob", "carol", "dave"])
+        .delegating(
+            ExampleWorld::DELEGATED_KEY,
+            Delegation {
+                identity: "acme".to_owned(),
+                messages: vec![CREATE_SERVICE.to_owned()],
+            },
+        )
+        .delegating(
+            "deploy",
+            Delegation {
+                identity: "beta-team".to_owned(),
+                messages: vec![
+                    CREATE_SERVICE.to_owned(),
+                    "/cosmos.bank.v1beta1.MsgSend".to_owned(),
+                ],
+            },
+        )
 }
 
 /// The world's ports with the signer of [`four_keys`].
@@ -1887,9 +1900,10 @@ async fn allowances_of(world: &ExampleWorld, granter: &str) -> Vec<(String, Stri
 
 /// The active key of `acme`, its control key too, is replaced by `bob` in two transactions: the
 /// first funds `bob`, the second, of `alice` and `bob`, offers and accepts the role and, with
-/// `--replaced-key alice`, moves the delegation x gives `release` to `bob`: its grant, and its
-/// allowance with what is left of its limit and no term. `alice`'s grant to `dave`, which is no
-/// delegation x gives (`dave` holds no allowance for `MsgExec` alone), stays with `alice`. The
+/// `--replaced-key alice`, moves the delegation of `release`, a delegated key of `acme` on the
+/// signer's list, to `bob`: its grant of a type of its scope, and its allowance with what is left
+/// of its limit and no term. `alice`'s grant to `dave`, no delegated key, and its grant to
+/// `release` of a type outside the scope stay with `alice`, and the plan lists them. The
 /// delegated key then acts for `bob`, read from the chain, and `bob`'s allowance pays its fee.
 #[scenario]
 async fn an_active_key_s_replacement_moves_its_grants_and_the_delegated_key_acts_for_the_new_key() {
@@ -1898,6 +1912,9 @@ async fn an_active_key_s_replacement_moves_its_grants_and_the_delegated_key_acts
     let release = substitute_public_key(ExampleWorld::DELEGATED_KEY).address();
     let dave = substitute_public_key("dave").address();
     world.node.set_grant(&alice, &dave, CREATE_SERVICE, None);
+    world
+        .node
+        .set_grant(&alice, &release, "/cosmos.bank.v1beta1.MsgSend", None);
     let before = delegated_creates(&world, ExampleWorld::DELEGATED_KEY, "acme", "before")
         .await
         .unwrap();
@@ -1908,6 +1925,33 @@ async fn an_active_key_s_replacement_moves_its_grants_and_the_delegated_key_acts
         .unwrap();
     let left = format!("{}uakt", ExampleWorld::DELEGATED_SPEND_LIMIT - fee_paid);
 
+    let plan = flow
+        .call(options(
+            "identity.key.query.replace",
+            json!({"name": "acme", "role": "active", "new_key": "bob",
+                   "new_key_funds": "1000000", "replaced_key": "alice"}),
+            Some("alice"),
+            Consent::NobodyToAsk,
+        ))
+        .await
+        .unwrap();
+    let stays: Vec<&str> = plan["plan"]["steps"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|step| step.as_str())
+        .filter(|step| step.starts_with("leave the grant of"))
+        .collect();
+    assert!(
+        stays.iter().any(|step| step.contains(&dave.to_string())),
+        "{stays:?}"
+    );
+    assert!(
+        stays
+            .iter()
+            .any(|step| step.contains("MsgSend") && step.contains(&release.to_string())),
+        "{stays:?}"
+    );
     let replaced = flow
         .call(replace(
             "acme",
@@ -1926,7 +1970,13 @@ async fn an_active_key_s_replacement_moves_its_grants_and_the_delegated_key_acts
     assert_eq!(shown["identity"]["control_key"], json!(alice.to_string()));
     assert_eq!(
         grants_of(&world, "alice").await,
-        [(dave.to_string(), CREATE_SERVICE.to_owned())]
+        [
+            (dave.to_string(), CREATE_SERVICE.to_owned()),
+            (
+                release.to_string(),
+                "/cosmos.bank.v1beta1.MsgSend".to_owned()
+            ),
+        ]
     );
     assert_eq!(
         grants_of(&world, "bob").await,
@@ -1967,7 +2017,7 @@ async fn without_the_replaced_key_nothing_moves_and_the_plan_says_how_to_grant_a
         .unwrap();
 
     assert_eq!(plan["moved_grants"], json!([]));
-    assert_eq!(plan["replacement"]["signers"], json!(["alice", "bob"]));
+    assert_eq!(plan["replacement_plan"]["signers"], json!(["alice", "bob"]));
     assert!(
         plan["plan"]["steps"]
             .as_array()
@@ -2042,7 +2092,7 @@ async fn the_current_active_key_signs_third_and_revokes_its_grants() {
         .await
         .unwrap();
     assert_eq!(
-        plan["replacement"]["signers"],
+        plan["replacement_plan"]["signers"],
         json!(["alice", "dave", "carol"])
     );
     assert_eq!(plan["moved_grants"].as_array().unwrap().len(), 1);
@@ -2115,7 +2165,7 @@ async fn a_control_key_s_replacement_is_signed_by_the_old_and_the_new_control_ke
         .await
         .unwrap();
 
-    assert_eq!(plan["replacement"]["signers"], json!(["alice", "bob"]));
+    assert_eq!(plan["replacement_plan"]["signers"], json!(["alice", "bob"]));
     assert_eq!(plan["moved_grants"], json!([]));
     let shown = flow.call(show("acme")).await.unwrap();
     let alice = substitute_public_key("alice").address().to_string();
@@ -2276,39 +2326,14 @@ async fn after_the_funding_a_replacement_that_cannot_go_says_the_new_key_holds_i
     );
 }
 
-/// The chain would refuse a moved delegation after the funding when the new key is itself a
-/// delegated key of the replaced key (a key grants nothing to itself), or gives a moved delegated
-/// key a fee allowance already (a pair holds one); the plan refuses both first.
+/// The chain would refuse a moved allowance after the funding when the new key gives a moved
+/// delegated key a fee allowance already (a pair holds one); the plan refuses it first.
 #[scenario]
-async fn a_new_key_that_holds_or_gives_a_moved_delegation_is_refused() {
+async fn a_new_key_that_gives_a_moved_delegation_an_allowance_is_refused() {
     let exec = ["/cosmos.authz.v1beta1.MsgExec".to_owned()];
-    let alice = substitute_public_key("alice").address();
     let dave = substitute_public_key("dave").address();
     let release = substitute_public_key(ExampleWorld::DELEGATED_KEY).address();
     let with_alice = json!({"replaced_key": "alice"});
-
-    let (holding, flow) = world_of_four();
-    holding.node.set_grant(&alice, &dave, CREATE_SERVICE, None);
-    holding
-        .node
-        .set_allowance(&alice, &dave, &[("uakt", 1_000)], None, &exec);
-    let holds = flow
-        .call(replace(
-            "acme",
-            "active",
-            "alice",
-            "dave",
-            with_alice.clone(),
-        ))
-        .await
-        .unwrap_err();
-    assert_eq!(holds.code, "new_key_in_use", "{}", holds.message);
-    assert!(
-        holds.message.contains("holds a delegation"),
-        "{}",
-        holds.message
-    );
-    assert_eq!(changing_calls(&holding), 0);
 
     let (giving, flow) = world_of_four();
     giving

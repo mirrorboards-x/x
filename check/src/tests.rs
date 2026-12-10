@@ -605,15 +605,22 @@ pub const TESTS: &[ListedTest] = &[
                    `--grantee` do terminu albo do odwołania i allowance dla jego `MsgExec` bez \
                    terminu, a klucz delegowany działa przez nie, dopóki zegar hosta nie minie \
                    terminu; zły adres, adres bez klucza delegowanego tej tożsamości, klucz \
-                   aktywny żadnej tożsamości, limit spoza denominacji opłat i zły albo miniony \
-                   termin to odmowa przed podpisem. Allowance pary, które łańcuch pokazuje \
-                   z terminem, którego nie minął, to `allowance_expiry_pending` dla `grant \
-                   create` i `grant renew`, a po nim nadane od nowa allowance przeżywa stary \
-                   termin. `grant renew` nadaje od nowa tylko delegacje, które daje `x`, \
-                   i wymienia resztę jako nietkniętą, `grant revoke` odwołuje grant typem jego \
-                   wiadomości, nigdy typem autoryzacji, zostawia ten, którego typu `x` nie \
-                   wyprowadzi, a bez niczego do odwołania oba to `grant_not_found`; `grant list` \
-                   wypisuje jedną stronę.",
+                   delegowany innej tożsamości albo z pustym zakresem, klucz aktywny żadnej \
+                   tożsamości, działający klucz delegowany, limit spoza denominacji opłat i zły \
+                   albo miniony termin to odmowa przed podpisem, także w `grant renew` \
+                   i `grant revoke`. Allowance pary, które łańcuch pokazuje z jakimkolwiek \
+                   terminem, także minionym, to `allowance_expiry_pending` dla `grant create` \
+                   i `grant renew`, a nadane od nowa, gdy łańcuch już go nie pokazuje, przeżywa \
+                   stary termin. Allowance obcego kształtu od innego grantera nie przeszkadza \
+                   `grant create`, a `grant list` pokazuje je z terminem `unknown`; takie \
+                   allowance tej pary to `allowance_unreadable`. `grant renew` nadaje od nowa \
+                   tylko delegacje kluczy delegowanych tożsamości z listy kluczy podpisu, granty \
+                   typów z ich zakresu, i wymienia resztę, także grant klucza spoza listy i typu \
+                   spoza zakresu, jako nietkniętą; `grant revoke` odwołuje grant typem jego \
+                   wiadomości, także `DepositAuthorization` typem `MsgAccountDeposit`, nigdy \
+                   typem autoryzacji, zostawia ten, którego typu `x` nie wyprowadzi, a jego plan \
+                   ostrzega przed terminem allowance w kolejce; bez niczego do odwołania oba to \
+                   `grant_not_found`; `grant list` wypisuje jedną stronę.",
         level: 1,
         decisions: &["X-30"],
         places: &[
@@ -645,20 +652,35 @@ pub const TESTS: &[ListedTest] = &[
                 file: "routers/x-router-grant/tests/scenarios.rs",
                 name: "renew_and_revoke_touch_only_what_they_can_name",
             },
+            Place::Scenario {
+                file: "routers/x-router-grant/tests/scenarios.rs",
+                name: "renew_and_revoke_refuse_what_does_not_check",
+            },
+            Place::Scenario {
+                file: "routers/x-router-grant/tests/scenarios.rs",
+                name: "an_allowance_of_a_shape_x_does_not_read_breaks_neither_create_nor_list",
+            },
+            Place::Scenario {
+                file: "routers/x-router-grant/tests/scenarios.rs",
+                name: "a_revocation_of_an_allowance_with_an_expiration_warns_of_the_queue",
+            },
         ],
     },
     ListedTest {
         number: 20,
         sentence: "Wymiana klucza tożsamości: pierwsza transakcja zasila nowy klucz, a druga, \
                    kilku stron z kontrolerem na początku, oferuje i przyjmuje rolę; w roli \
-                   aktywnej z `--replaced-key` nowy klucz nadaje od nowa delegacje, które daje \
-                   `x`, allowance z limitem, który zostaje, i bez terminu, a bieżący klucz, \
-                   który podpisuje jako trzeci, gdy nie jest kontrolerem, je odwołuje, zostawiając \
-                   resztę i granty kończące się w ciągu marginesu; klucz delegowany działa potem \
-                   za nowy klucz. Bez `--replaced-key` nic się nie przenosi, a plan mówi, jak \
+                   aktywnej z `--replaced-key` nowy klucz nadaje od nowa delegacje kluczy \
+                   delegowanych tożsamości z listy kluczy podpisu, granty typów z ich zakresu \
+                   i allowance z limitem, który zostaje, i bez terminu, a bieżący klucz, który \
+                   podpisuje jako trzeci, gdy nie jest kontrolerem, je odwołuje, zostawiając \
+                   resztę, także grant klucza spoza listy i typu spoza zakresu, którą plan \
+                   wymienia, i granty kończące się w ciągu marginesu; klucz delegowany działa \
+                   potem za nowy klucz. Bez `--replaced-key` nic się nie przenosi, a plan mówi, jak \
                    nadać granty od nowa. Wymiana klucza kontrolnego nie przenosi grantów. \
                    `--replaced-key` innego klucza albo w roli kontrolnej to \
-                   `replaced_key_invalid`; nowy klucz, który ma albo daje przenoszoną delegację, \
+                   `replaced_key_invalid`; nowy klucz, który daje allowance przenoszonej \
+                   delegacji, \
                    środki kontrolera poniżej środków i obu opłat i każda inna odmowa planu \
                    przychodzą przed podpisem; po pierwszej transakcji symulacja ponad założenie \
                    planu i odmowa drugiej mówią, że nowy klucz ma już środki.",
@@ -679,7 +701,7 @@ pub const TESTS: &[ListedTest] = &[
             },
             Place::Scenario {
                 file: "routers/x-router-identity/tests/scenarios.rs",
-                name: "a_new_key_that_holds_or_gives_a_moved_delegation_is_refused",
+                name: "a_new_key_that_gives_a_moved_delegation_an_allowance_is_refused",
             },
             Place::Scenario {
                 file: "routers/x-router-identity/tests/scenarios.rs",
@@ -702,16 +724,18 @@ pub const TESTS: &[ListedTest] = &[
     ListedTest {
         number: 21,
         sentence: "Klucz delegowany z pliku: zły plik (brak, pusta nazwa, dowiązanie \
-                   symboliczne, prawa szersze niż `0600`, inny format, pole spoza formatu, zła \
-                   etykieta, zły klucz prywatny, adres innego klucza) to \
-                   `delegated_key_file_invalid` przy każdym wywołaniu portu; lista kluczy to \
-                   klucz pliku z jego łańcuchem i zakresem; podpisana jest tylko transakcja \
-                   w kształcie XV-61, także z memo i `timeout_height`, a każde odstępstwo, także \
-                   niekanoniczne bajty treści, `auth_info`, `MsgExec` albo wiadomości w nim \
-                   i granter opłaty wielkimi literami, to `approval_out_of_scope`, inny łańcuch \
-                   `key_for_another_chain`; port przechodzi zestaw zgodności podpisu jako podpis \
-                   jednego klucza, a terminal z `X_DELEGATED_KEY_FILE` podpisuje tylko nim \
-                   i wysyła nim transakcję.",
+                   symboliczne, FIFO, prawa inne niż dokładnie `0600`, inny format, pole spoza \
+                   formatu, zła etykieta, pusta tożsamość, zakres, z którego skarbiec nie zrobi \
+                   klucza delegowanego, zły klucz prywatny, adres innego klucza) to \
+                   `delegated_key_file_invalid` przy każdym wywołaniu portu, także przy \
+                   zatwierdzeniu, a dowiązanie w katalogu nad plikiem nie; lista kluczy to klucz \
+                   pliku z jego łańcuchem i zakresem; podpisana jest tylko transakcja w kształcie \
+                   XV-61, także z memo i `timeout_height`, a każde odstępstwo, także wiadomość \
+                   z ID-67, `MsgExec` w `MsgExec`, niekanoniczne bajty i adresy i granter opłaty \
+                   wielkimi literami, odrzuca sprawdzenie samego skarbca z jego kodem \
+                   i komunikatem, inny łańcuch to `key_for_another_chain`; port przechodzi \
+                   zestaw zgodności podpisu jako podpis jednego klucza, a terminal \
+                   z `X_DELEGATED_KEY_FILE` podpisuje tylko nim i wysyła nim transakcję.",
         level: 2,
         decisions: &["X-32", "X-18"],
         places: &[
@@ -729,15 +753,19 @@ pub const TESTS: &[ListedTest] = &[
             },
             Place::Test {
                 file: "ports/x-ports-delegated-key/tests/delegated.rs",
-                name: "every_other_transaction_is_approval_out_of_scope",
+                name: "every_other_transaction_is_refused_with_the_vault_s_code",
             },
             Place::Test {
                 file: "ports/x-ports-delegated-key/tests/delegated.rs",
-                name: "a_tip_or_another_signer_in_the_auth_info_is_approval_out_of_scope",
+                name: "a_tip_or_another_signer_in_the_auth_info_is_refused_with_the_vault_s_code",
             },
             Place::Test {
                 file: "ports/x-ports-delegated-key/tests/delegated.rs",
                 name: "another_chain_is_key_for_another_chain_and_another_key_key_not_found",
+            },
+            Place::Test {
+                file: "ports/x-ports-delegated-key/tests/delegated.rs",
+                name: "an_address_inside_a_message_of_the_scope_is_canonical",
             },
             Place::Test {
                 file: "ports/x-ports-delegated-key/tests/conformance.rs",
@@ -745,11 +773,11 @@ pub const TESTS: &[ListedTest] = &[
             },
             Place::Test {
                 file: "ports/x-ports-delegated-key/tests/delegated.rs",
-                name: "non_canonical_bytes_and_an_upper_case_fee_granter_are_approval_out_of_scope",
+                name: "non_canonical_bytes_and_an_upper_case_fee_granter_are_refused_with_the_vault_s_code",
             },
             Place::Test {
                 file: "ports/x-ports-delegated-key/tests/delegated.rs",
-                name: "a_symbolic_link_or_an_empty_name_is_delegated_key_file_invalid",
+                name: "a_symbolic_link_a_fifo_or_an_empty_name_is_delegated_key_file_invalid",
             },
             Place::Test {
                 file: "hosts/x-host-terminal/tests/process.rs",

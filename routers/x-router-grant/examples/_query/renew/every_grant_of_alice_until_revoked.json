@@ -6,11 +6,11 @@
     "plan": {
       "steps": [
         "let aura1urk6zxq4kfhfhskhcdkggfnedcvecusjmftk26 send /aura.service.v1.MsgCreateService as aura1dp3qa77cvdc6rzytlu96aftw7exzp0ekrzz07u again, until revoked",
-        "revoke the fee allowance of aura1urk6zxq4kfhfhskhcdkggfnedcvecusjmftk26, which may still pay 5000000uakt, and grant it again to pay up to 7000000uakt of its MsgExec, without a term",
+        "revoke the fee allowance of aura1urk6zxq4kfhfhskhcdkggfnedcvecusjmftk26, which may still pay 5000000uakt, and grant it again to pay up to 7000000uakt, without a term",
         "pay a fee of 6750 uakt for 270000 gas, signed by `alice`"
       ],
       "consent": "required",
-      "digest": "4705c7f7d44fc8b25b08f578f927a9ed73b040c967242b6cde5112188e05d576"
+      "digest": "65d703e8c0f6cba78effc4c26135b8ca51acd327011c189227329a7cfe4fd7e0"
     },
     "granter": "aura1dp3qa77cvdc6rzytlu96aftw7exzp0ekrzz07u",
     "grants": [
@@ -28,6 +28,7 @@
       {
         "granter": "aura1dp3qa77cvdc6rzytlu96aftw7exzp0ekrzz07u",
         "grantee": "aura1urk6zxq4kfhfhskhcdkggfnedcvecusjmftk26",
+        "allowance": "/cosmos.feegrant.v1beta1.AllowedMsgAllowance",
         "spend_limit": "7000000uakt",
         "expiration": {
           "kind": "until_revoked"

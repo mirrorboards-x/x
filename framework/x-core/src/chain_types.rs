@@ -42,4 +42,6 @@ pub enum GrantExpiration {
     UntilRevoked,
     /// The grant ends at `time`, RFC 3339 in UTC, e.g. `2027-01-10T00:00:00.000000000Z`.
     At { time: String },
+    /// x does not read the shape of the grant, so it does not know whether or when it ends.
+    Unknown,
 }

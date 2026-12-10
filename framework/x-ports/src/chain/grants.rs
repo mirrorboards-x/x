@@ -10,6 +10,7 @@
 //! allowance the pair holds then, one granted after the revocation too (x-spec, the substitute
 //! node). The term of a delegation is the term of its `authz` grants.
 
+use aura_chain_sdk::aura::escrow::v1::{DepositAuthorization, MsgAccountDeposit};
 use aura_chain_sdk::cosmos::authz::v1beta1::{
     GenericAuthorization, Grant, GrantAuthorization, MsgExec, MsgGrant, MsgRevoke,
     QueryGranteeGrantsRequest, QueryGranteeGrantsResponse, QueryGranterGrantsRequest,
@@ -30,6 +31,7 @@ use x_core::{Address, Failure, GrantExpiration};
 use super::failures::NODE_ANSWER_UNREADABLE;
 use super::{ChainError, ChainRead, QueryMethod, RegisteredError};
 use crate::clock::UnixTime;
+use crate::signer::SignerRead;
 
 /// The grants of a granter to a grantee, of one type when the request names it.
 pub const GRANTS: QueryMethod<QueryGrantsRequest, QueryGrantsResponse> =
@@ -64,6 +66,10 @@ pub const AUTHORIZATION_NOT_FOUND: RegisteredError = RegisteredError {
     description: "authorization not found",
 };
 
+/// The text of `x/feegrant`'s refusal of an allowance a pair does not hold (`keeper.go`,
+/// `GetAllowance`), which its `Allowance` query wraps in a gRPC status of its own.
+const FEE_GRANT_NOT_FOUND: &str = "fee-grant not found";
+
 /// The one message an allowance `x` grants pays for: a delegated key's `MsgExec`.
 pub fn exec_type_url() -> String {
     MsgExec::type_url()
@@ -77,7 +83,8 @@ pub struct GrantOnChain {
     /// The authorization as the chain holds it.
     pub authorization: Any,
     /// The type of the messages it allows, as `MsgRevoke` names them: a
-    /// `GenericAuthorization`'s `msg`, `/cosmos.bank.v1beta1.MsgSend` of a `SendAuthorization`;
+    /// `GenericAuthorization`'s `msg`, `/cosmos.bank.v1beta1.MsgSend` of a `SendAuthorization`,
+    /// `/aura.escrow.v1.MsgAccountDeposit` of a `DepositAuthorization`;
     /// `None` for an authorization whose type x cannot derive from `aura-chain-sdk`, which x
     /// neither revokes nor moves.
     pub message: Option<String>,
@@ -102,6 +109,7 @@ impl GrantOnChain {
                     .msg,
             ),
             url if url == SendAuthorization::type_url() => Some(MsgSend::type_url()),
+            url if url == DepositAuthorization::type_url() => Some(MsgAccountDeposit::type_url()),
             _ => None,
         };
 
@@ -151,10 +159,19 @@ impl GrantOnChain {
     }
 }
 
-/// The grants x gives delegated keys from one granter (decisions X-30, X-31): each grantee that
-/// holds from it a fee allowance for `MsgExec` alone, the shape x grants, with that pair's
-/// `GenericAuthorization` grants. A renewal and a move touch these only; every other grant and
-/// allowance of the granter stays as it is.
+/// A delegated key of the signer's list of keys whose scope names the identity in question: its
+/// address and the types of messages of its scope.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DelegatedKey {
+    pub address: Address,
+    pub messages: Vec<String>,
+}
+
+/// The delegations of one granter (decisions X-30, X-31): for each delegated key of the signer's
+/// list of keys whose scope names the identity, the granter's `GenericAuthorization` grants to it
+/// of types of its scope, and the pair's fee allowance when x reads its shape. These are what the
+/// vault signs without a term, to its own delegated keys, so a renewal and a move touch these
+/// only; every other grant and allowance of the granter stays as it is.
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct DelegationGrants {
     pub pairs: Vec<DelegationPair>,
@@ -168,34 +185,85 @@ pub struct DelegationGrants {
 #[derive(Debug, Clone, PartialEq)]
 pub struct DelegationPair {
     pub grantee: Address,
-    pub allowance: AllowanceOnChain,
-    /// Its `GenericAuthorization` grants.
+    /// Its fee allowance; `None` when it holds none, or one whose shape x does not read, which
+    /// stays untouched.
+    pub allowance: Option<AllowanceOnChain>,
+    /// Its `GenericAuthorization` grants of types of its scope.
     pub grants: Vec<GrantOnChain>,
 }
 
+/// The delegated keys of `identity` on the signer's list of keys: those whose scope names it.
+pub async fn delegated_keys_of(
+    signer: &dyn SignerRead,
+    identity: &str,
+) -> Result<Vec<DelegatedKey>, Failure> {
+    Ok(signer
+        .keys()
+        .await?
+        .into_iter()
+        .filter_map(|key| {
+            key.delegation
+                .filter(|delegation| delegation.identity == identity)
+                .map(|delegation| DelegatedKey {
+                    address: key.public_key.address(),
+                    messages: delegation.messages,
+                })
+        })
+        .collect())
+}
+
 impl DelegationGrants {
-    /// The grants and allowances of one granter, sorted into x's delegations and the rest.
-    pub fn of(grants: Vec<GrantOnChain>, allowances: Vec<AllowanceOnChain>) -> Self {
+    /// The grants and allowances of one granter, sorted into the delegations of `delegated`, the
+    /// delegated keys of the identity, and the rest.
+    pub fn of(
+        grants: Vec<GrantOnChain>,
+        allowances: Vec<AllowanceOnChain>,
+        delegated: &[DelegatedKey],
+    ) -> Self {
         let mut sorted = Self::default();
-        for allowance in allowances {
-            if allowance.pays_only_exec() {
-                sorted.pairs.push(DelegationPair {
-                    grantee: allowance.grantee.clone(),
-                    allowance,
-                    grants: Vec::new(),
-                });
-            } else {
-                sorted.untouched_allowances.push(allowance);
+        let pair_of = |grantee: &Address, sorted: &mut Self| -> Option<usize> {
+            delegated.iter().find(|key| key.address == *grantee)?;
+            match sorted
+                .pairs
+                .iter()
+                .position(|pair| pair.grantee == *grantee)
+            {
+                Some(index) => Some(index),
+                None => {
+                    sorted.pairs.push(DelegationPair {
+                        grantee: grantee.clone(),
+                        allowance: None,
+                        grants: Vec::new(),
+                    });
+                    Some(sorted.pairs.len() - 1)
+                }
+            }
+        };
+        for grant in grants {
+            let scoped = delegated.iter().any(|key| {
+                key.address == grant.grantee
+                    && grant.is_generic()
+                    && grant
+                        .message
+                        .as_ref()
+                        .is_some_and(|message| key.messages.contains(message))
+            });
+            match scoped
+                .then(|| pair_of(&grant.grantee, &mut sorted))
+                .flatten()
+            {
+                Some(index) => sorted.pairs[index].grants.push(grant),
+                None => sorted.untouched_grants.push(grant),
             }
         }
-        for grant in grants {
-            let pair = sorted
-                .pairs
-                .iter_mut()
-                .find(|pair| pair.grantee == grant.grantee && grant.is_generic());
-            match pair {
-                Some(pair) => pair.grants.push(grant),
-                None => sorted.untouched_grants.push(grant),
+        for allowance in allowances {
+            let index = allowance
+                .readable
+                .then(|| pair_of(&allowance.grantee, &mut sorted))
+                .flatten();
+            match index {
+                Some(index) => sorted.pairs[index].allowance = Some(allowance),
+                None => sorted.untouched_allowances.push(allowance),
             }
         }
 
@@ -217,6 +285,10 @@ pub struct AllowanceOnChain {
     pub expiration: Option<UnixTime>,
     /// The types of messages it pays for; empty for every type.
     pub allowed_messages: Vec<String>,
+    /// Whether x reads its shape: a `BasicAllowance` or a `PeriodicAllowance`, alone or inside
+    /// one `AllowedMsgAllowance`. Of another, x knows only the pair and the type: no limit, no
+    /// term and no types are read, and x neither moves nor renews it.
+    pub readable: bool,
 }
 
 impl AllowanceOnChain {
@@ -224,7 +296,9 @@ impl AllowanceOnChain {
         let allowance = grant.allowance.ok_or_else(|| {
             NODE_ANSWER_UNREADABLE.failure("the chain answered a fee grant without an allowance")
         })?;
-        let (basic, allowed_messages) = basic_of(&allowance)?;
+        let read = basic_of(&allowance).ok();
+        let readable = read.is_some();
+        let (basic, allowed_messages) = read.unwrap_or_default();
 
         Ok(Self {
             granter: address_of(&grant.granter, "a fee grant's granter")?,
@@ -233,6 +307,7 @@ impl AllowanceOnChain {
             expiration: basic.expiration.as_ref().map(time_of),
             allowed_messages,
             allowance,
+            readable,
         })
     }
 
@@ -245,13 +320,6 @@ impl AllowanceOnChain {
             grantee: self.grantee.to_string(),
             allowance: Some(without_term(&self.allowance, spend_limit)),
         }
-    }
-
-    /// Whether it is the allowance x grants a delegated key: an `AllowedMsgAllowance` that pays
-    /// for `MsgExec` alone.
-    pub fn pays_only_exec(&self) -> bool {
-        self.allowance.type_url == AllowedMsgAllowance::type_url()
-            && self.allowed_messages == [exec_type_url()]
     }
 
     /// Its revocation, which its granter signs.
@@ -349,15 +417,42 @@ impl ChainRead {
         })
     }
 
-    /// The grants and allowances of `granter`, sorted into the delegations x gives and the rest.
+    /// The grants and allowances of `granter`, sorted into the delegations of `delegated` and
+    /// the rest.
     pub async fn delegation_grants_of(
         &self,
         granter: &Address,
+        delegated: &[DelegatedKey],
     ) -> Result<DelegationGrants, ChainError> {
         Ok(DelegationGrants::of(
             self.grants_of_granter(granter).await?,
             self.allowances_of_granter(granter).await?,
+            delegated,
         ))
+    }
+
+    /// The fee allowance of `granter` to `grantee`, or `None` when the pair holds none: the
+    /// module's `Allowance`, which answers a missing one with its `not found` wrapped in an
+    /// internal gRPC status.
+    pub async fn allowance_of_pair(
+        &self,
+        granter: &Address,
+        grantee: &Address,
+    ) -> Result<Option<AllowanceOnChain>, ChainError> {
+        let request = QueryAllowanceRequest {
+            granter: granter.to_string(),
+            grantee: grantee.to_string(),
+        };
+        match self.query(ALLOWANCE, &request).await {
+            Ok(answer) => Ok(answer
+                .allowance
+                .map(AllowanceOnChain::of_chain)
+                .transpose()?),
+            Err(ChainError::Refused(refusal)) if refusal.log.contains(FEE_GRANT_NOT_FOUND) => {
+                Ok(None)
+            }
+            Err(error) => Err(error),
+        }
     }
 
     /// Every `authz` grant of `granter`, through every page.

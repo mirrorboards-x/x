@@ -14,11 +14,14 @@
 //!   the offers it skips because their issuer no longer controls the identity or because the
 //!   acting key is the active key of another identity, and the fee, and needs consent;
 //! - `identity key replace <NAME> --role active|control --new-key <LABEL> --new-key-funds
-//!   <AMOUNT> [--active-key <LABEL>]` replaces the key of a role (decision X-31): the acting key,
-//!   the controller, funds the new key in a first transaction, then offers it the role in a
-//!   second of several signers, in which the new key accepts it, and for the active role the new
-//!   key gives every grant and fee allowance of the current active key again and the current
-//!   key revokes them. Its plan reads from the chain who holds each role and needs consent.
+//!   <AMOUNT> [--replaced-key <LABEL>]` replaces the key of a role (decision X-31): the acting
+//!   key, the controller, funds the new key in a first transaction, then offers it the role in a
+//!   second of several signers, in which the new key accepts it. For the active role with
+//!   `--replaced-key`, the current active key, the new key gives again the grants and fee
+//!   allowances of the current active key to the identity's delegated keys on the signer's list
+//!   of keys (`GenericAuthorization` grants of types of each key's scope), and the current key
+//!   revokes them; everything else stays with it. Its plan reads from the chain who holds each
+//!   role, checks the controller can spend the funds and both fees, and needs consent.
 
 #![forbid(unsafe_code)]
 

@@ -50,6 +50,12 @@ pub(crate) async fn planned(
     request: &Request,
 ) -> Result<Planned, Refused<Error>> {
     let acting = context.required_acting_key()?;
+    if acting.delegated.is_some() {
+        return Err(Error::ActingKeyDelegated {
+            label: acting.label.to_string(),
+        }
+        .into());
+    }
     let granter = acting.address();
     let grantee =
         address_of(&request.grantee, "grantee").map_err(|reason| Error::AddressInvalid { reason })?;
@@ -109,11 +115,12 @@ pub(crate) async fn planned(
             "revoke the fee allowance {granter} gives {grantee}, which may still pay {}",
             limit_text(&allowance.spend_limit).unwrap_or_else(|| "without a limit".to_owned())
         ));
-        if let Some(queued) = queued_expiration(allowance, chain.last_block_time().await?) {
+        if let Some(queued) = queued_expiration(allowance) {
             steps.push(format!(
-                "note: the allowance ends at {queued}, and the chain's feegrant module (v0.2.0) \
-                 keeps that end queued after the revocation, so an allowance {granter} grants \
-                 {grantee} again before then is deleted at {queued}"
+                "note: the allowance has the expiration {queued}, which the chain's feegrant \
+                 module (v0.2.0) keeps queued after the revocation until an end-of-block cleanup \
+                 takes it, and then it deletes the allowance the pair holds: grant {grantee} \
+                 again only once that has happened"
             ));
         }
     }
