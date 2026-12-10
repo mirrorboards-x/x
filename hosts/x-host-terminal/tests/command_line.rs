@@ -5,8 +5,6 @@
 
 mod common;
 
-use std::time::Duration;
-
 use serde_json::{Value, json};
 use x_core::Cancellation;
 use x_host_terminal::command_line::CommandLine;
@@ -16,25 +14,15 @@ use x_host_terminal::contract::{
 use x_host_terminal::show::ExitStatus;
 use x_ports_substitute::ExampleWorld;
 
-use common::{ScriptedPerson, SilentPerson, host_configured_by, host_on, run, run_host, run_on};
+use common::{
+    CancellingPerson, ScriptedPerson, host_configured_by, host_on, run, run_host, run_on,
+};
 
 /// The address of bob, a key of the world that controls no identity.
 const BOB: &str = "aura1lm34hgxcg0pmxhvghyg65axhhqj4u3kxqczcd4";
 
 fn json_of(text: &str) -> Value {
     serde_json::from_str(text).unwrap_or_else(|error| panic!("{error}: {text:?}"))
-}
-
-/// A cancellation that comes `after` from now, as Ctrl-C would.
-fn cancelled_after(after: Duration) -> Cancellation {
-    let cancellation = Cancellation::new();
-    let cancels = cancellation.clone();
-    std::thread::spawn(move || {
-        std::thread::sleep(after);
-        cancels.cancel();
-    });
-
-    cancellation
 }
 
 #[test]
@@ -124,13 +112,13 @@ fn a_key_label_written_wrongly_is_the_error_key_label_invalid() {
 
 #[test]
 fn ctrl_c_at_the_question_for_a_field_is_the_error_cancelled() {
-    let person = SilentPerson::new();
+    let (person, cancellation) = CancellingPerson::new();
 
     let printed = run_host(
         &host_on(&ExampleWorld::new()),
         &["identity", "show", "--network", "localnet", "-o", "json"],
         Some(person.clone()),
-        cancelled_after(Duration::from_millis(200)),
+        cancellation,
     );
 
     assert_eq!(printed.status, ExitStatus::Error, "{printed:?}");
@@ -144,7 +132,7 @@ fn ctrl_c_at_the_question_for_a_field_is_the_error_cancelled() {
 #[test]
 fn ctrl_c_at_the_consent_question_is_the_error_cancelled_and_changes_nothing() {
     let world = ExampleWorld::new();
-    let person = SilentPerson::new();
+    let (person, cancellation) = CancellingPerson::new();
 
     let printed = run_host(
         &host_on(&world),
@@ -158,7 +146,7 @@ fn ctrl_c_at_the_consent_question_is_the_error_cancelled_and_changes_nothing() {
             "localnet",
         ],
         Some(person.clone()),
-        cancelled_after(Duration::from_millis(200)),
+        cancellation,
     );
 
     assert_eq!(printed.status, ExitStatus::Error, "{printed:?}");

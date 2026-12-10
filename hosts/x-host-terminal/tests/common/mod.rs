@@ -45,22 +45,30 @@ impl Person for ScriptedPerson {
     }
 }
 
-/// A person who never answers: the call waits until it is cancelled.
-pub struct SilentPerson {
+/// A person who presses Ctrl-C at the first question: the question is kept, the call's
+/// cancellation comes at once, as the terminal's own thread sets it, and no answer ever does.
+pub struct CancellingPerson {
     pub questions: RefCell<Vec<String>>,
+    cancellation: Cancellation,
 }
 
-impl SilentPerson {
-    pub fn new() -> Rc<Self> {
-        Rc::new(Self {
+impl CancellingPerson {
+    /// The person and the cancellation they press; give the same cancellation to the run.
+    pub fn new() -> (Rc<Self>, Cancellation) {
+        let cancellation = Cancellation::new();
+        let person = Rc::new(Self {
             questions: RefCell::new(Vec::new()),
-        })
+            cancellation: cancellation.clone(),
+        });
+
+        (person, cancellation)
     }
 }
 
-impl Person for SilentPerson {
+impl Person for CancellingPerson {
     fn ask(&self, question: &str) -> Answer {
         self.questions.borrow_mut().push(question.to_owned());
+        self.cancellation.cancel();
 
         Box::pin(std::future::pending())
     }
