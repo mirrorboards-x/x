@@ -1,6 +1,7 @@
 # The interfaces of the simple ports (network, clock, randomness, signer) and the composed chain
-# port, which the framework builds once from the simple ones (x-spec, chapters "Porty", "Łańcuch"
-# and "Podpis"; decisions X-6, X-7, X-9, X-12).
+# port, which the framework builds once from the simple ones, and the in-memory store of XS3's data
+# keys, which is no port (x-spec, chapters "Porty", "Łańcuch" and "Podpis"; decisions X-6, X-7,
+# X-9, X-12).
 [package]
 name = "x-ports"
 version.workspace = true
@@ -31,6 +32,8 @@ serde_json = "1"
 # A transaction's hash is the SHA-256 of its bytes.
 sha2 = "0.10"
 x-core = { path = "../x-core" }
+# The data keys of XS3 are wiped when they are dropped (decision X-6); the same line as x-hpke.
+zeroize = { version = "1", default-features = false }
 
 # The chain port runs on the substitute simple ports, natively and as WASM:
 # `bin/test-scenarios.sh framework/x-ports chain`. The substitute ports depend on this crate;

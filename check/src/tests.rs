@@ -842,6 +842,163 @@ pub const TESTS: &[ListedTest] = &[
             },
         ],
     },
+    ListedTest {
+        number: 23,
+        sentence: "Klucze danych XS3 leżą tylko w pamięci zbioru portów hosta, osobno od portu \
+                   podpisu: klucz epoki bucketu łańcucha sieci wywołania żyje najwyżej 24 godziny \
+                   według czasu ściennego i według monotonicznego, co pierwsze, więc cofnięcie \
+                   zegara ściennego go nie przedłuża, a każdy dostęp, każde wywołanie i zamiatanie \
+                   usuwa i zeruje wygasłe; klucze dwóch łańcuchów, bucketów albo epok się nie \
+                   mieszają, epoka 0 nie ma klucza, a bez sieci wywołania nie ma klucza \
+                   (`network_required`); router tylko czyta, wstawia wyłącznie framework, a klucz \
+                   nie ma `Clone`, serde ani bajtów w `Debug`, a pożyczka bajtów nie wychodzi z domknięcia, \
+                   bo wiąże ją jego czas życia; \
+                   po końcu wywołania i po porzuceniu zbioru portów każdy odczyt to `call_ended`, \
+                   a porzucenie zbioru zeruje klucze, także gdy port wywołania żyje; sieć o innej \
+                   nazwie i tym samym `chain_id` dzieli klucz. `CallFlow::sweep_data_keys` \
+                   przekazuje zamiatanie zbiorowi portów; zegary silników i hosta S3 to \
+                   przyszła praca (X-23, X-39, X-42).",
+        level: 1,
+        decisions: &["X-6"],
+        places: &[
+            Place::Test {
+                file: "framework/x-ports/src/data_keys.rs",
+                name: "the_lifetime_is_24_hours",
+            },
+            Place::Test {
+                file: "framework/x-ports/src/data_keys.rs",
+                name: "a_key_put_is_returned_within_24_hours_and_not_after",
+            },
+            Place::Test {
+                file: "framework/x-ports/src/data_keys.rs",
+                name: "a_key_expires_when_the_wall_time_moves_24_hours_and_the_monotonic_time_stands_still",
+            },
+            Place::Test {
+                file: "framework/x-ports/src/data_keys.rs",
+                name: "a_key_expires_when_the_monotonic_time_moves_24_hours_and_the_wall_time_stands_still",
+            },
+            Place::Test {
+                file: "framework/x-ports/src/data_keys.rs",
+                name: "setting_the_wall_time_back_does_not_lengthen_a_key_s_life",
+            },
+            Place::Test {
+                file: "framework/x-ports/src/data_keys.rs",
+                name: "an_expired_key_is_removed_and_wiped_on_access",
+            },
+            Place::Test {
+                file: "framework/x-ports/src/data_keys.rs",
+                name: "a_put_removes_the_keys_that_expired",
+            },
+            Place::Test {
+                file: "framework/x-ports/src/data_keys.rs",
+                name: "a_sweep_wipes_the_keys_that_expired_without_any_access",
+            },
+            Place::Test {
+                file: "framework/x-ports/src/data_keys.rs",
+                name: "a_new_call_sweeps_the_keys_that_expired",
+            },
+            Place::Test {
+                file: "framework/x-ports/src/data_keys.rs",
+                name: "keys_of_two_buckets_or_epochs_do_not_mix",
+            },
+            Place::Test {
+                file: "framework/x-ports/src/data_keys.rs",
+                name: "a_key_put_on_one_network_is_not_read_on_another",
+            },
+            Place::Test {
+                file: "framework/x-ports/src/data_keys.rs",
+                name: "a_call_without_a_network_puts_and_reads_no_key",
+            },
+            Place::Test {
+                file: "framework/x-ports/src/data_keys.rs",
+                name: "a_key_put_again_wipes_the_old_one_and_starts_its_time_anew",
+            },
+            Place::Test {
+                file: "framework/x-ports/src/data_keys.rs",
+                name: "the_keys_outlive_the_calls_of_one_port_set",
+            },
+            Place::Test {
+                file: "framework/x-ports/src/data_keys.rs",
+                name: "another_port_set_does_not_see_the_keys",
+            },
+            Place::Test {
+                file: "framework/x-ports/src/data_keys.rs",
+                name: "a_query_reads_the_keys_a_command_put",
+            },
+            Place::Test {
+                file: "framework/x-ports/src/data_keys.rs",
+                name: "the_ports_of_an_ended_call_refuse_the_keys_and_the_set_keeps_them",
+            },
+            Place::Test {
+                file: "framework/x-ports/src/data_keys.rs",
+                name: "dropping_the_port_set_wipes_the_keys_even_while_a_call_port_survives",
+            },
+            Place::Test {
+                file: "framework/x-ports/src/data_keys.rs",
+                name: "dropping_the_store_wipes_every_key",
+            },
+            Place::Test {
+                file: "framework/x-ports/src/data_keys.rs",
+                name: "the_closure_of_a_key_that_expires_meanwhile_still_holds_it_and_the_wipe_follows",
+            },
+            Place::Test {
+                file: "framework/x-ports/src/data_keys.rs",
+                name: "a_key_shows_no_bytes_in_debug",
+            },
+            Place::Test {
+                file: "framework/x-ports/src/data_keys.rs",
+                name: "a_key_is_a_box_so_a_move_copies_a_pointer_and_not_the_bytes",
+            },
+            Place::Test {
+                file: "framework/x-ports/src/data_keys.rs",
+                name: "epoch_0_has_no_key",
+            },
+            Place::Scenario {
+                file: "framework/x-ports/tests/data_keys.rs",
+                name: "a_router_finds_no_key_nobody_put",
+            },
+            Place::Scenario {
+                file: "framework/x-ports/tests/data_keys.rs",
+                name: "epoch_0_has_no_key",
+            },
+            Place::Scenario {
+                file: "framework/x-ports/tests/data_keys.rs",
+                name: "a_call_that_reaches_no_network_reads_no_key",
+            },
+            Place::Scenario {
+                file: "framework/x-ports/tests/data_keys.rs",
+                name: "the_ports_of_an_ended_call_refuse_to_read_a_key",
+            },
+            Place::Scenario {
+                file: "framework/x-ports/tests/data_keys.rs",
+                name: "the_ports_of_a_dropped_port_set_refuse_to_read_a_key",
+            },
+            Place::Test {
+                file: "framework/x-ports/src/data_keys.rs",
+                name: "a_network_of_another_name_on_the_same_chain_shares_the_key",
+            },
+            Place::Test {
+                file: "framework/x-flow/tests/data_keys.rs",
+                name: "the_flow_sweeps_the_data_keys_of_its_port_set",
+            },
+            Place::Script {
+                file: "framework/x-ports/src/data_keys.rs",
+                text: "compile_fail,E0624",
+            },
+            Place::Script {
+                file: "framework/x-ports/src/data_keys.rs",
+                text: "compile_fail,E0599",
+            },
+            Place::Script {
+                file: "framework/x-ports/src/data_keys.rs",
+                text: "compile_fail,E0277",
+            },
+            Place::Script {
+                file: "bin/check-all.sh",
+                text: "framework/x-ports chain data_keys signers",
+            },
+        ],
+    },
 ];
 
 pub fn listed_test(number: u16) -> Option<&'static ListedTest> {

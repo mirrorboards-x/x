@@ -95,6 +95,13 @@ impl CallFlow {
         self
     }
 
+    /// Removes the data keys that expired and wipes them ([`PortSet::sweep_data_keys`]): the call
+    /// flow itself does it at every call, and a host that serves for long should call this on a
+    /// timer. The timers of the engines and of the S3 host are future work (X-23, X-39, X-42).
+    pub fn sweep_data_keys(&self) {
+        self.ports.sweep_data_keys();
+    }
+
     /// The networks the host knows.
     pub fn networks(&self) -> &[Network] {
         &self.networks

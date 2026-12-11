@@ -23,6 +23,12 @@
 //! `<Scope>PortsRead`, filled from [`CallPortsRead`] ([`FromCallPortsRead`]), and
 //! `<Scope>Ports`, filled from [`CallPorts`] ([`FromCallPorts`]). A router without commands has
 //! none, and Korea's `NoCommandPorts` stands in for it.
+//!
+//! The set also owns the data keys of XS3, in memory (decision X-6; module [`crate::data_keys`]),
+//! which are not a port. A call reaches them through [`CallDataKeys`], the same in
+//! [`CallPortsRead`] and in [`CallPorts`], and a router can only read: only the framework puts a
+//! key. The call's ports hold the store weakly, so dropping the set wipes the keys, and their
+//! reads are `call_ended` as the chain and network ports' are once the call ended.
 
 pub mod failures;
 
@@ -38,6 +44,7 @@ use x_core::{CallContext, Failure, KeyLabel, NamedKey, Network as NetworkDescrip
 use self::failures::CALL_ENDED;
 use crate::chain::{Chain, ChainLimits, ChainRead};
 use crate::clock::Clock;
+use crate::data_keys::{CallDataKeys, DataKeys};
 use crate::network::{CallNetwork, CallNetworkRead, Network, NetworkRead};
 use crate::randomness::Randomness;
 use crate::signer::{Signer, SignerRead};
@@ -57,6 +64,9 @@ pub struct PortSet {
     clock: Arc<dyn Clock>,
     randomness: Arc<dyn Randomness>,
     signer: Rc<dyn Signer>,
+    /// The data keys of XS3, in memory, apart from the signer: held for the host's life, gone
+    /// with the set (decision X-6).
+    data_keys: Rc<DataKeys>,
     limits: ChainLimits,
     /// The chain id each node answered with, by the node's RPC address: read once per port set,
     /// shared by the chain ports of every call.
@@ -146,6 +156,7 @@ pub struct CallPorts {
     pub randomness: Arc<dyn Randomness>,
     pub signer: Rc<dyn SignerRead>,
     pub chain: Rc<Chain>,
+    pub data_keys: Rc<CallDataKeys>,
 }
 
 /// The ports of one call in the reading versions: the ports of queries. No value here has a call
@@ -157,6 +168,7 @@ pub struct CallPortsRead {
     pub randomness: Arc<dyn Randomness>,
     pub signer: Rc<dyn SignerRead>,
     pub chain: Rc<ChainRead>,
+    pub data_keys: Rc<CallDataKeys>,
 }
 
 impl PortSet {
@@ -168,6 +180,7 @@ impl PortSet {
     /// The ports with the chain's waits limited by `limits`, which the host sets in one place.
     pub fn with_chain_limits(simple: SimplePorts, limits: ChainLimits) -> Self {
         Self {
+            data_keys: Rc::new(DataKeys::new(simple.clock.clone())),
             network: simple.network,
             clock: simple.clock,
             randomness: simple.randomness,
@@ -180,6 +193,15 @@ impl PortSet {
     /// The signer, to read: the call flow resolves the keys a call names through it.
     pub fn signer(&self) -> Rc<dyn SignerRead> {
         self.signer.clone()
+    }
+
+    /// Removes the data keys that expired and wipes them. The set does it at every
+    /// [`PortSet::for_call`]; a host that serves for long should call it on a timer too (through
+    /// `CallFlow::sweep_data_keys` of `x-flow`), so a key nobody touches does not stay in memory
+    /// beyond 24 hours and the timer's interval. Those timers are future work (module
+    /// [`crate::data_keys`]).
+    pub fn sweep_data_keys(&self) {
+        self.data_keys.sweep();
     }
 
     /// The ports of one call, bound to `binding`, and the call's life: once it is dropped, the
@@ -207,12 +229,17 @@ impl PortSet {
             self.network.clone(),
         );
 
+        // Expired keys go at every call, though a host that lives long also sweeps on a timer.
+        self.data_keys.sweep();
+        let data_keys = CallDataKeys::bound(Rc::downgrade(&self.data_keys), call.clone());
+
         let ports = CallPorts {
             network: Rc::new(network),
             clock: self.clock.clone(),
             randomness: self.randomness.clone(),
             signer: self.signer(),
             chain: Rc::new(chain),
+            data_keys: Rc::new(data_keys),
         };
 
         (ports, CallLife { call })
@@ -228,6 +255,7 @@ impl CallPorts {
             randomness: self.randomness.clone(),
             signer: self.signer.clone(),
             chain: self.chain.reading(),
+            data_keys: self.data_keys.clone(),
         }
     }
 }

@@ -17,3 +17,7 @@ serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 x-core = { path = "../x-core" }
 x-ports = { path = "../x-ports" }
+
+[dev-dependencies]
+# The call flow's tests run on the substitute ports and the steered clock.
+x-ports-substitute = { path = "../x-ports-substitute" }

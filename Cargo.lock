@@ -3000,6 +3000,7 @@ dependencies = [
  "serde_json",
  "x-core",
  "x-ports",
+ "x-ports-substitute",
 ]
 
 [[package]]
@@ -3121,6 +3122,7 @@ dependencies = [
  "x-core",
  "x-ports-substitute",
  "x-scenario",
+ "zeroize",
 ]
 
 [[package]]
