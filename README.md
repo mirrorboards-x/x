@@ -53,14 +53,15 @@ read them: help, `x version` and `x completion` work without `HOME` and with a b
 Cargo.toml rust-toolchain.toml rustfmt.toml clippy.toml deny.toml
 framework/
   x-core/               call context, network as data, keys and addresses, effects, errors
-  x-ports/              network, clock, files, randomness and signer ports; the chain
-                        port over CometBFT RPC
+  x-ports/              network, clock, files, connection, randomness and signer ports;
+                        the chain port over CometBFT RPC
   x-hpke/               HPKE (RFC 9180) with the one suite of XS-28 and SE-6
   x-flow/               the one call flow
   x-engine/             the engine of the browser and Flutter: the flow behind JSON messages
   x-ports-substitute/   substitute ports and the world of the examples, for tests
-  x-ports-conformance/  conformance suites of the simple ports and the network's test server
-                        (also the program x-ports-test-server, for a browser's test)
+  x-ports-conformance/  conformance suites of the simple ports, the network's test server
+                        (also the program x-ports-test-server, for a browser's test) and the
+                        connection's, HTTP/2 over TLS 1.3 with a certificate made for the run
   x-scenario/           #[scenario]: one test, natively and as WASM
   clippy.toml           the lists of decision X-8 for the framework
 routers/
@@ -68,10 +69,11 @@ routers/
                         grant
   clippy.toml           the lists of decision X-8 for the routers
 ports/
-  x-ports-system/       network (reqwest, rustls), clock, files and randomness of the operating
-                        system
+  x-ports-system/       network (reqwest, rustls), clock, files, connection (h2 over TLS 1.3,
+                        certificate pinned) and randomness of the operating system
   x-ports-browser/      network (fetch), clock and randomness of a browser, in a window, a
-                        worker or Node; its files port is the refusal of x-ports
+                        worker or Node; its files and connection ports are the refusals of
+                        x-ports
   x-ports-localnet-keys/  the localnet keys, for tests only (cargo feature localnet-keys)
   x-ports-xvault/       the vault xvault over its daemon's socket, and the terminal's two
                         sources of keys: the vault and the localnet keys

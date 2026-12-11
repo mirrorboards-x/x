@@ -7,10 +7,16 @@ use std::time::{Duration, Instant};
 
 use async_trait::async_trait;
 use x_ports::clock::Clock;
+use x_ports::connection::{Connection, ConnectionRequest};
 use x_ports::files::Files;
 use x_ports::network::Network;
 use x_ports::randomness::Randomness;
 use x_ports_conformance::clock::{ClockUnderTest, check_clock};
+use x_ports_conformance::connection::{
+    ANSWER_LIMIT, CONNECT_LIMIT, ConnectionUnderTest, IDLE_LIMIT, Observed, Pauses,
+    TestEndpoint as ConnectionEndpoint, check_connection,
+};
+use x_ports_conformance::connection_server::ConnectionServer;
 use x_ports_conformance::files::{FilesUnderTest, Storage, check_files};
 use x_ports_conformance::network::{
     ANSWER_LIMIT_BYTES, NetworkUnderTest, ReceivedCall, TestEndpoint, check_network,
@@ -18,7 +24,8 @@ use x_ports_conformance::network::{
 use x_ports_conformance::randomness::{RandomnessUnderTest, check_randomness};
 use x_ports_conformance::test_server::TestServer;
 use x_ports_system::{
-    SystemClock, SystemFiles, SystemNetwork, SystemNetworkOptions, SystemRandomness,
+    SystemClock, SystemConnection, SystemConnectionOptions, SystemFiles, SystemNetwork,
+    SystemNetworkOptions, SystemRandomness,
 };
 
 mod directory;
@@ -157,4 +164,53 @@ async fn the_system_files_conform() {
     check_files(&mut SystemFilesUnderTest { directory: None })
         .await
         .unwrap();
+}
+
+/// The system's connection against the test server of `x-ports-conformance`: HTTP/2 over TLS 1.3
+/// with the server's certificate pinned, on real time.
+struct SystemConnectionUnderTest {
+    server: ConnectionServer,
+}
+
+#[async_trait(?Send)]
+impl ConnectionUnderTest for SystemConnectionUnderTest {
+    fn connection(&mut self) -> Rc<dyn Connection> {
+        let options = SystemConnectionOptions {
+            connect_timeout: CONNECT_LIMIT,
+            answer_timeout: ANSWER_LIMIT,
+            idle_timeout: IDLE_LIMIT,
+            ..SystemConnectionOptions::default()
+        };
+
+        Rc::new(SystemConnection::new(options).unwrap())
+    }
+
+    async fn endpoint(&mut self, endpoint: ConnectionEndpoint) -> ConnectionRequest {
+        self.server.endpoint(endpoint)
+    }
+
+    async fn unreachable(&mut self) -> ConnectionRequest {
+        self.server.unreachable()
+    }
+
+    async fn blackhole(&mut self) -> ConnectionRequest {
+        self.server.blackhole()
+    }
+
+    async fn observed(&mut self, request: &ConnectionRequest) -> Observed {
+        self.server.observed(request)
+    }
+
+    fn pauses(&mut self) -> Pauses {
+        Rc::new(|duration| Box::pin(tokio::time::sleep(duration)))
+    }
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn the_system_connection_conforms() {
+    let mut under_test = SystemConnectionUnderTest {
+        server: ConnectionServer::start(),
+    };
+
+    check_connection(&mut under_test).await.unwrap();
 }

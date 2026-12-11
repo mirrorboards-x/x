@@ -195,8 +195,8 @@ pub const RULES: &[Rule] = &[
     Rule {
         number: 12,
         sentence: "Cechy portów w `x-ports` pochodzą z zamkniętej listy (`NetworkRead`, \
-                   `Network`, `Clock`, `FilesRead`, `Files`, `Randomness`, `SignerRead`, \
-                   `Signer`); inna publiczna cecha `x-ports`, którą implementuje host albo \
+                   `Network`, `Clock`, `FilesRead`, `Files`, `ConnectionRead`, `Connection`, \
+                   `Randomness`, `SignerRead`, `Signer`); inna publiczna cecha `x-ports`, którą implementuje host albo \
                    implementacja portów, jest odrzucana.",
         decisions: &["X-6"],
         fix: "a new port needs a decision in x-spec's chapter on ports, its interface, an \
@@ -341,6 +341,17 @@ pub const EXCEPTIONS: &[Exception] = &[
                  on; x-ports' own tests check the refusal",
     },
     Exception {
+        rule: 13,
+        path: "framework/x-ports/src/connection/unavailable_connection.rs",
+        about: "`UnavailableConnection`",
+        decision: "X-18",
+        reason: "UnavailableConnection is the framework's refusal in the place of the connection \
+                 port of a host that has none (the browser until XS3 1b gives it the WebSocket \
+                 entry): every call of it ends with port_unavailable and it opens nothing, so \
+                 the connection suite, whose promises are about bytes that go both ways, has \
+                 nothing to run on; x-ports' own tests check the refusal",
+    },
+    Exception {
         rule: 19,
         path: "hosts/x-host-terminal/src/command_line.rs",
         about: "`node.word.clone()`",
@@ -362,6 +373,22 @@ pub const EXCEPTIONS: &[Exception] = &[
         about: "`clippy::disallowed_types` on the module `test_server`",
         decision: "X-18",
         reason: "the same test server's socket and stream types (X-18)",
+    },
+    Exception {
+        rule: 20,
+        path: "framework/x-ports-conformance/src/connection_server.rs",
+        about: "`clippy::disallowed_methods` on the module `connection_server`",
+        decision: "X-18",
+        reason: "the connection's suite talks to a local test server of x-ports-conformance \
+                 (X-18), which listens on sockets, spawns a thread with a runtime of its own and \
+                 runs natively only",
+    },
+    Exception {
+        rule: 20,
+        path: "framework/x-ports-conformance/src/connection_server.rs",
+        about: "`clippy::disallowed_types` on the module `connection_server`",
+        decision: "X-18",
+        reason: "the same test server's socket, lock and stream types (X-18)",
     },
     Exception {
         rule: 20,

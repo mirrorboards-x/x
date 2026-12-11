@@ -102,6 +102,7 @@ pub fn host_configured_by(
         network: ports.network,
         clock: ports.clock,
         files: ports.files,
+        connection: ports.connection,
         randomness: ports.randomness,
         configure,
     }

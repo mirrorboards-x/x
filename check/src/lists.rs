@@ -134,6 +134,10 @@ pub const PORTS: &[Port] = &[
         suite: "check_files",
     },
     Port {
+        traits: &["ConnectionRead", "Connection"],
+        suite: "check_connection",
+    },
+    Port {
         traits: &["Randomness"],
         suite: "check_randomness",
     },

@@ -17,6 +17,9 @@
 #![forbid(unsafe_code)]
 
 pub mod clock;
+pub mod connection;
+#[cfg(not(target_arch = "wasm32"))]
+pub mod connection_server;
 pub mod files;
 pub mod network;
 mod promises;

@@ -23,6 +23,7 @@ use wasm_bindgen::prelude::*;
 use x_core::Network;
 use x_engine::{Engine, networks_of_json};
 use x_flow::CallFlow;
+use x_ports::connection::unavailable_connection::UnavailableConnection;
 use x_ports::files::unavailable_files::UnavailableFiles;
 use x_ports::port_set::SimplePorts;
 use x_ports::signer::NoSigner;
@@ -81,6 +82,7 @@ impl BrowserEngine {
             network: Rc::new(BrowserNetwork::new(BrowserNetworkOptions::default())),
             clock: Arc::new(BrowserClock::new()),
             files: Rc::new(UnavailableFiles::new("browser")),
+            connection: Rc::new(UnavailableConnection::new("browser")),
             randomness: Arc::new(BrowserRandomness::new()),
             signer: Rc::new(NoSigner),
         };

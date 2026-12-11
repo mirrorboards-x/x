@@ -14,7 +14,8 @@ use x_host_terminal::terminal::{Terminal, cancel_on_interrupt};
 use x_ports::signer::Signer;
 use x_ports_delegated_key::DelegatedKeyFileSigner;
 use x_ports_system::{
-    SystemClock, SystemFiles, SystemNetwork, SystemNetworkOptions, SystemRandomness,
+    SystemClock, SystemConnection, SystemConnectionOptions, SystemFiles, SystemNetwork,
+    SystemNetworkOptions, SystemRandomness,
 };
 use x_ports_xvault::XvaultSigner;
 use xvault_client::Client;
@@ -42,21 +43,33 @@ fn main() -> ExitCode {
         return ExitStatus::Error.into();
     }
 
-    let network = {
+    let (network, connection) = {
         let _inside = runtime.enter();
-        match SystemNetwork::new(SystemNetworkOptions::default()) {
+        let network = match SystemNetwork::new(SystemNetworkOptions::default()) {
             Ok(network) => network,
             Err(failure) => {
                 terminal.tell(&format!("x: the network port did not start: {failure}\n"));
                 return ExitStatus::Error.into();
             }
-        }
+        };
+        let connection = match SystemConnection::new(SystemConnectionOptions::default()) {
+            Ok(connection) => connection,
+            Err(failure) => {
+                terminal.tell(&format!(
+                    "x: the connection port did not start: {failure}\n"
+                ));
+                return ExitStatus::Error.into();
+            }
+        };
+
+        (network, connection)
     };
 
     let host = TerminalHost {
         network: Rc::new(network),
         clock: Arc::new(SystemClock::new()),
         files: Rc::new(SystemFiles::new()),
+        connection: Rc::new(connection),
         randomness: Arc::new(SystemRandomness::new()),
         configure: Box::new(configuration),
     };

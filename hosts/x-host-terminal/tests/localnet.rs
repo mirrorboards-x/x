@@ -43,7 +43,8 @@ use x_ports::port_set::{CallBinding, CallLife, CallPorts, PortSet, SimplePorts};
 use x_ports_substitute::SubstituteSigner;
 use x_ports_substitute::signer::substitute_public_key;
 use x_ports_system::{
-    SystemClock, SystemFiles, SystemNetwork, SystemNetworkOptions, SystemRandomness,
+    SystemClock, SystemConnection, SystemConnectionOptions, SystemFiles, SystemNetwork,
+    SystemNetworkOptions, SystemRandomness,
 };
 
 const VALIDATOR: &str = "ax-aura-local-1-validator-0";
@@ -236,6 +237,7 @@ async fn on_the_localnet() {
         network: Rc::new(SystemNetwork::new(SystemNetworkOptions::default()).unwrap()),
         clock: Arc::new(SystemClock::new()),
         files: Rc::new(SystemFiles::new()),
+        connection: Rc::new(SystemConnection::new(SystemConnectionOptions::default()).unwrap()),
         randomness: Arc::new(SystemRandomness::new()),
         signer,
     });
@@ -471,6 +473,7 @@ async fn grants_and_a_replacement() {
             network: Rc::new(SystemNetwork::new(SystemNetworkOptions::default()).unwrap()),
             clock: Arc::new(SystemClock::new()),
             files: Rc::new(SystemFiles::new()),
+            connection: Rc::new(SystemConnection::new(SystemConnectionOptions::default()).unwrap()),
             randomness: Arc::new(SystemRandomness::new()),
             signer,
         },

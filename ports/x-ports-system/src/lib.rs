@@ -6,11 +6,13 @@
 #![forbid(unsafe_code)]
 
 mod clock;
+mod connection;
 mod files;
 mod network;
 mod randomness;
 
 pub use clock::SystemClock;
+pub use connection::{SystemConnection, SystemConnectionOptions};
 pub use files::SystemFiles;
 pub use network::{SystemNetwork, SystemNetworkOptions};
 pub use randomness::SystemRandomness;

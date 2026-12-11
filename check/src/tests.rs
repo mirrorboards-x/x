@@ -140,6 +140,10 @@ pub const TESTS: &[ListedTest] = &[
             },
             Place::Test {
                 file: "ports/x-ports-system/tests/conformance.rs",
+                name: "the_system_connection_conforms",
+            },
+            Place::Test {
+                file: "ports/x-ports-system/tests/conformance.rs",
                 name: "the_system_randomness_conforms",
             },
             Place::Scenario {
@@ -153,6 +157,10 @@ pub const TESTS: &[ListedTest] = &[
             Place::Scenario {
                 file: "framework/x-ports-substitute/tests/conformance.rs",
                 name: "the_substitute_files_conform",
+            },
+            Place::Scenario {
+                file: "framework/x-ports-substitute/tests/conformance.rs",
+                name: "the_substitute_connection_conforms",
             },
             Place::Scenario {
                 file: "framework/x-ports-substitute/tests/conformance.rs",
@@ -1136,6 +1144,144 @@ pub const TESTS: &[ListedTest] = &[
             Place::Test {
                 file: "ports/x-ports-system/tests/files.rs",
                 name: "a_write_dropped_after_any_poll_is_the_old_target_or_the_whole_new_one",
+            },
+        ],
+    },
+    ListedTest {
+        number: 25,
+        sentence: "Port połączenia dwukierunkowego (X-36): zestaw zgodności połączenia przechodzi \
+                   implementacja systemowa, na prawdziwym serwerze HTTP/2 przez TLS 1.3 \
+                   z przypiętym certyfikatem (MS-44, XS-43), i zastępcza w pamięci, oba pod \
+                   jedną osłoną portu wywołania (port hosta oddaje surowe połówki, a osłonę \
+                   daje tylko `bind_answer`), a odrzuca port, który kończy czytelnika, gdy skończyło \
+                   się wysyłanie, zamienia kolejność kawałków, gubi ostatni kawałek odczytu albo \
+                   zapisu przed zamknięciem, skleja kawałki ponad granicę 64 KiB, czyta \
+                   z wyprzedzeniem bez granicy, zamienia odmowę serwera na błąd albo gubi jej \
+                   nagłówki, ignoruje przerwanie wywołania, bezczynność albo \
+                   przypięcie, przyjmuje bajty bez granicy, nie zamyka porzuconego połączenia, \
+                   myli brak połączenia z przekroczeniem czasu, gubi nagłówki otwarcia, nie \
+                   zgłasza skutku `connection_opened`, zgłasza go dwa razy albo zgłasza go \
+                   przy odmowie serwera; bajty idą w obie strony po kolei, także 8 MiB naraz, \
+                   w kawałkach od 1 do 64 KiB (kawałek pusty i ponad granicę to odmowa, nic nie \
+                   wychodzi); zamknięcie nadawcy, porzucenie połączenia, zamknięcie przez serwer \
+                   i jego zerwanie kończą oba kierunki (`None` po zamknięciu, `connection_broken` \
+                   po zerwaniu), a serwer widzi zamknięcie; wszystko, co serwer wysłał przed \
+                   zamknięciem (koniec strumienia i reset bez błędu jak w bramie), dochodzi do \
+                   czytelnika, także gdy wysłanie po zamknięciu kończy się `connection_closed` \
+                   i nadawca jest porzucony, a `close` po zamknięciu przez serwer kończy całe \
+                   połączenie i się udaje; odpowiedź ucięta resetem bez błędu przed końcem \
+                   strumienia to `connection_broken`, tak samo reset z błędem po obu stronach; \
+                   bajty wysłane tuż przed zamknięciem dochodzą do serwera; przerwanie wywołania \
+                   zamyka połączenie po obu stronach także w czekaniu na bajty, na miejsce \
+                   w nadawcy i na otwarcie, a serwer widzi reset ciała żądania, nie jego czysty \
+                   koniec; nadawca czeka na serwer, który nie czyta, i kończy się \
+                   `connection_idle` w czasie do około dwóch limitów, a serwer czeka na \
+                   czytelnika, który nie czyta, więc żadna strona nie trzyma bez granicy (nadawca \
+                   do 512 KiB, serwer do 1 MiB); połączenie bez bajtu w żadną stronę kończy się \
+                   `connection_idle` w czasie do około dwóch limitów, a bajt przedłuża je; brak \
+                   połączenia, przekroczony czas łączenia i czas odpowiedzi (liczony od końca \
+                   uzgadniania, 35 s, ponad 30 s z MS-21) i inny certyfikat niż przypięty mają \
+                   każdy swój kod, a odpowiedź inna niż 200 to dane (status, nagłówki \
+                   z `retry-after` i najwyżej 1 KiB treści) bez skutku; serwer z przypiętym \
+                   certyfikatem i innym kluczem, tylko z TLS 1.2 albo bez `h2` jest odrzucany \
+                   przed wysłaniem czegokolwiek, a port negocjuje TLS 1.3 i `h2` i otwiera \
+                   metodą POST; zły adres (nie `https://`, host, także liczba udająca host, port, \
+                   użytkownik, zapytanie), zły nagłówek (wartość do 21 848 znaków) albo pusty \
+                   certyfikat to `connection_request_invalid` przed wysłaniem; połączenie \
+                   zmieniające zgłasza `connection_opened` dokładnie raz, gdy kanał jest \
+                   zestawiony i żądanie mogło dojść do serwera (także gdy odpowiedź nie przyszła \
+                   albo wywołanie przerwano), a czytające, odmówione i nieudane przed kanałem nie \
+                   zgłaszają nic, bo port czytający nie ma kontekstu wywołania; port wywołania \
+                   kończy się z wywołaniem (`call_ended`, `cancelled`) i zgłasza skutek do \
+                   wywołania; host bez portu (przeglądarka do XS3 1b) daje w jego miejscu odmowę \
+                   `port_unavailable` z nazwą portu i hosta, zanim cokolwiek zostanie wysłane \
+                   (ta odmowa nie przechodzi zestawu: nic nie przechowuje, więc ma wyjątek od \
+                   R-13 i własny test); limity połączenia ustawia host w jednym miejscu obok \
+                   limitów sieci (łączenie, odpowiedź, bezczynność 300 s, keepalive HTTP/2 co \
+                   30 s z limitem 15 s, który zrywa połączenie z martwą ścieżką), a zastępca jest drugą stroną, którą prowadzi test, \
+                   i nie rośnie bez granicy.",
+        level: 2,
+        decisions: &["X-36", "X-18"],
+        places: &[
+            Place::Test {
+                file: "ports/x-ports-system/tests/conformance.rs",
+                name: "the_system_connection_conforms",
+            },
+            Place::Scenario {
+                file: "framework/x-ports-substitute/tests/conformance.rs",
+                name: "the_substitute_connection_conforms",
+            },
+            Place::Scenario {
+                file: "framework/x-ports-substitute/tests/conformance.rs",
+                name: "a_connection_port_that_breaks_a_promise_fails_the_suite",
+            },
+            Place::Scenario {
+                file: "framework/x-ports/tests/connection.rs",
+                name: "the_refusal_refuses_every_call_before_anything_is_sent",
+            },
+            Place::Scenario {
+                file: "framework/x-ports/tests/connection.rs",
+                name: "a_call_opens_connections_and_the_changing_one_reports_its_effect_to_the_call",
+            },
+            Place::Scenario {
+                file: "framework/x-ports/tests/connection.rs",
+                name: "a_connection_and_a_port_of_an_ended_call_are_call_ended",
+            },
+            Place::Scenario {
+                file: "framework/x-ports/tests/connection.rs",
+                name: "a_connection_of_a_cancelled_call_ends_with_cancelled",
+            },
+            Place::Scenario {
+                file: "framework/x-ports/tests/connection.rs",
+                name: "a_request_is_checked_before_it_goes_anywhere",
+            },
+            Place::Scenario {
+                file: "framework/x-ports/tests/connection.rs",
+                name: "a_test_plays_the_server_through_its_peer",
+            },
+            Place::Scenario {
+                file: "framework/x-ports/tests/connection.rs",
+                name: "the_servers_last_bytes_reach_a_client_that_sent_after_the_close_and_dropped_its_sender",
+            },
+            Place::Scenario {
+                file: "framework/x-ports/tests/connection.rs",
+                name: "a_close_after_the_server_ended_its_side_ends_the_connection_and_succeeds",
+            },
+            Place::Test {
+                file: "ports/x-ports-system/tests/connection.rs",
+                name: "the_limits_of_the_connection_follow_those_of_the_network",
+            },
+            Place::Test {
+                file: "ports/x-ports-system/tests/connection.rs",
+                name: "a_request_that_is_no_https_address_never_reaches_the_network",
+            },
+            Place::Test {
+                file: "ports/x-ports-system/tests/connection.rs",
+                name: "the_pinned_certificate_is_the_whole_check_of_the_server",
+            },
+            Place::Test {
+                file: "ports/x-ports-system/tests/connection.rs",
+                name: "the_pinned_certificate_presented_with_another_key_is_refused",
+            },
+            Place::Test {
+                file: "ports/x-ports-system/tests/connection.rs",
+                name: "a_server_that_speaks_tls_1_2_only_is_refused",
+            },
+            Place::Test {
+                file: "ports/x-ports-system/tests/connection.rs",
+                name: "a_server_that_offers_no_h2_is_refused",
+            },
+            Place::Test {
+                file: "ports/x-ports-system/tests/connection.rs",
+                name: "the_port_negotiates_tls_1_3_and_h2",
+            },
+            Place::Test {
+                file: "ports/x-ports-system/tests/connection.rs",
+                name: "keepalive_breaks_a_connection_whose_path_stopped_answering",
+            },
+            Place::Test {
+                file: "ports/x-ports-system/tests/connection.rs",
+                name: "a_close_waits_three_seconds_in_all_even_for_a_window_that_stays_shut",
             },
         ],
     },

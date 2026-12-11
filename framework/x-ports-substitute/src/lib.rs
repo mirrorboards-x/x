@@ -25,6 +25,7 @@
 pub mod aura;
 pub mod chain_node;
 pub mod clock;
+pub mod connection;
 pub mod example_world;
 pub mod files;
 pub mod network;
@@ -34,6 +35,7 @@ pub mod signer;
 pub use aura::SubstituteAura;
 pub use chain_node::SubstituteNode;
 pub use clock::SteeredClock;
+pub use connection::SubstituteConnection;
 pub use example_world::ExampleWorld;
 pub use files::SubstituteFiles;
 pub use network::{SubstituteNetwork, SubstituteServer};

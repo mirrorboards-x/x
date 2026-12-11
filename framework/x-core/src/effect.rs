@@ -18,6 +18,7 @@ pub enum PortName {
     Network,
     Clock,
     Files,
+    Connection,
     Randomness,
     Signer,
     Chain,

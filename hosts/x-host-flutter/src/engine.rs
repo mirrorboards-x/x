@@ -23,7 +23,8 @@ use x_flow::CallFlow;
 use x_ports::port_set::SimplePorts;
 use x_ports::signer::NoSigner;
 use x_ports_system::{
-    SystemClock, SystemFiles, SystemNetwork, SystemNetworkOptions, SystemRandomness,
+    SystemClock, SystemConnection, SystemConnectionOptions, SystemFiles, SystemNetwork,
+    SystemNetworkOptions, SystemRandomness,
 };
 
 use crate::with_the_apps_routers;
@@ -72,11 +73,15 @@ impl FlutterEngine {
             let network = SystemNetwork::new(SystemNetworkOptions::default())
                 .map_err(|failure| format!("the network port did not start: {failure}"))?;
 
+            let connection = SystemConnection::new(SystemConnectionOptions::default())
+                .map_err(|failure| format!("the connection port did not start: {failure}"))?;
+
             Ok(EnginePorts {
                 simple: SimplePorts {
                     network: Rc::new(network),
                     clock: Arc::new(SystemClock::new()),
                     files: Rc::new(SystemFiles::new()),
+                    connection: Rc::new(connection),
                     randomness: Arc::new(SystemRandomness::new()),
                     signer: Rc::new(NoSigner),
                 },

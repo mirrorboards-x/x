@@ -499,6 +499,28 @@ mod test_support {
     }
 
     #[async_trait(?Send)]
+    impl crate::connection::ConnectionRead for Unused {
+        async fn open_reading(
+            &self,
+            _cancellation: &Cancellation,
+            _request: crate::connection::ConnectionRequest,
+        ) -> Result<crate::connection::OpeningAnswer, Failure> {
+            unreachable!("no test of this crate opens a connection")
+        }
+    }
+
+    #[async_trait(?Send)]
+    impl crate::connection::Connection for Unused {
+        async fn open_changing(
+            &self,
+            _context: &CallContext,
+            _request: crate::connection::ConnectionRequest,
+        ) -> Result<crate::connection::OpeningAnswer, Failure> {
+            unreachable!("no test of this crate opens a connection")
+        }
+    }
+
+    #[async_trait(?Send)]
     impl NetworkRead for Unused {
         async fn read(&self, _request: HttpRead) -> Result<HttpAnswer, Failure> {
             unreachable!("no test of this crate reads")
@@ -608,6 +630,7 @@ mod test_support {
             network: unused.clone(),
             clock: clock.clone(),
             files: unused.clone(),
+            connection: unused.clone(),
             randomness: Arc::new(Unused),
             signer: unused,
         })

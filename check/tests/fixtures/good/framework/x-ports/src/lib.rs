@@ -20,6 +20,14 @@ pub trait Files: FilesRead {
     fn write(&self, path: &str, bytes: &[u8]);
 }
 
+pub trait ConnectionRead {
+    fn open_reading(&self, address: &str) -> Vec<u8>;
+}
+
+pub trait Connection: ConnectionRead {
+    fn open_changing(&self, address: &str) -> Vec<u8>;
+}
+
 pub trait Randomness {
     fn bytes(&self, length: usize) -> Vec<u8>;
 }

@@ -28,6 +28,9 @@
 //! reaches it only through its own [`CallFiles`] or [`CallFilesRead`], with the call's
 //! cancellation and effects, and `call_ended` once the call ended.
 //!
+//! The connection port is held and bound likewise ([`CallConnection`], [`CallConnectionRead`]):
+//! the connection a call opens ends with the call, with `cancelled` and then with `call_ended`.
+//!
 //! The set also owns the data keys of XS3, in memory (decision X-6; module [`crate::data_keys`]),
 //! which are not a port. A call reaches them through [`CallDataKeys`], the same in
 //! [`CallPortsRead`] and in [`CallPorts`], and a router can only read: only the framework puts a
@@ -48,6 +51,10 @@ use x_core::{CallContext, Failure, KeyLabel, NamedKey, Network as NetworkDescrip
 use self::failures::CALL_ENDED;
 use crate::chain::{Chain, ChainLimits, ChainRead};
 use crate::clock::Clock;
+use crate::connection::{
+    CallConnection, CallConnectionRead, Connection, ConnectionRead, OpeningAnswer,
+    ending_with_the_call,
+};
 use crate::data_keys::{CallDataKeys, DataKeys};
 use crate::files::{CallFiles, CallFilesRead, Files, FilesRead};
 use crate::network::{CallNetwork, CallNetworkRead, Network, NetworkRead};
@@ -59,6 +66,7 @@ pub struct SimplePorts {
     pub network: Rc<dyn Network>,
     pub clock: Arc<dyn Clock>,
     pub files: Rc<dyn Files>,
+    pub connection: Rc<dyn Connection>,
     pub randomness: Arc<dyn Randomness>,
     pub signer: Rc<dyn Signer>,
 }
@@ -69,6 +77,7 @@ pub struct PortSet {
     network: Rc<dyn Network>,
     clock: Arc<dyn Clock>,
     files: Rc<dyn Files>,
+    connection: Rc<dyn Connection>,
     randomness: Arc<dyn Randomness>,
     signer: Rc<dyn Signer>,
     /// The data keys of XS3, in memory, apart from the signer: held for the host's life, gone
@@ -130,6 +139,21 @@ impl BoundCall {
         &self.context
     }
 
+    /// The connection `open` of this call, ending with the call: `cancelled` as soon as the call
+    /// is, and `call_ended` from the operation after the call ended.
+    pub(crate) fn bind_answer(self: &Rc<Self>, answer: OpeningAnswer) -> OpeningAnswer {
+        let call = self.clone();
+
+        match answer {
+            OpeningAnswer::Opened(open) => OpeningAnswer::Opened(ending_with_the_call(
+                open,
+                self.context.cancellation().clone(),
+                move || call.refuse_an_ended_call(),
+            )),
+            refused @ OpeningAnswer::Refused(_) => refused,
+        }
+    }
+
     /// The bound network: `network_required` for a call that reaches none.
     pub(crate) fn network(&self) -> Result<&NetworkDescription, Failure> {
         self.network.as_ref().ok_or_else(|| {
@@ -161,6 +185,7 @@ pub struct CallPorts {
     pub network: Rc<CallNetwork>,
     pub clock: Arc<dyn Clock>,
     pub files: Rc<CallFiles>,
+    pub connection: Rc<CallConnection>,
     pub randomness: Arc<dyn Randomness>,
     pub signer: Rc<dyn SignerRead>,
     pub chain: Rc<Chain>,
@@ -174,6 +199,7 @@ pub struct CallPortsRead {
     pub network: Rc<CallNetworkRead>,
     pub clock: Arc<dyn Clock>,
     pub files: Rc<CallFilesRead>,
+    pub connection: Rc<CallConnectionRead>,
     pub randomness: Arc<dyn Randomness>,
     pub signer: Rc<dyn SignerRead>,
     pub chain: Rc<ChainRead>,
@@ -193,6 +219,7 @@ impl PortSet {
             network: simple.network,
             clock: simple.clock,
             files: simple.files,
+            connection: simple.connection,
             randomness: simple.randomness,
             signer: simple.signer,
             limits,
@@ -245,6 +272,12 @@ impl PortSet {
             self.files.clone(),
         );
 
+        let connection_read: Rc<dyn ConnectionRead> = self.connection.clone();
+        let connection = CallConnection::bound(
+            Rc::new(CallConnectionRead::bound(connection_read, call.clone())),
+            self.connection.clone(),
+        );
+
         // Expired keys go at every call, though a host that lives long also sweeps on a timer.
         self.data_keys.sweep();
         let data_keys = CallDataKeys::bound(Rc::downgrade(&self.data_keys), call.clone());
@@ -253,6 +286,7 @@ impl PortSet {
             network: Rc::new(network),
             clock: self.clock.clone(),
             files: Rc::new(files),
+            connection: Rc::new(connection),
             randomness: self.randomness.clone(),
             signer: self.signer(),
             chain: Rc::new(chain),
@@ -270,6 +304,7 @@ impl CallPorts {
             network: self.network.reading(),
             clock: self.clock.clone(),
             files: self.files.reading(),
+            connection: self.connection.reading(),
             randomness: self.randomness.clone(),
             signer: self.signer.clone(),
             chain: self.chain.reading(),

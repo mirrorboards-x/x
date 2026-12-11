@@ -17,6 +17,7 @@ use x_core::failures::KEY_LABEL_INVALID;
 use x_core::{Cancellation, KeyLabel, Network};
 use x_flow::{CallFlow, CallOptions, Consent, ConsentAnswer, PersonAtHost, WhoActs};
 use x_ports::clock::Clock;
+use x_ports::connection::Connection;
 use x_ports::files::Files;
 use x_ports::network::Network as NetworkPort;
 use x_ports::port_set::SimplePorts;
@@ -37,6 +38,7 @@ pub struct TerminalHost {
     pub network: Rc<dyn NetworkPort>,
     pub clock: Arc<dyn Clock>,
     pub files: Rc<dyn Files>,
+    pub connection: Rc<dyn Connection>,
     pub randomness: Arc<dyn Randomness>,
     /// Reads the configuration and the data of the host: the networks it knows and the signer.
     pub configure: Box<dyn Fn() -> Result<Configuration, String>>,
@@ -56,6 +58,7 @@ impl TerminalHost {
             network: self.network.clone(),
             clock: self.clock.clone(),
             files: self.files.clone(),
+            connection: self.connection.clone(),
             randomness: self.randomness.clone(),
             signer: Rc::new(NoSigner),
         };
@@ -70,6 +73,7 @@ impl TerminalHost {
             network: self.network.clone(),
             clock: self.clock.clone(),
             files: self.files.clone(),
+            connection: self.connection.clone(),
             randomness: self.randomness.clone(),
             signer,
         };

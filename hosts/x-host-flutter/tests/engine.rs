@@ -205,6 +205,7 @@ fn a_call_that_outlives_the_closing_time_ends_with_engine_stopped() {
                 network: ports.network,
                 clock: ports.clock,
                 files: ports.files,
+                connection: ports.connection,
                 randomness: ports.randomness,
                 signer: Rc::new(SignerThatNeverAnswers { asked }),
             },

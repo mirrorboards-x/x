@@ -6,9 +6,14 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use async_trait::async_trait;
-use futures::StreamExt as _;
+use futures::{Sink, Stream, StreamExt as _};
 use x_core::{CallContext, CallContextOptions, Cancellation, Failure, KeyLabel};
 use x_ports::clock::Clock;
+use x_ports::connection::effects::report_connection_opened;
+use x_ports::connection::{
+    Connection, ConnectionChunks, ConnectionRead, ConnectionRequest, ConnectionSender,
+    OpenConnection, OpeningAnswer,
+};
 use x_ports::files::failures::FILE_NOT_FOUND;
 use x_ports::files::{FileChunks, FileWritten, Files, FilesRead};
 use x_ports::network::{HttpAnswer, Network};
@@ -16,13 +21,19 @@ use x_ports::randomness::Randomness;
 use x_ports::randomness::failures::RANDOMNESS_FAILED;
 use x_ports::signer::{Approval, Approved, KeyInfo, Signer, SignerRead, SignsFor};
 use x_ports_conformance::clock::{ClockUnderTest, check_clock};
+use x_ports_conformance::connection::{
+    ANSWER_HEADER, ANSWER_LIMIT, ANSWER_VALUE, CONNECT_LIMIT, ConnectionUnderTest, IDLE_LIMIT,
+    OPENING_HEADER, Observed, Pauses, TestEndpoint as ConnectionEndpoint, check_connection,
+};
 use x_ports_conformance::files::{FilesUnderTest, Storage, check_files};
 use x_ports_conformance::network::{NetworkUnderTest, ReceivedCall, TestEndpoint, check_network};
 use x_ports_conformance::randomness::{RandomnessUnderTest, check_randomness};
 use x_ports_conformance::signer::{SignerUnderTest, check_signer};
+use x_ports_substitute::connection::{SubstituteGateway, SubstituteLimits};
 use x_ports_substitute::network::ServerAnswer;
 use x_ports_substitute::{
-    SeededRandomness, SteeredClock, SubstituteFiles, SubstituteNetwork, SubstituteSigner,
+    SeededRandomness, SteeredClock, SubstituteConnection, SubstituteFiles, SubstituteNetwork,
+    SubstituteSigner,
 };
 use x_scenario::scenario;
 
@@ -794,5 +805,919 @@ async fn a_listing_that_differs_from_the_approval_fails_the_suite() {
             ["an_approval_succeeds_exactly_for_a_chain_the_listing_admits"],
             "approves {approves:?}, listed {listed:?}: {broken:?}"
         );
+    }
+}
+
+/// The substitute connection under the connection suite: its servers are placed at made-up
+/// addresses, and its time is a clock of its own that every pause steps forward.
+struct SubstituteConnectionUnderTest {
+    connection: SubstituteConnection,
+    endpoints: usize,
+    idle: Duration,
+    certificates: Certificates,
+}
+
+impl SubstituteConnectionUnderTest {
+    fn new() -> Self {
+        Self {
+            connection: Self::fresh(IDLE_LIMIT),
+            endpoints: 0,
+            idle: IDLE_LIMIT,
+            certificates: Certificates::default(),
+        }
+    }
+
+    fn fresh(idle: Duration) -> SubstituteConnection {
+        SubstituteConnection::with_limits(SubstituteLimits {
+            connect_timeout: CONNECT_LIMIT,
+            answer_timeout: ANSWER_LIMIT,
+            idle_timeout: idle,
+        })
+    }
+
+    fn place(&mut self, gateway: SubstituteGateway) -> ConnectionRequest {
+        let number = self.endpoints;
+        self.endpoints += 1;
+        let address = format!("https://gateway-{number}.test:15010/aura/mesh/v1/client-tunnels");
+        let certificate = format!("the certificate of gateway {number}").into_bytes();
+        self.connection.place(&address, &certificate, gateway);
+        self.certificates
+            .borrow_mut()
+            .insert(address.clone(), certificate.clone());
+        self.connection.answer_with(
+            &address,
+            vec![(ANSWER_HEADER.to_owned(), ANSWER_VALUE.to_owned())],
+        );
+
+        ConnectionRequest {
+            address,
+            headers: vec![(OPENING_HEADER.to_owned(), "the suite".to_owned())],
+            pinned_certificate: certificate,
+        }
+    }
+}
+
+#[async_trait(?Send)]
+impl ConnectionUnderTest for SubstituteConnectionUnderTest {
+    fn connection(&mut self) -> Rc<dyn Connection> {
+        self.connection = Self::fresh(self.idle);
+
+        Rc::new(self.connection.clone())
+    }
+
+    async fn endpoint(&mut self, endpoint: ConnectionEndpoint) -> ConnectionRequest {
+        self.place(match endpoint {
+            ConnectionEndpoint::Echoes => SubstituteGateway::Echoes,
+            ConnectionEndpoint::SendsThenCloses { bytes } => {
+                SubstituteGateway::SendsThenCloses(bytes)
+            }
+            ConnectionEndpoint::SendsThenBreaks { bytes }
+            | ConnectionEndpoint::SendsThenCutsShort { bytes } => {
+                SubstituteGateway::SendsThenBreaks(bytes)
+            }
+            ConnectionEndpoint::Silent => SubstituteGateway::Silent,
+            ConnectionEndpoint::Floods => SubstituteGateway::Floods,
+            ConnectionEndpoint::Refuses {
+                status,
+                headers,
+                body,
+            } => SubstituteGateway::Refuses {
+                status,
+                headers,
+                body,
+            },
+            ConnectionEndpoint::NeverAnswers => SubstituteGateway::NeverAnswers,
+        })
+    }
+
+    async fn unreachable(&mut self) -> ConnectionRequest {
+        ConnectionRequest {
+            address: "https://nobody.test:15010/aura/mesh/v1/client-tunnels".to_owned(),
+            headers: Vec::new(),
+            pinned_certificate: b"nobody's certificate".to_vec(),
+        }
+    }
+
+    async fn blackhole(&mut self) -> ConnectionRequest {
+        self.place(SubstituteGateway::ConnectHangs)
+    }
+
+    async fn observed(&mut self, request: &ConnectionRequest) -> Observed {
+        let seen = self.connection.observed(&request.address);
+
+        Observed {
+            openings: seen.openings,
+            opening_headers: seen.opening_headers,
+            sent_bytes: seen.sent_bytes,
+            closed_by_client: seen.closed_by_client,
+            closed_cleanly: seen.closed_cleanly,
+            received_bytes: seen.received_bytes,
+            method: seen.method,
+        }
+    }
+
+    fn pauses(&mut self) -> Pauses {
+        let connection = self.connection.clone();
+
+        Rc::new(move |duration| {
+            let connection = connection.clone();
+
+            Box::pin(async move { connection.pass(duration).await })
+        })
+    }
+}
+
+#[scenario]
+async fn the_substitute_connection_conforms() {
+    check_connection(&mut SubstituteConnectionUnderTest::new())
+        .await
+        .unwrap();
+}
+
+/// How a broken connection port breaks its promises.
+#[derive(Clone, Copy)]
+enum ConnectionFault {
+    /// Gives two chunks that are both ready in the other order.
+    ReordersChunks,
+    /// Holds each chunk back until the next, so the last one never comes.
+    DropsTheLastChunk,
+    /// Glues the chunks of a stream into one past the bound.
+    GluesChunksPastTheBound,
+    /// A connection that does not look at the call's cancellation.
+    IgnoresTheCancellation,
+    /// A sender that takes everything and holds it, whatever the server takes.
+    BuffersWithoutBound,
+    /// A changing connection that reports no effect.
+    ForgetsTheEffect,
+    /// A changing connection that reports its effect twice.
+    ReportsTheEffectTwice,
+    /// A changing opening that reports its effect when the server refused it.
+    ReportsTheEffectOfARefusal,
+    /// A connection that opens whatever certificate the server presents.
+    IgnoresThePin,
+    /// A stream that reads ahead of its reader without bound.
+    ReadsAheadWithoutBound,
+    /// A connection that never idles out.
+    IgnoresIdle,
+    /// A connection that stays open when the caller drops it.
+    DoesNotCloseWhenDropped,
+    /// A sender that keeps each chunk back until the next, and loses the last on a close.
+    LosesTheLastChunkOnClose,
+    /// A connection that says a refused connection timed out and a timeout is a refusal.
+    SwapsUnreachableAndTimedOut,
+    /// A connection that sends no headers with the opening and gives none of the answer's.
+    DropsTheHeaders,
+    /// A stream that ends as soon as a send met the server's close.
+    EndsTheReaderWhenSendingEnds,
+    /// An opening that gives the server's refusal as a failure, not as data.
+    TurnsARefusalIntoAFailure,
+    /// A refusal that comes without its headers.
+    DropsTheRefusalHeaders,
+}
+
+struct FaultyConnection {
+    fault: ConnectionFault,
+    inner: SubstituteConnection,
+    /// The certificate each placed server presents, by address: what a port that ignores the pin
+    /// uses in place of the one it was given.
+    certificates: Certificates,
+}
+
+type Certificates = Rc<std::cell::RefCell<std::collections::BTreeMap<String, Vec<u8>>>>;
+
+/// Keeps what it holds alive when dropped: a connection nobody closes.
+struct Leaks<T>(Option<T>);
+
+impl<T> Drop for Leaks<T> {
+    fn drop(&mut self) {
+        std::mem::forget(self.0.take());
+    }
+}
+
+impl<T: Stream + Unpin> Stream for Leaks<T> {
+    type Item = T::Item;
+
+    fn poll_next(
+        mut self: std::pin::Pin<&mut Self>,
+        task: &mut std::task::Context<'_>,
+    ) -> std::task::Poll<Option<T::Item>> {
+        match self.0.as_mut() {
+            Some(inner) => inner.poll_next_unpin(task),
+            None => std::task::Poll::Ready(None),
+        }
+    }
+}
+
+impl<T: Sink<Vec<u8>, Error = Failure> + Unpin> Sink<Vec<u8>> for Leaks<T> {
+    type Error = Failure;
+
+    fn poll_ready(
+        mut self: std::pin::Pin<&mut Self>,
+        task: &mut std::task::Context<'_>,
+    ) -> std::task::Poll<Result<(), Failure>> {
+        Sink::poll_ready(std::pin::Pin::new(self.0.as_mut().expect("held")), task)
+    }
+
+    fn start_send(mut self: std::pin::Pin<&mut Self>, chunk: Vec<u8>) -> Result<(), Failure> {
+        Sink::start_send(std::pin::Pin::new(self.0.as_mut().expect("held")), chunk)
+    }
+
+    fn poll_flush(
+        mut self: std::pin::Pin<&mut Self>,
+        task: &mut std::task::Context<'_>,
+    ) -> std::task::Poll<Result<(), Failure>> {
+        Sink::poll_flush(std::pin::Pin::new(self.0.as_mut().expect("held")), task)
+    }
+
+    fn poll_close(
+        mut self: std::pin::Pin<&mut Self>,
+        task: &mut std::task::Context<'_>,
+    ) -> std::task::Poll<Result<(), Failure>> {
+        Sink::poll_close(std::pin::Pin::new(self.0.as_mut().expect("held")), task)
+    }
+}
+
+/// A sender that tells, when a send fails, to the stream that goes with it.
+struct Tells {
+    inner: ConnectionSender,
+    failed: Rc<std::cell::Cell<bool>>,
+}
+
+impl Sink<Vec<u8>> for Tells {
+    type Error = Failure;
+
+    fn poll_ready(
+        mut self: std::pin::Pin<&mut Self>,
+        task: &mut std::task::Context<'_>,
+    ) -> std::task::Poll<Result<(), Failure>> {
+        let polled = Sink::poll_ready(self.inner.as_mut(), task);
+        if matches!(polled, std::task::Poll::Ready(Err(_))) {
+            self.failed.set(true);
+        }
+
+        polled
+    }
+
+    fn start_send(mut self: std::pin::Pin<&mut Self>, chunk: Vec<u8>) -> Result<(), Failure> {
+        Sink::start_send(self.inner.as_mut(), chunk)
+    }
+
+    fn poll_flush(
+        mut self: std::pin::Pin<&mut Self>,
+        task: &mut std::task::Context<'_>,
+    ) -> std::task::Poll<Result<(), Failure>> {
+        Sink::poll_flush(self.inner.as_mut(), task)
+    }
+
+    fn poll_close(
+        mut self: std::pin::Pin<&mut Self>,
+        task: &mut std::task::Context<'_>,
+    ) -> std::task::Poll<Result<(), Failure>> {
+        Sink::poll_close(self.inner.as_mut(), task)
+    }
+}
+
+/// A stream that ends once `failed` says a send failed.
+fn ending_when(failed: Rc<std::cell::Cell<bool>>, chunks: ConnectionChunks) -> ConnectionChunks {
+    let mut chunks = chunks;
+
+    Box::pin(futures::stream::poll_fn(move |task| {
+        if failed.get() {
+            return std::task::Poll::Ready(None);
+        }
+
+        chunks.poll_next_unpin(task)
+    }))
+}
+
+/// A sender that holds each chunk until the next one comes, and drops the last on a close.
+struct OneBehindSender {
+    inner: ConnectionSender,
+    held: Option<Vec<u8>>,
+}
+
+impl Sink<Vec<u8>> for OneBehindSender {
+    type Error = Failure;
+
+    fn poll_ready(
+        mut self: std::pin::Pin<&mut Self>,
+        task: &mut std::task::Context<'_>,
+    ) -> std::task::Poll<Result<(), Failure>> {
+        Sink::poll_ready(self.inner.as_mut(), task)
+    }
+
+    fn start_send(mut self: std::pin::Pin<&mut Self>, chunk: Vec<u8>) -> Result<(), Failure> {
+        if let Some(earlier) = self.held.replace(chunk) {
+            Sink::start_send(self.inner.as_mut(), earlier)?;
+        }
+
+        Ok(())
+    }
+
+    fn poll_flush(
+        mut self: std::pin::Pin<&mut Self>,
+        task: &mut std::task::Context<'_>,
+    ) -> std::task::Poll<Result<(), Failure>> {
+        Sink::poll_flush(self.inner.as_mut(), task)
+    }
+
+    fn poll_close(
+        mut self: std::pin::Pin<&mut Self>,
+        task: &mut std::task::Context<'_>,
+    ) -> std::task::Poll<Result<(), Failure>> {
+        self.held = None;
+
+        Sink::poll_close(self.inner.as_mut(), task)
+    }
+}
+
+/// A stream that has already read, at the opening, as much as the server gives.
+fn reading_ahead(chunks: ConnectionChunks) -> ConnectionChunks {
+    let mut chunks = chunks;
+    let mut ahead = std::collections::VecDeque::new();
+    let mut task = std::task::Context::from_waker(futures::task::noop_waker_ref());
+    for _ in 0..200 {
+        match chunks.poll_next_unpin(&mut task) {
+            std::task::Poll::Ready(Some(chunk)) => ahead.push_back(chunk),
+            _ => break,
+        }
+    }
+
+    Box::pin(futures::stream::poll_fn(move |task| {
+        match ahead.pop_front() {
+            Some(chunk) => std::task::Poll::Ready(Some(chunk)),
+            None => chunks.poll_next_unpin(task),
+        }
+    }))
+}
+
+/// A stream that gives two chunks that are both ready in the other order.
+fn swapping(chunks: ConnectionChunks) -> ConnectionChunks {
+    let mut chunks = chunks;
+    let mut held: Option<Vec<u8>> = None;
+
+    Box::pin(futures::stream::poll_fn(move |task| {
+        use std::task::Poll;
+
+        if let Some(held) = held.take() {
+            return Poll::Ready(Some(Ok(held)));
+        }
+        let first = match chunks.poll_next_unpin(task) {
+            Poll::Ready(Some(Ok(first))) => first,
+            other => return other,
+        };
+        match chunks.poll_next_unpin(task) {
+            Poll::Ready(Some(Ok(second))) => {
+                held = Some(first);
+
+                Poll::Ready(Some(Ok(second)))
+            }
+            _ => Poll::Ready(Some(Ok(first))),
+        }
+    }))
+}
+
+/// A stream that gives each chunk only when the next has come.
+fn one_behind(chunks: ConnectionChunks) -> ConnectionChunks {
+    let mut chunks = chunks;
+    let mut held: Option<Vec<u8>> = None;
+
+    Box::pin(futures::stream::poll_fn(move |task| {
+        use std::task::Poll;
+
+        loop {
+            match chunks.poll_next_unpin(task) {
+                Poll::Ready(Some(Ok(chunk))) => {
+                    if let Some(earlier) = held.replace(chunk) {
+                        return Poll::Ready(Some(Ok(earlier)));
+                    }
+                }
+                Poll::Ready(Some(Err(failure))) => return Poll::Ready(Some(Err(failure))),
+                Poll::Ready(None) => return Poll::Ready(None),
+                Poll::Pending => return Poll::Pending,
+            }
+        }
+    }))
+}
+
+/// A stream whose chunks are glued together as far as they have come.
+fn glued(chunks: ConnectionChunks) -> ConnectionChunks {
+    let mut chunks = chunks;
+
+    Box::pin(futures::stream::poll_fn(move |task| {
+        use std::task::Poll;
+
+        let mut gathered = match chunks.poll_next_unpin(task) {
+            Poll::Ready(Some(Ok(first))) => first,
+            other => return other,
+        };
+        // A few chunks at most: a server that never stops sending has no end to glue to.
+        for _ in 0..3 {
+            match chunks.poll_next_unpin(task) {
+                Poll::Ready(Some(Ok(more))) => gathered.extend_from_slice(&more),
+                _ => break,
+            }
+        }
+
+        Poll::Ready(Some(Ok(gathered)))
+    }))
+}
+
+/// What a sender that takes everything holds: the real sender, and the chunks the server has
+/// not taken.
+struct Held {
+    inner: ConnectionSender,
+    queue: std::collections::VecDeque<Vec<u8>>,
+}
+
+impl Held {
+    /// Gives the server what it takes of the queue.
+    fn forward(&mut self, task: &mut std::task::Context<'_>) {
+        while let Some(chunk) = self.queue.pop_front() {
+            if Sink::poll_ready(self.inner.as_mut(), task).is_pending() {
+                self.queue.push_front(chunk);
+                return;
+            }
+            let _ = Sink::start_send(self.inner.as_mut(), chunk);
+        }
+    }
+}
+
+/// A sender that is always ready, and keeps what the server has not taken in a queue.
+struct Unbounded {
+    held: Rc<std::cell::RefCell<Held>>,
+}
+
+impl Sink<Vec<u8>> for Unbounded {
+    type Error = Failure;
+
+    fn poll_ready(
+        self: std::pin::Pin<&mut Self>,
+        task: &mut std::task::Context<'_>,
+    ) -> std::task::Poll<Result<(), Failure>> {
+        self.held.borrow_mut().forward(task);
+
+        std::task::Poll::Ready(Ok(()))
+    }
+
+    fn start_send(self: std::pin::Pin<&mut Self>, chunk: Vec<u8>) -> Result<(), Failure> {
+        self.held.borrow_mut().queue.push_back(chunk);
+
+        Ok(())
+    }
+
+    fn poll_flush(
+        self: std::pin::Pin<&mut Self>,
+        task: &mut std::task::Context<'_>,
+    ) -> std::task::Poll<Result<(), Failure>> {
+        self.held.borrow_mut().forward(task);
+
+        std::task::Poll::Ready(Ok(()))
+    }
+
+    fn poll_close(
+        self: std::pin::Pin<&mut Self>,
+        task: &mut std::task::Context<'_>,
+    ) -> std::task::Poll<Result<(), Failure>> {
+        let mut held = self.held.borrow_mut();
+        held.forward(task);
+
+        Sink::poll_close(held.inner.as_mut(), task)
+    }
+}
+
+/// The chunks of a connection whose sender holds without bound: the server's queue empties as
+/// they are read, so the held chunks go on to it as it takes them.
+fn forwarding_while_read(
+    held: Rc<std::cell::RefCell<Held>>,
+    chunks: ConnectionChunks,
+) -> ConnectionChunks {
+    let mut chunks = chunks;
+
+    Box::pin(futures::stream::poll_fn(move |task| {
+        held.borrow_mut().forward(task);
+
+        chunks.poll_next_unpin(task)
+    }))
+}
+
+impl FaultyConnection {
+    fn through_the_fault(&self, answer: OpeningAnswer) -> Result<OpeningAnswer, Failure> {
+        let open = match (self.fault, answer) {
+            (ConnectionFault::TurnsARefusalIntoAFailure, OpeningAnswer::Refused(refusal)) => {
+                return Err(Failure::new(
+                    x_core::ErrorKind::BadGateway,
+                    "connection_refused",
+                    format!("the server answered the opening with {}", refusal.status),
+                ));
+            }
+            (ConnectionFault::DropsTheRefusalHeaders, OpeningAnswer::Refused(mut refusal)) => {
+                refusal.headers.clear();
+
+                return Ok(OpeningAnswer::Refused(refusal));
+            }
+            (_, OpeningAnswer::Opened(open)) => open,
+            (_, refused) => return Ok(refused),
+        };
+        let OpenConnection {
+            answer_headers,
+            sender,
+            chunks,
+        } = open;
+
+        Ok(OpeningAnswer::Opened(match self.fault {
+            ConnectionFault::ReordersChunks => OpenConnection {
+                answer_headers,
+                sender,
+                chunks: swapping(chunks),
+            },
+            ConnectionFault::DropsTheLastChunk => OpenConnection {
+                answer_headers,
+                sender,
+                chunks: one_behind(chunks),
+            },
+            ConnectionFault::GluesChunksPastTheBound => OpenConnection {
+                answer_headers,
+                sender,
+                chunks: glued(chunks),
+            },
+            ConnectionFault::ReadsAheadWithoutBound => OpenConnection {
+                answer_headers,
+                sender,
+                chunks: reading_ahead(chunks),
+            },
+            ConnectionFault::LosesTheLastChunkOnClose => OpenConnection {
+                answer_headers,
+                sender: Box::pin(OneBehindSender {
+                    inner: sender,
+                    held: None,
+                }),
+                chunks,
+            },
+            ConnectionFault::DropsTheHeaders => OpenConnection {
+                answer_headers: Vec::new(),
+                sender,
+                chunks,
+            },
+            ConnectionFault::EndsTheReaderWhenSendingEnds => {
+                let failed = Rc::new(std::cell::Cell::new(false));
+
+                OpenConnection {
+                    answer_headers,
+                    sender: Box::pin(Tells {
+                        inner: sender,
+                        failed: failed.clone(),
+                    }),
+                    chunks: ending_when(failed, chunks),
+                }
+            }
+            ConnectionFault::DoesNotCloseWhenDropped => OpenConnection {
+                answer_headers,
+                sender: Box::pin(Leaks(Some(sender))),
+                chunks: Box::pin(Leaks(Some(chunks))),
+            },
+            ConnectionFault::BuffersWithoutBound => {
+                let held = Rc::new(std::cell::RefCell::new(Held {
+                    inner: sender,
+                    queue: std::collections::VecDeque::new(),
+                }));
+
+                OpenConnection {
+                    answer_headers,
+                    sender: Box::pin(Unbounded { held: held.clone() }),
+                    chunks: forwarding_while_read(held, chunks),
+                }
+            }
+            _ => OpenConnection {
+                answer_headers,
+                sender,
+                chunks,
+            },
+        }))
+    }
+
+    /// The request as the port under the fault sends it: with the pin it was given, or with the
+    /// server's own certificate when it ignores the pin.
+    fn request_under_the_fault(&self, mut request: ConnectionRequest) -> ConnectionRequest {
+        if matches!(self.fault, ConnectionFault::DropsTheHeaders) {
+            request.headers.clear();
+        }
+        let ignores_the_pin = matches!(self.fault, ConnectionFault::IgnoresThePin);
+        if let Some(certificate) = self
+            .certificates
+            .borrow()
+            .get(&request.address)
+            .filter(|_| ignores_the_pin)
+        {
+            request.pinned_certificate = certificate.clone();
+        }
+
+        request
+    }
+
+    /// The answer as the port under the fault gives it: its failures, then its connection.
+    fn answer_under_the_fault(
+        &self,
+        answer: Result<OpeningAnswer, Failure>,
+    ) -> Result<OpeningAnswer, Failure> {
+        let answer = match (self.fault, answer) {
+            (ConnectionFault::SwapsUnreachableAndTimedOut, Err(failure)) => {
+                let code = if failure.code == "connection_unreachable" {
+                    "connection_timed_out"
+                } else if failure.code == "connection_timed_out" {
+                    "connection_unreachable"
+                } else {
+                    return Err(failure);
+                };
+
+                return Err(Failure::new(failure.kind, code, failure.message));
+            }
+            (_, answer) => answer?,
+        };
+
+        self.through_the_fault(answer)
+    }
+
+    /// Opens on the inner connection with a call of its own that nothing cancels, and hands the
+    /// effects it reported on to `context`, so the fault is only the cancellation.
+    async fn open_deaf(
+        &self,
+        context: &CallContext,
+        request: ConnectionRequest,
+    ) -> Result<OpeningAnswer, Failure> {
+        let deaf = context_of(Cancellation::new());
+        let answer = self.inner.open_changing(&deaf, request).await;
+        for effect in deaf.effects() {
+            context.report_effect(effect);
+        }
+
+        answer
+    }
+}
+
+#[async_trait(?Send)]
+impl ConnectionRead for FaultyConnection {
+    async fn open_reading(
+        &self,
+        cancellation: &Cancellation,
+        request: ConnectionRequest,
+    ) -> Result<OpeningAnswer, Failure> {
+        let request = self.request_under_the_fault(request);
+        let answer = match self.fault {
+            ConnectionFault::IgnoresTheCancellation => {
+                self.inner.open_reading(&Cancellation::new(), request).await
+            }
+            _ => self.inner.open_reading(cancellation, request).await,
+        };
+
+        self.answer_under_the_fault(answer)
+    }
+}
+
+#[async_trait(?Send)]
+impl Connection for FaultyConnection {
+    async fn open_changing(
+        &self,
+        context: &CallContext,
+        request: ConnectionRequest,
+    ) -> Result<OpeningAnswer, Failure> {
+        let request = self.request_under_the_fault(request);
+        let answer = match self.fault {
+            ConnectionFault::IgnoresTheCancellation => self.open_deaf(context, request).await,
+            ConnectionFault::ForgetsTheEffect => {
+                self.inner
+                    .open_reading(context.cancellation(), request)
+                    .await
+            }
+            ConnectionFault::ReportsTheEffectTwice => {
+                let answer = self.inner.open_changing(context, request.clone()).await;
+                report_connection_opened(context, &request.address);
+
+                answer
+            }
+            ConnectionFault::ReportsTheEffectOfARefusal => {
+                let answer = self.inner.open_changing(context, request.clone()).await;
+                if matches!(answer, Ok(OpeningAnswer::Refused(_))) {
+                    report_connection_opened(context, &request.address);
+                }
+
+                answer
+            }
+            _ => self.inner.open_changing(context, request).await,
+        };
+
+        self.answer_under_the_fault(answer)
+    }
+}
+
+struct FaultyConnectionUnderTest {
+    fault: ConnectionFault,
+    healthy: SubstituteConnectionUnderTest,
+}
+
+#[async_trait(?Send)]
+impl ConnectionUnderTest for FaultyConnectionUnderTest {
+    fn connection(&mut self) -> Rc<dyn Connection> {
+        if matches!(self.fault, ConnectionFault::IgnoresIdle) {
+            self.healthy.idle = Duration::from_secs(3600);
+        }
+        let _ = self.healthy.connection();
+
+        Rc::new(FaultyConnection {
+            fault: self.fault,
+            inner: self.healthy.connection.clone(),
+            certificates: self.healthy.certificates.clone(),
+        })
+    }
+
+    async fn endpoint(&mut self, endpoint: ConnectionEndpoint) -> ConnectionRequest {
+        self.healthy.endpoint(endpoint).await
+    }
+
+    async fn unreachable(&mut self) -> ConnectionRequest {
+        self.healthy.unreachable().await
+    }
+
+    async fn blackhole(&mut self) -> ConnectionRequest {
+        self.healthy.blackhole().await
+    }
+
+    async fn observed(&mut self, request: &ConnectionRequest) -> Observed {
+        self.healthy.observed(request).await
+    }
+
+    fn pauses(&mut self) -> Pauses {
+        self.healthy.pauses()
+    }
+}
+
+/// A connection port that breaks a promise fails the suite, and names the promises it broke.
+#[scenario]
+async fn a_connection_port_that_breaks_a_promise_fails_the_suite() {
+    for (fault, promises) in [
+        (
+            ConnectionFault::ReordersChunks,
+            &[
+                "bytes_arrive_in_order_both_ways",
+                "a_large_transfer_arrives_whole_in_bounded_chunks",
+                "the_servers_last_bytes_arrive_before_its_close_ends_the_stream",
+                "a_connection_the_server_breaks_ends_the_stream_with_connection_broken",
+                "an_answer_cut_short_without_its_end_is_connection_broken",
+                "the_servers_bytes_survive_a_send_after_its_close_and_the_stream_ends_with_none",
+            ][..],
+        ),
+        (
+            ConnectionFault::DropsTheLastChunk,
+            &[
+                "bytes_arrive_in_order_both_ways",
+                "a_large_transfer_arrives_whole_in_bounded_chunks",
+                "the_servers_last_bytes_arrive_before_its_close_ends_the_stream",
+                "a_connection_the_server_breaks_ends_the_stream_with_connection_broken",
+                "an_answer_cut_short_without_its_end_is_connection_broken",
+                "the_servers_bytes_survive_a_send_after_its_close_and_the_stream_ends_with_none",
+                "closing_the_sender_closes_both_directions",
+                "cancelling_the_call_aborts_the_request_body_it_does_not_end_it_cleanly",
+                "a_chunk_of_no_bytes_is_refused_and_nothing_is_sent",
+                "a_chunk_over_the_bound_is_refused_and_nothing_is_sent",
+                "bytes_keep_a_connection_from_idling",
+                "a_changing_connection_reports_its_effect_once_and_a_reading_one_none",
+            ][..],
+        ),
+        (
+            ConnectionFault::GluesChunksPastTheBound,
+            &["a_large_transfer_arrives_whole_in_bounded_chunks"][..],
+        ),
+        (
+            ConnectionFault::IgnoresTheCancellation,
+            &[
+                "cancelling_an_opening_the_server_never_answers_reports_its_effect_once",
+                "cancelling_the_call_ends_an_opening_that_waits",
+            ][..],
+        ),
+        (
+            ConnectionFault::BuffersWithoutBound,
+            &[
+                "the_servers_bytes_survive_a_send_after_its_close_and_the_stream_ends_with_none",
+                "cancelling_the_call_ends_a_send_that_waits",
+                "a_sender_waits_for_a_server_that_reads_nothing",
+                "a_send_that_waits_for_a_server_that_reads_nothing_ends_connection_idle",
+            ][..],
+        ),
+        (
+            ConnectionFault::ForgetsTheEffect,
+            &[
+                "cancelling_an_opening_the_server_never_answers_reports_its_effect_once",
+                "an_opening_that_is_never_answered_times_out_and_may_have_changed_something",
+                "a_changing_connection_reports_its_effect_once_and_a_reading_one_none",
+            ][..],
+        ),
+        (
+            ConnectionFault::ReportsTheEffectTwice,
+            &[
+                "cancelling_an_opening_the_server_never_answers_reports_its_effect_once",
+                "cancelling_the_call_ends_an_opening_that_waits",
+                "an_opening_that_is_never_answered_times_out_and_may_have_changed_something",
+                "an_answer_other_than_200_is_a_refusal_with_its_status_headers_and_body",
+                "another_certificate_than_the_pinned_one_is_refused_before_anything_is_sent",
+                "a_request_no_host_takes_is_refused_before_anything_is_sent",
+                "a_changing_connection_reports_its_effect_once_and_a_reading_one_none",
+                "a_connection_that_failed_to_open_reports_no_effect",
+            ][..],
+        ),
+        (
+            ConnectionFault::ReportsTheEffectOfARefusal,
+            &[
+                "an_answer_other_than_200_is_a_refusal_with_its_status_headers_and_body",
+                "a_connection_that_failed_to_open_reports_no_effect",
+            ][..],
+        ),
+        (
+            ConnectionFault::IgnoresThePin,
+            &[
+                "another_certificate_than_the_pinned_one_is_refused_before_anything_is_sent",
+                "a_request_no_host_takes_is_refused_before_anything_is_sent",
+            ][..],
+        ),
+        (
+            ConnectionFault::ReadsAheadWithoutBound,
+            &[
+                "a_server_is_held_back_by_a_reader_that_reads_nothing",
+                "a_reader_that_reads_a_little_still_holds_the_server_back",
+            ][..],
+        ),
+        (
+            ConnectionFault::IgnoresIdle,
+            &[
+                "a_connection_nobody_writes_to_or_reads_from_is_closed_as_idle",
+                "a_send_that_waits_for_a_server_that_reads_nothing_ends_connection_idle",
+            ][..],
+        ),
+        (
+            ConnectionFault::DoesNotCloseWhenDropped,
+            &[
+                "dropping_the_sender_alone_closes_the_connection",
+                "dropping_the_connection_closes_it_for_the_server",
+                "cancelling_the_call_closes_the_connection_while_it_waits_for_bytes",
+                "cancelling_the_call_aborts_the_request_body_it_does_not_end_it_cleanly",
+                "cancelling_the_call_ends_a_send_that_waits",
+                "a_connection_nobody_writes_to_or_reads_from_is_closed_as_idle",
+                "a_send_that_waits_for_a_server_that_reads_nothing_ends_connection_idle",
+            ][..],
+        ),
+        (
+            ConnectionFault::LosesTheLastChunkOnClose,
+            &[
+                "bytes_arrive_in_order_both_ways",
+                "a_large_transfer_arrives_whole_in_bounded_chunks",
+                "bytes_sent_just_before_a_close_reach_the_server",
+                "closing_the_sender_closes_both_directions",
+                "cancelling_the_call_aborts_the_request_body_it_does_not_end_it_cleanly",
+                "a_chunk_of_no_bytes_is_refused_and_nothing_is_sent",
+                "a_chunk_over_the_bound_is_refused_and_nothing_is_sent",
+                "bytes_keep_a_connection_from_idling",
+                "a_changing_connection_reports_its_effect_once_and_a_reading_one_none",
+            ][..],
+        ),
+        (
+            ConnectionFault::SwapsUnreachableAndTimedOut,
+            &[
+                "a_refused_connection_is_connection_unreachable",
+                "a_server_that_never_sets_up_the_channel_is_a_connect_timeout",
+                "an_opening_that_is_never_answered_times_out_and_may_have_changed_something",
+            ][..],
+        ),
+        (
+            ConnectionFault::DropsTheHeaders,
+            &[
+                "a_request_no_host_takes_is_refused_before_anything_is_sent",
+                "the_openings_headers_reach_the_server_and_its_answers_come_back",
+            ][..],
+        ),
+        (
+            ConnectionFault::EndsTheReaderWhenSendingEnds,
+            &["the_servers_bytes_survive_a_send_after_its_close_and_the_stream_ends_with_none"][..],
+        ),
+        (
+            ConnectionFault::TurnsARefusalIntoAFailure,
+            &["an_answer_other_than_200_is_a_refusal_with_its_status_headers_and_body"][..],
+        ),
+        (
+            ConnectionFault::DropsTheRefusalHeaders,
+            &["an_answer_other_than_200_is_a_refusal_with_its_status_headers_and_body"][..],
+        ),
+    ] {
+        let broken = check_connection(&mut FaultyConnectionUnderTest {
+            fault,
+            healthy: SubstituteConnectionUnderTest::new(),
+        })
+        .await
+        .expect_err("the suite passed a broken connection port");
+        let named: Vec<&str> = broken
+            .broken
+            .iter()
+            .map(|promise| promise.promise)
+            .collect();
+
+        assert_eq!(named, promises, "{broken:?}");
     }
 }

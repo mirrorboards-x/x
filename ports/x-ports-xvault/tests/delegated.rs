@@ -27,8 +27,8 @@ use x_ports::signer::{Signer as _, SignerRead as _};
 use x_ports_conformance::signer::{SuiteTransaction, approval_of};
 use x_ports_substitute::chain_node::NodeAccount;
 use x_ports_substitute::{
-    SeededRandomness, SteeredClock, SubstituteAura, SubstituteFiles, SubstituteNetwork,
-    SubstituteNode,
+    SeededRandomness, SteeredClock, SubstituteAura, SubstituteConnection, SubstituteFiles,
+    SubstituteNetwork, SubstituteNode,
 };
 use x_ports_xvault::XvaultSigner;
 use xvault_client::NewKey;
@@ -169,6 +169,7 @@ fn a_delegated_key_signs_its_msg_exec_without_a_window() {
         network,
         clock: Arc::new(clock),
         files: Rc::new(SubstituteFiles::new()),
+        connection: Rc::new(SubstituteConnection::new()),
         randomness: Arc::new(SeededRandomness::new(1)),
         signer: Rc::new(XvaultSigner::new(vault.client())),
     });
