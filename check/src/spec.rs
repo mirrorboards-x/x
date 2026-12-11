@@ -1,6 +1,6 @@
-//! The specification x-spec as the lists need it: its decisions with what enforces each, and the
-//! rules and tests its chapters name. Only `chapters/` is read; `generated/` is this tool's own
-//! output.
+//! The specification x-spec as the lists need it: its decisions with what enforces each and the
+//! stage of a decision not yet built, and the rules and tests its chapters name. Only `chapters/`
+//! is read; `generated/` is this tool's own output.
 
 use std::path::Path;
 
@@ -12,6 +12,10 @@ pub struct Decision {
     pub id: String,
     /// The text of `enforced-by`, e.g. `konstrukcja i test. … (T-7).`
     pub enforced_by: String,
+    /// The stage of `stage:`, e.g. `XS3 1a`: the owner accepted the decision, or its change, and
+    /// it is built in that stage of its module, so nothing enforces it yet. `None` for a built
+    /// decision.
+    pub stage: Option<String>,
     /// The chapter, relative to the specification's root.
     pub file: String,
     pub line: usize,
@@ -97,9 +101,11 @@ impl Spec {
     }
 }
 
-/// The decisions of one chapter: every `#decision("X-n", …, enforced-by: […], …)`.
+/// The decisions of one chapter: every `#decision("X-n", …, stage: "…", enforced-by: […], …)`,
+/// where `stage:` is optional, opens its own line and stands between the id and `enforced-by:`.
 fn decisions_of(text: &str, file: &str) -> Result<Vec<Decision>, ToolError> {
     const OPENING: &str = "#decision(";
+    const STAGE: &str = "stage:";
     const ENFORCED_BY: &str = "enforced-by:";
 
     let mut decisions = Vec::new();
@@ -119,6 +125,30 @@ fn decisions_of(text: &str, file: &str) -> Result<Vec<Decision>, ToolError> {
         let id = text[id_start..id_end].to_owned();
 
         let field = id_end + text[id_end..].find(ENFORCED_BY).ok_or_else(unreadable)?;
+        // The field opens its own line, so a `stage:` inside the title or a note is no field.
+        let stage_field = text[id_end..field]
+            .match_indices(STAGE)
+            .map(|(found, _)| id_end + found)
+            .find(|at| {
+                text[..*at]
+                    .rsplit('\n')
+                    .next()
+                    .is_some_and(|before| before.trim().is_empty())
+            });
+        let stage = match stage_field {
+            None => None,
+            Some(at) => {
+                let after = at + STAGE.len();
+                let value = text[after..field].trim_start();
+                let value = value.strip_prefix('"').ok_or_else(unreadable)?;
+                let end = value.find('"').ok_or_else(unreadable)?;
+                let stage = value[..end].trim();
+                if stage.is_empty() {
+                    return Err(unreadable());
+                }
+                Some(stage.to_owned())
+            }
+        };
         let open = field + text[field..].find('[').ok_or_else(unreadable)?;
         let close = matching_bracket(text, open).ok_or_else(unreadable)?;
 
@@ -128,6 +158,7 @@ fn decisions_of(text: &str, file: &str) -> Result<Vec<Decision>, ToolError> {
                 .split_whitespace()
                 .collect::<Vec<_>>()
                 .join(" "),
+            stage,
             file: file.to_owned(),
             line: line_at(text, start),
         });
@@ -207,13 +238,21 @@ mod tests {
   status: accepted-by-owner("2026-12-08"),
   enforced-by: [narzędzie. Sprawdzarka odrzuca test z listy, którego nie ma (R-16).],
 )[Treść.]
+
+#decision(
+  "X-33",
+  [Decyzja przyjęta, jeszcze niezbudowana],
+  status: accepted-by-owner("2026-12-11", note: [Wiersz XS-40 z xs3-spec.]),
+  stage: "XS3 1a",
+  enforced-by: [test. Scenariusz sprawdzi to w etapie budowy.],
+)[Treść.]
 "#;
 
     #[test]
     fn a_decision_gives_its_enforcement_and_what_it_names() {
         let decisions = decisions_of(CHAPTER, "chapters/x.typ").unwrap();
 
-        assert_eq!(decisions.len(), 2);
+        assert_eq!(decisions.len(), 3);
         assert_eq!(decisions[0].id, "X-11");
         assert_eq!(decisions[0].kind(), "konstrukcja i test");
         assert!(decisions[0].is_enforced_by_a_test());
@@ -228,6 +267,41 @@ mod tests {
         assert_eq!(decisions[1].kind(), "narzędzie");
         assert!(!decisions[1].is_enforced_by_a_test());
         assert_eq!(decisions[1].named('R'), [16]);
+    }
+
+    #[test]
+    fn a_decision_with_a_stage_gives_it_and_one_without_gives_none() {
+        let decisions = decisions_of(CHAPTER, "chapters/x.typ").unwrap();
+
+        assert_eq!(decisions[0].stage, None);
+        assert_eq!(decisions[1].stage, None);
+        assert_eq!(decisions[2].id, "X-33");
+        assert_eq!(decisions[2].stage.as_deref(), Some("XS3 1a"));
+        assert!(decisions[2].is_enforced_by_a_test());
+        assert!(decisions[2].named('T').is_empty());
+    }
+
+    #[test]
+    fn a_stage_inside_a_note_is_no_field() {
+        let chapter = "#decision(\n  \"X-33\",\n  [Decyzja],\n  status: accepted-by-owner(\"2026-12-11\", note: [stage: \"XS3 1a\"]),\n  \
+                       enforced-by: [test. Scenariusz.],\n)[Treść.]\n";
+
+        assert_eq!(
+            decisions_of(chapter, "chapters/x.typ").unwrap()[0].stage,
+            None
+        );
+    }
+
+    #[test]
+    fn a_stage_without_a_quoted_name_is_unreadable() {
+        for stage in ["stage: XS3,", "stage: \"\","] {
+            let chapter = format!(
+                "#decision(\n  \"X-33\",\n  [Decyzja],\n  status: accepted-by-owner(\"2026-12-11\"),\n  \
+                 {stage}\n  enforced-by: [test. Scenariusz.],\n)[Treść.]\n"
+            );
+
+            assert!(decisions_of(&chapter, "chapters/x.typ").is_err(), "{stage}");
+        }
     }
 
     #[test]

@@ -1,7 +1,9 @@
 //! R-16: the test list, the tests and x-spec agree (decision X-20). Every listed test has its
 //! number, in order, a level, decisions x-spec has and places that exist: a file with the test
-//! function, marked as a test and not `#[ignore]`d, or a script with its text. Every decision a test enforces names a
-//! test of the list; every test x-spec names is on the list, and lists the decision that names it.
+//! function, marked as a test and not `#[ignore]`d, or a script with its text. Every built
+//! decision a test enforces names a test of the list; a decision with a stage (`stage:`), accepted
+//! and not yet built, needs none until it is built. Every test x-spec names is on the list, and
+//! lists the decision that names it, also a decision with a stage.
 
 use std::path::Path;
 
@@ -72,10 +74,35 @@ pub fn check(spec: &Spec, root: &Path) -> Result<Vec<Finding>, ToolError> {
         }
     }
 
+    findings.extend(decision_findings(spec));
+
+    for mention in &spec.tests {
+        if listed_test(mention.number).is_none() {
+            findings.push(Finding::new(
+                RULE,
+                format!("x-spec/{}", mention.file),
+                Some(mention.line),
+                format!(
+                    "x-spec names T-{}, which is not on the list",
+                    mention.number
+                ),
+            ));
+        }
+    }
+
+    Ok(findings)
+}
+
+/// The findings of x-spec's decisions: a built decision a test enforces without a test of the list,
+/// and a decision that names a listed test which does not list it. A decision with a stage is not
+/// built yet, so it needs no test; a test it names is held to the same rules.
+fn decision_findings(spec: &Spec) -> Vec<Finding> {
+    let mut findings = Vec::new();
+
     for decision in &spec.decisions {
         let named = decision.named('T');
         let names_a_listed_test = named.iter().any(|number| listed_test(*number).is_some());
-        if decision.is_enforced_by_a_test() && !names_a_listed_test {
+        if decision.is_enforced_by_a_test() && decision.stage.is_none() && !names_a_listed_test {
             findings.push(
                 Finding::new(
                     RULE,
@@ -104,21 +131,7 @@ pub fn check(spec: &Spec, root: &Path) -> Result<Vec<Finding>, ToolError> {
         }
     }
 
-    for mention in &spec.tests {
-        if listed_test(mention.number).is_none() {
-            findings.push(Finding::new(
-                RULE,
-                format!("x-spec/{}", mention.file),
-                Some(mention.line),
-                format!(
-                    "x-spec names T-{}, which is not on the list",
-                    mention.number
-                ),
-            ));
-        }
-    }
-
-    Ok(findings)
+    findings
 }
 
 /// What is missing at a place, if anything.
@@ -198,6 +211,49 @@ impl<'ast> Visit<'ast> for Functions {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::spec::Decision;
+
+    /// A spec with one decision `X-99`, enforced by `enforced_by`, with `stage`.
+    fn spec_of(enforced_by: &str, stage: Option<&str>) -> Spec {
+        Spec {
+            decisions: vec![Decision {
+                id: "X-99".to_owned(),
+                enforced_by: enforced_by.to_owned(),
+                stage: stage.map(str::to_owned),
+                file: "chapters/10-moduly.typ".to_owned(),
+                line: 1,
+            }],
+            rules: Vec::new(),
+            tests: Vec::new(),
+        }
+    }
+
+    #[test]
+    fn a_built_decision_a_test_enforces_without_a_listed_test_is_refused() {
+        let findings = decision_findings(&spec_of("test. Scenariusz to sprawdza.", None));
+
+        assert_eq!(findings.len(), 1);
+        assert!(findings[0].problem.contains("names no test of the list"));
+    }
+
+    #[test]
+    fn a_decision_with_a_stage_needs_no_test_yet() {
+        let spec = spec_of("test. Scenariusz to sprawdzi.", Some("XS3 1a"));
+
+        assert!(decision_findings(&spec).is_empty());
+    }
+
+    #[test]
+    fn a_decision_with_a_stage_naming_a_test_that_does_not_list_it_is_refused() {
+        let spec = spec_of("test. Scenariusz to sprawdzi (T-1).", Some("XS3 1a"));
+        let findings = decision_findings(&spec);
+
+        assert_eq!(findings.len(), 1);
+        assert_eq!(
+            findings[0].problem,
+            "`X-99` names T-1, which does not list it"
+        );
+    }
 
     /// `missing` of a test `name` in a file of `text`, in a directory of its own.
     fn missing_in(text: &str, name: &'static str) -> Option<String> {
