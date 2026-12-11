@@ -3393,14 +3393,19 @@ version = "0.1.0"
 dependencies = [
  "aura-chain-sdk",
  "bech32",
+ "chacha20poly1305",
  "ciborium",
+ "curve25519-dalek",
+ "hkdf 0.13.0",
+ "hmac 0.13.0",
  "k256",
  "pbjson-types",
  "prost",
  "ripemd",
- "sha2 0.10.9",
+ "sha2 0.11.3",
  "xvault-core",
  "xvault-format",
+ "zeroize",
 ]
 
 [[package]]
