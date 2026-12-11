@@ -22,6 +22,11 @@ pub struct Request {
     /// Only the delegation of this key, `aura1…`; without it every delegation of the acting
     /// key the chain shows.
     pub grantee: Option<String>,
+    /// The budget subject the renewed grants of `MsgHostingExec` charge (aura-spec ID-80, BU-30),
+    /// an identity name or a service address `<identity>:<name>` of the acting identity's
+    /// organization; without it each keeps the one the chain shows. Refused when no renewed
+    /// delegation holds a `HostingExecAuthorization`.
+    pub budget_subject: Option<String>,
     /// The digest of the plan the person saw; the host fills it.
     pub plan_digest: Option<PlanDigest>,
 }
@@ -45,6 +50,32 @@ pub enum Error {
     /// The grantee is no account address of Aura.
     #[refusal(bad_request, code = "address_invalid", message = "{reason}")]
     AddressInvalid { reason: String },
+
+    /// `--budget-subject` is given for a delegated key whose scope holds no `MsgHostingExec`:
+    /// only a `HostingExecAuthorization` has a budget subject (ID-80).
+    #[refusal(
+        bad_request,
+        code = "budget_subject_without_hosting_exec",
+        message = "{reason}"
+    )]
+    BudgetSubjectWithoutHostingExec { reason: String },
+
+    /// `--budget-subject` is neither an identity name nor a service address `<identity>:<name>`.
+    #[refusal(bad_request, code = "budget_subject_invalid", message = "{reason}")]
+    BudgetSubjectInvalid { reason: String },
+
+    /// The chain has no identity or service of the budget subject.
+    #[refusal(not_found, code = "budget_subject_not_found", message = "{reason}")]
+    BudgetSubjectNotFound { reason: String },
+
+    /// The budget subject belongs to another organization than the acting key's identity: the
+    /// chain reverts every spend under it (BU-30).
+    #[refusal(
+        bad_request,
+        code = "budget_subject_outside_organization",
+        message = "{reason}"
+    )]
+    BudgetSubjectOutsideOrganization { reason: String },
 
     /// The acting key is the active key of no identity.
     #[refusal(forbidden, code = "not_active_key", message = "{reason}")]

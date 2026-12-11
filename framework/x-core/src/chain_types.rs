@@ -32,6 +32,17 @@ pub struct Transaction {
     pub fee: Coin,
 }
 
+/// The budget subject of a `HostingExecAuthorization` (aura-spec ID-80, BU-3): what spends, as the
+/// chain names it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, ToSchema)]
+#[schema(as = GrantBudgetSubject)]
+pub struct BudgetSubject {
+    /// `identity` or `service`.
+    pub kind: String,
+    /// The identifier of the identity or of the service, as the chain assigns it.
+    pub id: DecimalString,
+}
+
 /// Until when a grant of `x/authz` or `x/feegrant` holds, one of two kinds: until it is
 /// revoked, or until a time.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, ToSchema)]

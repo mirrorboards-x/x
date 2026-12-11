@@ -21,6 +21,13 @@
 //! - `grant revoke` revokes every grant of the pair and its allowance in one transaction;
 //!   without either it is `grant_not_found`;
 //! - `grant list` lists one side, granter or grantee, and refuses neither or both;
+//! - `grant create` gives a key whose scope holds `MsgHostingExec` one `HostingExecAuthorization`
+//!   with exactly the scope's inner types and `--budget-subject` (an identity or a service of
+//!   the organization, the root without it) and a `GenericAuthorization` for each other type,
+//!   never a `GenericAuthorization` on `MsgHostingExec`; `--budget-subject` is refused for a key
+//!   without `MsgHostingExec`, for a subject that does not read, does not exist or is another
+//!   organization's; `grant renew` carries the authorization with its list and subject, or with
+//!   the subject `--budget-subject` names; `grant list` shows both; `grant revoke` revokes it;
 //! - `grant renew` touches only the delegations x gives and lists the rest as untouched, and
 //!   `grant revoke` revokes a grant by the type of messages it allows, never by its
 //!   authorization's type, and leaves one whose type x cannot derive.
@@ -59,6 +66,18 @@ const STAKE_AUTHORIZATION: &str = "/cosmos.staking.v1beta1.StakeAuthorization";
 /// The delegated key of the scenarios, of `acme`, which no grant names yet.
 const DEPLOY: &str = "deploy";
 
+/// The delegated key of `acme` whose scope holds `MsgHostingExec`, which no grant names yet.
+const HOSTING: &str = "hosting";
+
+const HOSTING_EXEC: &str = "/aura.identity.v1.MsgHostingExec";
+const HOSTING_AUTHORIZATION: &str = "/aura.identity.v1.HostingExecAuthorization";
+
+/// The inner types of `hosting`'s `MsgHostingExec`, in ascending order.
+const HOSTED: [&str; 2] = [
+    "/aura.deployment.v1beta4.MsgCloseDeployment",
+    "/aura.market.v1beta5.MsgCreateLease",
+];
+
 /// The term of the scenarios' grants, after the steered clock's start.
 const TERM: &str = "2027-01-10T00:00:00Z";
 
@@ -72,12 +91,21 @@ fn signer_with_deploy() -> SubstituteSigner {
             .iter()
             .map(|message| (*message).to_owned())
             .collect(),
+        hosting_exec_messages: Vec::new(),
     };
 
     SubstituteSigner::with_keys(&["alice", "bob"])
         .delegating(ExampleWorld::DELEGATED_KEY, of("acme", &[CREATE_SERVICE]))
         .delegating(DEPLOY, of("acme", &[CREATE_SERVICE, SEND]))
         .delegating("idle", of("acme", &[]))
+        .delegating(
+            HOSTING,
+            Delegation {
+                identity: "acme".to_owned(),
+                messages: vec![CREATE_SERVICE.to_owned(), HOSTING_EXEC.to_owned()],
+                hosting_exec_messages: HOSTED.iter().map(|inner| (*inner).to_owned()).collect(),
+            },
+        )
         .delegating("outsider", of("globex", &[CREATE_SERVICE]))
 }
 
@@ -155,6 +183,7 @@ async fn deploy_creates(world: &ExampleWorld, name: &str) -> Result<(), Failure>
             Delegation {
                 identity: "acme".to_owned(),
                 messages: vec![CREATE_SERVICE.to_owned(), SEND.to_owned()],
+                hosting_exec_messages: Vec::new(),
             },
         )
         .await?;
@@ -901,5 +930,495 @@ async fn a_revocation_of_an_allowance_with_an_expiration_warns_of_the_queue() {
                 step.contains("keeps queued") && step.contains(&ends.to_string())
             }),
         "{plan}"
+    );
+}
+
+/// The grants of `alice` to `grantee`, as `grant list` gives them.
+async fn grants_to(flow: &CallFlow, grantee: &str) -> Vec<Value> {
+    listed(flow).await["grants"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|grant| grant["grantee"] == json!(address(grantee)))
+        .cloned()
+        .collect()
+}
+
+/// The grant of `MsgHostingExec` among `grants`.
+fn hosting_grant(grants: &[Value]) -> &Value {
+    grants
+        .iter()
+        .find(|grant| grant["message"] == json!(HOSTING_EXEC))
+        .unwrap_or_else(|| panic!("no grant of MsgHostingExec: {grants:?}"))
+}
+
+/// `grant create` for a key whose scope holds `MsgHostingExec` (X-30, ID-80): one
+/// `HostingExecAuthorization` whose list is exactly the scope's inner types, with the budget
+/// subject `--budget-subject` names, an identity or a service address, or none for the
+/// organization's root, and a `GenericAuthorization` for each other type; never a
+/// `GenericAuthorization` on `MsgHostingExec`.
+#[scenario]
+async fn a_grant_for_a_hosting_exec_scope_is_one_hosting_exec_authorization_with_the_list_and_subject()
+ {
+    let world = ExampleWorld::new();
+    let flow = flow_on(&world);
+    let acme = world.aura.identity("acme").unwrap().id;
+    let service = 1;
+    let create = |extra: Value| {
+        let mut request = json!({"grantee": address(HOSTING), "spend_limit": "1000000uakt"});
+        request
+            .as_object_mut()
+            .unwrap()
+            .extend(extra.as_object().unwrap().clone());
+        request
+    };
+
+    let plan = flow
+        .call(options(
+            "grant.query.create",
+            create(json!({})),
+            Some("alice"),
+        ))
+        .await
+        .unwrap();
+    assert_eq!(plan["hosting_exec_messages"], json!(HOSTED));
+    assert_eq!(plan["budget_subject"], Value::Null);
+    assert!(
+        plan["plan"]["steps"]
+            .to_string()
+            .contains("the organization's root"),
+        "{}",
+        plan["plan"]
+    );
+    assert_eq!(broadcasts(&world), 0);
+
+    flow.call(options(
+        "grant.command.create",
+        create(json!({})),
+        Some("alice"),
+    ))
+    .await
+    .unwrap();
+    assert_eq!(broadcasts(&world), 1);
+    let grants = grants_to(&flow, HOSTING).await;
+    assert_eq!(grants.len(), 2, "{grants:?}");
+    let hosting = hosting_grant(&grants);
+    assert_eq!(hosting["authorization"], json!(HOSTING_AUTHORIZATION));
+    assert_eq!(hosting["hosting_exec_messages"], json!(HOSTED));
+    assert_eq!(hosting["budget_subject"], Value::Null);
+    let generic = grants
+        .iter()
+        .find(|grant| grant["message"] == json!(CREATE_SERVICE))
+        .unwrap();
+    assert_eq!(
+        (
+            &generic["authorization"],
+            &generic["hosting_exec_messages"],
+            &generic["budget_subject"]
+        ),
+        (
+            &json!("/cosmos.authz.v1beta1.GenericAuthorization"),
+            &json!([]),
+            &Value::Null
+        )
+    );
+
+    for (subject, expected) in [
+        (
+            "acme:public",
+            json!({"kind": "service", "id": service.to_string()}),
+        ),
+        ("acme", json!({"kind": "identity", "id": acme.to_string()})),
+    ] {
+        let request = create(json!({"budget_subject": subject}));
+        let plan = flow
+            .call(options(
+                "grant.query.create",
+                request.clone(),
+                Some("alice"),
+            ))
+            .await
+            .unwrap();
+        assert_eq!(plan["budget_subject"], expected, "{subject}");
+        assert!(
+            plan["plan"]["steps"].to_string().contains(subject),
+            "{}",
+            plan["plan"]
+        );
+        flow.call(options("grant.command.create", request, Some("alice")))
+            .await
+            .unwrap();
+        let grants = grants_to(&flow, HOSTING).await;
+        assert_eq!(grants.len(), 2, "overwritten, not added: {grants:?}");
+        assert_eq!(
+            hosting_grant(&grants)["budget_subject"],
+            expected,
+            "{subject}"
+        );
+        assert_eq!(
+            hosting_grant(&grants)["hosting_exec_messages"],
+            json!(HOSTED)
+        );
+    }
+}
+
+/// `--budget-subject` is for a key whose scope holds `MsgHostingExec`, and names an identity or a
+/// service address of the organization that exists; every other is refused before anything is
+/// signed.
+#[scenario]
+async fn a_budget_subject_that_does_not_apply_or_check_is_refused_before_anything_is_signed() {
+    let world = ExampleWorld::new();
+    let flow = flow_on(&world);
+    let cases = [
+        (DEPLOY, "acme", "budget_subject_without_hosting_exec"),
+        (HOSTING, "", "budget_subject_invalid"),
+        (HOSTING, "acme:", "budget_subject_invalid"),
+        (HOSTING, "acme:public:more", "budget_subject_invalid"),
+        (HOSTING, "Not A Name", "budget_subject_invalid"),
+        (HOSTING, "ac", "budget_subject_invalid"),
+        (HOSTING, "acme/ci/deep", "budget_subject_invalid"),
+        (HOSTING, "acme/a--b", "budget_subject_invalid"),
+        (HOSTING, "acme/-ci", "budget_subject_invalid"),
+        (HOSTING, "acme/ci-", "budget_subject_invalid"),
+        (HOSTING, "acme/9ci", "budget_subject_invalid"),
+        (HOSTING, "acme:Api", "budget_subject_invalid"),
+        (HOSTING, "acme:api-", "budget_subject_invalid"),
+        (HOSTING, "acme:a/b", "budget_subject_invalid"),
+        (HOSTING, "acme:missing", "budget_subject_not_found"),
+        (HOSTING, "acme/nobody-here", "budget_subject_not_found"),
+        (
+            HOSTING,
+            "nobody-here",
+            "budget_subject_outside_organization",
+        ),
+        (HOSTING, "globex", "budget_subject_outside_organization"),
+        (
+            HOSTING,
+            "globex:anything",
+            "budget_subject_outside_organization",
+        ),
+    ];
+
+    for (grantee, subject, code) in cases {
+        for operation in ["grant.query.create", "grant.command.create"] {
+            let refused = flow
+                .call(options(
+                    operation,
+                    json!({
+                        "grantee": address(grantee),
+                        "spend_limit": "1uakt",
+                        "budget_subject": subject,
+                    }),
+                    Some("alice"),
+                ))
+                .await
+                .unwrap_err();
+
+            assert_eq!(refused.code, code, "{operation} {grantee} {subject:?}");
+        }
+    }
+    assert_eq!(broadcasts(&world), 0);
+}
+
+/// `grant renew` grants the `HostingExecAuthorization` of a delegation again with the new term, its
+/// list and its budget subject as the chain holds them, or with the subject `--budget-subject`
+/// names; `--budget-subject` is refused when no delegation it renews holds one.
+#[scenario]
+async fn a_renewal_carries_the_hosting_exec_authorization_with_its_list_and_subject() {
+    let world = ExampleWorld::new();
+    let flow = flow_on(&world);
+    let acme = world.aura.identity("acme").unwrap().id;
+    let renew = |extra: Value| {
+        let mut request = json!({"spend_limit": "2000000uakt", "grantee": address(HOSTING)});
+        request
+            .as_object_mut()
+            .unwrap()
+            .extend(extra.as_object().unwrap().clone());
+        flow.call(options("grant.command.renew", request, Some("alice")))
+    };
+    flow.call(options(
+        "grant.command.create",
+        json!({
+            "grantee": address(HOSTING),
+            "spend_limit": "1000000uakt",
+            "budget_subject": "acme:public",
+        }),
+        Some("alice"),
+    ))
+    .await
+    .unwrap();
+    let service = json!({"kind": "service", "id": "1"});
+
+    let renewed = renew(json!({"expires": TERM})).await.unwrap();
+    assert_eq!(broadcasts(&world), 2);
+    let grants = grants_to(&flow, HOSTING).await;
+    assert_eq!(grants.len(), 2);
+    let hosting = hosting_grant(&grants);
+    assert_eq!(hosting["authorization"], json!(HOSTING_AUTHORIZATION));
+    assert_eq!(hosting["hosting_exec_messages"], json!(HOSTED));
+    assert_eq!(hosting["budget_subject"], service);
+    assert_eq!(
+        hosting["expiration"],
+        json!({"kind": "at", "time": "2027-01-10T00:00:00.000000000Z"})
+    );
+    assert!(
+        renewed["grants"].as_array().unwrap().iter().any(|grant| {
+            grant["message"] == json!(HOSTING_EXEC) && grant["budget_subject"] == service
+        }),
+        "{renewed}"
+    );
+
+    renew(json!({"budget_subject": "acme"})).await.unwrap();
+    let grants = grants_to(&flow, HOSTING).await;
+    assert_eq!(
+        hosting_grant(&grants)["budget_subject"],
+        json!({"kind": "identity", "id": acme.to_string()})
+    );
+    assert_eq!(
+        hosting_grant(&grants)["hosting_exec_messages"],
+        json!(HOSTED)
+    );
+    assert_eq!(
+        hosting_grant(&grants)["expiration"],
+        json!({"kind": "until_revoked"})
+    );
+
+    let alice = substitute_public_key("alice").address();
+    let deploy = substitute_public_key(DEPLOY).address();
+    world.node.set_grant(&alice, &deploy, CREATE_SERVICE, None);
+    world.node.set_allowance(
+        &alice,
+        &deploy,
+        &[("uakt", 1_000_000)],
+        None,
+        &[exec_type_url()],
+    );
+    let before = broadcasts(&world);
+    let refused = flow
+        .call(options(
+            "grant.command.renew",
+            json!({
+                "spend_limit": "2000000uakt",
+                "grantee": deploy.to_string(),
+                "budget_subject": "acme",
+            }),
+            Some("alice"),
+        ))
+        .await
+        .unwrap_err();
+    assert_eq!(refused.code, "budget_subject_without_hosting_exec");
+    assert_eq!(broadcasts(&world), before);
+}
+
+/// `grant revoke` revokes the `HostingExecAuthorization` by the type it allows, `MsgHostingExec`.
+#[scenario]
+async fn a_revocation_revokes_a_hosting_exec_authorization_by_its_message() {
+    let world = ExampleWorld::new();
+    let flow = flow_on(&world);
+    flow.call(options(
+        "grant.command.create",
+        json!({"grantee": address(HOSTING), "spend_limit": "1000000uakt"}),
+        Some("alice"),
+    ))
+    .await
+    .unwrap();
+
+    let revoked = flow
+        .call(options(
+            "grant.command.revoke",
+            json!({"grantee": address(HOSTING)}),
+            Some("alice"),
+        ))
+        .await
+        .unwrap();
+
+    assert_eq!(revoked["messages"], json!([CREATE_SERVICE, HOSTING_EXEC]));
+    assert!(grants_to(&flow, HOSTING).await.is_empty());
+}
+
+/// A budget subject is an identity or a service that exists: an identity the chain keeps as a
+/// tombstone (`DELETED`) is `budget_subject_not_found`, for `grant create` and, when it is the
+/// subject a grant keeps, for `grant renew`; the plan of a renewal names the subject it keeps by
+/// its name, `acme/ci` or `acme:public`, not by its identifier; a kept subject of another
+/// organization is `budget_subject_outside_organization`, which only a renewal can meet.
+#[scenario]
+async fn a_deleted_or_foreign_subject_is_refused_and_a_kept_one_is_named_in_the_plan() {
+    let world = ExampleWorld::new();
+    let flow = flow_on(&world);
+    let bob = substitute_public_key("bob").address();
+    world.aura.add_owned_identity("acme/ci", "acme", &bob);
+    let create = |subject: &str| {
+        flow.call(options(
+            "grant.command.create",
+            json!({"grantee": address(HOSTING), "spend_limit": "1000000uakt",
+                   "budget_subject": subject}),
+            Some("alice"),
+        ))
+    };
+    let renew_plan = |extra: Value| {
+        let mut request = json!({"spend_limit": "2000000uakt", "grantee": address(HOSTING)});
+        request
+            .as_object_mut()
+            .unwrap()
+            .extend(extra.as_object().unwrap().clone());
+        flow.call(options("grant.query.renew", request, Some("alice")))
+    };
+
+    create("acme/ci").await.unwrap();
+    let plan = renew_plan(json!({})).await.unwrap();
+    let steps = plan["plan"]["steps"].to_string();
+    assert!(steps.contains("the budget of acme/ci"), "{steps}");
+    create("acme:public").await.unwrap();
+    let plan = renew_plan(json!({})).await.unwrap();
+    let steps = plan["plan"]["steps"].to_string();
+    assert!(steps.contains("the budget of acme:public"), "{steps}");
+
+    create("acme/ci").await.unwrap();
+    world.aura.add_service("acme/ci", "api", "xmcp", &[7; 32]);
+    create("acme/ci:api").await.unwrap();
+    world.aura.delete_identity("acme/ci");
+    let refused = create("acme/ci:api").await.unwrap_err();
+    assert_eq!(
+        refused.code, "budget_subject_not_found",
+        "a service of a deleted identity: {}",
+        refused.message
+    );
+    let refused = create("acme/ci").await.unwrap_err();
+    assert_eq!(
+        refused.code, "budget_subject_not_found",
+        "{}",
+        refused.message
+    );
+    let refused = renew_plan(json!({})).await.unwrap_err();
+    assert_eq!(
+        refused.code, "budget_subject_not_found",
+        "{}",
+        refused.message
+    );
+    assert!(
+        refused.message.contains("--budget-subject") && refused.message.contains("--grantee"),
+        "a hint for the way out: {}",
+        refused.message
+    );
+    renew_plan(json!({"budget_subject": "acme"})).await.unwrap();
+
+    let alice = substitute_public_key("alice").address();
+    let hosting = substitute_public_key(HOSTING).address();
+    let globex = world.aura.identity("globex").unwrap().id;
+    world.node.set_authorization(
+        &alice,
+        &hosting,
+        HOSTING_EXEC,
+        x_ports::chain::grants::hosting_exec_grant(
+            &alice,
+            &alice,
+            &HOSTED.map(str::to_owned),
+            Some(aura_chain_sdk::aura::budget::v1::Subject {
+                kind: aura_chain_sdk::aura::budget::v1::SubjectKind::Identity as i32,
+                id: globex,
+            }),
+            None,
+        )
+        .grant
+        .and_then(|grant| grant.authorization)
+        .expect("a grant has an authorization"),
+    );
+    let refused = renew_plan(json!({})).await.unwrap_err();
+    assert_eq!(
+        refused.code, "budget_subject_outside_organization",
+        "{}",
+        refused.message
+    );
+}
+
+/// `grant renew` keeps a strict subset of the key's inner types as it is, and leaves alone a
+/// `HostingExecAuthorization` whose list holds a type off the key's list and a
+/// `GenericAuthorization` on `MsgHostingExec`, which x never grants: both stay as they are, listed
+/// as untouched.
+#[scenario]
+async fn renew_keeps_a_subset_and_leaves_a_wider_list_and_a_generic_hosting_exec_alone() {
+    let world = ExampleWorld::new();
+    let flow = flow_on(&world);
+    let alice = substitute_public_key("alice").address();
+    let hosting = substitute_public_key(HOSTING).address();
+    let signer_list =
+        |types: &[&str]| -> Vec<String> { types.iter().map(|inner| (*inner).to_owned()).collect() };
+    let authorization_of = |types: &[&str]| {
+        x_ports::chain::grants::hosting_exec_grant(&alice, &alice, &signer_list(types), None, None)
+            .grant
+            .and_then(|grant| grant.authorization)
+            .unwrap()
+    };
+    let renew = || {
+        flow.call(options(
+            "grant.command.renew",
+            json!({"spend_limit": "2000000uakt", "grantee": address(HOSTING), "expires": TERM}),
+            Some("alice"),
+        ))
+    };
+    world.node.set_allowance(
+        &alice,
+        &hosting,
+        &[("uakt", 1_000_000)],
+        None,
+        &[exec_type_url()],
+    );
+
+    world.node.set_authorization(
+        &alice,
+        &hosting,
+        HOSTING_EXEC,
+        authorization_of(&[HOSTED[0]]),
+    );
+    renew().await.unwrap();
+    let grants = grants_to(&flow, HOSTING).await;
+    assert_eq!(
+        hosting_grant(&grants)["hosting_exec_messages"],
+        json!([HOSTED[0]])
+    );
+    assert_eq!(
+        hosting_grant(&grants)["expiration"],
+        json!({"kind": "at", "time": "2027-01-10T00:00:00.000000000Z"})
+    );
+
+    let wider = [HOSTED[0], HOSTED[1], "/cosmos.bank.v1beta1.MsgSend"];
+    world
+        .node
+        .set_authorization(&alice, &hosting, HOSTING_EXEC, authorization_of(&wider));
+    let renewed = renew().await.unwrap();
+    assert_eq!(
+        renewed["grants"],
+        json!([]),
+        "a wider list is no delegation x renews"
+    );
+    let listed = grants_to(&flow, HOSTING).await;
+    assert_eq!(
+        hosting_grant(&listed)["hosting_exec_messages"],
+        json!(wider)
+    );
+    assert_eq!(
+        hosting_grant(&listed)["expiration"],
+        json!({"kind": "until_revoked"})
+    );
+
+    world.node.set_grant(&alice, &hosting, HOSTING_EXEC, None);
+    let plan = flow
+        .call(options(
+            "grant.query.renew",
+            json!({"spend_limit": "2000000uakt", "grantee": address(HOSTING)}),
+            Some("alice"),
+        ))
+        .await
+        .unwrap();
+    assert_eq!(plan["grants"], json!([]));
+    assert!(
+        plan["untouched_grants"].to_string().contains(HOSTING_EXEC),
+        "{plan}"
+    );
+    renew().await.unwrap();
+    let listed = grants_to(&flow, HOSTING).await;
+    assert_eq!(
+        hosting_grant(&listed)["authorization"],
+        json!("/cosmos.authz.v1beta1.GenericAuthorization")
     );
 }

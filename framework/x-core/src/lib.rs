@@ -30,7 +30,7 @@ pub mod network;
 pub mod plan;
 
 pub use cancellation::Cancellation;
-pub use chain_types::{Coin, GrantExpiration, Transaction};
+pub use chain_types::{BudgetSubject, Coin, GrantExpiration, Transaction};
 pub use context::{CallContext, CallContextOptions};
 pub use decimal::Decimal;
 pub use delegation::{Delegated, Delegation};

@@ -47,6 +47,8 @@ pub mod failures;
 pub mod grants;
 pub mod identity;
 mod rpc;
+pub mod service;
+pub mod subject;
 mod transaction;
 
 use std::cell::RefCell;

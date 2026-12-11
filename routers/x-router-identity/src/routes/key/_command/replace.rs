@@ -84,7 +84,11 @@ pub struct Response {
 #[derive(Debug, OperationError)]
 pub enum Error {
     /// No identity has this name.
-    #[refusal(not_found, code = "identity_not_found", message = "no identity is named {name}")]
+    #[refusal(
+        not_found,
+        code = "identity_not_found",
+        message = "no identity is named {name}"
+    )]
     IdentityNotFound { name: String },
 
     /// Only a top-level identity has a control key.
@@ -175,7 +179,10 @@ pub enum Error {
 /// again by the new key and revoked by the current one. The command computes its plan as the
 /// plan query does and signs the fees that plan shows; with the digest of the plan the person
 /// saw, a plan that changed since is `plan_changed` and nothing is signed.
-#[operation(summary = "Replace the key of a role of an identity", identity = "required")]
+#[operation(
+    summary = "Replace the key of a role of an identity",
+    identity = "required"
+)]
 pub async fn handler(
     context: &CallContext,
     ports: &IdentityPorts,
@@ -247,12 +254,18 @@ async fn replace(
         .into()
     };
     let refusal_of = |error: ChainError| -> Failure {
-        match error.refusal().and_then(|refusal| refusal.registered_in(ERRORS)) {
+        match error
+            .refusal()
+            .and_then(|refusal| refusal.registered_in(ERRORS))
+        {
             Some(registered) => Failure {
                 message: format!(
                     "the identity module refused: {}: {}",
                     registered.description,
-                    error.refusal().map(|refusal| refusal.log.as_str()).unwrap_or_default()
+                    error
+                        .refusal()
+                        .map(|refusal| refusal.log.as_str())
+                        .unwrap_or_default()
                 ),
                 ..Failure::from(error)
             },

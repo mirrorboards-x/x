@@ -300,6 +300,7 @@ fn flow_with_deploy(world: &ExampleWorld, identity: &str) -> CallFlow {
         Delegation {
             identity: identity.to_owned(),
             messages: vec![CREATE_SERVICE.to_owned()],
+            hosting_exec_messages: Vec::new(),
         },
     );
     let simple = SimplePorts {

@@ -701,6 +701,7 @@ async fn a_delegated_key_as_the_active_key_is_active_key_delegated() {
         Delegation {
             identity: "acme".to_owned(),
             messages: vec!["/aura.identity.v1.MsgCreateIdentity".to_owned()],
+            hosting_exec_messages: Vec::new(),
         },
     );
     let simple = SimplePorts {
@@ -1846,6 +1847,14 @@ fn replace(name: &str, role: &str, key: &str, new_key: &str, fields: Value) -> C
     )
 }
 
+/// The delegated key of `acme` whose scope holds `MsgHostingExec`, with the inner types `HOSTED`.
+const HOSTING: &str = "hosting";
+const HOSTING_EXEC: &str = "/aura.identity.v1.MsgHostingExec";
+const HOSTED: [&str; 2] = [
+    "/aura.deployment.v1beta4.MsgCloseDeployment",
+    "/aura.market.v1beta5.MsgCreateLease",
+];
+
 /// A signer of `alice`, `bob`, `carol`, `dave`, the delegated key `release` of `acme`, which may
 /// create services, and the delegated key `deploy` of `beta-team`, which may create services and
 /// send coins.
@@ -1856,6 +1865,15 @@ fn four_keys() -> SubstituteSigner {
             Delegation {
                 identity: "acme".to_owned(),
                 messages: vec![CREATE_SERVICE.to_owned()],
+                hosting_exec_messages: Vec::new(),
+            },
+        )
+        .delegating(
+            HOSTING,
+            Delegation {
+                identity: "acme".to_owned(),
+                messages: vec![HOSTING_EXEC.to_owned()],
+                hosting_exec_messages: HOSTED.iter().map(|inner| (*inner).to_owned()).collect(),
             },
         )
         .delegating(
@@ -1866,6 +1884,7 @@ fn four_keys() -> SubstituteSigner {
                     CREATE_SERVICE.to_owned(),
                     "/cosmos.bank.v1beta1.MsgSend".to_owned(),
                 ],
+                hosting_exec_messages: Vec::new(),
             },
         )
 }
@@ -1925,6 +1944,7 @@ async fn delegated_creates(
             Delegation {
                 identity: identity.to_owned(),
                 messages: vec![CREATE_SERVICE.to_owned()],
+                hosting_exec_messages: Vec::new(),
             },
         )
         .await?;
@@ -2083,6 +2103,382 @@ async fn an_active_key_s_replacement_moves_its_grants_and_the_delegated_key_acts
     assert_eq!(after, bob);
     let fee = world.node.delivered_fees().pop().unwrap();
     assert_eq!(fee.granter, bob);
+}
+
+/// X-31 and ID-80: the delegation of a key whose scope holds `MsgHostingExec` moves with its
+/// `HostingExecAuthorization`: the new active key grants it again with the same list and the same
+/// budget subject, and the old key's grant is revoked; the allowance moves too.
+#[scenario]
+async fn a_replacement_moves_the_hosting_exec_authorization_with_its_list_and_subject() {
+    use aura_chain_sdk::aura::budget::v1::{Subject, SubjectKind};
+    use x_ports::chain::TxMessage;
+    use x_ports::chain::grants::hosting_exec_grant;
+
+    let (world, flow) = world_of_four();
+    let alice = substitute_public_key("alice").address();
+    let hosting = substitute_public_key(HOSTING).address();
+    let subject = Subject {
+        kind: SubjectKind::Service as i32,
+        id: 1,
+    };
+    let list: Vec<String> = HOSTED.iter().map(|inner| (*inner).to_owned()).collect();
+    world.node.set_allowance(
+        &alice,
+        &hosting,
+        &[("uakt", 1_000_000)],
+        None,
+        &[x_ports::chain::grants::exec_type_url()],
+    );
+    let port_set = port_set_of(&world);
+    let (ports, _life) = port_set.for_call(binding(vec![x_core::NamedKey {
+        label: KeyLabel::parse("alice").unwrap(),
+        public_key: substitute_public_key("alice"),
+        delegated: None,
+    }]));
+    let messages = vec![TxMessage::of(&hosting_exec_grant(
+        &alice,
+        &hosting,
+        &list,
+        Some(subject),
+        None,
+    ))];
+    let labels = [KeyLabel::parse("alice").unwrap()];
+    let estimate = ports
+        .chain
+        .reading()
+        .estimate(&labels, &messages)
+        .await
+        .unwrap();
+    ports
+        .chain
+        .submit(&labels, messages, &estimate)
+        .await
+        .unwrap();
+
+    flow.call(replace(
+        "acme",
+        "active",
+        "alice",
+        "bob",
+        json!({"replaced_key": "alice"}),
+    ))
+    .await
+    .unwrap();
+
+    let held_by = |granter: &'static str| {
+        let world = &world;
+        async move {
+            let (ports, _life) = port_set_of(world).for_call(binding(Vec::new()));
+
+            ports
+                .chain
+                .reading()
+                .grants_of_granter(&substitute_public_key(granter).address())
+                .await
+                .unwrap()
+        }
+    };
+    assert!(
+        held_by("alice").await.is_empty(),
+        "the old key's grant is revoked"
+    );
+    let moved = held_by("bob").await;
+    let grant = moved
+        .iter()
+        .find(|grant| grant.grantee == hosting)
+        .unwrap_or_else(|| panic!("no grant to the hosting key: {moved:?}"));
+    assert_eq!(
+        moved.len(),
+        2,
+        "also the world's grant of release moves: {moved:?}"
+    );
+    let authorization = grant.hosting_exec().expect("a HostingExecAuthorization");
+    assert_eq!(grant.grantee, hosting);
+    assert_eq!(grant.message.as_deref(), Some(HOSTING_EXEC));
+    assert_eq!(authorization.msg_type_urls, list);
+    assert_eq!(authorization.budget_subject, Some(subject));
+    assert_eq!(allowances_of(&world, "alice").await, []);
+    assert_eq!(allowances_of(&world, "bob").await.len(), 2);
+}
+
+/// The plan of a replacement names a moved `HostingExecAuthorization` as `grant list` does, its
+/// authorization, its inner types and its budget subject, and in a step by the subject's name,
+/// `acme/ci`; a subject that is gone, a tombstone, or of another organization leaves the whole
+/// delegation with the replaced key, and the plan says so and why. A `GenericAuthorization` on
+/// `MsgHostingExec`, which x never grants, stays with the replaced key, listed as left untouched.
+#[scenario]
+async fn a_moved_hosting_exec_authorization_is_named_and_its_deleted_subject_is_refused() {
+    use aura_chain_sdk::aura::budget::v1::{Subject, SubjectKind};
+    use x_ports::chain::TxMessage;
+    use x_ports::chain::grants::hosting_exec_grant;
+
+    let (world, flow) = world_of_four();
+    let alice = substitute_public_key("alice").address();
+    let hosting = substitute_public_key(HOSTING).address();
+    let dave = substitute_public_key("dave").address();
+    let ci = world.aura.add_owned_identity("acme/ci", "acme", &dave);
+    let list: Vec<String> = HOSTED.iter().map(|inner| (*inner).to_owned()).collect();
+    world.node.set_allowance(
+        &alice,
+        &hosting,
+        &[("uakt", 1_000_000)],
+        None,
+        &[x_ports::chain::grants::exec_type_url()],
+    );
+    let granted = TxMessage::of(&hosting_exec_grant(
+        &alice,
+        &hosting,
+        &list,
+        Some(Subject {
+            kind: SubjectKind::Identity as i32,
+            id: ci,
+        }),
+        None,
+    ));
+    {
+        let port_set = port_set_of(&world);
+        let (ports, _life) = port_set.for_call(binding(vec![x_core::NamedKey {
+            label: KeyLabel::parse("alice").unwrap(),
+            public_key: substitute_public_key("alice"),
+            delegated: None,
+        }]));
+        let labels = [KeyLabel::parse("alice").unwrap()];
+        let messages = vec![granted];
+        let estimate = ports
+            .chain
+            .reading()
+            .estimate(&labels, &messages)
+            .await
+            .unwrap();
+        ports
+            .chain
+            .submit(&labels, messages, &estimate)
+            .await
+            .unwrap();
+    }
+    let query = || {
+        flow.call(options(
+            "identity.key.query.replace",
+            json!({"name": "acme", "role": "active", "new_key": "bob",
+                   "new_key_funds": "1000000", "replaced_key": "alice"}),
+            Some("alice"),
+            Consent::NobodyToAsk,
+        ))
+    };
+
+    let plan = query().await.unwrap();
+    let moved = plan["moved_grants"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|grant| grant["message"] == json!(HOSTING_EXEC))
+        .unwrap_or_else(|| panic!("no moved MsgHostingExec: {plan}"))
+        .clone();
+    assert_eq!(
+        moved["authorization"],
+        json!("/aura.identity.v1.HostingExecAuthorization")
+    );
+    assert_eq!(moved["hosting_exec_messages"], json!(HOSTED));
+    assert_eq!(
+        moved["budget_subject"],
+        json!({"kind": "identity", "id": ci.to_string()})
+    );
+    let steps = plan["plan"]["steps"].to_string();
+    assert!(steps.contains("the budget of acme/ci"), "{steps}");
+    let plain = plan["moved_grants"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|grant| grant["message"] == json!(CREATE_SERVICE))
+        .cloned();
+    if let Some(plain) = plain {
+        assert_eq!(
+            (&plain["hosting_exec_messages"], &plain["budget_subject"]),
+            (&json!([]), &Value::Null)
+        );
+    }
+
+    // A subject that is gone does not block the move (X-31): the delegation stays with the
+    // replaced key, and the plan says so and why, as for a grant that ends too soon.
+    world.aura.delete_identity("acme/ci");
+    let plan = query().await.unwrap();
+    let steps = plan["plan"]["steps"].to_string();
+    assert!(
+        steps.contains("leave the delegation of") && steps.contains("budget subject"),
+        "{steps}"
+    );
+    assert!(
+        !plan["moved_grants"].to_string().contains(HOSTING_EXEC),
+        "{plan}"
+    );
+    flow.call(replace(
+        "acme",
+        "active",
+        "alice",
+        "bob",
+        json!({"replaced_key": "alice"}),
+    ))
+    .await
+    .unwrap();
+    let kept_by_alice = grants_of(&world, "alice").await;
+    assert!(
+        kept_by_alice
+            .iter()
+            .any(|(grantee, message)| *grantee == hosting.to_string() && message == HOSTING_EXEC),
+        "{kept_by_alice:?}"
+    );
+    assert!(
+        !grants_of(&world, "bob")
+            .await
+            .iter()
+            .any(|(_, message)| message == HOSTING_EXEC)
+    );
+    assert!(
+        allowances_of(&world, "alice")
+            .await
+            .iter()
+            .any(|(grantee, _)| *grantee == hosting.to_string()),
+        "the allowance of the delegation stays too"
+    );
+}
+
+/// A `HostingExecAuthorization` whose budget subject is of another organization leaves its
+/// delegation with the replaced key too, and the plan says so; the other delegations move.
+#[scenario]
+async fn a_foreign_subject_leaves_its_delegation_with_the_replaced_key_and_the_rest_moves() {
+    use aura_chain_sdk::aura::budget::v1::{Subject, SubjectKind};
+    use x_ports::chain::grants::hosting_exec_grant;
+
+    let (world, flow) = world_of_four();
+    let alice = substitute_public_key("alice").address();
+    let hosting = substitute_public_key(HOSTING).address();
+    let globex = world.aura.identity("globex").unwrap().id;
+    let list: Vec<String> = HOSTED.iter().map(|inner| (*inner).to_owned()).collect();
+    world.node.set_authorization(
+        &alice,
+        &hosting,
+        HOSTING_EXEC,
+        hosting_exec_grant(
+            &alice,
+            &alice,
+            &list,
+            Some(Subject {
+                kind: SubjectKind::Identity as i32,
+                id: globex,
+            }),
+            None,
+        )
+        .grant
+        .and_then(|grant| grant.authorization)
+        .expect("a grant has an authorization"),
+    );
+    world.node.set_allowance(
+        &alice,
+        &hosting,
+        &[("uakt", 1_000_000)],
+        None,
+        &[x_ports::chain::grants::exec_type_url()],
+    );
+
+    let plan = flow
+        .call(options(
+            "identity.key.query.replace",
+            json!({"name": "acme", "role": "active", "new_key": "bob",
+                   "new_key_funds": "1000000", "replaced_key": "alice"}),
+            Some("alice"),
+            Consent::NobodyToAsk,
+        ))
+        .await
+        .unwrap();
+    let steps = plan["plan"]["steps"].to_string();
+    assert!(
+        steps.contains("leave the delegation of") && steps.contains("another organization"),
+        "{steps}"
+    );
+    // The `leave the delegation` step covers its grants and allowance: no other step lists them.
+    let others: Vec<&str> = plan["plan"]["steps"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|step| step.as_str())
+        .filter(|step| step.contains(&hosting.to_string()))
+        .filter(|step| !step.starts_with("leave the delegation of"))
+        .filter(|step| step.starts_with("leave"))
+        .collect();
+    assert!(others.is_empty(), "{others:?}");
+    let moved = plan["moved_grants"].to_string();
+    assert!(
+        !moved.contains(HOSTING_EXEC) && moved.contains(CREATE_SERVICE),
+        "{moved}"
+    );
+    flow.call(replace(
+        "acme",
+        "active",
+        "alice",
+        "bob",
+        json!({"replaced_key": "alice"}),
+    ))
+    .await
+    .unwrap();
+    assert!(
+        grants_of(&world, "alice")
+            .await
+            .iter()
+            .any(|(_, message)| message == HOSTING_EXEC)
+    );
+}
+
+/// A `GenericAuthorization` on `MsgHostingExec`, which x never grants, is no delegation: a
+/// replacement leaves it with the replaced key and the plan says so.
+#[scenario]
+async fn a_generic_authorization_on_hosting_exec_stays_with_the_replaced_key() {
+    let (world, flow) = world_of_four();
+    let alice = substitute_public_key("alice").address();
+    let hosting = substitute_public_key(HOSTING).address();
+    world.node.set_grant(&alice, &hosting, HOSTING_EXEC, None);
+
+    let plan = flow
+        .call(options(
+            "identity.key.query.replace",
+            json!({"name": "acme", "role": "active", "new_key": "bob",
+                   "new_key_funds": "1000000", "replaced_key": "alice"}),
+            Some("alice"),
+            Consent::NobodyToAsk,
+        ))
+        .await
+        .unwrap();
+    let steps = plan["plan"]["steps"].to_string();
+    assert!(
+        steps.contains("leave the grant of") || steps.contains("leave untouched"),
+        "{steps}"
+    );
+    assert!(
+        !plan["moved_grants"].to_string().contains(HOSTING_EXEC),
+        "{plan}"
+    );
+    flow.call(replace(
+        "acme",
+        "active",
+        "alice",
+        "bob",
+        json!({"replaced_key": "alice"}),
+    ))
+    .await
+    .unwrap();
+
+    let held_by_alice = grants_of(&world, "alice").await;
+    assert!(
+        held_by_alice
+            .iter()
+            .any(|(grantee, message)| *grantee == hosting.to_string() && message == HOSTING_EXEC),
+        "{held_by_alice:?}"
+    );
+    assert!(
+        !grants_of(&world, "bob")
+            .await
+            .iter()
+            .any(|(_, message)| message == HOSTING_EXEC)
+    );
 }
 
 /// Without `--replaced-key` nothing moves, as when the controller replaces a lost or compromised

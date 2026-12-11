@@ -172,12 +172,13 @@ fn a_delegated_key_s_file_is_the_terminal_s_one_key() {
     let data = tempfile::tempdir().unwrap();
     let file = data.path().join("ci-demo.json");
     let json = serde_json::json!({
-        "format": "xvault/delegated-key/v1",
+        "format": "xvault/delegated-key/v2",
         "chain_id": "aura-local-1",
         "label": "ci-demo",
         "address": "aura1j2spud8qnkvexw0wnuhyny0pcft3ul54u9feye",
         "identity": "demo-7",
         "messages": ["/aura.service.v1.MsgCreateService"],
+        "hosting_exec_messages": [],
         "private_key": "66".repeat(32),
     });
     std::fs::write(&file, serde_json::to_vec(&json).unwrap()).unwrap();
@@ -206,6 +207,7 @@ fn a_delegated_key_s_file_is_the_terminal_s_one_key() {
             "delegation": {
                 "identity": "demo-7",
                 "messages": ["/aura.service.v1.MsgCreateService"],
+                "hosting_exec_messages": [],
             },
         }]})
     );
@@ -301,12 +303,13 @@ fn the_terminal_signs_with_the_delegated_key_s_file_alone() {
     let delegated = x_core::Address::parse("aura1j2spud8qnkvexw0wnuhyny0pcft3ul54u9feye").unwrap();
     let file = data.path().join("ci-demo.json");
     let json = serde_json::json!({
-        "format": "xvault/delegated-key/v1",
+        "format": "xvault/delegated-key/v2",
         "chain_id": "aura-local-1",
         "label": "ci-demo",
         "address": delegated.to_string(),
         "identity": "demo-7",
         "messages": ["/aura.service.v1.MsgCreateService"],
+        "hosting_exec_messages": [],
         "private_key": "66".repeat(32),
     });
     std::fs::write(&file, serde_json::to_vec(&json).unwrap()).unwrap();

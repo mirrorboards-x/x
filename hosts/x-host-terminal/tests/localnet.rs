@@ -229,6 +229,7 @@ async fn on_the_localnet() {
     let scope = Delegation {
         identity: identity.clone(),
         messages: vec![SEND.to_owned()],
+        hosting_exec_messages: Vec::new(),
     };
     let signer = Rc::new(
         SubstituteSigner::with_keys(&[&active, &other]).delegating(&delegated, scope.clone()),
@@ -465,6 +466,7 @@ async fn grants_and_a_replacement() {
                 Delegation {
                     identity: identity.clone(),
                     messages: vec![CREATE_SERVICE.to_owned()],
+                    hosting_exec_messages: Vec::new(),
                 },
             ),
     );

@@ -52,6 +52,7 @@ mod tests {
                 delegation: Delegation {
                     identity: "acme".to_owned(),
                     messages: Vec::new(),
+                    hosting_exec_messages: Vec::new(),
                 },
                 acts_for: active.address(),
             }),

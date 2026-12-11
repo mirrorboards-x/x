@@ -28,6 +28,7 @@ pub mod clock;
 pub mod connection;
 pub mod example_world;
 pub mod files;
+pub mod hosting;
 pub mod network;
 pub mod randomness;
 pub mod signer;

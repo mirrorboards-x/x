@@ -1530,8 +1530,8 @@ fn refuse_what_authz_never_executes(messages: &[Any]) -> Result<(), NodeRefusal>
     }
 
     // At the top level only a `MsgExec` is descended into. A `MsgHostingExec` signed directly is
-    // the chain's own concern, `ErrInvalidHostingMsg` of ID-74's closed list; the substitute node
-    // has no such list and no handler for it, so it answers as for any message it does not know.
+    // checked by its handler (`ErrInvalidHostingMsg` of ID-74's closed list, in `aura.rs`),
+    // which executes none of its messages.
     for message in messages {
         if message.type_url == x_ports::chain::grants::exec_type_url() {
             let carried = carried_by(message)

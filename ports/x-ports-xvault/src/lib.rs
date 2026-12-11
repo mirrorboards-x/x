@@ -5,7 +5,8 @@
 //!
 //! - A key's listing is its label, its public key, the one chain it signs for
 //!   ([`SignsFor::Chain`], XV-20) and, for a delegated key, its scope: its identity and the
-//!   types of messages it may carry inside `MsgExec` ([`KeyInfo::delegation`], XV-58). A key
+//!   types of messages it may carry inside `MsgExec` and, with `MsgHostingExec` among them, the
+//!   types its `MsgHostingExec` may execute ([`KeyInfo::delegation`], XV-58). A key
 //!   whose role and scope disagree is `answer_unreadable`.
 //! - An approval is checked here first, as every signer checks it
 //!   ([`Approval::bytes_to_sign`]), then sent whole in one call: every key of the list with its
@@ -65,6 +66,7 @@ fn key_info(key: xvault_client::Key) -> Result<KeyInfo, Failure> {
         (Role::Delegated, Some(delegation)) => Some(Delegation {
             identity: delegation.identity,
             messages: delegation.messages,
+            hosting_exec_messages: delegation.hosting_exec_messages,
         }),
         (Role::Control | Role::Active, None) => None,
         (Role::Delegated, None) => {
@@ -158,7 +160,25 @@ mod tests {
         xvault_client::Delegation {
             identity: "demo-7".to_owned(),
             messages: vec!["/aura.service.v1.MsgCreateService".to_owned()],
+            hosting_exec_messages: Vec::new(),
         }
+    }
+
+    /// The types its `MsgHostingExec` may execute pass from the listing to the scope of x.
+    #[test]
+    fn a_key_s_inner_types_of_a_hosting_exec_are_its_scope() {
+        let hosting = xvault_client::Delegation {
+            messages: vec!["/aura.identity.v1.MsgHostingExec".to_owned()],
+            hosting_exec_messages: vec!["/aura.deployment.v1beta4.MsgCreateDeployment".to_owned()],
+            ..scope()
+        };
+
+        let delegated = key_info(listed(Role::Delegated, Some(hosting))).unwrap();
+
+        assert_eq!(
+            delegated.delegation.unwrap().hosting_exec_messages,
+            ["/aura.deployment.v1beta4.MsgCreateDeployment"]
+        );
     }
 
     /// A delegated key comes with its scope and every other key without one; a listing where
@@ -171,6 +191,7 @@ mod tests {
             Some(Delegation {
                 identity: "demo-7".to_owned(),
                 messages: vec!["/aura.service.v1.MsgCreateService".to_owned()],
+                hosting_exec_messages: Vec::new(),
             })
         );
         for role in [Role::Active, Role::Control] {

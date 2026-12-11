@@ -44,6 +44,15 @@ fn in_scope() -> String {
     MsgCreateService::type_url()
 }
 
+/// The public key of the signing key `key add` answered: it answers a signing key or, for an
+/// identity's encryption key, an `encryption_key` instead, which a delegated key never is.
+fn public_key_of(added: &xvault_client::KeyAdded) -> PublicKey {
+    match &added.key {
+        Some(key) => PublicKey::parse_hex(&key.public_key).unwrap(),
+        None => panic!("key add answered no signing key: {added:?}"),
+    }
+}
+
 /// The test vault with the delegated key [`DELEGATED`] of its identity, whose scope is
 /// [`in_scope`], made after the window types the guardian's secret (XV-58); its public key.
 fn vault_with_a_delegated_key() -> (TestVault, PublicKey) {
@@ -53,11 +62,12 @@ fn vault_with_a_delegated_key() -> (TestVault, PublicKey) {
         &NewKey::Delegated {
             label: DELEGATED.to_owned(),
             messages: vec![in_scope()],
+            hosting_exec_messages: Vec::new(),
         },
         None,
     ))
     .unwrap();
-    let delegated = PublicKey::parse_hex(&added.key.public_key).unwrap();
+    let delegated = public_key_of(&added);
     vault.window().take_shown();
 
     (vault, delegated)
@@ -129,11 +139,44 @@ fn the_vault_lists_a_delegated_key_with_its_scope() {
         Some(Delegation {
             identity: TEST_IDENTITY.to_owned(),
             messages: vec![in_scope()],
+            hosting_exec_messages: Vec::new(),
         })
     );
     for other in keys.iter().filter(|listed| listed.public_key != delegated) {
         assert_eq!(other.delegation, None, "{}", other.label);
     }
+}
+
+/// A delegated key whose scope holds `MsgHostingExec` is listed with the types its
+/// `MsgHostingExec` may execute, as the vault holds them, ascending (XV-58, X-29).
+#[test]
+fn the_vault_lists_the_inner_types_of_a_hosting_exec_scope() {
+    let vault = TestVault::start().unwrap();
+    let hosting_exec = "/aura.identity.v1.MsgHostingExec".to_owned();
+    let create_deployment = "/aura.deployment.v1beta4.MsgCreateDeployment".to_owned();
+    let create_lease = "/aura.market.v1beta5.MsgCreateLease".to_owned();
+    run(vault.client().add_key(
+        TEST_IDENTITY,
+        &NewKey::Delegated {
+            label: DELEGATED.to_owned(),
+            messages: vec![hosting_exec.clone()],
+            hosting_exec_messages: vec![create_lease.clone(), create_deployment.clone()],
+        },
+        None,
+    ))
+    .unwrap();
+    let signer = XvaultSigner::new(vault.client());
+
+    let key = run(signer.key(&KeyLabel::parse(DELEGATED).unwrap())).unwrap();
+
+    assert_eq!(
+        key.delegation,
+        Some(Delegation {
+            identity: TEST_IDENTITY.to_owned(),
+            messages: vec![hosting_exec],
+            hosting_exec_messages: vec![create_deployment, create_lease],
+        })
+    );
 }
 
 /// The transaction x's chain port builds for a delegated key (X-29), from x's own builder, is
@@ -193,6 +236,7 @@ fn a_delegated_key_signs_its_msg_exec_without_a_window() {
                 Delegation {
                     identity: TEST_IDENTITY.to_owned(),
                     messages: vec![in_scope()],
+                    hosting_exec_messages: Vec::new(),
                 },
             )
             .await
@@ -286,4 +330,62 @@ fn a_delegated_key_s_transaction_outside_its_scope_is_approval_out_of_scope() {
         let shown = vault.window().take_shown();
         assert!(shown.is_empty(), "{case}: {shown:?}");
     }
+}
+
+/// A delegated key whose scope holds `MsgHostingExec` signs, without a window, a `MsgHostingExec`
+/// of its inner types whose messages the hosting account signs, and the vault refuses an inner
+/// type off its list with `approval_out_of_scope` (XV-61).
+#[test]
+fn a_hosting_exec_of_the_key_s_inner_types_is_signed_and_any_other_is_refused() {
+    use aura_chain_sdk::aura::deployment::v1::DeploymentId;
+    use aura_chain_sdk::aura::deployment::v1beta4::{MsgCloseDeployment, MsgStartGroup};
+    use aura_chain_sdk::aura::identity::v1::MsgHostingExec;
+
+    let vault = TestVault::start().unwrap();
+    let close = MsgCloseDeployment::type_url();
+    let added = run(vault.client().add_key(
+        TEST_IDENTITY,
+        &NewKey::Delegated {
+            label: DELEGATED.to_owned(),
+            messages: vec![MsgHostingExec::type_url()],
+            hosting_exec_messages: vec![close],
+        },
+        None,
+    ))
+    .unwrap();
+    let delegated = public_key_of(&added);
+    vault.window().take_shown();
+    let signer = XvaultSigner::new(vault.client());
+    let active = vault_key(vault.active_key());
+    let hosting_account = x_ports::chain::identity::hosting_account(1).to_string();
+    let hosting = |inner: Any| {
+        exec(
+            &delegated,
+            vec![any_of(&MsgHostingExec {
+                signer: active.address().to_string(),
+                identity_id: 1,
+                msgs: vec![inner],
+            })],
+        )
+    };
+    let id = DeploymentId {
+        owner: hosting_account,
+        dseq: 1,
+    };
+    let asked = |inner: Any| {
+        approval_of(
+            &transaction(vec![hosting(inner)], Some(&active)),
+            &[delegated],
+            vault.chain_id(),
+        )
+    };
+
+    let signed = run(signer.approve(asked(any_of(&MsgCloseDeployment {
+        id: Some(id.clone()),
+    }))));
+    assert!(signed.is_ok(), "{signed:?}");
+    let refused = run(signer.approve(asked(any_of(&MsgStartGroup::default())))).unwrap_err();
+    assert_eq!(refused.code, "approval_out_of_scope", "{}", refused.message);
+    let shown = vault.window().take_shown();
+    assert!(shown.is_empty(), "{shown:?}");
 }

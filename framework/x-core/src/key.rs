@@ -192,11 +192,19 @@ impl<'de> Deserialize<'de> for PublicKey {
 pub struct Address(String);
 
 impl Address {
-    fn from_bytes(bytes: &[u8]) -> Self {
+    /// The address of the 20 bytes of an account's key or the 32 of a module's account, in
+    /// bech32 with the prefix `aura`: the addresses [`Address::parse`] takes. Any other length
+    /// panics.
+    pub fn from_bytes(bytes: &[u8]) -> Self {
+        assert!(
+            matches!(bytes.len(), 20 | 32),
+            "an address is of 20 or 32 bytes, not {}",
+            bytes.len()
+        );
         let prefix =
             Hrp::parse(ADDRESS_PREFIX).expect("the address prefix is a valid bech32 prefix");
         let text = bech32::encode::<Bech32>(prefix, bytes)
-            .expect("20 bytes always fit in a bech32 address");
+            .expect("20 or 32 bytes always fit in a bech32 address");
 
         Self(text)
     }
@@ -260,6 +268,21 @@ impl fmt::Display for Address {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn an_address_of_20_or_32_bytes_is_one_parse_takes() {
+        for length in [20, 32] {
+            let address = Address::from_bytes(&vec![7; length]);
+
+            assert_eq!(Address::parse(address.as_str()).unwrap(), address);
+        }
+    }
+
+    #[test]
+    #[should_panic(expected = "20 or 32 bytes")]
+    fn bytes_that_make_no_address_panic() {
+        let _ = Address::from_bytes(&[7; 21]);
+    }
+
     use super::*;
 
     #[test]

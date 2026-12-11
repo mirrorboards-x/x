@@ -54,7 +54,7 @@ pub const VAULT_SIGNATURE_INVALID: ErrorCode = ErrorCode {
 pub const DELEGATED_KEY_FILE_INVALID: ErrorCode = ErrorCode {
     code: "delegated_key_file_invalid",
     kind: ErrorKind::BadRequest,
-    description: "The file of the delegated key X_DELEGATED_KEY_FILE names does not read, is open to other users than its owner (chmod 600 it), is not of the format xvault/delegated-key/v1, or holds no secp256k1 private key of its address; x signs nothing with it.",
+    description: "The file of the delegated key X_DELEGATED_KEY_FILE names does not read, is open to other users than its owner (chmod 600 it), is not of the format xvault/delegated-key/v2, or holds no secp256k1 private key of its address; x signs nothing with it.",
 };
 
 /// A label both of the terminal's sources of keys hold, the vault and the localnet keys, or a
@@ -84,6 +84,15 @@ pub const VAULT_DAMAGED: ErrorCode = ErrorCode {
     code: "vault_damaged",
     kind: ErrorKind::Internal,
     description: "The vault's copy on this device does not read, or has no freshness mark.",
+};
+
+/// The vault's copy on this device was changed by another process while the person's session ran
+/// or a ceremony held the turn: the vault ended the session and signed nothing. Asking again
+/// opens a session on the copy as it is (xvault-spec XV-23).
+pub const VAULT_CHANGED: ErrorCode = ErrorCode {
+    code: "vault_changed",
+    kind: ErrorKind::Conflict,
+    description: "The vault's copy on this device was changed by another process; the vault ended the session and signed nothing: unlock it again and ask again.",
 };
 
 pub const WINDOW_REFUSED: ErrorCode = ErrorCode {
@@ -324,6 +333,7 @@ pub const VAULT: &[ErrorCode] = &[
     VAULT_ABSENT,
     VAULT_LOCKED,
     VAULT_DAMAGED,
+    VAULT_CHANGED,
     WINDOW_REFUSED,
     SECRET_WRONG,
     GUARDIAN_UNAVAILABLE,
@@ -374,6 +384,7 @@ pub const ALL: &[ErrorCode] = &[
     VAULT_ABSENT,
     VAULT_LOCKED,
     VAULT_DAMAGED,
+    VAULT_CHANGED,
     WINDOW_REFUSED,
     SECRET_WRONG,
     GUARDIAN_UNAVAILABLE,

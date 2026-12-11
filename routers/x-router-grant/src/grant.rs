@@ -3,13 +3,18 @@
 //! last block's time, before which an allowance's expiration must lie for the pair to be granted
 //! again.
 
+use aura_chain_sdk::aura::budget::v1::Subject;
 use aura_chain_sdk::aura::identity::v1::QueryIdentityByActiveKeyRequest;
 use aura_chain_sdk::cosmos::base::v1beta1::Coin as ChainCoin;
 use serde::Serialize;
 use utoipa::ToSchema;
-use x_core::{Address, Failure, GrantExpiration};
-use x_ports::chain::grants::{AllowanceOnChain, GrantOnChain, expiration_of, limit_text};
+use x_core::{Address, BudgetSubject, Failure, GrantExpiration};
+use x_ports::chain::grants::{
+    AllowanceOnChain, GrantOnChain, budget_subject_contract, expiration_of, limit_text,
+    subject_kind_text,
+};
 use x_ports::chain::identity::{IDENTITY_BY_ACTIVE_KEY, IDENTITY_NOT_FOUND};
+use x_ports::chain::subject::{SubjectError, organization_of};
 use x_ports::chain::{ChainError, ChainRead};
 use x_ports::clock::UnixTime;
 
@@ -21,23 +26,41 @@ pub struct Grant {
     pub granter: String,
     /// The key that may send the messages, `aura1…`.
     pub grantee: String,
-    /// The type of the authorization, e.g. `/cosmos.authz.v1beta1.GenericAuthorization`, the
-    /// only one x grants.
+    /// The type of the authorization, e.g. `/cosmos.authz.v1beta1.GenericAuthorization`, which x
+    /// grants for every type but `MsgHostingExec`, and `/aura.identity.v1.HostingExecAuthorization`
+    /// for `MsgHostingExec`.
     pub authorization: String,
     /// The type of the messages it allows, e.g. `/aura.service.v1.MsgCreateService`; `null` for
     /// an authorization whose type x cannot derive, which x neither revokes nor renews.
     pub message: Option<String>,
+    /// The types of the messages a `HostingExecAuthorization` lets its `MsgHostingExec` execute
+    /// (ID-80); empty for any other authorization.
+    pub hosting_exec_messages: Vec<String>,
+    /// The budget subject a `HostingExecAuthorization` charges; `null` for the organization's
+    /// root, and for any other authorization.
+    pub budget_subject: Option<BudgetSubject>,
     pub expiration: GrantExpiration,
 }
 
 impl Grant {
     /// The grant `grant` with the expiration `expiration`.
     pub fn of(grant: &GrantOnChain, expiration: Option<UnixTime>) -> Self {
+        let hosting_exec = grant.hosting_exec();
+
         Self {
             granter: grant.granter.to_string(),
             grantee: grant.grantee.to_string(),
             authorization: grant.authorization.type_url.clone(),
             message: grant.message.clone(),
+            hosting_exec_messages: hosting_exec
+                .as_ref()
+                .map(|listed| listed.msg_type_urls.clone())
+                .unwrap_or_default(),
+            budget_subject: hosting_exec
+                .and_then(|listed| listed.budget_subject)
+                .filter(|subject| subject.id != 0)
+                .as_ref()
+                .map(budget_subject_contract),
             expiration: expiration_of(expiration),
         }
     }
@@ -147,6 +170,84 @@ pub fn expiration_from(expires: Option<&str>, now: UnixTime) -> Result<Option<Un
     }
 
     Ok(Some(time))
+}
+
+/// Why `--budget-subject` is not one to grant with: the commands turn each into their own code.
+#[derive(Debug)]
+pub enum BudgetSubjectRefusal {
+    /// The text is neither an identity name nor a service address.
+    Invalid(String),
+    /// The chain has no such identity or service.
+    NotFound(String),
+    /// The subject belongs to another organization than the granter's (BU-30).
+    OutsideOrganization(String),
+    /// The chain could not be asked.
+    Failure(Failure),
+}
+
+/// The refusal of the budget subject the error `error` is, as a command says it.
+fn refusal_of(error: SubjectError) -> BudgetSubjectRefusal {
+    match error {
+        SubjectError::Invalid(reason) => {
+            BudgetSubjectRefusal::Invalid(format!("--budget-subject: {reason}"))
+        }
+        SubjectError::OutsideOrganization(reason) => {
+            BudgetSubjectRefusal::OutsideOrganization(format!("the budget subject: {reason}"))
+        }
+        SubjectError::NotFound(reason) => {
+            BudgetSubjectRefusal::NotFound(format!("the budget subject: {reason}"))
+        }
+        SubjectError::Chain(error) => BudgetSubjectRefusal::Failure(error.into()),
+    }
+}
+
+/// The budget subject `text` of a grant of the identity `identity`'s active key, read from the
+/// chain, which must exist, be no tombstone and belong to `identity`'s organization: the chain
+/// does not check it when the grant is made, and reverts every spend under a subject of another
+/// organization (BU-30).
+pub async fn budget_subject_of(
+    chain: &ChainRead,
+    text: &str,
+    identity: &str,
+) -> Result<Subject, BudgetSubjectRefusal> {
+    chain
+        .budget_subject(text, organization_of(identity))
+        .await
+        .map_err(refusal_of)
+}
+
+/// The name of the budget subject `subject` a grant of `identity`'s active key keeps, as a plan
+/// says it, `acme/ci` or `acme:api`, with the same refusals: a grant that is made again keeps a
+/// subject that may have been deleted since.
+pub async fn kept_budget_subject_name(
+    chain: &ChainRead,
+    subject: &Subject,
+    identity: &str,
+) -> Result<String, BudgetSubjectRefusal> {
+    chain
+        .budget_subject_name(subject, organization_of(identity))
+        .await
+        .map_err(refusal_of)
+}
+
+/// What a plan says of a budget subject: the text the person gave, if any, and what it is on the
+/// chain, or the organization's root without one.
+pub fn subject_text(text: Option<&str>, subject: Option<&Subject>) -> String {
+    match (text, subject) {
+        (Some(text), Some(subject)) => format!(
+            "the budget of {text} ({} {})",
+            subject_kind_text(subject),
+            subject.id
+        ),
+        (None, Some(subject)) => {
+            format!(
+                "the budget of {} {}",
+                subject_kind_text(subject),
+                subject.id
+            )
+        }
+        (_, None) => "the organization's root budget".to_owned(),
+    }
 }
 
 /// The address of a request's field `field`, checked; the reason otherwise.

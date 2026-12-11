@@ -4,16 +4,19 @@
 //! for. Before anything is simulated, the chain port refuses with `approval_out_of_scope`, the
 //! code of the vault, which checks the same (xvault-spec XV-61): a delegated key among several
 //! signers, a message ID-67 keeps outside `authz` at any depth, a message that carries other
-//! messages, a type of message outside the key's scope, and, read from the chain, a type without
-//! an `authz` grant from the key it acts for to the delegated key, or with one whose expiration
-//! passed by the host's clock.
+//! messages, a type of message outside the key's scope, an inner type of a `MsgHostingExec`
+//! outside the key's `hosting_exec_messages` (XV-58, XV-61), and, read from the chain, a type
+//! without an `authz` grant from the key it acts for to the delegated key, or with one whose
+//! expiration passed by the host's clock, or a `MsgHostingExec` whose only grants are
+//! `HostingExecAuthorization`s (ID-80) that do not list each of its inner types.
 //!
 //! The port does not check the signer each message names: the types are the chain's, so it
 //! cannot read it from each one. A message whose signer is not the key the delegated key acts for
 //! finds no grant on the chain and is refused there.
 
 use aura_chain_sdk::aura::identity::v1::{
-    DelegationKind, MsgHostingExec, MsgRevokeDelegation, QueryIdentityByNameRequest,
+    DelegationKind, HostingExecAuthorization, MsgHostingExec, MsgRevokeDelegation,
+    QueryIdentityByNameRequest,
 };
 use aura_chain_sdk::aura::xs3::v1::MsgRotateBucketKey;
 use aura_chain_sdk::cosmos::authz::v1beta1::{MsgExec, QueryGrantsRequest};
@@ -128,6 +131,8 @@ pub(crate) struct DelegatedTx {
     pub(crate) grantee: Address,
     pub(crate) acts_for: Address,
     pub(crate) types: Vec<String>,
+    /// The inner types of every `MsgHostingExec` the `MsgExec` carries, each once, ascending.
+    pub(crate) hosted: Vec<String>,
 }
 
 impl Carried {
@@ -149,7 +154,8 @@ fn out_of_scope(label: &str, problem: &str) -> Failure {
 /// delegated; for a delegated key, which signs alone, one `MsgExec` with it as the grantee.
 /// `approval_out_of_scope` for a delegated key among several signers, a message of ID-67 at any
 /// depth, since inside its `MsgExec` every message is inside one, a message that carries other
-/// messages, whose types its scope would not see, and a type outside its scope. The grants the
+/// messages, whose types its scope would not see, a type outside its scope, and an inner type of
+/// a `MsgHostingExec` outside the key's `hosting_exec_messages`. The grants the
 /// chain holds are checked later ([`ChainRead::refuse_what_the_grants_do_not_allow`]).
 pub(crate) fn carried(signers: &[&NamedKey], messages: &[TxMessage]) -> Result<Carried, Failure> {
     let found = signers
@@ -227,6 +233,38 @@ pub(crate) fn carried(signers: &[&NamedKey], messages: &[TxMessage]) -> Result<C
             ));
         }
     }
+    let mut hosted = Vec::new();
+    for message in &anys {
+        if message.type_url != MsgHostingExec::type_url() {
+            continue;
+        }
+        let hosting = MsgHostingExec::decode(message.value.as_ref())
+            .map_err(|_| out_of_scope(label, "its MsgHostingExec cannot be read"))?;
+        for inner in &hosting.msgs {
+            let inner = inner.type_url.as_str();
+            if !delegation
+                .hosting_exec_messages
+                .iter()
+                .any(|listed| listed == inner)
+            {
+                let listed = match delegation.hosting_exec_messages.as_slice() {
+                    [] => "no type".to_owned(),
+                    types => types.join(", "),
+                };
+
+                return Err(out_of_scope(
+                    label,
+                    &format!(
+                        "{inner} in its MsgHostingExec is outside the inner types of its scope \
+                         (hosting_exec_messages, fixed when the key was made), which hold {listed}"
+                    ),
+                ));
+            }
+            hosted.push(inner.to_owned());
+        }
+    }
+    hosted.sort();
+    hosted.dedup();
 
     let types = anys
         .iter()
@@ -244,8 +282,53 @@ pub(crate) fn carried(signers: &[&NamedKey], messages: &[TxMessage]) -> Result<C
             grantee: key.address(),
             acts_for: acts_for.clone(),
             types,
+            hosted,
         }),
     })
+}
+
+/// The inner types of `hosted` that no grant of `MsgHostingExec` in force at `now` lets through,
+/// or `None` when one does: a grant that is no `HostingExecAuthorization` (a `GenericAuthorization`
+/// lets every type through, and the chain judges any other), or a `HostingExecAuthorization`
+/// whose list holds every type. When none does, the types the best such list lacks.
+fn lacking_inner_types(
+    grants: &[aura_chain_sdk::cosmos::authz::v1beta1::Grant],
+    now: UnixTime,
+    hosted: &[String],
+) -> Option<Vec<String>> {
+    let mut fewest: Option<Vec<String>> = None;
+    for grant in grants {
+        let in_force = grant
+            .expiration
+            .as_ref()
+            .map(time_of)
+            .is_none_or(|until| until > now);
+        let Some(authorization) = grant.authorization.as_ref().filter(|_| in_force) else {
+            continue;
+        };
+        if authorization.type_url != HostingExecAuthorization::type_url() {
+            return None;
+        }
+        let listed = HostingExecAuthorization::decode(authorization.value.as_ref())
+            .map(|listed| listed.msg_type_urls)
+            .unwrap_or_default();
+        let lacking: Vec<String> = hosted
+            .iter()
+            .filter(|inner| !listed.contains(inner))
+            .cloned()
+            .collect();
+        if lacking.is_empty() {
+            return None;
+        }
+        if fewest
+            .as_ref()
+            .is_none_or(|best| lacking.len() < best.len())
+        {
+            fewest = Some(lacking);
+        }
+    }
+
+    fewest
 }
 
 impl ChainRead {
@@ -331,6 +414,7 @@ impl ChainRead {
                 .iter()
                 .map(|grant| grant.expiration.as_ref().map(time_of))
                 .collect();
+            let hosting_exec = type_url == MsgHostingExec::type_url();
             if expirations.is_empty() {
                 return Err(refuse(format!(
                     "{} has granted it no {type_url} on the chain",
@@ -353,6 +437,17 @@ impl ChainRead {
                      says {now}",
                     delegated.acts_for
                 )));
+            }
+            if hosting_exec {
+                let lacking = lacking_inner_types(&grants, now, &delegated.hosted);
+                if let Some(lacking) = lacking {
+                    return Err(refuse(format!(
+                        "the HostingExecAuthorization of {type_url} from {} to the key does not \
+                         list {}, and the chain would refuse them with `not allowed`",
+                        delegated.acts_for,
+                        lacking.join(", ")
+                    )));
+                }
             }
         }
 

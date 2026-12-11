@@ -5,17 +5,26 @@ use x_core::{Address, CallContext, Coin, Failure, GrantExpiration, SafeInteger};
 use x_ports::chain::grants::{
     allowance_for_exec, coins_text, delegated_keys_of, exec_type_url, limit_text, term_text,
 };
-use x_ports::signer::SignerRead;
 use x_ports::chain::{ChainRead, Estimate, TxMessage};
 use x_ports::clock::Clock;
+use x_ports::signer::SignerRead;
 
 use crate::grant::{
-    Allowance, Grant, address_of, expiration_from, identity_acting_as, queued_expiration,
-    spend_limit_of,
+    Allowance, BudgetSubjectRefusal, Grant, address_of, budget_subject_of, expiration_from,
+    identity_acting_as, kept_budget_subject_name, queued_expiration, spend_limit_of, subject_text,
 };
 use crate::ports::GrantPortsRead;
 /// The plan shares the request and the errors of its command.
 pub use crate::routes::_command::renew::{Error, Request};
+
+/// What the refusal of a budget subject a grant keeps says to do: renew that delegation alone with
+/// a subject that exists.
+fn way_out(grantee: &Address) -> String {
+    format!(
+        "; `x grant renew --grantee {grantee} --budget-subject <subject>` renews this delegation \
+         with a subject that exists, and nothing was signed"
+    )
+}
 
 /// What renewing does and costs.
 #[derive(Debug, Serialize, ToSchema)]
@@ -50,10 +59,12 @@ pub(crate) struct Planned {
 /// The plan of a request, the one function of the plan query and of its command. It renews the
 /// delegations of the acting key (`DelegationGrants`), the current active key of an identity: for
 /// each delegated key of that identity on the signer's list of keys, every one or the one
-/// `--grantee` names, the `GenericAuthorization` grants of types of its scope granted again with
-/// the new term, and its fee allowance revoked and granted again with the new limit and no term,
-/// or granted when it holds none. Every other grant and allowance stays as it is, and the plan
-/// lists it. An allowance with an expiration, or of a shape x does not read, is refused.
+/// `--grantee` names, the `GenericAuthorization` grants of types of its scope and its
+/// `HostingExecAuthorization` of `MsgHostingExec` (ID-80) granted again with the new term, the
+/// latter with its list and its budget subject as the chain holds them, or with the subject
+/// `--budget-subject` names, and its fee allowance revoked and granted again with the new limit
+/// and no term, or granted when it holds none. Every other grant and allowance stays as it is, and
+/// the plan lists it. An allowance with an expiration, or of a shape x does not read, is refused.
 pub(crate) async fn planned(
     context: &CallContext,
     chain: &ChainRead,
@@ -117,6 +128,35 @@ pub(crate) async fn planned(
         .into());
     }
 
+    let hosting = pairs
+        .iter()
+        .flat_map(|pair| &pair.grants)
+        .any(|grant| grant.hosting_exec().is_some());
+    let subject = match request.budget_subject.as_deref() {
+        None => None,
+        Some(_) if !hosting => {
+            return Err(Error::BudgetSubjectWithoutHostingExec {
+                reason: "--budget-subject is the budget of a grant of MsgHostingExec, and no \
+                         delegation this renews holds a HostingExecAuthorization"
+                    .to_owned(),
+            }
+            .into());
+        }
+        Some(text) => Some(match budget_subject_of(chain, text, &identity).await {
+            Ok(subject) => subject,
+            Err(BudgetSubjectRefusal::Invalid(reason)) => {
+                return Err(Error::BudgetSubjectInvalid { reason }.into());
+            }
+            Err(BudgetSubjectRefusal::NotFound(reason)) => {
+                return Err(Error::BudgetSubjectNotFound { reason }.into());
+            }
+            Err(BudgetSubjectRefusal::OutsideOrganization(reason)) => {
+                return Err(Error::BudgetSubjectOutsideOrganization { reason }.into());
+            }
+            Err(BudgetSubjectRefusal::Failure(failure)) => return Err(failure.into()),
+        }),
+    };
+
     let limit = coins_text(&spend_limit);
     let mut messages = Vec::new();
     let mut steps = Vec::new();
@@ -137,13 +177,64 @@ pub(crate) async fn planned(
             .into());
         }
         for grant in &pair.grants {
-            messages.push(TxMessage::of(&grant.granted_by(&granter, expiration)));
-            grants.push(Grant::of(grant, expiration));
-            steps.push(format!(
-                "let {grantee} send {} as {granter} again, {}",
-                grant.described(),
-                term_text(expiration)
-            ));
+            let renewed = match &subject {
+                Some(subject) => grant.with_budget_subject(Some(*subject)),
+                None => grant.clone(),
+            };
+            // A subject the grant keeps must still be one: it may have been deleted since.
+            let kept_name = match (
+                &subject,
+                renewed.hosting_exec().and_then(|g| g.budget_subject),
+            ) {
+                (None, Some(kept)) if kept.id != 0 => Some(
+                    match kept_budget_subject_name(chain, &kept, &identity).await {
+                        Ok(name) => name,
+                        Err(BudgetSubjectRefusal::NotFound(reason)) => {
+                            return Err(Error::BudgetSubjectNotFound {
+                                reason: format!("{reason}{}", way_out(&grant.grantee)),
+                            }
+                            .into());
+                        }
+                        Err(BudgetSubjectRefusal::OutsideOrganization(reason)) => {
+                            return Err(Error::BudgetSubjectOutsideOrganization {
+                                reason: format!("{reason}{}", way_out(&grant.grantee)),
+                            }
+                            .into());
+                        }
+                        Err(BudgetSubjectRefusal::Invalid(reason)) => {
+                            return Err(Error::BudgetSubjectInvalid {
+                                reason: format!("{reason}{}", way_out(&grant.grantee)),
+                            }
+                            .into());
+                        }
+                        Err(BudgetSubjectRefusal::Failure(failure)) => return Err(failure.into()),
+                    },
+                ),
+                _ => None,
+            };
+            messages.push(TxMessage::of(&renewed.granted_by(&granter, expiration)));
+            grants.push(Grant::of(&renewed, expiration));
+            match renewed.hosting_exec() {
+                Some(listed) => steps.push(format!(
+                    "let {grantee} send {} as {granter} again, executing only {}, charging {}, {}",
+                    renewed.described(),
+                    listed.msg_type_urls.join(", "),
+                    subject_text(
+                        request
+                            .budget_subject
+                            .as_deref()
+                            .filter(|_| subject.is_some())
+                            .or(kept_name.as_deref()),
+                        listed.budget_subject.as_ref().filter(|kept| kept.id != 0)
+                    ),
+                    term_text(expiration)
+                )),
+                None => steps.push(format!(
+                    "let {grantee} send {} as {granter} again, {}",
+                    renewed.described(),
+                    term_text(expiration)
+                )),
+            }
         }
         match &pair.allowance {
             Some(allowance) => {
@@ -245,13 +336,22 @@ pub(crate) async fn planned(
 /// The plan of `grant renew`: the grants of the acting key the chain shows with their new term,
 /// each grantee's allowance with its new limit and no term, and the fee of a simulated
 /// transaction, which the command signs.
-#[operation(summary = "Plan the renewal of the grants of the acting key", identity = "required")]
+#[operation(
+    summary = "Plan the renewal of the grants of the acting key",
+    identity = "required"
+)]
 pub async fn handler(
     context: &CallContext,
     ports: &GrantPortsRead,
     request: Request,
 ) -> Result<Response, Refused<Error>> {
-    Ok(planned(context, &ports.chain, &*ports.clock, &*ports.signer, &request)
-        .await?
-        .plan)
+    Ok(planned(
+        context,
+        &ports.chain,
+        &*ports.clock,
+        &*ports.signer,
+        &request,
+    )
+    .await?
+    .plan)
 }

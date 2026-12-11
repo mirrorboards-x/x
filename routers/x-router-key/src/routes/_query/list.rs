@@ -46,6 +46,9 @@ pub struct Delegation {
     /// The types of messages it may carry in its `MsgExec`, e.g.
     /// `/aura.service.v1.MsgCreateService`.
     pub messages: Vec<String>,
+    /// The types of messages its `MsgHostingExec` may execute with the hosting account (ID-74);
+    /// empty without `MsgHostingExec` among `messages`.
+    pub hosting_exec_messages: Vec<String>,
 }
 
 /// Where a key signs, one of three kinds.
@@ -102,6 +105,7 @@ pub async fn handler(
             delegation: key.delegation.map(|delegation| Delegation {
                 identity: delegation.identity,
                 messages: delegation.messages,
+                hosting_exec_messages: delegation.hosting_exec_messages,
             }),
         })
         .collect();

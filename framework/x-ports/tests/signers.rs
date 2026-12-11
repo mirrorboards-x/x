@@ -12,9 +12,11 @@ use async_trait::async_trait;
 use aura_chain_sdk::aura::budget::v1::{
     MsgAttach, MsgDeleteRootBudget, MsgDetach, MsgSetBudget, MsgUnfreezeBudget,
 };
+use aura_chain_sdk::aura::deployment::v1::DeploymentId;
+use aura_chain_sdk::aura::deployment::v1beta4::MsgCloseDeployment;
 use aura_chain_sdk::aura::identity::v1::{
-    DelegationKind, MsgBulkRevokeDelegations, MsgHostingExec, MsgRevokeDelegation,
-    MsgSetEncryptionKey,
+    DelegationKind, HostingExecAuthorization, MsgBulkRevokeDelegations, MsgHostingExec,
+    MsgRevokeDelegation, MsgSetEncryptionKey,
 };
 use aura_chain_sdk::aura::xs3::v1::{MsgAddWrappedKeys, MsgRotateBucketKey, OwnerEpochKey};
 use aura_chain_sdk::cosmos::authz::v1beta1::{GenericAuthorization, Grant, MsgExec, MsgGrant};
@@ -64,6 +66,7 @@ fn scope() -> Delegation {
     Delegation {
         identity: "acme".to_owned(),
         messages: vec![MsgSend::type_url()],
+        hosting_exec_messages: Vec::new(),
     }
 }
 
@@ -804,4 +807,288 @@ async fn a_delegated_key_acts_for_the_active_key_of_its_identity_on_the_chain() 
         "{}",
         missing.message
     );
+}
+
+/// The scope of `deploy` when it may send a `MsgHostingExec`: `MsgSend` and `MsgHostingExec` of
+/// `acme`, the inner types `MsgSend` and `MsgCloseDeployment` (ID-74, XV-58).
+fn hosting_scope() -> Delegation {
+    Delegation {
+        messages: vec![MsgSend::type_url(), MsgHostingExec::type_url()],
+        hosting_exec_messages: vec![MsgCloseDeployment::type_url(), MsgSend::type_url()],
+        ..scope()
+    }
+}
+
+/// `deploy` as a delegated key of the scope `delegation` acting for `alice`.
+fn hosting_deploy(delegation: Delegation) -> NamedKey {
+    NamedKey {
+        label: label(DEPLOY),
+        public_key: substitute_public_key(DEPLOY),
+        delegated: Some(Delegated {
+            delegation,
+            acts_for: substitute_public_key("alice").address(),
+        }),
+    }
+}
+
+/// A `MsgHostingExec` of the hosting account of `acme` that executes `inner`.
+fn hosting_exec_of(inner: Vec<Any>) -> TxMessage {
+    TxMessage::of(&MsgHostingExec {
+        signer: address_of("alice"),
+        identity_id: 1,
+        msgs: inner,
+    })
+}
+
+/// The hosting account of `acme`, identity 1: the one signer of the messages a `MsgHostingExec`
+/// executes (ID-74).
+fn hosting_account() -> String {
+    x_ports::chain::identity::hosting_account(1).to_string()
+}
+
+fn close_deployment() -> Any {
+    any_of(&MsgCloseDeployment {
+        id: Some(DeploymentId {
+            owner: hosting_account(),
+            dseq: 1,
+        }),
+    })
+}
+
+fn hosted_send() -> Any {
+    any_of(&MsgSend {
+        from_address: hosting_account(),
+        to_address: address_of("bob"),
+        amount: vec![coin(1)],
+    })
+}
+
+/// A delegated key's `MsgHostingExec` carries only the inner types of its scope (X-29, XV-58):
+/// any other is `approval_out_of_scope` before anything is simulated, even when the chain
+/// holds a grant that would let it through.
+#[scenario]
+async fn a_delegated_key_s_hosting_exec_with_an_inner_type_off_its_list_is_refused_before_simulation()
+ {
+    let (world, _) = world();
+    let narrow = Delegation {
+        hosting_exec_messages: vec![MsgSend::type_url()],
+        ..hosting_scope()
+    };
+    let signer =
+        Rc::new(SubstituteSigner::with_keys(&["alice", "bob"]).delegating(DEPLOY, narrow.clone()));
+    let call = call_naming(&world, signer, vec![hosting_deploy(narrow)]);
+
+    for (case, inner) in [
+        ("an inner type off the list", vec![close_deployment()]),
+        (
+            "one inner type off the list among listed ones",
+            vec![hosted_send(), close_deployment()],
+        ),
+    ] {
+        let refused = sent(&call, &[DEPLOY], vec![hosting_exec_of(inner)]).await;
+
+        let Err(ChainError::Failed(failure)) = refused else {
+            panic!("{case} gave {refused:?}");
+        };
+        assert_eq!(failure.code, "approval_out_of_scope", "{case}");
+        assert!(
+            failure.message.contains("MsgCloseDeployment")
+                && failure.message.contains("inner types"),
+            "{case}: {}",
+            failure.message
+        );
+    }
+    let (broadcast, simulations) = tx_raws(&world);
+    assert_eq!((broadcast.len(), simulations), (0, 0), "nothing was sent");
+}
+
+/// The grant the chain port looks for on `MsgHostingExec` is a `HostingExecAuthorization` of
+/// the key `alice` gives (ID-80): it recognizes it, and refuses before simulation, with
+/// `approval_out_of_scope`, an inner type the grant's own list lacks, though the key's scope has
+/// it; a grant `alice` has not made is refused as for any type.
+#[scenario]
+async fn a_hosting_exec_authorization_is_the_grant_of_a_hosting_exec_and_its_list_is_checked() {
+    let (world, _) = world();
+    let signer =
+        Rc::new(SubstituteSigner::with_keys(&["alice", "bob"]).delegating(DEPLOY, hosting_scope()));
+    let refused = |outcome: Result<x_ports::chain::Submitted, ChainError>, case: &str| {
+        let Err(ChainError::Failed(failure)) = outcome else {
+            panic!("{case} gave {outcome:?}");
+        };
+        assert_eq!(failure.code, "approval_out_of_scope", "{case}");
+        failure.message
+    };
+    let deploy = call_naming(
+        &world,
+        signer.clone(),
+        vec![hosting_deploy(hosting_scope())],
+    );
+
+    let message = refused(
+        sent(
+            &deploy,
+            &[DEPLOY],
+            vec![hosting_exec_of(vec![hosted_send()])],
+        )
+        .await,
+        "no grant",
+    );
+    assert!(message.contains("granted it no"), "{message}");
+
+    let alice = call_with(&world, signer.clone(), &["alice"]);
+    sent(
+        &alice,
+        &["alice"],
+        vec![
+            TxMessage::of(&MsgGrant {
+                granter: address_of("alice"),
+                grantee: address_of(DEPLOY),
+                grant: Some(Grant {
+                    authorization: Some(any_of(&HostingExecAuthorization {
+                        msg_type_urls: vec![MsgSend::type_url()],
+                        budget_subject: None,
+                    })),
+                    expiration: None,
+                }),
+            }),
+            allowance_for_exec(),
+        ],
+    )
+    .await
+    .unwrap();
+
+    sent(
+        &deploy,
+        &[DEPLOY],
+        vec![hosting_exec_of(vec![hosted_send()])],
+    )
+    .await
+    .unwrap();
+    let message = refused(
+        sent(
+            &deploy,
+            &[DEPLOY],
+            vec![hosting_exec_of(vec![hosted_send(), close_deployment()])],
+        )
+        .await,
+        "an inner type the grant does not list",
+    );
+    assert!(
+        message.contains("MsgCloseDeployment") && message.contains("HostingExecAuthorization"),
+        "{message}"
+    );
+    let (broadcast, simulations) = tx_raws(&world);
+    assert_eq!(
+        (broadcast.len(), simulations),
+        (2, 2),
+        "alice's grants and the one hosting exec were sent, no more"
+    );
+}
+
+/// Two `MsgHostingExec` in one `MsgExec`: each one's inner types are checked against the scope's
+/// list, so one with a type off it refuses the transaction before anything is simulated, and two
+/// of listed types pass the port's check.
+#[scenario]
+async fn every_hosting_exec_of_a_delegated_key_s_transaction_is_checked_against_its_list() {
+    let (world, _) = world();
+    let narrow = Delegation {
+        hosting_exec_messages: vec![MsgSend::type_url()],
+        ..hosting_scope()
+    };
+    let signer =
+        Rc::new(SubstituteSigner::with_keys(&["alice", "bob"]).delegating(DEPLOY, narrow.clone()));
+    let call = call_naming(&world, signer.clone(), vec![hosting_deploy(narrow)]);
+
+    let refused = sent(
+        &call,
+        &[DEPLOY],
+        vec![
+            hosting_exec_of(vec![hosted_send()]),
+            hosting_exec_of(vec![close_deployment()]),
+        ],
+    )
+    .await;
+
+    let Err(ChainError::Failed(failure)) = refused else {
+        panic!("one off the list gave {refused:?}");
+    };
+    assert_eq!(failure.code, "approval_out_of_scope");
+    assert!(
+        failure.message.contains("MsgCloseDeployment"),
+        "{}",
+        failure.message
+    );
+    let (broadcast, simulations) = tx_raws(&world);
+    assert_eq!((broadcast.len(), simulations), (0, 0), "nothing was sent");
+
+    let alice = call_with(&world, signer, &["alice"]);
+    sent(
+        &alice,
+        &["alice"],
+        vec![
+            TxMessage::of(&MsgGrant {
+                granter: address_of("alice"),
+                grantee: address_of(DEPLOY),
+                grant: Some(Grant {
+                    authorization: Some(any_of(&GenericAuthorization {
+                        msg: MsgHostingExec::type_url(),
+                    })),
+                    expiration: None,
+                }),
+            }),
+            allowance_for_exec(),
+        ],
+    )
+    .await
+    .unwrap();
+    sent(
+        &call,
+        &[DEPLOY],
+        vec![
+            hosting_exec_of(vec![hosted_send()]),
+            hosting_exec_of(vec![hosted_send()]),
+        ],
+    )
+    .await
+    .unwrap();
+}
+
+/// A `GenericAuthorization` on `MsgHostingExec` lets any inner type through on the chain (x never
+/// grants one, but the chain port reads the grants as they are): the port's check of the grant
+/// passes a type of the key's scope that the grant, being generic, does not list at all.
+#[scenario]
+async fn a_generic_authorization_on_hosting_exec_passes_the_port_s_check_of_the_grant() {
+    let (world, _) = world();
+    let signer =
+        Rc::new(SubstituteSigner::with_keys(&["alice", "bob"]).delegating(DEPLOY, hosting_scope()));
+    let alice = call_with(&world, signer.clone(), &["alice"]);
+    sent(
+        &alice,
+        &["alice"],
+        vec![
+            TxMessage::of(&MsgGrant {
+                granter: address_of("alice"),
+                grantee: address_of(DEPLOY),
+                grant: Some(Grant {
+                    authorization: Some(any_of(&GenericAuthorization {
+                        msg: MsgHostingExec::type_url(),
+                    })),
+                    expiration: None,
+                }),
+            }),
+            allowance_for_exec(),
+        ],
+    )
+    .await
+    .unwrap();
+    let deploy = call_naming(&world, signer, vec![hosting_deploy(hosting_scope())]);
+
+    let sent_through = sent(
+        &deploy,
+        &[DEPLOY],
+        vec![hosting_exec_of(vec![hosted_send(), close_deployment()])],
+    )
+    .await;
+
+    assert!(sent_through.is_ok(), "{sent_through:?}");
 }

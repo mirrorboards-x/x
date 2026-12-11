@@ -1,0 +1,24 @@
+{
+  "request": {
+    "grantee": "aura19esypp74jgrjd3reqhy0unjd5fge4le0kdkytc",
+    "spend_limit": "3000000uakt",
+    "budget_subject": "acme:public"
+  },
+  "response": {
+    "grantee": "aura19esypp74jgrjd3reqhy0unjd5fge4le0kdkytc",
+    "granter": "aura1dp3qa77cvdc6rzytlu96aftw7exzp0ekrzz07u",
+    "messages": [
+      "/aura.identity.v1.MsgHostingExec"
+    ],
+    "transaction": {
+      "fee": {
+        "amount": "5250",
+        "denom": "uakt"
+      },
+      "gas_used": 140000,
+      "gas_wanted": 210000,
+      "hash": "09300A77EB8EE268817491B420EAD6951B275ACC50CED7E2C499AE06853A480F",
+      "height": 1201
+    }
+  }
+}

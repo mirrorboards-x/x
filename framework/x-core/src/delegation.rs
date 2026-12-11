@@ -14,6 +14,10 @@ pub struct Delegation {
     pub identity: String,
     /// The types of messages, as type URLs, e.g. `/aura.service.v1.MsgCreateService`.
     pub messages: Vec<String>,
+    /// The types of messages, as type URLs, its `MsgHostingExec` may execute with the hosting
+    /// account (ID-74, xvault-spec XV-58), fixed when the key is made: ascending, and non-empty
+    /// exactly when `messages` holds `MsgHostingExec`.
+    pub hosting_exec_messages: Vec<String>,
 }
 
 /// A delegated key as a call names it: its scope and the key it acts for, the active key its

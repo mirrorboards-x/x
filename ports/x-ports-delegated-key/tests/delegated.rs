@@ -6,6 +6,9 @@
 
 mod common;
 
+use aura_chain_sdk::aura::deployment::v1::DeploymentId;
+use aura_chain_sdk::aura::deployment::v1beta4::MsgCloseDeployment;
+use aura_chain_sdk::aura::identity::v1::MsgHostingExec;
 use aura_chain_sdk::aura::service::v1::{
     LeaseId, MsgConfirmBinding, MsgCreateService, MsgSetServiceCapabilities,
 };
@@ -23,6 +26,22 @@ use common::{
     ADDRESS, CHAIN_ID, CREATE_SERVICE, IDENTITY, LABEL, active_key, any_of, delegated_transaction,
     file_json, write_file,
 };
+
+/// The type of `MsgHostingExec`.
+const HOSTING_EXEC: &str = "/aura.identity.v1.MsgHostingExec";
+
+/// The inner type of the hosting scope's one entry (ID-74).
+const CREATE_DEPLOYMENT: &str = "/aura.deployment.v1beta4.MsgCreateDeployment";
+
+/// The JSON of a file of a key whose scope holds `MsgHostingExec`, with the inner types
+/// `hosting_exec_messages`.
+fn hosting_file_json(hosting_exec_messages: &[&str]) -> serde_json::Value {
+    let mut json = file_json();
+    json["messages"] = serde_json::json!([HOSTING_EXEC, CREATE_SERVICE]);
+    json["hosting_exec_messages"] = serde_json::json!(hosting_exec_messages);
+
+    json
+}
 
 fn block_on<T>(future: impl std::future::Future<Output = T>) -> T {
     futures::executor::block_on(future)
@@ -89,14 +108,78 @@ fn a_file_x_cannot_take_is_delegated_key_file_invalid_on_every_call() {
     };
     let mut unknown_field = file_json();
     unknown_field["acts_for"] = serde_json::json!(ADDRESS);
+    let mut without_hosting_exec_messages = file_json();
+    without_hosting_exec_messages
+        .as_object_mut()
+        .unwrap()
+        .remove("hosting_exec_messages");
     let cases = [
         ("open to others", file_json(), 0o644),
         (
-            "of another format",
-            with("format", "xvault/delegated-key/v2".into()),
+            "of the format v1, which x no longer reads",
+            with("format", "xvault/delegated-key/v1".into()),
+            0o600,
+        ),
+        (
+            "of a format that is no xvault's",
+            with("format", "xvault/delegated-key/v3".into()),
             0o600,
         ),
         ("with a field the format has not", unknown_field, 0o600),
+        (
+            "without the field hosting_exec_messages, which v2 always has",
+            without_hosting_exec_messages,
+            0o600,
+        ),
+        (
+            "with inner types and no MsgHostingExec",
+            with(
+                "hosting_exec_messages",
+                serde_json::json!([CREATE_DEPLOYMENT]),
+            ),
+            0o600,
+        ),
+        (
+            "with messages not in ascending order, as xvault never writes them",
+            with(
+                "messages",
+                serde_json::json!([CREATE_SERVICE, MsgConfirmBinding::type_url()]),
+            ),
+            0o600,
+        ),
+        (
+            "with a message twice",
+            with(
+                "messages",
+                serde_json::json!([CREATE_SERVICE, CREATE_SERVICE]),
+            ),
+            0o600,
+        ),
+        (
+            "with inner types not in ascending order",
+            hosting_file_json(&["/aura.market.v1beta5.MsgCreateLease", CREATE_DEPLOYMENT]),
+            0o600,
+        ),
+        (
+            "with an inner type twice",
+            hosting_file_json(&[CREATE_DEPLOYMENT, CREATE_DEPLOYMENT]),
+            0o600,
+        ),
+        (
+            "with MsgHostingExec and no inner type",
+            hosting_file_json(&[]),
+            0o600,
+        ),
+        (
+            "with an inner type outside ID-74",
+            hosting_file_json(&["/aura.service.v1.MsgCreateService"]),
+            0o600,
+        ),
+        (
+            "with an inner type of ID-67",
+            hosting_file_json(&["/aura.budget.v1.MsgSetBudget"]),
+            0o600,
+        ),
         ("with no key label", with("label", "Ci Demo".into()), 0o600),
         (
             "with upper-case hex",
@@ -176,10 +259,97 @@ fn the_listing_is_the_file_s_key_its_chain_and_its_scope() {
         Some(Delegation {
             identity: IDENTITY.to_owned(),
             messages: vec![CREATE_SERVICE.to_owned()],
+            hosting_exec_messages: Vec::new(),
         })
     );
     let other = block_on(signer.key(&KeyLabel::parse("alice").unwrap())).unwrap_err();
     assert_eq!(other.code, "key_not_found");
+}
+
+/// The format v2 (X-32): the types its `MsgHostingExec` may execute are the key's scope, read from
+/// the file as the vault holds them, ascending.
+#[test]
+fn the_listing_carries_the_inner_types_of_a_hosting_exec_scope() {
+    let directory = TempDir::new().unwrap();
+    let json = hosting_file_json(&[CREATE_DEPLOYMENT, "/aura.market.v1beta5.MsgCreateLease"]);
+    let signer = signer_of(&directory, &json, 0o600);
+
+    let keys = block_on(signer.keys()).unwrap();
+
+    assert_eq!(
+        keys[0].delegation,
+        Some(Delegation {
+            identity: IDENTITY.to_owned(),
+            messages: vec![HOSTING_EXEC.to_owned(), CREATE_SERVICE.to_owned()],
+            hosting_exec_messages: vec![
+                CREATE_DEPLOYMENT.to_owned(),
+                "/aura.market.v1beta5.MsgCreateLease".to_owned(),
+            ],
+        })
+    );
+}
+
+/// The vault's own check signs a `MsgHostingExec` of the key's inner types whose messages the
+/// hosting account signs (XV-61): the file's key signs it without a window.
+#[test]
+fn a_hosting_exec_of_the_key_s_inner_types_is_signed() {
+    let directory = TempDir::new().unwrap();
+    let close = "/aura.deployment.v1beta4.MsgCloseDeployment";
+    let signer = signer_of(&directory, &hosting_file_json(&[close]), 0o600);
+    let key = block_on(signer.key(&KeyLabel::parse(LABEL).unwrap()))
+        .unwrap()
+        .public_key;
+    let hosting_account = x_ports::chain::identity::hosting_account(1).to_string();
+    let hosting = any_of(&MsgHostingExec {
+        signer: active_key().to_string(),
+        identity_id: 1,
+        msgs: vec![any_of(&MsgCloseDeployment {
+            id: Some(DeploymentId {
+                owner: hosting_account,
+                dseq: 1,
+            }),
+        })],
+    });
+    let mut transaction = delegated_transaction(&key);
+    transaction.body.messages = vec![any_of(&MsgExec {
+        grantee: key.address().to_string(),
+        msgs: vec![hosting],
+    })];
+
+    let signed = block_on(signer.approve(approval_of(&transaction, &[key], CHAIN_ID)));
+
+    assert!(signed.is_ok(), "{signed:?}");
+}
+
+/// The vault's own check, with the file's profile, refuses an inner type off the key's list in
+/// its `MsgHostingExec` (XV-61).
+#[test]
+fn an_inner_type_off_the_list_of_a_hosting_exec_is_refused_with_the_vault_s_code() {
+    let directory = TempDir::new().unwrap();
+    let signer = signer_of(&directory, &hosting_file_json(&[CREATE_DEPLOYMENT]), 0o600);
+    let active = active_key().to_string();
+    let hosting = |inner: pbjson_types::Any| {
+        carrying(vec![any_of(&MsgHostingExec {
+            signer: active.clone(),
+            identity_id: 1,
+            msgs: vec![inner],
+        })])
+    };
+    let close = any_of(&MsgCloseDeployment {
+        id: Some(DeploymentId {
+            owner: active.clone(),
+            dseq: 1,
+        }),
+    });
+
+    let refused = block_on(signer.approve(alone(&hosting(close)))).unwrap_err();
+
+    assert_eq!(refused.code, "approval_out_of_scope");
+    assert!(
+        refused.message.contains("outside the inner types"),
+        "{}",
+        refused.message
+    );
 }
 
 #[test]
@@ -378,7 +548,7 @@ fn a_tip_or_another_signer_in_the_auth_info_is_refused_with_the_vault_s_code() {
 fn an_address_inside_a_message_of_the_scope_is_canonical() {
     let directory = TempDir::new().unwrap();
     let mut json = file_json();
-    json["messages"] = serde_json::json!([CREATE_SERVICE, MsgConfirmBinding::type_url()]);
+    json["messages"] = serde_json::json!([MsgConfirmBinding::type_url(), CREATE_SERVICE]);
     let signer = signer_of(&directory, &json, 0o600);
     let active = active_key().to_string();
     let confirm = |owner: &str| {

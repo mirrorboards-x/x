@@ -1,10 +1,12 @@
 //! The vault's refusals as the signer port's failures (decision X-26), one to one: a code of
 //! [`VAULT`] keeps its code, kind and the vault's message; `key_not_found`, `approval_invalid`
 //! and `key_for_another_chain` are the port's own codes of the same meaning, and `cancelled` and
-//! `internal` Korea's. Every other code of the vault's closed list is one a client that speaks
-//! the protocol never gets from `keys` or `approve` (a malformed message, an unknown operation,
-//! a second call on a connection, a change of the vault, the adding or export of a key, the
-//! envelope store, which neither reaches), so it is `answer_unreadable`.
+//! `internal` Korea's. `vault_changed` is of [`VAULT`]: the vault's copy on this device was
+//! changed by another process, which `approve` ends with (the session ended, nothing signed).
+//! Every other code of the vault's closed list is one a client that speaks the protocol never
+//! gets from `keys` or `approve` (a malformed message, an unknown operation, a second call on a
+//! connection, a ceremony that changes the vault, the adding or export of a key, the envelope
+//! store, which neither reaches), so it is `answer_unreadable`.
 
 use x_core::{ErrorCode, ErrorKind, Failure};
 use x_ports::signer::failures::{
@@ -99,6 +101,19 @@ mod tests {
             (internal.code.as_str(), internal.kind),
             ("internal", ErrorKind::Internal)
         );
+    }
+
+    /// The vault's copy changed under a ceremony, which ended the session: the code of the
+    /// vault, a conflict the person resolves by asking again.
+    #[test]
+    fn a_vault_changed_by_another_process_is_vault_changed_and_a_conflict() {
+        let failure = failure_of(refusal(Code::VaultChanged));
+
+        assert_eq!(
+            (failure.code.as_str(), failure.kind),
+            ("vault_changed", ErrorKind::Conflict)
+        );
+        assert!(failure.message.contains("a refusal"), "{}", failure.message);
     }
 
     /// Every code of the client's closed list outside the signer's: neither the vault's of

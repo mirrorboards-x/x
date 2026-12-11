@@ -1,19 +1,16 @@
 //! The queries of the service module this router asks, each declared once with its types
 //! (decision X-9), and the modules' refusals it turns into its own codes. The identity module's
 //! `IdentityByName` and `identity not found`, which the framework reads too, are declared once in
-//! `x_ports::chain::identity`.
+//! `x_ports::chain::identity`, and the service module's `ServiceByAddress` and `service not
+//! found`, which the budget subject of a grant reads too, in `x_ports::chain::service`.
 
 use aura_chain_sdk::aura::service::v1::{
-    QueryParamsRequest, QueryParamsResponse, QueryServiceByAddressRequest,
-    QueryServiceByAddressResponse, QueryServicesByIdentityRequest, QueryServicesByIdentityResponse,
+    QueryParamsRequest, QueryParamsResponse, QueryServicesByIdentityRequest,
+    QueryServicesByIdentityResponse,
 };
 use x_ports::chain::identity::{CODESPACE as IDENTITY_CODESPACE, IDENTITY_NOT_FOUND};
+use x_ports::chain::service::{CODESPACE, INVALID_NAME, SERVICE_NOT_FOUND};
 use x_ports::chain::{ChainRefusal, QueryMethod, RegisteredError};
-
-pub const SERVICE_BY_ADDRESS: QueryMethod<
-    QueryServiceByAddressRequest,
-    QueryServiceByAddressResponse,
-> = QueryMethod::new("/aura.service.v1.Query/ServiceByAddress");
 
 pub const SERVICES_BY_IDENTITY: QueryMethod<
     QueryServicesByIdentityRequest,
@@ -22,9 +19,6 @@ pub const SERVICES_BY_IDENTITY: QueryMethod<
 
 pub const PARAMS: QueryMethod<QueryParamsRequest, QueryParamsResponse> =
     QueryMethod::new("/aura.service.v1.Query/Params");
-
-/// The codespace of the service module.
-pub const CODESPACE: &str = "service";
 
 const fn error(code: u32, description: &'static str) -> RegisteredError {
     RegisteredError {
@@ -35,8 +29,6 @@ const fn error(code: u32, description: &'static str) -> RegisteredError {
 }
 
 /// The errors of the service module, as its `types/errors.go` registers them.
-pub const SERVICE_NOT_FOUND: RegisteredError = error(2, "service not found");
-pub const INVALID_NAME: RegisteredError = error(3, "invalid service name or address");
 pub const SERVICE_NAME_TAKEN: RegisteredError = error(4, "service name taken");
 pub const INVALID_SERVICE_KIND: RegisteredError = error(5, "invalid service kind");
 pub const INVALID_CAPABILITIES_HASH: RegisteredError = error(6, "invalid capabilities hash");

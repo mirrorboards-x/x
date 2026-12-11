@@ -60,6 +60,16 @@ impl ExampleWorld {
     /// The type of the messages the delegated key may send for `acme`.
     pub const DELEGATED_MESSAGE: &'static str = "/aura.service.v1.MsgCreateService";
 
+    /// The delegated key of `acme` whose scope holds `MsgHostingExec`, in the signer of the
+    /// examples.
+    pub const HOSTING_KEY: &'static str = "hosting";
+
+    /// The types of the messages the hosting key's `MsgHostingExec` may execute, ascending.
+    pub const HOSTING_EXEC_MESSAGES: [&'static str; 2] = [
+        "/aura.deployment.v1beta4.MsgCloseDeployment",
+        "/aura.market.v1beta5.MsgCreateLease",
+    ];
+
     /// The spend limit of the allowance `alice` gives the delegated key, in uakt.
     pub const DELEGATED_SPEND_LIMIT: u128 = 5_000_000;
 
@@ -115,13 +125,27 @@ impl ExampleWorld {
             files: SubstituteFiles::new(),
             connection: SubstituteConnection::new(),
             randomness: Arc::new(SeededRandomness::new(Self::RANDOMNESS_SEED)),
-            signer: Rc::new(SubstituteSigner::with_keys(&["alice", "bob"]).delegating(
-                Self::DELEGATED_KEY,
-                Delegation {
-                    identity: "acme".to_owned(),
-                    messages: vec![Self::DELEGATED_MESSAGE.to_owned()],
-                },
-            )),
+            signer: Rc::new(
+                SubstituteSigner::with_keys(&["alice", "bob"])
+                    .delegating(
+                        Self::DELEGATED_KEY,
+                        Delegation {
+                            identity: "acme".to_owned(),
+                            messages: vec![Self::DELEGATED_MESSAGE.to_owned()],
+                            hosting_exec_messages: Vec::new(),
+                        },
+                    )
+                    .delegating(
+                        Self::HOSTING_KEY,
+                        Delegation {
+                            identity: "acme".to_owned(),
+                            messages: vec!["/aura.identity.v1.MsgHostingExec".to_owned()],
+                            hosting_exec_messages: Self::HOSTING_EXEC_MESSAGES
+                                .map(str::to_owned)
+                                .to_vec(),
+                        },
+                    ),
+            ),
         }
     }
 

@@ -17,7 +17,7 @@
         "from then on, the delegated keys whose grants moved act for `acme` through the new key"
       ],
       "consent": "required",
-      "digest": "0ad46a7b79ca51088f90d99d8de26642ecb4ee3293b93786d6a7f251f09e9f74"
+      "digest": "b90123e781a8718ad850edbdd19fc824ab2802b5b6b5dba4510e477fc88b805b"
     },
     "name": "acme",
     "role": "active",
@@ -47,7 +47,10 @@
     "moved_grants": [
       {
         "grantee": "aura1urk6zxq4kfhfhskhcdkggfnedcvecusjmftk26",
+        "authorization": "/cosmos.authz.v1beta1.GenericAuthorization",
         "message": "/aura.service.v1.MsgCreateService",
+        "hosting_exec_messages": [],
+        "budget_subject": null,
         "expiration": {
           "kind": "until_revoked"
         }

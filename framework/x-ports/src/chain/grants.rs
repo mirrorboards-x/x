@@ -10,7 +10,9 @@
 //! allowance the pair holds then, one granted after the revocation too (x-spec, the substitute
 //! node). The term of a delegation is the term of its `authz` grants.
 
+use aura_chain_sdk::aura::budget::v1::{Subject, SubjectKind};
 use aura_chain_sdk::aura::escrow::v1::{DepositAuthorization, MsgAccountDeposit};
+use aura_chain_sdk::aura::identity::v1::{HostingExecAuthorization, MsgHostingExec};
 use aura_chain_sdk::cosmos::authz::v1beta1::{
     GenericAuthorization, Grant, GrantAuthorization, MsgExec, MsgGrant, MsgRevoke,
     QueryGranteeGrantsRequest, QueryGranteeGrantsResponse, QueryGranterGrantsRequest,
@@ -26,7 +28,7 @@ use aura_chain_sdk::cosmos::feegrant::v1beta1::{
 };
 use pbjson_types::{Any, Timestamp};
 use prost::{Message, Name};
-use x_core::{Address, Failure, GrantExpiration};
+use x_core::{Address, BudgetSubject, DecimalString, Failure, GrantExpiration};
 
 use super::failures::NODE_ANSWER_UNREADABLE;
 use super::{ChainError, ChainRead, QueryMethod, RegisteredError};
@@ -75,6 +77,11 @@ pub fn exec_type_url() -> String {
     MsgExec::type_url()
 }
 
+/// The one message a `HostingExecAuthorization` is a grant of (ID-80): `MsgHostingExec`.
+pub fn hosting_exec_type_url() -> String {
+    MsgHostingExec::type_url()
+}
+
 /// An `authz` grant on the chain.
 #[derive(Debug, Clone, PartialEq)]
 pub struct GrantOnChain {
@@ -84,7 +91,8 @@ pub struct GrantOnChain {
     pub authorization: Any,
     /// The type of the messages it allows, as `MsgRevoke` names them: a
     /// `GenericAuthorization`'s `msg`, `/cosmos.bank.v1beta1.MsgSend` of a `SendAuthorization`,
-    /// `/aura.escrow.v1.MsgAccountDeposit` of a `DepositAuthorization`;
+    /// `/aura.escrow.v1.MsgAccountDeposit` of a `DepositAuthorization`,
+    /// `/aura.identity.v1.MsgHostingExec` of a `HostingExecAuthorization` (ID-80);
     /// `None` for an authorization whose type x cannot derive from `aura-chain-sdk`, which x
     /// neither revokes nor moves.
     pub message: Option<String>,
@@ -110,6 +118,18 @@ impl GrantOnChain {
             ),
             url if url == SendAuthorization::type_url() => Some(MsgSend::type_url()),
             url if url == DepositAuthorization::type_url() => Some(MsgAccountDeposit::type_url()),
+            url if url == HostingExecAuthorization::type_url() => {
+                HostingExecAuthorization::decode(authorization.value.as_ref()).map_err(
+                    |error| {
+                        NODE_ANSWER_UNREADABLE.failure(format!(
+                            "a grant's authorization is no {}: {error}",
+                            HostingExecAuthorization::NAME
+                        ))
+                    },
+                )?;
+
+                Some(MsgHostingExec::type_url())
+            }
             _ => None,
         };
 
@@ -122,9 +142,35 @@ impl GrantOnChain {
         })
     }
 
-    /// Whether it is a `GenericAuthorization`, the only authorization x grants.
+    /// Whether it is a `GenericAuthorization`, which x grants for every type of a scope but
+    /// `MsgHostingExec`.
     pub fn is_generic(&self) -> bool {
         self.authorization.type_url == GenericAuthorization::type_url()
+    }
+
+    /// Its `HostingExecAuthorization` (ID-80), the authorization x grants for `MsgHostingExec`
+    /// alone; `None` for any other authorization.
+    pub fn hosting_exec(&self) -> Option<HostingExecAuthorization> {
+        (self.authorization.type_url == HostingExecAuthorization::type_url())
+            .then(|| HostingExecAuthorization::decode(self.authorization.value.as_ref()).ok())
+            .flatten()
+    }
+
+    /// The grant of the same authorization with the budget subject `subject`, `None` for the
+    /// organization's root: a `HostingExecAuthorization` names it (ID-80); any other
+    /// authorization stays as it is.
+    pub fn with_budget_subject(&self, subject: Option<Subject>) -> Self {
+        let Some(hosting_exec) = self.hosting_exec() else {
+            return self.clone();
+        };
+
+        Self {
+            authorization: any_of(&HostingExecAuthorization {
+                budget_subject: subject,
+                ..hosting_exec
+            }),
+            ..self.clone()
+        }
     }
 
     /// The type of the messages it allows, or its authorization's type when x cannot derive
@@ -160,18 +206,50 @@ impl GrantOnChain {
 }
 
 /// A delegated key of the signer's list of keys whose scope names the identity in question: its
-/// address and the types of messages of its scope.
+/// address, the types of messages of its scope and the inner types of its `MsgHostingExec`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct DelegatedKey {
     pub address: Address,
     pub messages: Vec<String>,
+    /// The types its `MsgHostingExec` may execute (ID-74); empty without `MsgHostingExec`.
+    pub hosting_exec_messages: Vec<String>,
+}
+
+impl DelegatedKey {
+    /// Whether `grant` is a delegation of this key: to its address, a `GenericAuthorization` of
+    /// a type of its scope other than `MsgHostingExec`, or a `HostingExecAuthorization` when
+    /// `MsgHostingExec` is in its scope, whose types are among the key's inner types.
+    fn delegates(&self, grant: &GrantOnChain) -> bool {
+        if self.address != grant.grantee {
+            return false;
+        }
+        let in_scope = |message: &String| self.messages.contains(message);
+        let hosting_exec = MsgHostingExec::type_url();
+
+        if grant.is_generic() {
+            return grant
+                .message
+                .as_ref()
+                .is_some_and(|message| *message != hosting_exec && in_scope(message));
+        }
+
+        grant.hosting_exec().is_some_and(|authorization| {
+            in_scope(&hosting_exec)
+                && !authorization.msg_type_urls.is_empty()
+                && authorization
+                    .msg_type_urls
+                    .iter()
+                    .all(|inner| self.hosting_exec_messages.contains(inner))
+        })
+    }
 }
 
 /// The delegations of one granter (decisions X-30, X-31): for each delegated key of the signer's
 /// list of keys whose scope names the identity, the granter's `GenericAuthorization` grants to it
-/// of types of its scope, and the pair's fee allowance when x reads its shape. These are what the
-/// vault signs without a term, to its own delegated keys, so a renewal and a move touch these
-/// only; every other grant and allowance of the granter stays as it is.
+/// of types of its scope, its `HostingExecAuthorization` grant on `MsgHostingExec` whose types
+/// are among the key's inner types (ID-80), and the pair's fee allowance when x reads its shape.
+/// These are what the vault signs without a term, to its own delegated keys, so a renewal and a
+/// move touch these only; every other grant and allowance of the granter stays as it is.
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct DelegationGrants {
     pub pairs: Vec<DelegationPair>,
@@ -188,7 +266,8 @@ pub struct DelegationPair {
     /// Its fee allowance; `None` when it holds none, or one whose shape x does not read, which
     /// stays untouched.
     pub allowance: Option<AllowanceOnChain>,
-    /// Its `GenericAuthorization` grants of types of its scope.
+    /// Its `GenericAuthorization` grants of types of its scope, and its
+    /// `HostingExecAuthorization` of `MsgHostingExec`.
     pub grants: Vec<GrantOnChain>,
 }
 
@@ -207,6 +286,7 @@ pub async fn delegated_keys_of(
                 .map(|delegation| DelegatedKey {
                     address: key.public_key.address(),
                     messages: delegation.messages,
+                    hosting_exec_messages: delegation.hosting_exec_messages,
                 })
         })
         .collect())
@@ -240,14 +320,7 @@ impl DelegationGrants {
             }
         };
         for grant in grants {
-            let scoped = delegated.iter().any(|key| {
-                key.address == grant.grantee
-                    && grant.is_generic()
-                    && grant
-                        .message
-                        .as_ref()
-                        .is_some_and(|message| key.messages.contains(message))
-            });
+            let scoped = delegated.iter().any(|key| key.delegates(&grant));
             match scoped
                 .then(|| pair_of(&grant.grantee, &mut sorted))
                 .flatten()
@@ -354,7 +427,8 @@ pub fn allowance_for_exec(
 }
 
 /// The `authz` grant of `message` from `granter` to `grantee` until `expiration`, or until it is
-/// revoked: a `GenericAuthorization`, the only authorization `x` grants.
+/// revoked: a `GenericAuthorization`, which x grants for every type but `MsgHostingExec`
+/// ([`hosting_exec_grant`]).
 pub fn generic_grant(
     granter: &Address,
     grantee: &Address,
@@ -370,6 +444,49 @@ pub fn generic_grant(
             })),
             expiration: expiration.map(timestamp_of),
         }),
+    }
+}
+
+/// The `authz` grant of `MsgHostingExec` from `granter` to `grantee` until `expiration`, or until
+/// it is revoked: a `HostingExecAuthorization` (ID-80) whose list is exactly `inner`, the inner
+/// types of the grantee's scope, charging the budget subject `subject`, the organization's root
+/// when `None`. x never grants a `GenericAuthorization` on `MsgHostingExec`, which would let it
+/// execute every type of ID-74.
+pub fn hosting_exec_grant(
+    granter: &Address,
+    grantee: &Address,
+    inner: &[String],
+    subject: Option<Subject>,
+    expiration: Option<UnixTime>,
+) -> MsgGrant {
+    MsgGrant {
+        granter: granter.to_string(),
+        grantee: grantee.to_string(),
+        grant: Some(Grant {
+            authorization: Some(any_of(&HostingExecAuthorization {
+                msg_type_urls: inner.to_vec(),
+                budget_subject: subject,
+            })),
+            expiration: expiration.map(timestamp_of),
+        }),
+    }
+}
+
+/// A budget subject as a plan and a contract say its kind: `identity` or `service`; `unknown`
+/// for a kind this x does not know.
+pub fn subject_kind_text(subject: &Subject) -> &'static str {
+    match SubjectKind::try_from(subject.kind) {
+        Ok(SubjectKind::Service) => "service",
+        Ok(SubjectKind::Identity) => "identity",
+        _ => "unknown",
+    }
+}
+
+/// The contract's form of the budget subject `subject` of a grant.
+pub fn budget_subject_contract(subject: &Subject) -> BudgetSubject {
+    BudgetSubject {
+        kind: subject_kind_text(subject).to_owned(),
+        id: DecimalString::from(u128::from(subject.id)),
     }
 }
 

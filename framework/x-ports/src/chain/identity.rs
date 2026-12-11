@@ -5,8 +5,10 @@
 
 use aura_chain_sdk::aura::identity::v1::{
     QueryIdentityByActiveKeyRequest, QueryIdentityByActiveKeyResponse, QueryIdentityByNameRequest,
-    QueryIdentityByNameResponse,
+    QueryIdentityByNameResponse, QueryIdentityRequest, QueryIdentityResponse,
 };
+
+use x_core::Address;
 
 use super::{QueryMethod, RegisteredError};
 
@@ -16,6 +18,10 @@ pub const CODESPACE: &str = "identity";
 /// The identity of a name.
 pub const IDENTITY_BY_NAME: QueryMethod<QueryIdentityByNameRequest, QueryIdentityByNameResponse> =
     QueryMethod::new("/aura.identity.v1.Query/IdentityByName");
+
+/// The identity of an identifier, also a tombstone.
+pub const IDENTITY_BY_ID: QueryMethod<QueryIdentityRequest, QueryIdentityResponse> =
+    QueryMethod::new("/aura.identity.v1.Query/Identity");
 
 /// The identity whose active key an address is.
 pub const IDENTITY_BY_ACTIVE_KEY: QueryMethod<
@@ -29,3 +35,11 @@ pub const IDENTITY_NOT_FOUND: RegisteredError = RegisteredError {
     code: 2,
     description: "identity not found",
 };
+
+/// The hosting account of the top-level identity `identity_id` (aura-spec ID-73): the module
+/// account `MsgHostingExec` executes its messages with, which no key holds.
+pub fn hosting_account(identity_id: u64) -> Address {
+    Address::from_bytes(&aura_chain_sdk::identity::hosting_account_address(
+        identity_id,
+    ))
+}

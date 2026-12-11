@@ -5,9 +5,10 @@ use utoipa::ToSchema;
 use x_core::{CallContext, Failure};
 use x_ports::chain::ChainError;
 use x_ports::chain::failures::NODE_ANSWER_UNREADABLE;
+use x_ports::chain::service::SERVICE_BY_ADDRESS;
 
 use crate::ports::ServicePortsRead;
-use crate::queries::{SERVICE_BY_ADDRESS, is_not_found};
+use crate::queries::is_not_found;
 use crate::service::{Service, split_address};
 
 /// `service show <ADDRESS>`.
@@ -34,7 +35,11 @@ pub enum Error {
     ServiceAddressInvalid { reason: String },
 
     /// No service has this address.
-    #[refusal(not_found, code = "service_not_found", message = "no service has the address {address}")]
+    #[refusal(
+        not_found,
+        code = "service_not_found",
+        message = "no service has the address {address}"
+    )]
     ServiceNotFound { address: String },
 }
 
@@ -54,7 +59,10 @@ pub async fn handler(
     let found = match ports.chain.query(SERVICE_BY_ADDRESS, &query).await {
         Ok(found) => found,
         Err(ChainError::Refused(refusal)) if is_not_found(&refusal) => {
-            return Err(Error::ServiceNotFound { address: request.address }.into());
+            return Err(Error::ServiceNotFound {
+                address: request.address,
+            }
+            .into());
         }
         Err(error) => return Err(Failure::from(error).into()),
     };

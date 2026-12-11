@@ -9,6 +9,8 @@
         "grantee": "aura1urk6zxq4kfhfhskhcdkggfnedcvecusjmftk26",
         "authorization": "/cosmos.authz.v1beta1.GenericAuthorization",
         "message": "/aura.service.v1.MsgCreateService",
+        "hosting_exec_messages": [],
+        "budget_subject": null,
         "expiration": {
           "kind": "until_revoked"
         }

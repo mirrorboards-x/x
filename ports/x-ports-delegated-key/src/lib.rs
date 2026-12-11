@@ -3,25 +3,29 @@
 //! the file in `X_DELEGATED_KEY_FILE`, and then signs with that key alone.
 //!
 //! The file is the JSON `xvault key export` writes with the permissions `0600`:
-//! `{"format": "xvault/delegated-key/v1", "chain_id", "label", "address", "identity", "messages",
-//! "private_key"}`, its type the vault client's own [`DelegatedKeyFile`]. The signer reads it
-//! at every call of the port, opening it once without following a symbolic link or waiting on a
-//! FIFO, and wipes its bytes and its key once used. A file it cannot take ends every call with
-//! `delegated_key_file_invalid`: an empty name, no file, a symbolic link, no regular file,
-//! permissions other than `0600`, another format, a label, identity, chain or scope the vault
-//! would not make a delegated key of, a private key that is no 32 bytes of lower-case hex of a
-//! secp256k1 key, an address that is not that key's.
+//! `{"format": "xvault/delegated-key/v2", "chain_id", "label", "address", "identity", "messages",
+//! "hosting_exec_messages", "private_key"}`, its type the vault client's own
+//! [`DelegatedKeyFile`]. The signer reads it at every call of the port, opening it once without
+//! following a symbolic link or waiting on a FIFO, and wipes its bytes and its key once used. A
+//! file it cannot take ends every call with `delegated_key_file_invalid`: an empty name, no
+//! file, a symbolic link, no regular file, permissions other than `0600`, another format (the
+//! format v1, which had no `hosting_exec_messages`, included: one cut, no reading of v1), a
+//! label, identity, chain or scope the vault would not make a delegated key of (the inner types
+//! of `MsgHostingExec` exactly when `messages` holds it, XV-58), `messages` or
+//! `hosting_exec_messages` that are not strictly ascending, as xvault writes them, a private key
+//! that is no 32 bytes of lower-case hex of a secp256k1 key, an address that is not that key's.
 //!
 //! The key's listing is its label, its key, the file's chain (`signs_for` `chain`) and its scope
-//! (`delegation`: the identity and the types of messages). It approves only what the vault signs
-//! without asking (XV-61), checked in this order: the approval checks
-//! ([`Approval::bytes_to_sign`], `approval_invalid`); each key of it is the file's key
-//! (`key_not_found`); its chain is the file's (`key_for_another_chain`); and the vault's own check
-//! of a delegated key's transaction, `xvault_aura::approval::check_delegated`, with the file's
-//! profile, refuses with the vault's code and message: one source of the rules. The vault checks
-//! that the messages are signed by an active key of the identity it holds; the file holds none,
-//! and x's chain port has already made the identity's current active key, read from the chain,
-//! the messages' signer and the fee's granter, so the granter the transaction names stands for it.
+//! (`delegation`: the identity, the types of messages and the inner types of `MsgHostingExec`).
+//! It approves only what the vault signs without asking (XV-61), checked in this order: the
+//! approval checks ([`Approval::bytes_to_sign`], `approval_invalid`); each key of it is the
+//! file's key (`key_not_found`); its chain is the file's (`key_for_another_chain`); and the
+//! vault's own check of a delegated key's transaction, `xvault_aura::approval::check_delegated`,
+//! with the file's profile, refuses with the vault's code and message: one source of the rules.
+//! The vault checks that the messages are signed by an active key of the identity it holds; the
+//! file holds none, and x's chain port has already made the identity's current active key, read
+//! from the chain, the messages' signer and the fee's granter, so the granter the transaction
+//! names stands for it.
 
 #![forbid(unsafe_code)]
 
@@ -156,13 +160,26 @@ fn read_key(path: &Path) -> Result<FileKey, Failure> {
             file.format
         )));
     }
+    // xvault writes both lists in ascending order, each type once (XV-58); the vault's `Scope::new`
+    // sorts what it is given, so a file whose lists are not so was not written by xvault.
+    for (name, list) in [
+        ("messages", &file.messages),
+        ("hosting_exec_messages", &file.hosting_exec_messages),
+    ] {
+        if !list.windows(2).all(|pair| pair[0] < pair[1]) {
+            return Err(invalid(format!(
+                "its {name} are not in strictly ascending order, as xvault writes them"
+            )));
+        }
+    }
     let label = KeyLabel::parse(&file.label).map_err(invalid)?;
     let profile = Profile::delegated(
         IdentityName::parse(&file.identity)
             .map_err(|problem| invalid(format!("its identity: {problem}")))?,
         DelegatedLabel::parse(&file.label)
             .map_err(|problem| invalid(format!("its label: {problem}")))?,
-        Scope::new(&file.messages).map_err(|problem| invalid(format!("its scope: {problem}")))?,
+        Scope::new(&file.messages, &file.hosting_exec_messages)
+            .map_err(|problem| invalid(format!("its scope: {problem}")))?,
         ChainId::parse(&file.chain_id)
             .map_err(|problem| invalid(format!("its chain: {problem}")))?,
     );
@@ -188,6 +205,7 @@ fn read_key(path: &Path) -> Result<FileKey, Failure> {
         delegation: Delegation {
             identity: file.identity.clone(),
             messages: file.messages.clone(),
+            hosting_exec_messages: file.hosting_exec_messages.clone(),
         },
         profile,
         signing,

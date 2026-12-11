@@ -1,16 +1,18 @@
 use korea_core::neutral::{PlanWithConsent, Refused, operation};
 use serde::Serialize;
 use utoipa::ToSchema;
-use x_core::{CallContext, Coin, Failure, GrantExpiration, SafeInteger};
+use x_core::{BudgetSubject, CallContext, Coin, Failure, GrantExpiration, SafeInteger};
 use x_ports::chain::grants::{
-    allowance_for_exec, coins_text, expiration_of, generic_grant, limit_text, term_text,
+    allowance_for_exec, budget_subject_contract, coins_text, expiration_of, generic_grant,
+    hosting_exec_grant, hosting_exec_type_url, limit_text, term_text,
 };
 use x_ports::chain::{ChainRead, Estimate, TxMessage};
 use x_ports::clock::Clock;
 use x_ports::signer::SignerRead;
 
 use crate::grant::{
-    Allowance, address_of, expiration_from, identity_acting_as, queued_expiration, spend_limit_of,
+    Allowance, BudgetSubjectRefusal, address_of, budget_subject_of, expiration_from,
+    identity_acting_as, queued_expiration, spend_limit_of, subject_text,
 };
 use crate::ports::GrantPortsRead;
 /// The plan shares the request and the errors of its command.
@@ -30,6 +32,12 @@ pub struct Response {
     pub identity: String,
     /// The types of messages granted, from the delegated key's scope.
     pub messages: Vec<String>,
+    /// The types of messages its `MsgHostingExec` may execute, from the delegated key's scope,
+    /// the list of the one `HostingExecAuthorization` granted; empty without `MsgHostingExec`.
+    pub hosting_exec_messages: Vec<String>,
+    /// The budget subject that grant charges; `null` for the organization's root, and without
+    /// `MsgHostingExec`.
+    pub budget_subject: Option<BudgetSubject>,
     /// Until when the grants hold.
     pub expiration: GrantExpiration,
     /// What the allowance pays at most, as the chain writes coins.
@@ -64,8 +72,8 @@ pub(crate) async fn planned(
     let network = chain.network()?;
     let acting = context.required_acting_key()?;
     let granter = acting.address();
-    let grantee =
-        address_of(&request.grantee, "grantee").map_err(|reason| Error::AddressInvalid { reason })?;
+    let grantee = address_of(&request.grantee, "grantee")
+        .map_err(|reason| Error::AddressInvalid { reason })?;
     let spend_limit = spend_limit_of(&request.spend_limit, &network.fee_denom)
         .map_err(|reason| Error::SpendLimitInvalid { reason })?;
     let expiration = expiration_from(request.expires.as_deref(), clock.now())
@@ -118,6 +126,44 @@ pub(crate) async fn planned(
         }
         .into());
     }
+    let hosting_exec = messages_granted.contains(&hosting_exec_type_url());
+    let hosting_exec_messages = delegation.hosting_exec_messages.clone();
+    if hosting_exec && hosting_exec_messages.is_empty() {
+        return Err(Error::GranteeNotDelegated {
+            reason: format!(
+                "the scope of the delegated key `{}` holds MsgHostingExec and no type of message \
+                 it may execute: a HostingExecAuthorization lists at least one",
+                grantee_key.label
+            ),
+        }
+        .into());
+    }
+    let subject = match request.budget_subject.as_deref() {
+        None => None,
+        Some(_) if !hosting_exec => {
+            return Err(Error::BudgetSubjectWithoutHostingExec {
+                reason: format!(
+                    "--budget-subject is the budget of a grant of MsgHostingExec, and the scope of \
+                     the delegated key `{}` does not hold it",
+                    grantee_key.label
+                ),
+            }
+            .into());
+        }
+        Some(text) => Some(match budget_subject_of(chain, text, &identity).await {
+            Ok(subject) => subject,
+            Err(BudgetSubjectRefusal::Invalid(reason)) => {
+                return Err(Error::BudgetSubjectInvalid { reason }.into());
+            }
+            Err(BudgetSubjectRefusal::NotFound(reason)) => {
+                return Err(Error::BudgetSubjectNotFound { reason }.into());
+            }
+            Err(BudgetSubjectRefusal::OutsideOrganization(reason)) => {
+                return Err(Error::BudgetSubjectOutsideOrganization { reason }.into());
+            }
+            Err(BudgetSubjectRefusal::Failure(failure)) => return Err(failure.into()),
+        }),
+    };
 
     let existing = chain
         .allowance_of_pair(&granter, &grantee)
@@ -153,6 +199,23 @@ pub(crate) async fn planned(
         ));
     }
     for message in &messages_granted {
+        if *message == hosting_exec_type_url() {
+            messages.push(TxMessage::of(&hosting_exec_grant(
+                &granter,
+                &grantee,
+                &hosting_exec_messages,
+                subject,
+                expiration,
+            )));
+            steps.push(format!(
+                "let `{label}` ({grantee}) send {message} as {identity}'s active key {granter}, \
+                 executing only {}, charging {}, {}",
+                hosting_exec_messages.join(", "),
+                subject_text(request.budget_subject.as_deref(), subject.as_ref()),
+                term_text(expiration)
+            ));
+            continue;
+        }
         messages.push(TxMessage::of(&generic_grant(
             &granter, &grantee, message, expiration,
         )));
@@ -193,6 +256,12 @@ pub(crate) async fn planned(
         grantee: grantee.to_string(),
         identity,
         messages: messages_granted,
+        hosting_exec_messages: if hosting_exec {
+            hosting_exec_messages
+        } else {
+            Vec::new()
+        },
+        budget_subject: subject.as_ref().map(budget_subject_contract),
         expiration: expiration_of(expiration),
         spend_limit,
         revoked_allowance: existing.as_ref().map(Allowance::of),
@@ -216,7 +285,13 @@ pub async fn handler(
     ports: &GrantPortsRead,
     request: Request,
 ) -> Result<Response, Refused<Error>> {
-    Ok(planned(context, &ports.chain, &*ports.clock, &*ports.signer, &request)
-        .await?
-        .plan)
+    Ok(planned(
+        context,
+        &ports.chain,
+        &*ports.clock,
+        &*ports.signer,
+        &request,
+    )
+    .await?
+    .plan)
 }

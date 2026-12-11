@@ -3,31 +3,32 @@ use aura_chain_sdk::aura::identity::v1::{
     QueryIdentityByActiveKeyRequest, QueryIdentityByNameRequest, TransferMode,
 };
 use aura_chain_sdk::cosmos::bank::v1beta1::MsgSend;
+use aura_chain_sdk::cosmos::bank::v1beta1::QuerySpendableBalanceByDenomRequest;
 use aura_chain_sdk::cosmos::base::v1beta1::Coin as ChainCoin;
 use korea_core::neutral::{PlanWithConsent, Refused, operation};
 use serde::Serialize;
 use utoipa::ToSchema;
 use x_core::{
-    Address, CallContext, Coin, DecimalString, Failure, GrantExpiration, KeyLabel, NamedKey,
-    SafeInteger,
+    Address, BudgetSubject, CallContext, Coin, DecimalString, Failure, GrantExpiration, KeyLabel,
+    NamedKey, SafeInteger,
 };
 use x_ports::chain::failures::NODE_ANSWER_UNREADABLE;
-use aura_chain_sdk::cosmos::bank::v1beta1::QuerySpendableBalanceByDenomRequest;
 use x_ports::chain::grants::{
-    DelegatedKey, DelegationGrants, GrantOnChain, delegated_keys_of, expiration_of, limit_text,
-    term_text,
+    DelegatedKey, DelegationGrants, GrantOnChain, budget_subject_contract, delegated_keys_of,
+    expiration_of, limit_text, term_text,
 };
-use x_ports::signer::SignerRead;
 use x_ports::chain::identity::{IDENTITY_BY_ACTIVE_KEY, IDENTITY_BY_NAME};
+use x_ports::chain::subject::{SubjectError, organization_of};
 use x_ports::chain::{ChainError, ChainRead, Estimate, TxMessage};
 use x_ports::clock::UnixTime;
+use x_ports::signer::SignerRead;
 
+use crate::identity::Role;
 use crate::ports::IdentityPortsRead;
 use crate::queries::{IDENTITY, SPENDABLE_BALANCE, is_identity_not_found};
-use crate::identity::Role;
-use crate::routes::key::_command::replace::{MOVED_MESSAGE_GAS_EXPECTED, REPLACEMENT_GAS_EXPECTED};
 /// The plan shares the request and the errors of its command.
 pub use crate::routes::key::_command::replace::{Error, Request};
+use crate::routes::key::_command::replace::{MOVED_MESSAGE_GAS_EXPECTED, REPLACEMENT_GAS_EXPECTED};
 
 /// What replacing the key does and costs.
 #[derive(Debug, Serialize, ToSchema)]
@@ -56,7 +57,8 @@ pub struct Response {
     pub replacement_plan: Replacement,
     /// The grants of the delegated keys the new key gives again, with `--replaced-key` only: the
     /// `GenericAuthorization` grants of types of each key's scope, for each delegated key of the
-    /// identity on the signer's list of keys. The replaced key revokes them.
+    /// identity on the signer's list of keys, and a `HostingExecAuthorization` for
+    /// `MsgHostingExec` with its inner types and its budget subject. The replaced key revokes them.
     pub moved_grants: Vec<MovedGrant>,
     /// The fee allowances of those keys the new key gives again, with what the plan read they
     /// may still pay and no term; the replaced key revokes them.
@@ -80,8 +82,17 @@ pub struct Replacement {
 #[schema(as = IdentityKeyMovedGrant)]
 pub struct MovedGrant {
     pub grantee: String,
+    /// The type of the authorization, `/cosmos.authz.v1beta1.GenericAuthorization` or, for
+    /// `MsgHostingExec`, `/aura.identity.v1.HostingExecAuthorization`.
+    pub authorization: String,
     /// The type of the messages, e.g. `/aura.service.v1.MsgCreateService`.
     pub message: String,
+    /// The types of the messages a `HostingExecAuthorization` lets its `MsgHostingExec` execute,
+    /// kept; empty for any other authorization.
+    pub hosting_exec_messages: Vec<String>,
+    /// The budget subject a `HostingExecAuthorization` charges, kept; `null` for the
+    /// organization's root, and for any other authorization.
+    pub budget_subject: Option<BudgetSubject>,
     /// The grant's expiration, kept.
     pub expiration: GrantExpiration,
 }
@@ -127,6 +138,12 @@ pub const MOVED_GRANT_MARGIN_SECONDS: i64 = 600;
 struct Moved {
     delegations: DelegationGrants,
     ending_soon: Vec<GrantOnChain>,
+    /// The delegations that stay with the replaced key, since a budget subject their
+    /// `HostingExecAuthorization` keeps is gone or of another organization: the grantee and why.
+    left: Vec<(Address, String)>,
+    /// The names, `acme/ci` or `acme:api`, of the budget subjects the moved grants keep, by kind
+    /// and identifier.
+    subject_names: Vec<((i32, u64), String)>,
 }
 
 /// The plan of a request, the one function of the plan query and of its command. It reads from
@@ -208,7 +225,12 @@ pub(crate) async fn planned(
         Role::Active => {
             refuse_an_active_key_in_use(chain, &request.new_key, &new_address).await?;
             let revoking = match &request.replaced_key {
-                Some(label) => Some(replaced_key(context, request, label, current_active.as_deref())?),
+                Some(label) => Some(replaced_key(
+                    context,
+                    request,
+                    label,
+                    current_active.as_deref(),
+                )?),
                 None => None,
             };
 
@@ -223,7 +245,7 @@ pub(crate) async fn planned(
     let moved = match revoking {
         Some(key) => {
             let delegated = delegated_keys_of(signer, &request.name).await?;
-            Some(moved_of(chain, &key.address(), &delegated).await?)
+            Some(moved_of(chain, &key.address(), &delegated, &request.name).await?)
         }
         None => None,
     };
@@ -271,7 +293,7 @@ pub(crate) async fn planned(
     let mut moving_steps = Vec::new();
     match (&moved, &replaced) {
         (Some(moved), Some(current)) => {
-            if moved.delegations.pairs.is_empty() {
+            if moved.delegations.pairs.is_empty() && moved.left.is_empty() {
                 moving_steps.push(format!(
                     "move no grant: {current} gives no grant or fee allowance to a delegated key \
                      of `{}` on the signer's list of keys, so it signs nothing",
@@ -280,20 +302,43 @@ pub(crate) async fn planned(
             }
             for pair in &moved.delegations.pairs {
                 for grant in &pair.grants {
-                    let revoked = grant
-                        .revoked()
-                        .expect("a GenericAuthorization names its messages' type");
-                    messages.push(TxMessage::of(&grant.granted_by(&new_address, grant.expiration)));
+                    let revoked = grant.revoked().expect(
+                        "a grant of a delegation names its messages' type: a GenericAuthorization \
+                         or a HostingExecAuthorization",
+                    );
+                    let hosting_exec = grant.hosting_exec();
+                    let kept = hosting_exec
+                        .as_ref()
+                        .and_then(|listed| listed.budget_subject)
+                        .filter(|subject| subject.id != 0);
+                    let kept_name = kept.as_ref().and_then(|subject| {
+                        moved
+                            .subject_names
+                            .iter()
+                            .find(|(key, _)| *key == (subject.kind, subject.id))
+                            .map(|(_, name)| name.clone())
+                    });
+                    messages.push(TxMessage::of(
+                        &grant.granted_by(&new_address, grant.expiration),
+                    ));
                     messages.push(TxMessage::of(&revoked));
                     moved_grants.push(MovedGrant {
                         grantee: grant.grantee.to_string(),
+                        authorization: grant.authorization.type_url.clone(),
                         message: grant.described(),
+                        hosting_exec_messages: hosting_exec
+                            .map(|listed| listed.msg_type_urls)
+                            .unwrap_or_default(),
+                        budget_subject: kept.as_ref().map(budget_subject_contract),
                         expiration: expiration_of(grant.expiration),
                     });
                     moving_steps.push(format!(
-                        "let {} send {} as the new key, {}, and revoke the same grant of {}",
+                        "let {} send {} as the new key, {}{}, and revoke the same grant of {}",
                         grant.grantee,
                         grant.described(),
+                        kept_name.map_or_else(String::new, |name| format!(
+                            "charging the budget of {name}, "
+                        )),
                         term_text(grant.expiration),
                         grant.granter
                     ));
@@ -318,13 +363,25 @@ pub(crate) async fn planned(
                     spend_limit: left,
                 });
             }
+            for (grantee, reason) in &moved.left {
+                moving_steps.push(format!(
+                    "leave the delegation of {grantee} with the replaced key {current}: its \
+                     HostingExecAuthorization keeps a budget subject that cannot be charged \
+                     ({reason}); until `x grant create` from the new key grants it again with a \
+                     subject that exists, the delegated key acts for the new key without \
+                     grants"
+                ));
+            }
             for grant in &moved.ending_soon {
                 moving_steps.push(format!(
                     "leave the grant of {} to {} with the replaced key: it ends at {}, within {} \
                      minutes of the chain's last block, before the replacement may reach a block",
                     grant.described(),
                     grant.grantee,
-                    grant.expiration.map(|time| time.to_string()).unwrap_or_default(),
+                    grant
+                        .expiration
+                        .map(|time| time.to_string())
+                        .unwrap_or_default(),
                     MOVED_GRANT_MARGIN_SECONDS / 60
                 ));
             }
@@ -523,7 +580,10 @@ async fn refuse_an_active_key_in_use(
     };
     match chain.query(IDENTITY_BY_ACTIVE_KEY, &query).await {
         Ok(found) => {
-            let name = found.identity.map(|identity| identity.name).unwrap_or_default();
+            let name = found
+                .identity
+                .map(|identity| identity.name)
+                .unwrap_or_default();
 
             Err(Error::NewKeyInUse {
                 reason: format!(
@@ -545,6 +605,7 @@ async fn moved_of(
     chain: &ChainRead,
     current: &Address,
     delegated: &[DelegatedKey],
+    identity: &str,
 ) -> Result<Moved, Failure> {
     let mut delegations = chain.delegation_grants_of(current, delegated).await?;
     let last_block = chain.last_block_time().await?;
@@ -562,9 +623,58 @@ async fn moved_of(
         ending_soon.extend(ending);
     }
 
+    // A `HostingExecAuthorization` keeps its budget subject, which must still be one: it may be
+    // a tombstone now, or of another organization. The whole delegation of that key then stays
+    // with the replaced key, as a grant that ends too soon does, and the plan says why.
+    let mut left = Vec::new();
+    let mut subject_names: Vec<((i32, u64), String)> = Vec::new();
+    let mut staying = Vec::new();
+    for pair in std::mem::take(&mut delegations.pairs) {
+        let mut names = Vec::new();
+        let mut gone = None;
+        for subject in pair
+            .grants
+            .iter()
+            .filter_map(GrantOnChain::hosting_exec)
+            .filter_map(|listed| listed.budget_subject)
+            .filter(|subject| subject.id != 0)
+        {
+            match chain
+                .budget_subject_name(&subject, organization_of(identity))
+                .await
+            {
+                Ok(name) => names.push(((subject.kind, subject.id), name)),
+                Err(
+                    SubjectError::NotFound(reason)
+                    | SubjectError::OutsideOrganization(reason)
+                    | SubjectError::Invalid(reason),
+                ) => {
+                    gone = Some(reason);
+                    break;
+                }
+                Err(SubjectError::Chain(error)) => return Err(error.into()),
+            }
+        }
+        match gone {
+            Some(reason) => {
+                left.push((pair.grantee.clone(), reason));
+                staying.push(pair);
+            }
+            None => {
+                subject_names.extend(names);
+                delegations.pairs.push(pair);
+            }
+        }
+    }
+    // What stays with its delegation is covered by the plan's `leave the delegation` step, so it
+    // is no "untouched" grant or allowance of its own.
+    drop(staying);
+
     Ok(Moved {
         delegations,
         ending_soon,
+        left,
+        subject_names,
     })
 }
 
@@ -678,7 +788,10 @@ fn replaced_key<'context>(
 /// fee, then the second transaction's signers, the offer and acceptance, the grants and fee
 /// allowances it moves for the active role, and its fee at the gas the plan assumes; the command
 /// signs both.
-#[operation(summary = "Plan the replacement of the key of a role of an identity", identity = "required")]
+#[operation(
+    summary = "Plan the replacement of the key of a role of an identity",
+    identity = "required"
+)]
 pub async fn handler(
     context: &CallContext,
     ports: &IdentityPortsRead,

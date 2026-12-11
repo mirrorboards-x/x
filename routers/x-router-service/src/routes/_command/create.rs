@@ -9,12 +9,12 @@ use x_core::plan::refuse_a_changed_plan;
 use x_core::{CallContext, DecimalString, Failure, Transaction};
 use x_ports::chain::failures::NODE_ANSWER_UNREADABLE;
 use x_ports::chain::identity::{IDENTITY_BY_NAME, IDENTITY_NOT_FOUND};
+use x_ports::chain::service::{INVALID_NAME, SERVICE_BY_ADDRESS};
 use x_ports::chain::{ChainError, ChainRead, TxMessage};
 
 use crate::ports::ServicePorts;
 use crate::queries::{
-    ERRORS, INVALID_CAPABILITIES_HASH, INVALID_NAME, INVALID_SERVICE_KIND, SERVICE_BY_ADDRESS,
-    SERVICE_NAME_TAKEN, is_not_found,
+    ERRORS, INVALID_CAPABILITIES_HASH, INVALID_SERVICE_KIND, SERVICE_NAME_TAKEN, is_not_found,
 };
 use crate::routes::_query::create::planned;
 use crate::service::split_address;
@@ -61,11 +61,19 @@ pub enum Error {
     CapabilitiesHashInvalid { reason: String },
 
     /// The chain takes no public service of this kind.
-    #[refusal(bad_request, code = "kind_invalid", message = "the chain takes no service of the kind {kind}: {log}")]
+    #[refusal(
+        bad_request,
+        code = "kind_invalid",
+        message = "the chain takes no service of the kind {kind}: {log}"
+    )]
     KindInvalid { kind: String, log: String },
 
     /// No identity has the name of the address.
-    #[refusal(not_found, code = "identity_not_found", message = "no identity is named {identity}")]
+    #[refusal(
+        not_found,
+        code = "identity_not_found",
+        message = "no identity is named {identity}"
+    )]
     IdentityNotFound { identity: String },
 
     /// The acting key is not the identity's active key, which signs for its services.
@@ -77,7 +85,11 @@ pub enum Error {
     NotActiveKey { identity: String, key: String },
 
     /// The identity has a service of this name.
-    #[refusal(conflict, code = "service_name_taken", message = "a service has the address {address} already")]
+    #[refusal(
+        conflict,
+        code = "service_name_taken",
+        message = "a service has the address {address} already"
+    )]
     ServiceNameTaken { address: String },
 }
 
@@ -107,7 +119,10 @@ pub(crate) async fn checked_message(
     let found = match chain.query(IDENTITY_BY_NAME, &query).await {
         Ok(found) => found,
         Err(ChainError::Refused(refusal)) if is_not_found(&refusal) => {
-            return Err(Error::IdentityNotFound { identity: identity.to_owned() }.into());
+            return Err(Error::IdentityNotFound {
+                identity: identity.to_owned(),
+            }
+            .into());
         }
         Err(error) => return Err(Failure::from(error).into()),
     };
@@ -172,10 +187,14 @@ pub(crate) fn refusal_of(
             log: refusal.log,
         }
         .into(),
-        Some(&INVALID_NAME) => Error::ServiceAddressInvalid { reason: refusal.log }.into(),
-        Some(&INVALID_CAPABILITIES_HASH) => {
-            Error::CapabilitiesHashInvalid { reason: refusal.log }.into()
+        Some(&INVALID_NAME) => Error::ServiceAddressInvalid {
+            reason: refusal.log,
         }
+        .into(),
+        Some(&INVALID_CAPABILITIES_HASH) => Error::CapabilitiesHashInvalid {
+            reason: refusal.log,
+        }
+        .into(),
         // The signer is the active key of no identity: the identity module's error.
         Some(&IDENTITY_NOT_FOUND) => Error::NotActiveKey {
             identity: identity(),
@@ -190,7 +209,10 @@ pub(crate) fn refusal_of(
 /// `MsgCreateService` and pays the deposit and the fee. The command computes its plan as the
 /// plan query does and signs the fee that plan shows; with the digest of the plan the person
 /// saw, a plan that changed since is `plan_changed` and nothing is signed.
-#[operation(summary = "Create a public service of an identity", identity = "required")]
+#[operation(
+    summary = "Create a public service of an identity",
+    identity = "required"
+)]
 pub async fn handler(
     context: &CallContext,
     ports: &ServicePorts,

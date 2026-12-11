@@ -254,7 +254,8 @@ fn is_a_list_of_objects(elements: &[Value]) -> bool {
 }
 
 /// A value on one line: text as it is, a list a comma apart, an object of simple values and
-/// lists of them as `name: value` a comma apart, anything else as compact JSON.
+/// lists of them as `name: value` a comma apart, without a `null` or an empty list as in the
+/// lines of an object's simple fields, anything else as compact JSON.
 fn line_of(value: &Value) -> String {
     match value {
         Value::String(text) => text.clone(),
@@ -262,7 +263,7 @@ fn line_of(value: &Value) -> String {
         Value::Array(elements) => elements.iter().map(line_of).collect::<Vec<_>>().join(", "),
         Value::Object(object) if object.values().all(is_flat) => object
             .iter()
-            .filter(|(_, value)| !value.is_null())
+            .filter(|(_, value)| !value.is_null() && !value.as_array().is_some_and(Vec::is_empty))
             .map(|(name, value)| format!("{name}: {}", line_of(value)))
             .collect::<Vec<_>>()
             .join(", "),

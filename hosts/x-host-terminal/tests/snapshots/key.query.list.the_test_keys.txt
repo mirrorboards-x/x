@@ -6,6 +6,11 @@
   public_key: 0378ebb3fa90fdccade9e947d899a0eb38d884160ef473f6df74791063d258c109
   address: aura1lm34hgxcg0pmxhvghyg65axhhqj4u3kxqczcd4
   signs_for: kind: every_chain
+- label: hosting
+  public_key: 037e906774a5902f8d98cb391095b38ddaa074cde7ba558436d74947911fbdf146
+  address: aura19esypp74jgrjd3reqhy0unjd5fge4le0kdkytc
+  signs_for: kind: every_chain
+  delegation: identity: acme, messages: /aura.identity.v1.MsgHostingExec, hosting_exec_messages: /aura.deployment.v1beta4.MsgCloseDeployment, /aura.market.v1beta5.MsgCreateLease
 - label: release
   public_key: 03ba3210198fa4d7fa7d5a4dff31d516757e5522194603890dc2b2a8a7d3673440
   address: aura1urk6zxq4kfhfhskhcdkggfnedcvecusjmftk26

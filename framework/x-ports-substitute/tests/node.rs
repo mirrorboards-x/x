@@ -8,9 +8,11 @@
 //! an acceptance with the module's `identity deleted`. Natively and as WASM:
 //! `bin/test-scenarios.sh framework/x-ports-substitute node`.
 
+use aura_chain_sdk::aura::budget::v1::{Subject, SubjectKind};
+use aura_chain_sdk::aura::deployment::v1beta4::MsgCloseDeployment;
 use aura_chain_sdk::aura::identity::v1::{
-    DelegationKind, KeyRole, MsgAcceptKey, MsgCreateIdentity, MsgHostingExec, MsgOfferKey,
-    MsgRevokeDelegation, MsgSetEncryptionKey, TransferMode,
+    DelegationKind, HostingExecAuthorization, KeyRole, MsgAcceptKey, MsgCreateIdentity,
+    MsgHostingExec, MsgOfferKey, MsgRevokeDelegation, MsgSetEncryptionKey, TransferMode,
 };
 use aura_chain_sdk::cosmos::bank::v1beta1::MsgSend;
 use aura_chain_sdk::cosmos::base::abci::v1beta1::GasInfo;
@@ -996,6 +998,7 @@ fn grant_world() -> (ExampleWorld, Rc<SubstituteSigner>) {
         Delegation {
             identity: "acme".to_owned(),
             messages: vec![MsgSend::type_url()],
+            hosting_exec_messages: Vec::new(),
         },
     ));
 
@@ -1018,6 +1021,7 @@ fn ports_naming(
                 delegation: Delegation {
                     identity: "acme".to_owned(),
                     messages: vec![MsgSend::type_url()],
+                    hosting_exec_messages: Vec::new(),
                 },
                 acts_for: substitute_public_key("alice").address(),
             }),
@@ -1246,6 +1250,191 @@ async fn authz_runs_a_granter_s_message_under_a_grant_until_it_expires_or_is_rev
     assert!(grants_of_bob(&world, &signer).await.is_empty());
     let (_, _, log) = refusal(by(&world, &signer, "alice", vec![revoke()]).await);
     assert!(log.contains("authorization not found"), "{log}");
+}
+
+/// `alice`'s grant of `authorization` on `MsgHostingExec` to `bob`, until revoked.
+fn hosting_exec_grant(authorization: &HostingExecAuthorization) -> TxMessage {
+    TxMessage::of(&MsgGrant {
+        granter: address("alice"),
+        grantee: address("bob"),
+        grant: Some(Grant {
+            authorization: Some(any_of(authorization)),
+            expiration: None,
+        }),
+    })
+}
+
+/// `bob`'s `MsgExec` of a `MsgHostingExec` of `alice`'s hosting account that executes `inner`.
+fn hosting_exec_by_bob(inner: Vec<Any>) -> TxMessage {
+    exec_by_bob(vec![any_of(&MsgHostingExec {
+        signer: address("alice"),
+        identity_id: 1,
+        msgs: inner,
+    })])
+}
+
+/// A `MsgSend` of 1 uakt from the hosting account of the identity `identity_id` to `bob`, a message
+/// a `MsgHostingExec` of that identity executes (ID-74).
+fn hosted_send(identity_id: u64) -> Any {
+    any_of(&MsgSend {
+        from_address: x_ports::chain::identity::hosting_account(identity_id).to_string(),
+        to_address: address("bob"),
+        amount: vec![uakt(1)],
+    })
+}
+
+/// A `MsgCloseDeployment` of the hosting account of the identity `identity_id`.
+fn hosted_close(identity_id: u64) -> Any {
+    any_of(&MsgCloseDeployment {
+        id: Some(aura_chain_sdk::aura::deployment::v1::DeploymentId {
+            owner: x_ports::chain::identity::hosting_account(identity_id).to_string(),
+            dseq: 1,
+        }),
+    })
+}
+
+/// `HostingExecAuthorization` (ID-80) on the substitute's `x/authz`: a grant on `MsgHostingExec`
+/// takes one only of its shape (1 to 32 types, each starting with `/`, none twice, a budget
+/// subject that is empty or of a known kind with an identifier above 0, `ErrInvalidHostingMsg`),
+/// records the list and the budget subject as given, and its `Accept` lets a `MsgExec` through
+/// only when every inner message has a type of the list: any other is `ErrNotAllowed`, in the
+/// simulation and in the block, and the grant stays.
+#[scenario]
+async fn a_hosting_exec_authorization_is_checked_recorded_and_enforced_on_exec() {
+    let (world, signer) = grant_world();
+    let listing = |types: &[String], subject: Option<Subject>| HostingExecAuthorization {
+        msg_type_urls: types.to_vec(),
+        budget_subject: subject,
+    };
+    let send = MsgSend::type_url();
+    let close = MsgCloseDeployment::type_url();
+    let identity_subject = Subject {
+        kind: SubjectKind::Identity as i32,
+        id: 7,
+    };
+
+    for (case, bad) in [
+        ("no type", listing(&[], None)),
+        (
+            "a type that does not start with /",
+            listing(&["MsgSend".to_owned()], None),
+        ),
+        ("a type twice", listing(&[send.clone(), send.clone()], None)),
+        (
+            "33 types",
+            listing(
+                &(0..33)
+                    .map(|index| format!("/t.v1.Msg{index}"))
+                    .collect::<Vec<_>>(),
+                None,
+            ),
+        ),
+        (
+            "a subject of no known kind",
+            listing(
+                std::slice::from_ref(&send),
+                Some(Subject { kind: 0, id: 7 }),
+            ),
+        ),
+        (
+            "a present empty subject (kind 0, id 0): the chain's validateBudgetSubject has none",
+            listing(
+                std::slice::from_ref(&send),
+                Some(Subject { kind: 0, id: 0 }),
+            ),
+        ),
+        (
+            "a subject with the identifier 0",
+            listing(
+                std::slice::from_ref(&send),
+                Some(Subject {
+                    kind: SubjectKind::Service as i32,
+                    id: 0,
+                }),
+            ),
+        ),
+    ] {
+        // A simulation answers every refusal as the SDK's `unknown request`; the log keeps the
+        // error, and the block gives the module's own code.
+        let (_, _, log) =
+            refusal(by(&world, &signer, "alice", vec![hosting_exec_grant(&bad)]).await);
+        assert!(log.contains("invalid hosting message"), "{case}: {log}");
+        let in_the_block = {
+            let (ports, _life) = ports_naming(&world, &signer, &["alice"]);
+            let shown = ports.chain.reading().estimate_of_gas(200_000).unwrap();
+
+            ports
+                .chain
+                .submit(
+                    &[KeyLabel::parse("alice").unwrap()],
+                    vec![hosting_exec_grant(&bad)],
+                    &shown,
+                )
+                .await
+        };
+        let (codespace, code, log) = refusal(in_the_block);
+        assert_eq!(
+            (codespace.as_str(), code),
+            ("identity", 26),
+            "{case}: {log}"
+        );
+    }
+    assert!(grants_of_bob(&world, &signer).await.is_empty());
+
+    let granted = listing(std::slice::from_ref(&send), Some(identity_subject));
+    by(&world, &signer, "alice", vec![hosting_exec_grant(&granted)])
+        .await
+        .unwrap();
+    let grants = grants_of_bob(&world, &signer).await;
+    let [grant] = grants.as_slice() else {
+        panic!("one grant: {grants:?}");
+    };
+    let authorization = grant.authorization.clone().unwrap();
+    assert_eq!(authorization.type_url, HostingExecAuthorization::type_url());
+    assert_eq!(
+        HostingExecAuthorization::decode(authorization.value.as_ref()).unwrap(),
+        granted,
+        "the list and the budget subject are recorded as given"
+    );
+
+    by(
+        &world,
+        &signer,
+        "bob",
+        vec![hosting_exec_by_bob(vec![hosted_send(1)])],
+    )
+    .await
+    .unwrap();
+    for inner in [vec![hosted_close(1)], vec![hosted_send(1), hosted_close(1)]] {
+        let (_, _, log) = refusal(
+            by(
+                &world,
+                &signer,
+                "bob",
+                vec![hosting_exec_by_bob(inner.clone())],
+            )
+            .await,
+        );
+        assert!(log.contains("not allowed") && log.contains(&close), "{log}");
+        let (ports, _life) = ports_naming(&world, &signer, &["bob"]);
+        let shown = ports.chain.reading().estimate_of_gas(200_000).unwrap();
+        let in_the_block = ports
+            .chain
+            .submit(
+                &[KeyLabel::parse("bob").unwrap()],
+                vec![hosting_exec_by_bob(inner)],
+                &shown,
+            )
+            .await;
+        let (codespace, code, log) = refusal(in_the_block);
+        assert_eq!((codespace.as_str(), code), ("identity", 6), "{log}");
+        assert!(log.contains(&close), "{log}");
+    }
+    assert_eq!(
+        grants_of_bob(&world, &signer).await.len(),
+        1,
+        "the grant stays"
+    );
 }
 
 /// `x/feegrant` as the SDK's: a second allowance of one granter to one grantee is refused; the
@@ -1520,4 +1709,149 @@ async fn a_message_of_id_67_inside_msg_exec_is_refused_by_the_ante_handler() {
         panic!("check_tx took it: {checked:?}");
     };
     assert_eq!((refused.codespace.as_str(), refused.code), ("sdk", 4));
+}
+
+/// The log and the code of the block's refusal of `message` signed by `key`: the substitute's
+/// simulation answers every refusal as `unknown request`, the block gives the module's own code.
+async fn in_the_block(
+    world: &ExampleWorld,
+    signer: &Rc<SubstituteSigner>,
+    key: &str,
+    message: TxMessage,
+) -> (String, u32, String) {
+    let (ports, _life) = ports_naming(world, signer, &[key]);
+    let shown = ports.chain.reading().estimate_of_gas(200_000).unwrap();
+    let outcome = ports
+        .chain
+        .submit(&[KeyLabel::parse(key).unwrap()], vec![message], &shown)
+        .await;
+
+    refusal(outcome)
+}
+
+fn hosting_exec_by(key: &str, identity_id: u64, inner: Vec<Any>) -> TxMessage {
+    TxMessage::of(&MsgHostingExec {
+        signer: address(key),
+        identity_id,
+        msgs: inner,
+    })
+}
+
+/// The keeper's checks of a `MsgHostingExec` (ID-74, `hosting.go`), each with the chain's code:
+/// 1 to 16 messages (`ErrInvalidHostingMsg`, 26); each type on the application's list (26);
+/// each message's only signer the hosting account of `identity_id` (26); then the signer the
+/// active key of `identity_id` (`ErrNotAllowed`, 6) and of a top-level identity
+/// (`ErrNotTopLevel`, 7). The node executes none of the messages, so a message that passes
+/// every check is delivered with no effect.
+#[scenario]
+async fn a_hosting_exec_is_checked_as_the_keeper_checks_it() {
+    let (world, signer) = grant_world();
+    let bob = substitute_public_key("bob").address();
+    world.aura.add_owned_identity("acme/ci", "acme", &bob);
+    let owned = world.aura.identity("acme/ci").unwrap().id;
+    let out_of_the_list = any_of(&aura_chain_sdk::aura::service::v1::MsgCreateService {
+        signer: x_ports::chain::identity::hosting_account(1).to_string(),
+        ..Default::default()
+    });
+    let other_signer = any_of(&MsgSend {
+        from_address: address("alice"),
+        to_address: address("bob"),
+        amount: vec![uakt(1)],
+    });
+    let swap_to_another = any_of(&aura_chain_sdk::aura::bme::v1::MsgBurnMint {
+        owner: x_ports::chain::identity::hosting_account(1).to_string(),
+        to: address("bob"),
+        ..Default::default()
+    });
+    let deposit_into_another = any_of(&aura_chain_sdk::aura::escrow::v1::MsgAccountDeposit {
+        signer: x_ports::chain::identity::hosting_account(1).to_string(),
+        id: Some(aura_chain_sdk::aura::escrow::id::v1::Account {
+            scope: aura_chain_sdk::aura::escrow::id::v1::Scope::Deployment as i32,
+            xid: format!("{}/1", address("bob")),
+        }),
+        ..Default::default()
+    });
+    let too_many = (0..17).map(|_| hosted_send(1)).collect();
+    let nested = vec![any_of(&MsgHostingExec::default())];
+
+    for (case, key, identity_id, inner, code) in [
+        ("no message", "alice", 1, vec![], 26),
+        ("17 messages", "alice", 1, too_many, 26),
+        ("a MsgHostingExec inside", "alice", 1, nested, 26),
+        ("a type off the list", "alice", 1, vec![out_of_the_list], 26),
+        ("another signer", "alice", 1, vec![other_signer], 26),
+        (
+            "the hosting account of another identity",
+            "alice",
+            1,
+            vec![hosted_send(2)],
+            26,
+        ),
+        (
+            "a swap to another address",
+            "alice",
+            1,
+            vec![swap_to_another],
+            26,
+        ),
+        (
+            "a deposit into another's escrow",
+            "alice",
+            1,
+            vec![deposit_into_another],
+            26,
+        ),
+        (
+            "the active key of another identity",
+            "alice",
+            2,
+            vec![hosted_send(2)],
+            6,
+        ),
+        (
+            "an owned identity",
+            "bob",
+            owned,
+            vec![hosted_send(owned)],
+            7,
+        ),
+    ] {
+        let (codespace, got, log) = in_the_block(
+            &world,
+            &signer,
+            key,
+            hosting_exec_by(key, identity_id, inner),
+        )
+        .await;
+        assert_eq!(
+            (codespace.as_str(), got),
+            ("identity", code),
+            "{case}: {log}"
+        );
+    }
+
+    let ok = by(
+        &world,
+        &signer,
+        "alice",
+        vec![hosting_exec_by(
+            "alice",
+            1,
+            vec![hosted_send(1), hosted_close(1)],
+        )],
+    )
+    .await;
+    assert!(ok.is_ok(), "{ok:?}");
+
+    // `IdentityByActiveKey` refuses a disabled identity (`ErrIdentityDisabled`, 9), here one in
+    // an owner's space (ID-33).
+    world.aura.disable_identity("acme/ci");
+    let (codespace, code, log) = in_the_block(
+        &world,
+        &signer,
+        "bob",
+        hosting_exec_by("bob", owned, vec![hosted_send(owned)]),
+    )
+    .await;
+    assert_eq!((codespace.as_str(), code), ("identity", 9), "{log}");
 }

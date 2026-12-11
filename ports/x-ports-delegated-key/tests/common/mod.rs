@@ -41,12 +41,13 @@ pub fn active_key() -> Address {
 /// The JSON of the file `xvault key export` writes.
 pub fn file_json() -> Value {
     json!({
-        "format": "xvault/delegated-key/v1",
+        "format": "xvault/delegated-key/v2",
         "chain_id": CHAIN_ID,
         "label": LABEL,
         "address": ADDRESS,
         "identity": IDENTITY,
         "messages": [CREATE_SERVICE],
+        "hosting_exec_messages": [],
         "private_key": PRIVATE_KEY,
     })
 }

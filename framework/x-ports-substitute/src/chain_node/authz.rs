@@ -8,9 +8,20 @@
 //! time with that time excluded), so a grant `MsgExec` finds has never expired by the block's
 //! time, and `authorization expired` stays the SDK's check that nothing reaches.
 //!
-//! The substitute takes no other authorization than `GenericAuthorization`, and refuses one with
-//! the SDK's `invalid type`.
+//! `HostingExecAuthorization` (aura-spec ID-80) narrows a grant on `MsgHostingExec` to a list of
+//! inner message types: `MsgGrant` takes one of its shape only (1 to 32 types, each starting with
+//! `/`, none twice, a budget subject that is absent or of a known kind with an identifier above
+//! 0; `ErrInvalidHostingMsg`), and records it as given, the list and the budget subject
+//! included, for the queries to show; `MsgExec` lets a `MsgHostingExec` through only when every
+//! inner message has a type of the list, and refuses any other with the identity module's
+//! `ErrNotAllowed`, the grant staying. The substitute does not charge the budget subject: it has
+//! no budget module.
+//!
+//! The substitute takes no other authorization than `GenericAuthorization` and
+//! `HostingExecAuthorization`, and refuses one with the SDK's `invalid type`.
 
+use aura_chain_sdk::aura::budget::v1::{Subject, SubjectKind};
+use aura_chain_sdk::aura::identity::v1::{HostingExecAuthorization, MsgHostingExec};
 use aura_chain_sdk::cosmos::authz::v1beta1::{
     GenericAuthorization, Grant, GrantAuthorization, MsgExec, MsgExecResponse, MsgGrant,
     MsgGrantResponse, MsgRevoke, MsgRevokeResponse, QueryGranteeGrantsRequest,
@@ -23,6 +34,8 @@ use x_core::Address;
 use x_ports::chain::RegisteredError;
 use x_ports::chain::grants::{GRANTEE_GRANTS, GRANTER_GRANTS, GRANTS};
 use x_ports::clock::UnixTime;
+
+use crate::aura::{IDENTITY_INVALID_HOSTING_MSG, IDENTITY_NOT_ALLOWED};
 
 use super::{
     GrpcCode, NodeError, NodeRefusal, SDK_INVALID_ADDRESS, SDK_INVALID_REQUEST, SDK_INVALID_TYPE,
@@ -158,9 +171,10 @@ impl SubstituteNode {
     }
 
     /// Sets a grant of `authorization`, an authorization of another kind than
-    /// `GenericAuthorization`, whose messages are of `msg_type_url` (its `MsgTypeURL`), from
-    /// `granter` to `grantee` until revoked, as if the SDK's `MsgGrant` had made it: the node's
-    /// own `MsgGrant` takes `GenericAuthorization` only. `MsgRevoke` of `msg_type_url` revokes it.
+    /// `GenericAuthorization` and `HostingExecAuthorization`, whose messages are of
+    /// `msg_type_url` (its `MsgTypeURL`), from `granter` to `grantee` until revoked, as if the
+    /// SDK's `MsgGrant` had made it: the node's own `MsgGrant` takes `GenericAuthorization` and
+    /// `HostingExecAuthorization` only. `MsgRevoke` of `msg_type_url` revokes it.
     pub fn set_authorization(
         &self,
         granter: &Address,
@@ -212,13 +226,23 @@ impl SubstituteNode {
         let authorization = grant
             .authorization
             .ok_or_else(|| SDK_INVALID_TYPE.wrap("authorization is nil"))?;
-        if authorization.type_url != GenericAuthorization::type_url() {
-            return Err(SDK_INVALID_TYPE.wrap(format!(
-                "the substitute node takes GenericAuthorization only, not {}",
-                authorization.type_url
-            )));
-        }
-        let msg_type_url = decode_any::<GenericAuthorization>(&authorization)?.msg;
+        let (msg_type_url, recorded) =
+            if authorization.type_url == HostingExecAuthorization::type_url() {
+                validate_hosting_exec(&decode_any::<HostingExecAuthorization>(&authorization)?)?;
+
+                (MsgHostingExec::type_url(), Some(authorization))
+            } else if authorization.type_url == GenericAuthorization::type_url() {
+                (
+                    decode_any::<GenericAuthorization>(&authorization)?.msg,
+                    None,
+                )
+            } else {
+                return Err(SDK_INVALID_TYPE.wrap(format!(
+                    "the substitute node takes GenericAuthorization and HostingExecAuthorization \
+                 only, not {}",
+                    authorization.type_url
+                )));
+            };
         if msg_type_url.is_empty() {
             return Err(SDK_INVALID_TYPE.wrap("msg type cannot be empty"));
         }
@@ -241,7 +265,7 @@ impl SubstituteNode {
             granter: message.granter,
             grantee: message.grantee,
             msg_type_url,
-            authorization: None,
+            authorization: recorded,
             expiration: grant.expiration,
         };
         let mut state = self.state.borrow_mut();
@@ -324,6 +348,7 @@ impl SubstituteNode {
                 if grant.expired_at(now) {
                     return Err(AUTHZ_AUTHORIZATION_EXPIRED.wrap(""));
                 }
+                accept_hosting_exec(&grant, inner)?;
             }
 
             let response = self.deliver_message(inner).map_err(|refusal| NodeRefusal {
@@ -433,6 +458,75 @@ impl SubstituteNode {
         }
 
         None
+    }
+}
+
+/// `ValidateBasic` of a `HostingExecAuthorization` (ID-80).
+fn validate_hosting_exec(authorization: &HostingExecAuthorization) -> Result<(), NodeRefusal> {
+    let types = &authorization.msg_type_urls;
+    let invalid = |problem: String| IDENTITY_INVALID_HOSTING_MSG.wrap(problem);
+
+    if !(1..=32).contains(&types.len()) {
+        return Err(invalid(format!(
+            "{} inner types, and a HostingExecAuthorization lists 1 to 32",
+            types.len()
+        )));
+    }
+    if let Some(wrong) = types.iter().find(|type_url| !type_url.starts_with('/')) {
+        return Err(invalid(format!(
+            "the inner type {wrong:?} does not start with /"
+        )));
+    }
+    let mut once = std::collections::BTreeSet::new();
+    if let Some(twice) = types
+        .iter()
+        .find(|type_url| !once.insert(type_url.as_str()))
+    {
+        return Err(invalid(format!("the inner type {twice} is listed twice")));
+    }
+    if let Some(Subject { kind, id }) = authorization.budget_subject {
+        // `validateBudgetSubject` (aura-chain-sdk, `go/node/identity/v1/authz.go`): a subject that
+        // is present is of a known kind and has an identifier above 0; no subject is a nil one.
+        let known = [SubjectKind::Service as i32, SubjectKind::Identity as i32].contains(&kind);
+        if !known {
+            return Err(invalid(format!(
+                "the budget subject kind {kind} is unknown"
+            )));
+        }
+        if id == 0 {
+            return Err(invalid("the budget subject id is 0".to_owned()));
+        }
+    }
+
+    Ok(())
+}
+
+/// `HostingExecAuthorization.Accept` (ID-80): a `MsgHostingExec` goes through only when every
+/// inner message has a type of the grant's list; another is the identity module's `ErrNotAllowed`.
+/// Any other message or grant passes.
+fn accept_hosting_exec(grant: &StoredGrant, message: &Any) -> Result<(), NodeRefusal> {
+    let Some(authorization) = grant
+        .authorization
+        .as_ref()
+        .filter(|authorization| authorization.type_url == HostingExecAuthorization::type_url())
+    else {
+        return Ok(());
+    };
+    if message.type_url != MsgHostingExec::type_url() {
+        return Ok(());
+    }
+    let listed = decode_any::<HostingExecAuthorization>(authorization)?.msg_type_urls;
+    let hosting = decode_any::<MsgHostingExec>(message)?;
+    match hosting
+        .msgs
+        .iter()
+        .find(|inner| !listed.contains(&inner.type_url))
+    {
+        Some(refused) => Err(IDENTITY_NOT_ALLOWED.wrap(format!(
+            "the HostingExecAuthorization does not list {}",
+            refused.type_url
+        ))),
+        None => Ok(()),
     }
 }
 

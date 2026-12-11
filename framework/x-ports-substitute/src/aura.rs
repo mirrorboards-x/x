@@ -15,16 +15,19 @@ use std::rc::Rc;
 use aura_chain_sdk::aura::identity::v1 as identity;
 use aura_chain_sdk::aura::service::v1 as service;
 use aura_chain_sdk::cosmos::base::v1beta1::Coin as ChainCoin;
+use prost::Name as _;
 use x_core::Address;
 use x_ports::chain::identity::{
-    CODESPACE as IDENTITY_CODESPACE, IDENTITY_BY_ACTIVE_KEY, IDENTITY_BY_NAME,
+    CODESPACE as IDENTITY_CODESPACE, IDENTITY_BY_ACTIVE_KEY, IDENTITY_BY_ID, IDENTITY_BY_NAME,
 };
+use x_ports::chain::service::{CODESPACE as SERVICE_CODESPACE, SERVICE_BY_ADDRESS, SERVICE_BY_ID};
 use x_ports::chain::{QueryMethod, RegisteredError};
 
 use crate::chain_node::{
     Bank, GrpcCode, NodeError, NodeRefusal, RestoreState, SDK_INVALID_ADDRESS, SDK_INVALID_REQUEST,
     SubstituteNode, page_of,
 };
+use crate::hosting;
 
 /// An error of a module of Aura, as its `types/errors.go` registers it.
 const fn module_error(
@@ -63,6 +66,12 @@ pub const IDENTITY_NOT_ALLOWED: NodeError = module_error(
     6,
     "not allowed",
     GrpcCode::PermissionDenied,
+);
+pub const IDENTITY_INVALID_HOSTING_MSG: NodeError = module_error(
+    IDENTITY_CODESPACE,
+    26,
+    "invalid hosting message",
+    GrpcCode::InvalidArgument,
 );
 pub const IDENTITY_NOT_TOP_LEVEL: NodeError = module_error(
     IDENTITY_CODESPACE,
@@ -114,24 +123,30 @@ pub const IDENTITY_DELETED: NodeError = module_error(
 );
 
 /// The errors of the service module the substitute refuses with.
-pub const SERVICE_NOT_FOUND: NodeError =
-    module_error("service", 2, "service not found", GrpcCode::NotFound);
+pub const SERVICE_NOT_FOUND: NodeError = NodeError {
+    registered: x_ports::chain::service::SERVICE_NOT_FOUND,
+    grpc: GrpcCode::NotFound,
+};
 pub const SERVICE_INVALID_NAME: NodeError = module_error(
-    "service",
+    SERVICE_CODESPACE,
     3,
     "invalid service name or address",
     GrpcCode::InvalidArgument,
 );
-pub const SERVICE_NAME_TAKEN: NodeError =
-    module_error("service", 4, "service name taken", GrpcCode::AlreadyExists);
+pub const SERVICE_NAME_TAKEN: NodeError = module_error(
+    SERVICE_CODESPACE,
+    4,
+    "service name taken",
+    GrpcCode::AlreadyExists,
+);
 pub const SERVICE_INVALID_KIND: NodeError = module_error(
-    "service",
+    SERVICE_CODESPACE,
     5,
     "invalid service kind",
     GrpcCode::InvalidArgument,
 );
 pub const SERVICE_INVALID_CAPABILITIES_HASH: NodeError = module_error(
-    "service",
+    SERVICE_CODESPACE,
     6,
     "invalid capabilities hash",
     GrpcCode::InvalidArgument,
@@ -140,18 +155,12 @@ pub const SERVICE_INVALID_CAPABILITIES_HASH: NodeError = module_error(
 /// The kinds of a public service (SV-33), in byte order.
 pub const SERVICE_KINDS: [&str; 4] = ["xagent", "xautomation", "xmcp", "xserver"];
 
-const IDENTITY: QueryMethod<identity::QueryIdentityRequest, identity::QueryIdentityResponse> =
-    QueryMethod::new("/aura.identity.v1.Query/Identity");
 const IDENTITIES_BY_CONTROL_KEY: QueryMethod<
     identity::QueryIdentitiesByControlKeyRequest,
     identity::QueryIdentitiesByControlKeyResponse,
 > = QueryMethod::new("/aura.identity.v1.Query/IdentitiesByControlKey");
 const NAME_PRICE: QueryMethod<identity::QueryNamePriceRequest, identity::QueryNamePriceResponse> =
     QueryMethod::new("/aura.identity.v1.Query/NamePrice");
-const SERVICE_BY_ADDRESS: QueryMethod<
-    service::QueryServiceByAddressRequest,
-    service::QueryServiceByAddressResponse,
-> = QueryMethod::new("/aura.service.v1.Query/ServiceByAddress");
 const SERVICES_BY_IDENTITY: QueryMethod<
     service::QueryServicesByIdentityRequest,
     service::QueryServicesByIdentityResponse,
@@ -400,6 +409,18 @@ impl SubstituteAura {
         };
     }
 
+    /// Disables the identity `name`, as its owner does: it keeps its keys and cannot sign.
+    pub fn disable_identity(&self, name: &str) {
+        let mut registry = self.registry.borrow_mut();
+        let found = registry
+            .identities
+            .iter_mut()
+            .find(|identity| identity.name == name)
+            .expect("an identity that exists is disabled");
+
+        found.status = identity::IdentityStatus::Disabled as i32;
+    }
+
     /// Adds a public service of the identity `identity_name`.
     pub fn add_service(
         &self,
@@ -430,7 +451,7 @@ impl SubstituteAura {
 
     fn mount_identity(&self, node: &SubstituteNode) {
         let registry = self.registry.clone();
-        node.answer_query(IDENTITY, move |request| {
+        node.answer_query(IDENTITY_BY_ID, move |request| {
             let registry = registry.borrow();
             let found = registry
                 .identities
@@ -542,6 +563,58 @@ impl SubstituteAura {
                 });
 
                 Ok(identity::MsgCreateIdentityResponse { identity_id: id })
+            },
+        );
+
+        // ID-74, as `MsgHostingExec.ValidateBasic` and the keeper's `HostingExec` check it, in the
+        // chain's order: 1 to 16 messages, none nested; each type on the application's list and
+        // each message's only signer the hosting account (`ErrInvalidHostingMsg`); the signer the
+        // active key of an enabled identity (`ErrIdentityDisabled`), the one `identity_id`
+        // (`ErrNotAllowed`), a top-level identity (`ErrNotTopLevel`). The substitute executes none
+        // of the messages: it has no balances of the hosting account and no deployments; they
+        // come with the next step of `x` (SV-9).
+        // What its `authz` checks is the grant (ID-80, module `chain_node::authz`).
+        let registry = self.registry.clone();
+        node.answer_message(
+            |message: &identity::MsgHostingExec| message.signer.clone(),
+            |message: &identity::MsgHostingExec| {
+                if !(1..=16).contains(&message.msgs.len()) {
+                    return Err(IDENTITY_INVALID_HOSTING_MSG
+                        .wrap(format!("{} messages, want 1 to 16", message.msgs.len())));
+                }
+                match message
+                    .msgs
+                    .iter()
+                    .find(|inner| inner.type_url == identity::MsgHostingExec::type_url())
+                {
+                    Some(nested) => Err(IDENTITY_INVALID_HOSTING_MSG
+                        .wrap(format!("{} inside a MsgHostingExec", nested.type_url))),
+                    None => Ok(()),
+                }
+            },
+            move |signer: &Address, _bank: &Bank<'_>, message: identity::MsgHostingExec| {
+                let account = x_ports::chain::identity::hosting_account(message.identity_id);
+                for (index, inner) in message.msgs.iter().enumerate() {
+                    hosting::check(inner, &account).map_err(|problem| {
+                        IDENTITY_INVALID_HOSTING_MSG.wrap(format!("message {index}: {problem}"))
+                    })?;
+                }
+                let registry = registry.borrow();
+                let identity = registry.identity_acting_as(signer.as_str())?;
+                if identity.status == identity::IdentityStatus::Disabled as i32 {
+                    return Err(IDENTITY_DISABLED.wrap(format!("identity {}", identity.id)));
+                }
+                if identity.id != message.identity_id {
+                    return Err(IDENTITY_NOT_ALLOWED.wrap(format!(
+                        "{signer} is the active key of identity {}, not of {}",
+                        identity.id, message.identity_id
+                    )));
+                }
+                if identity.owner_id != 0 {
+                    return Err(IDENTITY_NOT_TOP_LEVEL.wrap(format!("identity {}", identity.id)));
+                }
+
+                Ok(identity::MsgHostingExecResponse::default())
             },
         );
 
@@ -770,6 +843,20 @@ impl SubstituteAura {
     }
 
     fn mount_service(&self, node: &SubstituteNode) {
+        let registry = self.registry.clone();
+        node.answer_query(SERVICE_BY_ID, move |request| {
+            registry
+                .borrow()
+                .services
+                .iter()
+                .find(|service| service.id == request.service_id)
+                .cloned()
+                .map(|found| service::QueryServiceResponse {
+                    service: Some(found),
+                })
+                .ok_or_else(|| SERVICE_NOT_FOUND.wrap(format!("service {}", request.service_id)))
+        });
+
         let registry = self.registry.clone();
         node.answer_query(SERVICE_BY_ADDRESS, move |request| {
             let not_an_address = || {

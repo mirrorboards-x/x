@@ -22,6 +22,11 @@ pub struct Request {
     /// When the grants end, RFC 3339 in UTC, e.g. `2027-01-10T00:00:00Z`; later than now.
     /// Without it they hold until they are revoked.
     pub expires: Option<String>,
+    /// The budget subject the grant of `MsgHostingExec` charges (aura-spec ID-80, BU-30): an
+    /// identity name, e.g. `acme/ci`, or a service address `<identity>:<name>`, e.g.
+    /// `acme:public`, of the acting identity's organization. Without it the grant charges the
+    /// organization's root budget. For a delegated key whose scope holds `MsgHostingExec` only.
+    pub budget_subject: Option<String>,
     /// The digest of the plan the person saw; the host fills it.
     pub plan_digest: Option<PlanDigest>,
 }
@@ -46,8 +51,35 @@ pub enum Error {
     #[refusal(bad_request, code = "address_invalid", message = "{reason}")]
     AddressInvalid { reason: String },
 
+    /// `--budget-subject` is given for a delegated key whose scope holds no `MsgHostingExec`:
+    /// only a `HostingExecAuthorization` has a budget subject (ID-80).
+    #[refusal(
+        bad_request,
+        code = "budget_subject_without_hosting_exec",
+        message = "{reason}"
+    )]
+    BudgetSubjectWithoutHostingExec { reason: String },
+
+    /// `--budget-subject` is neither an identity name nor a service address `<identity>:<name>`.
+    #[refusal(bad_request, code = "budget_subject_invalid", message = "{reason}")]
+    BudgetSubjectInvalid { reason: String },
+
+    /// The chain has no identity or service of the budget subject.
+    #[refusal(not_found, code = "budget_subject_not_found", message = "{reason}")]
+    BudgetSubjectNotFound { reason: String },
+
+    /// The budget subject belongs to another organization than the acting key's identity: the
+    /// chain reverts every spend under it (BU-30).
+    #[refusal(
+        bad_request,
+        code = "budget_subject_outside_organization",
+        message = "{reason}"
+    )]
+    BudgetSubjectOutsideOrganization { reason: String },
+
     /// No key of the signer's list at the grantee's address is a delegated key of the acting
-    /// key's identity, or its scope holds no type of message to grant.
+    /// key's identity, or its scope holds no type of message to grant, or holds `MsgHostingExec`
+    /// and no type of message it may execute.
     #[refusal(bad_request, code = "grantee_not_delegated", message = "{reason}")]
     GranteeNotDelegated { reason: String },
 
@@ -101,12 +133,17 @@ pub enum Error {
     },
 }
 
-/// Grants a delegated key of the signer each type of its scope and an allowance for its
+/// Grants a delegated key of the signer each type of its scope, a `GenericAuthorization`, but
+/// `MsgHostingExec`, which gets one `HostingExecAuthorization` of exactly the inner types of its
+/// scope with the budget subject `--budget-subject`, and an allowance for its
 /// `MsgExec`, in one transaction of the acting key, the current active key of the delegated
 /// key's identity; an allowance the pair holds already is revoked first. The command computes
 /// its plan as the plan query does and signs the fee that plan shows; with the digest of the
 /// plan the person saw, a plan that changed since is `plan_changed` and nothing is signed.
-#[operation(summary = "Grant a delegated key its scope and an allowance", identity = "required")]
+#[operation(
+    summary = "Grant a delegated key its scope and an allowance",
+    identity = "required"
+)]
 pub async fn handler(
     context: &CallContext,
     ports: &GrantPorts,
