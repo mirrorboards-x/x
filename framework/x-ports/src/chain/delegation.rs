@@ -25,13 +25,22 @@ use crate::clock::UnixTime;
 use crate::signer::failures::APPROVAL_OUT_OF_SCOPE;
 
 /// The messages `authz` never executes (aura-spec ID-67): a key signs them directly, never
-/// through `MsgExec`, at any depth. `aura.xs3.v1.MsgRotateBucketKey` is on the list only with a
-/// non-empty `owner_key`; `aura-chain-sdk` has no protobuf of `aura.xs3.v1`, so x cannot read
-/// that field and keeps every `MsgRotateBucketKey` outside a delegated key's transaction.
+/// through `MsgExec`, at any depth. Two are on the chain's list only with a field x cannot read
+/// yet, because `aura-chain-sdk` has no protobuf of them: `aura.identity.v1.MsgRevokeDelegation`
+/// only with `kind` `SERVICE` or `CI`, and `aura.xs3.v1.MsgRotateBucketKey` only with a
+/// non-empty `owner_key`. x keeps every message of those types outside a delegated key's
+/// transaction, stricter than the chain.
 pub const OUTSIDE_AUTHZ: &[&str] = &[
     "/aura.identity.v1.MsgSetEncryptionKey",
+    "/aura.identity.v1.MsgRevokeDelegation",
+    "/aura.identity.v1.MsgBulkRevokeDelegations",
     "/aura.xs3.v1.MsgRotateBucketKey",
     "/aura.xs3.v1.MsgAddWrappedKeys",
+    "/aura.budget.v1.MsgSetBudget",
+    "/aura.budget.v1.MsgUnfreezeBudget",
+    "/aura.budget.v1.MsgDeleteRootBudget",
+    "/aura.budget.v1.MsgAttach",
+    "/aura.budget.v1.MsgDetach",
 ];
 
 /// The types of messages that carry other messages, which the chain runs as theirs: of the types
