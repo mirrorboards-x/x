@@ -16,7 +16,7 @@
 
 use std::rc::Rc;
 
-use aura_chain_sdk::aura::identity::v1::KeyRole;
+use aura_chain_sdk::aura::identity::v1::TransferMode;
 use std::sync::Arc;
 
 use x_core::network::LOCALNET;
@@ -89,7 +89,7 @@ impl ExampleWorld {
             &substitute_public_key("globex-control").address(),
             &substitute_public_key("globex-active").address(),
         );
-        aura.offer_key("globex", KeyRole::Control, &alice);
+        aura.offer_control_key("globex", &alice, TransferMode::Rotate, None, None);
         let release = substitute_public_key(Self::DELEGATED_KEY).address();
         node.set_grant(&alice, &release, Self::DELEGATED_MESSAGE, None);
         node.set_allowance(

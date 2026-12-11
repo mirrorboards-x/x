@@ -7,7 +7,7 @@
 mod common;
 
 use aura_chain_sdk::aura::service::v1::{
-    LeaseId, MsgConfirmBinding, MsgCreateService, MsgRenameService,
+    LeaseId, MsgConfirmBinding, MsgCreateService, MsgSetServiceCapabilities,
 };
 use aura_chain_sdk::cosmos::authz::v1beta1::MsgExec;
 use aura_chain_sdk::cosmos::tx::v1beta1::{AuthInfo, Tip};
@@ -240,7 +240,7 @@ fn every_other_transaction_is_refused_with_the_vault_s_code() {
         ("an empty MsgExec", carrying(Vec::new()), out),
         (
             "a type outside the scope",
-            carrying(vec![any_of(&MsgRenameService {
+            carrying(vec![any_of(&MsgSetServiceCapabilities {
                 signer: active.clone(),
                 ..Default::default()
             })]),

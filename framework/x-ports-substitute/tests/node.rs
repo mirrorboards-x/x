@@ -8,7 +8,10 @@
 //! an acceptance with the module's `identity deleted`. Natively and as WASM:
 //! `bin/test-scenarios.sh framework/x-ports-substitute node`.
 
-use aura_chain_sdk::aura::identity::v1::{KeyRole, MsgAcceptKey, MsgCreateIdentity};
+use aura_chain_sdk::aura::identity::v1::{
+    DelegationKind, KeyRole, MsgAcceptKey, MsgCreateIdentity, MsgHostingExec, MsgOfferKey,
+    MsgRevokeDelegation, MsgSetEncryptionKey, TransferMode,
+};
 use aura_chain_sdk::cosmos::bank::v1beta1::MsgSend;
 use aura_chain_sdk::cosmos::base::abci::v1beta1::GasInfo;
 use aura_chain_sdk::cosmos::base::v1beta1::Coin;
@@ -23,6 +26,7 @@ use base64::engine::general_purpose::STANDARD as BASE64;
 use pbjson_types::Any;
 use prost::{Message, Name};
 use serde_json::{Value, json};
+use std::cell::Cell;
 use std::rc::Rc;
 
 use aura_chain_sdk::cosmos::authz::v1beta1::{
@@ -507,12 +511,16 @@ async fn a_deleted_identity_refuses_an_acceptance() {
     let bob = substitute_public_key("bob").address();
     let control = substitute_public_key("delta-control").address();
     world.aura.add_identity("delta-team", &control, &control);
-    world.aura.offer_key("delta-team", KeyRole::Control, &bob);
+    world
+        .aura
+        .offer_control_key("delta-team", &bob, TransferMode::Rotate, None, None);
     world.aura.delete_identity("delta-team");
     let accept = any_of(&MsgAcceptKey {
         key: bob.to_string(),
         name: "delta-team".to_owned(),
         role: KeyRole::Control as i32,
+        transfer_mode: TransferMode::Rotate as i32,
+        ..Default::default()
     });
 
     let checked = broadcast(
@@ -531,6 +539,450 @@ async fn a_deleted_identity_refuses_an_acceptance() {
             .unwrap()
             .ends_with("identity deleted"),
         "{result}"
+    );
+}
+
+/// The decorator of ID-67 reads `kind` of a `MsgRevokeDelegation` (outside `authz` for `SERVICE`
+/// and `CI`), and descends into `MsgHostingExec` (ID-74) as into `MsgExec`; a carrier it cannot
+/// read is refused.
+#[scenario]
+async fn the_decorator_of_id_67_reads_the_kind_and_descends_into_a_hosting_exec() {
+    let (world, signer) = grant_world();
+    let revoke = |kind: DelegationKind| {
+        any_of(&MsgRevokeDelegation {
+            signer: address("alice"),
+            key: vec![1; 33].into(),
+            kind: kind as i32,
+        })
+    };
+    let exec_of = |inner: Any| {
+        exec_by_bob(vec![any_of(&MsgExec {
+            grantee: address("bob"),
+            msgs: vec![inner],
+        })])
+    };
+    let hosting = |inner: Vec<Any>| {
+        any_of(&MsgHostingExec {
+            signer: address("alice"),
+            identity_id: 1,
+            msgs: inner,
+        })
+    };
+    let disabled = |log: &str| log.contains("found disabled msg type");
+
+    for kind in [DelegationKind::Service, DelegationKind::Ci] {
+        let (codespace, code, log) =
+            refusal(by(&world, &signer, "bob", vec![exec_of(revoke(kind))]).await);
+        assert_eq!((codespace.as_str(), code), ("sdk", 6), "{kind:?}");
+        assert!(disabled(&log), "{kind:?}: {log}");
+    }
+    for kind in [DelegationKind::Job, DelegationKind::Client] {
+        let (_, _, log) = refusal(by(&world, &signer, "bob", vec![exec_of(revoke(kind))]).await);
+        assert!(!disabled(&log), "{kind:?} passes the decorator: {log}");
+    }
+    let encryption_key = any_of(&MsgSetEncryptionKey {
+        signer: address("alice"),
+        ..Default::default()
+    });
+    let (_, _, log) = refusal(
+        by(
+            &world,
+            &signer,
+            "bob",
+            vec![exec_of(hosting(vec![encryption_key]))],
+        )
+        .await,
+    );
+    assert!(disabled(&log), "inside a MsgHostingExec: {log}");
+    // A simulation answers every refusal as the SDK's `unknown request`; the log keeps the error.
+    let (_, _, log) = refusal(
+        by(
+            &world,
+            &signer,
+            "bob",
+            vec![exec_of(Any {
+                type_url: MsgHostingExec::type_url(),
+                value: vec![0xff].into(),
+            })],
+        )
+        .await,
+    );
+    assert!(
+        log.contains("tx parse error") && !disabled(&log),
+        "a nested carrier that cannot be read is a transaction that does not decode: {log}"
+    );
+}
+
+/// ID-68: an acceptance of a control key repeats the transfer mode of the offer, and the chain
+/// refuses one with another mode with `no key offer` (`ErrNoKeyOffer`).
+#[scenario]
+async fn an_acceptance_that_does_not_repeat_the_offer_s_transfer_mode_is_no_key_offer() {
+    let world = ExampleWorld::new();
+    let bob = substitute_public_key("bob").address();
+    let control = substitute_public_key("delta-control").address();
+    world.aura.add_identity("delta-team", &control, &control);
+    world
+        .aura
+        .offer_control_key("delta-team", &bob, TransferMode::Rotate, None, None);
+    let accept = any_of(&MsgAcceptKey {
+        key: bob.to_string(),
+        name: "delta-team".to_owned(),
+        role: KeyRole::Control as i32,
+        transfer_mode: TransferMode::Whole as i32,
+        ..Default::default()
+    });
+
+    let checked = broadcast(
+        &world,
+        &tx_bytes(&bobs("3750", 150_000), vec![accept], true).await,
+    );
+    let result = tx_result(&world, &checked);
+
+    assert_eq!(
+        (result["codespace"].clone(), result["code"].clone()),
+        (json!("identity"), json!(13))
+    );
+    assert!(
+        result["log"]
+            .as_str()
+            .unwrap()
+            .contains("transfer mode TRANSFER_MODE_ROTATE"),
+        "{result}"
+    );
+}
+
+/// What the node answers `message`, signed by `bob` at his next sequence: the `(codespace, code)`
+/// of the check when it refuses, else of the block, `("", 0)` when it took it.
+async fn outcome(world: &ExampleWorld, sequence: &Cell<u64>, message: Any) -> (String, i64) {
+    let tx = TxOf {
+        sequence: sequence.get(),
+        ..bobs("3750", 150_000)
+    };
+    let checked = broadcast(world, &tx_bytes(&tx, vec![message], true).await);
+    let code_of = |answer: &Value| {
+        (
+            answer["codespace"].as_str().unwrap_or_default().to_owned(),
+            answer["code"].as_i64().unwrap_or_default(),
+        )
+    };
+    if code_of(&checked).1 != 0 {
+        return code_of(&checked);
+    }
+    sequence.set(sequence.get() + 1);
+
+    code_of(&tx_result(world, &checked))
+}
+
+/// The price Go writes for none: present, with no denomination and the amount `0`.
+fn empty_price() -> Option<Coin> {
+    Some(Coin {
+        denom: String::new(),
+        amount: "0".to_owned(),
+    })
+}
+
+fn price(amount: &str) -> Option<Coin> {
+    Some(Coin {
+        denom: "uakt".to_owned(),
+        amount: amount.to_owned(),
+    })
+}
+
+/// ID-68, ID-81: `MsgOfferKey` is checked in the spec's order, role, mode, price, refund address,
+/// each with its own error of the identity module: 24 `invalid transfer mode`, 29 `invalid
+/// transfer terms`, 28 `invalid refund address`. A shape the chain accepts, `WHOLE` and `IDENTITY`
+/// offers too, passes.
+#[scenario]
+async fn an_offer_is_checked_in_the_order_role_mode_price_refund_address() {
+    let world = ExampleWorld::new();
+    let sequence = Cell::new(0);
+    let bob = substitute_public_key("bob").address();
+    let carol = substitute_public_key("carol").address();
+    let id = world.aura.add_identity("delta-team", &bob, &bob);
+    let refund = carol.to_string();
+    let uatom = Some(Coin {
+        denom: "uatom".to_owned(),
+        amount: "1".to_owned(),
+    });
+    use KeyRole::{Active, Control};
+    use TransferMode::{Identity, Rotate, Unspecified, Whole};
+    // (role, mode, price, refund address, the code the check answers, 0 for none)
+    let cases = [
+        (Control, Unspecified as i32, None, "", 24),
+        (Active, Rotate as i32, None, "", 24),
+        // A mode the enumeration does not have is invalid in both roles, the active one even
+        // when the generated type would read it as UNSPECIFIED.
+        (Active, 7, None, "", 24),
+        (Control, 7, None, "", 24),
+        (Control, Unspecified as i32, price("1"), refund.as_str(), 24),
+        (Control, Rotate as i32, price("0"), refund.as_str(), 29),
+        (Active, Unspecified as i32, price("0"), refund.as_str(), 29),
+        (Control, Whole as i32, uatom, refund.as_str(), 29),
+        (Control, Whole as i32, price("x"), refund.as_str(), 29),
+        (Control, Rotate as i32, None, refund.as_str(), 28),
+        (Active, Unspecified as i32, None, refund.as_str(), 28),
+        (Control, Whole as i32, price("5"), "", 28),
+        (Control, Identity as i32, None, "", 28),
+        (Control, Whole as i32, price("5"), "not-an-address", 28),
+        (Control, Whole as i32, price("5"), refund.as_str(), 0),
+        (Control, Whole as i32, price("0"), "", 0),
+        (Control, Identity as i32, price("0"), refund.as_str(), 0),
+        (Control, Rotate as i32, None, "", 0),
+        // The price Go writes, present and empty (`nullable = false`): denom "" and amount "0".
+        (Control, Rotate as i32, empty_price(), "", 0),
+        (Control, Rotate as i32, Some(Coin::default()), "", 0),
+        (Control, Whole as i32, empty_price(), "", 0),
+    ];
+
+    for (role, mode, price, refund_address, code) in cases {
+        let offer = any_of(&MsgOfferKey {
+            signer: bob.to_string(),
+            identity_id: id,
+            role: role as i32,
+            key: carol.to_string(),
+            transfer_mode: mode,
+            refund_address: refund_address.to_owned(),
+            price: price.clone(),
+        });
+
+        let (codespace, answered) = outcome(&world, &sequence, offer).await;
+
+        let said = format!("{role:?} {mode} {price:?} {refund_address:?}");
+        if code == 0 {
+            assert_eq!((codespace.as_str(), answered), ("", 0), "{said}");
+        } else {
+            assert_eq!((codespace.as_str(), answered), ("identity", code), "{said}");
+        }
+    }
+}
+
+/// ID-68, ID-81: the shape of `MsgAcceptKey` is that of `MsgOfferKey`, and `expected_balance` and
+/// `expected_funds` are for the control role in the `WHOLE` mode only (29); an acceptance of the
+/// right shape that differs from the offer in its mode, refund address or price is `no key offer`
+/// (13), the price compared by value. A `WHOLE` acceptance pays the price to the refund address,
+/// clears the active key and takes the control role.
+#[scenario]
+async fn an_acceptance_has_the_shape_of_an_offer_and_is_compared_with_it() {
+    use TransferMode::{Rotate, Unspecified, Whole};
+    let world = ExampleWorld::new();
+    let sequence = Cell::new(0);
+    let bob = substitute_public_key("bob").address();
+    let alice = substitute_public_key("alice").address();
+    let carol = substitute_public_key("carol").address();
+    let control = substitute_public_key("delta-control").address();
+    world.aura.add_identity("delta-team", &control, &control);
+    let accept = |mode: TransferMode, refund: &str, price: Option<Coin>, expected: Vec<Coin>| {
+        any_of(&MsgAcceptKey {
+            key: bob.to_string(),
+            name: "delta-team".to_owned(),
+            role: KeyRole::Control as i32,
+            transfer_mode: mode as i32,
+            refund_address: refund.to_owned(),
+            price,
+            expected_balance: expected,
+            expected_funds: Vec::new(),
+        })
+    };
+    let one = |denom: &str| Coin {
+        denom: denom.to_owned(),
+        amount: "1".to_owned(),
+    };
+    let nine: Vec<Coin> = (0..9).map(|n| one(&format!("d{n}"))).collect();
+    let alice_text = alice.to_string();
+    let carol_text = carol.to_string();
+
+    world
+        .aura
+        .offer_control_key("delta-team", &bob, Rotate, None, None);
+    let shapes = [
+        (accept(Unspecified, "", price("1"), vec![one("uakt")]), 24),
+        (accept(Rotate, "", price("1"), vec![one("uakt")]), 29),
+        (accept(Rotate, &alice_text, None, vec![one("uakt")]), 28),
+        (accept(Rotate, "", None, vec![one("uakt")]), 29),
+        (accept(Whole, &alice_text, price("5"), nine), 29),
+    ];
+    for (message, code) in shapes {
+        let (codespace, answered) = outcome(&world, &sequence, message).await;
+        assert_eq!((codespace.as_str(), answered), ("identity", code));
+    }
+
+    // The comparison with the offer: ROTATE offered, WHOLE accepted.
+    let (codespace, answered) = outcome(&world, &sequence, accept(Whole, "", None, vec![])).await;
+    assert_eq!((codespace.as_str(), answered), ("identity", 13));
+    world
+        .aura
+        .offer_control_key("delta-team", &bob, Whole, Some(&alice), price("5"));
+    for message in [
+        accept(Whole, &alice_text, price("6"), vec![]),
+        accept(Whole, &carol_text, price("5"), vec![]),
+        accept(Whole, &alice_text, None, vec![]),
+        accept(Rotate, "", None, vec![]),
+    ] {
+        let (codespace, answered) = outcome(&world, &sequence, message).await;
+        assert_eq!((codespace.as_str(), answered), ("identity", 13));
+    }
+
+    let alice_before = world.node.account(&alice).unwrap().balances;
+    // The conditions of `WHOLE` (ID-81) are not simulated; the shape takes them.
+    let accepted = accept(Whole, &alice_text, price("5"), vec![one("uakt")]);
+    assert_eq!(
+        outcome(&world, &sequence, accepted).await,
+        (String::new(), 0)
+    );
+    let taken = world.aura.identity("delta-team").unwrap();
+    assert_eq!(taken.control_key, bob.to_string());
+    assert_eq!(
+        taken.active_key, "",
+        "ID-70: the active key goes with a WHOLE transfer"
+    );
+    let alice_after = world.node.account(&alice).unwrap().balances;
+    let uakt_of = |balances: &[(String, u128)]| {
+        balances
+            .iter()
+            .find(|(denom, _)| denom == "uakt")
+            .unwrap()
+            .1
+    };
+    assert_eq!(
+        uakt_of(&alice_after),
+        uakt_of(&alice_before) + 5,
+        "the price is paid"
+    );
+}
+
+/// An acceptance with a price Go writes, present and empty, is of an offer with no price, in both
+/// forms: denom "" with amount "0", and the default coin.
+#[scenario]
+async fn an_empty_price_that_is_present_matches_an_offer_with_no_price() {
+    let world = ExampleWorld::new();
+    let sequence = Cell::new(0);
+    let bob = substitute_public_key("bob").address();
+    let control = substitute_public_key("delta-control").address();
+    for (name, empty) in [
+        ("delta-team", empty_price()),
+        ("gamma-team", Some(Coin::default())),
+    ] {
+        world.aura.add_identity(name, &control, &control);
+        world
+            .aura
+            .offer_control_key(name, &bob, TransferMode::Rotate, None, None);
+        let accept = any_of(&MsgAcceptKey {
+            key: bob.to_string(),
+            name: name.to_owned(),
+            role: KeyRole::Control as i32,
+            transfer_mode: TransferMode::Rotate as i32,
+            price: empty,
+            ..Default::default()
+        });
+
+        assert_eq!(outcome(&world, &sequence, accept).await, (String::new(), 0));
+        assert_eq!(
+            world.aura.identity(name).unwrap().control_key,
+            bob.to_string()
+        );
+    }
+}
+
+/// A `WHOLE` acceptance at the price 0 pays nothing, so it creates no account and no zero
+/// balance, with a refund address and without one (ID-81).
+#[scenario]
+async fn a_whole_acceptance_at_the_price_zero_creates_no_account() {
+    let world = ExampleWorld::new();
+    let sequence = Cell::new(0);
+    let bob = substitute_public_key("bob").address();
+    let carol = substitute_public_key("carol").address();
+    let control = substitute_public_key("delta-control").address();
+    for (name, refund) in [("delta-team", None), ("gamma-team", Some(&carol))] {
+        world.aura.add_identity(name, &control, &control);
+        world
+            .aura
+            .offer_control_key(name, &bob, TransferMode::Whole, refund, price("0"));
+        let accept = any_of(&MsgAcceptKey {
+            key: bob.to_string(),
+            name: name.to_owned(),
+            role: KeyRole::Control as i32,
+            transfer_mode: TransferMode::Whole as i32,
+            refund_address: refund.map(ToString::to_string).unwrap_or_default(),
+            price: price("0"),
+            ..Default::default()
+        });
+
+        assert_eq!(outcome(&world, &sequence, accept).await, (String::new(), 0));
+        assert_eq!(
+            world.aura.identity(name).unwrap().control_key,
+            bob.to_string()
+        );
+    }
+    assert!(
+        world.node.account(&carol).is_none(),
+        "no account for a price of 0"
+    );
+}
+
+/// The `IDENTITY` acceptance is not simulated (the counter ID-69, the tombstones and certificates
+/// ID-70 and the guards ID-71 are the chain's), so the node refuses it and changes nothing.
+#[scenario]
+async fn an_identity_acceptance_is_refused_as_not_simulated() {
+    let world = ExampleWorld::new();
+    let sequence = Cell::new(0);
+    let bob = substitute_public_key("bob").address();
+    let carol = substitute_public_key("carol").address();
+    let control = substitute_public_key("delta-control").address();
+    world.aura.add_identity("delta-team", &control, &control);
+    world.aura.offer_control_key(
+        "delta-team",
+        &bob,
+        TransferMode::Identity,
+        Some(&carol),
+        None,
+    );
+    let accept = any_of(&MsgAcceptKey {
+        key: bob.to_string(),
+        name: "delta-team".to_owned(),
+        role: KeyRole::Control as i32,
+        transfer_mode: TransferMode::Identity as i32,
+        refund_address: carol.to_string(),
+        ..Default::default()
+    });
+
+    let (codespace, answered) = outcome(&world, &sequence, accept).await;
+
+    assert_eq!(codespace, "sdk");
+    assert_ne!(answered, 0);
+    let held = world.aura.identity("delta-team").unwrap();
+    assert_eq!(held.control_key, control.to_string());
+    assert_eq!(held.control_epoch, 0, "no counter was raised");
+}
+
+/// ID-68: the ROTATE offer has no refund address, so an acceptance that names one is refused at
+/// the check, as `invalid refund address` (28), before it is compared with the offer.
+#[scenario]
+async fn an_acceptance_that_names_a_refund_address_the_offer_does_not_have_is_refused_at_the_check()
+{
+    let world = ExampleWorld::new();
+    let bob = substitute_public_key("bob").address();
+    let control = substitute_public_key("delta-control").address();
+    world.aura.add_identity("delta-team", &control, &control);
+    world
+        .aura
+        .offer_control_key("delta-team", &bob, TransferMode::Rotate, None, None);
+    let accept = any_of(&MsgAcceptKey {
+        key: bob.to_string(),
+        name: "delta-team".to_owned(),
+        role: KeyRole::Control as i32,
+        transfer_mode: TransferMode::Rotate as i32,
+        refund_address: control.to_string(),
+        ..Default::default()
+    });
+
+    let checked = broadcast(
+        &world,
+        &tx_bytes(&bobs("3750", 150_000), vec![accept], true).await,
+    );
+
+    assert_eq!(
+        (checked["codespace"].clone(), checked["code"].clone()),
+        (json!("identity"), json!(28))
     );
 }
 

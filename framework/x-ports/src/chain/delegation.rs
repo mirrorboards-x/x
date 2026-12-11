@@ -12,7 +12,10 @@
 //! cannot read it from each one. A message whose signer is not the key the delegated key acts for
 //! finds no grant on the chain and is refused there.
 
-use aura_chain_sdk::aura::identity::v1::QueryIdentityByNameRequest;
+use aura_chain_sdk::aura::identity::v1::{
+    DelegationKind, MsgHostingExec, MsgRevokeDelegation, QueryIdentityByNameRequest,
+};
+use aura_chain_sdk::aura::xs3::v1::MsgRotateBucketKey;
 use aura_chain_sdk::cosmos::authz::v1beta1::{MsgExec, QueryGrantsRequest};
 use pbjson_types::Any;
 use prost::{Message, Name};
@@ -24,17 +27,13 @@ use super::{ChainError, ChainRead, TxMessage};
 use crate::clock::UnixTime;
 use crate::signer::failures::APPROVAL_OUT_OF_SCOPE;
 
-/// The messages `authz` never executes (aura-spec ID-67): a key signs them directly, never
-/// through `MsgExec`, at any depth. Two are on the chain's list only with a field x cannot read
-/// yet, because `aura-chain-sdk` has no protobuf of them: `aura.identity.v1.MsgRevokeDelegation`
-/// only with `kind` `SERVICE` or `CI`, and `aura.xs3.v1.MsgRotateBucketKey` only with a
-/// non-empty `owner_key`. x keeps every message of those types outside a delegated key's
-/// transaction, stricter than the chain.
+/// The messages `authz` never executes (aura-spec ID-67) whatever they carry: a key signs them
+/// directly, never through `MsgExec`, at any depth. Two more are on the chain's list only with a
+/// field set, `aura.identity.v1.MsgRevokeDelegation` with `kind` `SERVICE` or `CI` and
+/// `aura.xs3.v1.MsgRotateBucketKey` with a non-empty `owner_key`; [`is_outside_authz`] reads them.
 pub const OUTSIDE_AUTHZ: &[&str] = &[
     "/aura.identity.v1.MsgSetEncryptionKey",
-    "/aura.identity.v1.MsgRevokeDelegation",
     "/aura.identity.v1.MsgBulkRevokeDelegations",
-    "/aura.xs3.v1.MsgRotateBucketKey",
     "/aura.xs3.v1.MsgAddWrappedKeys",
     "/aura.budget.v1.MsgSetBudget",
     "/aura.budget.v1.MsgUnfreezeBudget",
@@ -43,26 +42,76 @@ pub const OUTSIDE_AUTHZ: &[&str] = &[
     "/aura.budget.v1.MsgDetach",
 ];
 
-/// The types of messages that carry other messages, which the chain runs as theirs: of the types
-/// `aura-chain-sdk` has, `authz`'s `MsgExec` alone.
+/// Whether `message` is on the list of ID-67: a type of [`OUTSIDE_AUTHZ`], a
+/// `MsgRevokeDelegation` of kind `SERVICE` or `CI` (ID-58), or a `MsgRotateBucketKey` with a
+/// non-empty `owner_key` (`xs3-spec` XS-55). A message of those two types that cannot be read
+/// stays outside, as the chain would not execute what it cannot read.
+pub fn is_outside_authz(message: &Any) -> bool {
+    let type_url = message.type_url.as_str();
+    if OUTSIDE_AUTHZ.contains(&type_url) {
+        return true;
+    }
+    if type_url == MsgRevokeDelegation::type_url() {
+        return MsgRevokeDelegation::decode(message.value.as_ref()).map_or(true, |revoke| {
+            matches!(
+                DelegationKind::try_from(revoke.kind),
+                Ok(DelegationKind::Service | DelegationKind::Ci)
+            )
+        });
+    }
+    if type_url == MsgRotateBucketKey::type_url() {
+        return MsgRotateBucketKey::decode(message.value.as_ref()).map_or(true, |rotation| {
+            // A present `owner_key` is non-nil to the chain, however empty (`22 00` on the wire).
+            rotation.owner_key.is_some()
+        });
+    }
+
+    false
+}
+
+/// The messages X-29 refuses a delegated key to carry: `authz`'s `MsgExec` alone, whose inner
+/// messages the key's own `MsgExec` would run past its scope. `MsgHostingExec` is left out by
+/// choice: it carries the tenant messages of ID-74's closed list, and whether a delegated key may
+/// send it at all is a question of its scope (XV-59), which the check of the type answers. ID-67
+/// descends into both ([`carried_by`]).
 fn carries_messages(message: &Any) -> bool {
     message.type_url == MsgExec::type_url()
 }
 
-/// `messages` and every message they carry, at any depth, each before those it carries.
-fn at_every_depth(messages: &[Any]) -> Vec<Any> {
+/// A `MsgExec` or `MsgHostingExec` whose messages cannot be decoded.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct UnreadableCarrier;
+
+/// The messages `message` carries as the chain's ante decorator of ID-67 sees them: those of a
+/// `MsgExec` (`authz`) and of a `MsgHostingExec` (ID-74), none for any other message. `Err` when
+/// a carrier's messages cannot be decoded, which the check of ID-67 takes as outside, failing
+/// closed.
+pub fn carried_by(message: &Any) -> Result<Vec<Any>, UnreadableCarrier> {
+    if message.type_url == MsgExec::type_url() {
+        return MsgExec::decode(message.value.as_ref())
+            .map(|exec| exec.msgs)
+            .map_err(|_| UnreadableCarrier);
+    }
+    if message.type_url == MsgHostingExec::type_url() {
+        return MsgHostingExec::decode(message.value.as_ref())
+            .map(|exec| exec.msgs)
+            .map_err(|_| UnreadableCarrier);
+    }
+
+    Ok(Vec::new())
+}
+
+/// `messages` and every message they carry ([`carried_by`]), at any depth, each before those it
+/// carries; the type of a carrier whose messages cannot be read otherwise.
+fn at_every_depth(messages: &[Any]) -> Result<Vec<Any>, String> {
     let mut every = Vec::new();
     for message in messages {
         every.push(message.clone());
-        if carries_messages(message) {
-            let carried = MsgExec::decode(message.value.as_ref())
-                .map(|exec| exec.msgs)
-                .unwrap_or_default();
-            every.extend(at_every_depth(&carried));
-        }
+        let carried = carried_by(message).map_err(|UnreadableCarrier| message.type_url.clone())?;
+        every.extend(at_every_depth(&carried)?);
     }
 
-    every
+    Ok(every)
 }
 
 /// What a transaction of its signers carries: the messages a router gave, or one `MsgExec` of a
@@ -134,9 +183,18 @@ pub(crate) fn carried(signers: &[&NamedKey], messages: &[TxMessage]) -> Result<C
         .iter()
         .map(|message| message.as_any().clone())
         .collect();
-    for message in at_every_depth(&anys) {
+    let every = at_every_depth(&anys).map_err(|type_url| {
+        out_of_scope(
+            label,
+            &format!(
+                "the messages {type_url} carries cannot be read, so ID-67 cannot be checked at any \
+                 depth"
+            ),
+        )
+    })?;
+    for message in every {
         let type_url = message.type_url.as_str();
-        if OUTSIDE_AUTHZ.contains(&type_url) {
+        if is_outside_authz(&message) {
             return Err(out_of_scope(
                 label,
                 &format!(

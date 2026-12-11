@@ -1,6 +1,6 @@
 use aura_chain_sdk::aura::identity::v1::{
     Identity as ChainIdentity, IdentityStatus, KeyRole, MsgAcceptKey, MsgOfferKey,
-    QueryIdentityByActiveKeyRequest, QueryIdentityByNameRequest,
+    QueryIdentityByActiveKeyRequest, QueryIdentityByNameRequest, TransferMode,
 };
 use aura_chain_sdk::cosmos::bank::v1beta1::MsgSend;
 use aura_chain_sdk::cosmos::base::v1beta1::Coin as ChainCoin;
@@ -179,7 +179,9 @@ pub(crate) async fn planned(
     }
 
     let current_active = Some(identity.active_key.clone()).filter(|key| !key.is_empty());
-    let (role, replaced, revoking) = match request.role {
+    // ID-68: an offer of a control key has a transfer mode, and a replacement of one's own control
+    // key is ROTATE: only the control key changes. The offer of an active key has none.
+    let (role, transfer_mode, replaced, revoking) = match request.role {
         Role::Control => {
             if identity.owner_id != 0 {
                 return Err(Error::IdentityNotTopLevel {
@@ -196,7 +198,12 @@ pub(crate) async fn planned(
                 .into());
             }
 
-            (KeyRole::Control, Some(identity.control_key.clone()), None)
+            (
+                KeyRole::Control,
+                TransferMode::Rotate,
+                Some(identity.control_key.clone()),
+                None,
+            )
         }
         Role::Active => {
             refuse_an_active_key_in_use(chain, &request.new_key, &new_address).await?;
@@ -205,7 +212,12 @@ pub(crate) async fn planned(
                 None => None,
             };
 
-            (KeyRole::Active, current_active.clone(), revoking)
+            (
+                KeyRole::Active,
+                TransferMode::Unspecified,
+                current_active.clone(),
+                revoking,
+            )
         }
     };
     let moved = match revoking {
@@ -243,11 +255,15 @@ pub(crate) async fn planned(
             identity_id: identity.id,
             role: role as i32,
             key: new_address.to_string(),
+            transfer_mode: transfer_mode as i32,
+            ..Default::default()
         }),
         TxMessage::of(&MsgAcceptKey {
             key: new_address.to_string(),
             name: request.name.clone(),
             role: role as i32,
+            transfer_mode: transfer_mode as i32,
+            ..Default::default()
         }),
     ];
     let mut moved_grants = Vec::new();
@@ -365,11 +381,18 @@ pub(crate) async fn planned(
         acting.label
     )];
     steps.push(format!(
-        "then, in a second transaction, offer {new_address} (`{}`) the {} key of `{}` and \
+        "then, in a second transaction, offer {new_address} (`{}`) the {} key of `{}`{} and \
          accept it with its signature, in place of {replaced_text}",
         request.new_key,
         request.role.name(),
-        request.name
+        request.name,
+        match transfer_mode {
+            TransferMode::Unspecified => String::new(),
+            mode => format!(
+                " in the transfer mode {}",
+                mode.as_str_name().trim_start_matches("TRANSFER_MODE_")
+            ),
+        }
     ));
     steps.extend(moving_steps);
     let named: Vec<String> = signers.iter().map(|label| format!("`{label}`")).collect();

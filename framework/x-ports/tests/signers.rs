@@ -9,6 +9,14 @@ use std::rc::Rc;
 use std::time::Duration;
 
 use async_trait::async_trait;
+use aura_chain_sdk::aura::budget::v1::{
+    MsgAttach, MsgDeleteRootBudget, MsgDetach, MsgSetBudget, MsgUnfreezeBudget,
+};
+use aura_chain_sdk::aura::identity::v1::{
+    DelegationKind, MsgBulkRevokeDelegations, MsgHostingExec, MsgRevokeDelegation,
+    MsgSetEncryptionKey,
+};
+use aura_chain_sdk::aura::xs3::v1::{MsgAddWrappedKeys, MsgRotateBucketKey, OwnerEpochKey};
 use aura_chain_sdk::cosmos::authz::v1beta1::{GenericAuthorization, Grant, MsgExec, MsgGrant};
 use aura_chain_sdk::cosmos::bank::v1beta1::{MsgSend, MsgSendResponse};
 use aura_chain_sdk::cosmos::base::v1beta1::Coin as ChainCoin;
@@ -26,6 +34,7 @@ use x_core::{
     CallContext, CallContextOptions, Cancellation, Delegated, Delegation, Failure, KeyLabel,
     NamedKey, Network,
 };
+use x_ports::chain::delegation::{OUTSIDE_AUTHZ, is_outside_authz};
 use x_ports::chain::grants::ALLOWANCE;
 use x_ports::chain::{ChainError, TxMessage};
 use x_ports::port_set::{CallBinding, CallLife, CallPorts, PortSet, SimplePorts};
@@ -504,24 +513,92 @@ async fn a_delegated_key_wraps_its_messages_in_msg_exec_and_the_allowance_pays_i
     assert_eq!(basic.spend_limit, [coin(SPEND_LIMIT - paid)]);
 }
 
-/// A message `authz` never executes (ID-67). `aura-chain-sdk` has no protobuf of
-/// `aura.identity.v1.MsgSetEncryptionKey` yet; the scenario names its type only.
-#[derive(Clone, PartialEq, Message)]
-struct MsgSetEncryptionKey {
-    #[prost(string, tag = "1")]
-    signer: String,
-}
+/// The list of ID-67 as the delegated key's transaction reads it: the messages that are outside
+/// `authz` whatever they carry, `MsgRevokeDelegation` only with `kind` `SERVICE` or `CI`
+/// (ID-58), and `MsgRotateBucketKey` only with a non-empty `owner_key` (XS-55).
+#[scenario]
+async fn id_67_reads_the_kind_of_a_delegation_revoke_and_the_owner_key_of_a_bucket_rotation() {
+    let revoke = |kind: DelegationKind| {
+        any_of(&MsgRevokeDelegation {
+            signer: address_of("alice"),
+            key: vec![1; 33].into(),
+            kind: kind as i32,
+        })
+    };
+    let rotate = |owner_key: Option<OwnerEpochKey>| {
+        any_of(&MsgRotateBucketKey {
+            signer: address_of("alice"),
+            bucket_id: 1,
+            expected_epoch: 1,
+            owner_key,
+        })
+    };
+    let owner_key = OwnerEpochKey {
+        key_check: vec![7; 32].into(),
+        ..Default::default()
+    };
 
-impl Name for MsgSetEncryptionKey {
-    const NAME: &'static str = "MsgSetEncryptionKey";
-    const PACKAGE: &'static str = "aura.identity.v1";
+    let outside = [
+        revoke(DelegationKind::Service),
+        revoke(DelegationKind::Ci),
+        rotate(Some(owner_key)),
+        // Go reads a present owner_key, `22 00` on the wire, as non-nil, however empty.
+        rotate(Some(OwnerEpochKey::default())),
+        any_of(&MsgSetEncryptionKey {
+            signer: address_of("alice"),
+            ..Default::default()
+        }),
+        any_of(&MsgBulkRevokeDelegations {
+            signer: address_of("alice"),
+        }),
+    ];
+    let inside = [
+        revoke(DelegationKind::Job),
+        revoke(DelegationKind::Client),
+        revoke(DelegationKind::Unspecified),
+        rotate(None),
+        send_one("alice", "bob").as_any().clone(),
+    ];
 
-    fn full_name() -> String {
-        "aura.identity.v1.MsgSetEncryptionKey".to_owned()
+    let outside_by_type = [
+        MsgSetEncryptionKey::type_url(),
+        MsgBulkRevokeDelegations::type_url(),
+        MsgAddWrappedKeys::type_url(),
+        MsgSetBudget::type_url(),
+        MsgUnfreezeBudget::type_url(),
+        MsgDeleteRootBudget::type_url(),
+        MsgAttach::type_url(),
+        MsgDetach::type_url(),
+    ];
+    assert_eq!(
+        OUTSIDE_AUTHZ.len(),
+        outside_by_type.len(),
+        "the list and the SDK's names agree"
+    );
+    for message in &outside {
+        assert!(is_outside_authz(message), "{}", message.type_url);
     }
-
-    fn type_url() -> String {
-        "/aura.identity.v1.MsgSetEncryptionKey".to_owned()
+    for message in &inside {
+        assert!(!is_outside_authz(message), "{}", message.type_url);
+    }
+    let unreadable = Any {
+        type_url: MsgRevokeDelegation::type_url(),
+        value: vec![0xff].into(),
+    };
+    assert!(
+        is_outside_authz(&unreadable),
+        "a message of the list that cannot be read stays outside"
+    );
+    let unreadable_rotation = Any {
+        type_url: MsgRotateBucketKey::type_url(),
+        value: vec![0xff].into(),
+    };
+    assert!(is_outside_authz(&unreadable_rotation));
+    for listed in OUTSIDE_AUTHZ {
+        assert!(
+            outside_by_type.iter().any(|name| name == listed),
+            "{listed} is no type of aura-chain-sdk"
+        );
     }
 }
 
@@ -589,6 +666,7 @@ async fn a_delegated_key_s_transaction_outside_its_scope_or_grants_is_refused_be
             &[DEPLOY],
             vec![TxMessage::of(&MsgSetEncryptionKey {
                 signer: address_of("alice"),
+                ..Default::default()
             })],
         )
         .await,
@@ -640,6 +718,7 @@ async fn a_delegated_key_s_message_that_carries_messages_is_refused_and_id_67_at
     };
     let encryption_key = any_of(&MsgSetEncryptionKey {
         signer: address_of("alice"),
+        ..Default::default()
     });
     let cases = [
         (
@@ -655,6 +734,29 @@ async fn a_delegated_key_s_message_that_carries_messages_is_refused_and_id_67_at
                 }),
             ]),
             "ID-67",
+        ),
+        (
+            // ID-74: the ante decorator descends into MsgHostingExec for ID-67 too.
+            TxMessage::of(&MsgHostingExec {
+                signer: address_of("alice"),
+                identity_id: 1,
+                msgs: vec![any_of(&MsgSetEncryptionKey {
+                    signer: address_of("alice"),
+                    ..Default::default()
+                })],
+            }),
+            "ID-67",
+        ),
+        (
+            TxMessage::of(&MsgHostingExec {
+                signer: address_of("alice"),
+                identity_id: 1,
+                msgs: vec![Any {
+                    type_url: MsgExec::type_url(),
+                    value: vec![0xff].into(),
+                }],
+            }),
+            "cannot be read",
         ),
     ];
 

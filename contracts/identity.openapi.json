@@ -419,7 +419,7 @@
           "code": {
             "anyOf": [
               {
-                "description": "`identity_not_found` (not_found): No identity has this name.\n`key_offer_not_found` (not_found): The identity offers the acting key no role the chain would accept: no offer names it, or every offer that does was made by a key that no longer controls the identity (ID-51), or offers the active key to a key that is the active key of another identity.\n`active_key_in_use` (conflict): The acting key is the active key of another identity; a key acts for one identity. The plan skips such an offer, so only the chain gives this, when the key became an active key between the plan and the block.",
+                "description": "`identity_not_found` (not_found): No identity has this name.\n`key_offer_not_found` (not_found): The identity has no offer this command accepts for the acting key: no offer names it, or every offer that does was made by a key that no longer controls the identity (ID-51), or offers the active key to a key that is the active key of another identity, or is a transfer offer in the mode `WHOLE` or `IDENTITY`, which `x identity transfer accept` accepts (X-46).\n`active_key_in_use` (conflict): The acting key is the active key of another identity; a key acts for one identity. The plan skips such an offer, so only the chain gives this, when the key became an active key between the plan and the block.",
                 "enum": [
                   "identity_not_found",
                   "key_offer_not_found",
@@ -508,7 +508,7 @@
           "code": {
             "anyOf": [
               {
-                "description": "`identity_not_found` (not_found): No identity has this name.\n`key_offer_not_found` (not_found): The identity offers the acting key no role the chain would accept: no offer names it, or every offer that does was made by a key that no longer controls the identity (ID-51), or offers the active key to a key that is the active key of another identity.\n`active_key_in_use` (conflict): The acting key is the active key of another identity; a key acts for one identity. The plan skips such an offer, so only the chain gives this, when the key became an active key between the plan and the block.",
+                "description": "`identity_not_found` (not_found): No identity has this name.\n`key_offer_not_found` (not_found): The identity has no offer this command accepts for the acting key: no offer names it, or every offer that does was made by a key that no longer controls the identity (ID-51), or offers the active key to a key that is the active key of another identity, or is a transfer offer in the mode `WHOLE` or `IDENTITY`, which `x identity transfer accept` accepts (X-46).\n`active_key_in_use` (conflict): The acting key is the active key of another identity; a key acts for one identity. The plan skips such an offer, so only the chain gives this, when the key became an active key between the plan and the block.",
                 "enum": [
                   "identity_not_found",
                   "key_offer_not_found",
@@ -595,14 +595,14 @@
         "x-korea-presentation": {}
       },
       "IdentityKeyAcceptSkipped": {
-        "description": "An offer to the acting key the chain would refuse, which the plan skips.",
+        "description": "An offer to the acting key the plan skips: one the chain would refuse, or a transfer offer\nthat `x identity transfer accept` accepts (X-46).",
         "properties": {
           "role": {
             "$ref": "#/components/schemas/IdentityKeyRole",
             "description": "The role offered."
           },
           "reason": {
-            "description": "Why the chain would refuse its acceptance.",
+            "description": "Why the plan skips it.",
             "type": "string"
           }
         },
@@ -1321,7 +1321,7 @@
                         "control"
                       ],
                       "transaction": {
-                        "hash": "7AA7B684B76CF9E91CD672DA38AD857C23E36B24DCFDC2A5ADFBE20721E743F6",
+                        "hash": "030D82DE39AD8C1DB30083CEF572B37B84EB0EB5A674F4600682EE24B4CF48EB",
                         "height": 1201,
                         "gas_wanted": 150000,
                         "gas_used": 100000,

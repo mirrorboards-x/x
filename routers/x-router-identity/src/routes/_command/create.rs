@@ -211,6 +211,7 @@ pub(crate) fn acceptance_of(message: &MsgCreateIdentity) -> MsgAcceptKey {
         key: message.active_key.clone(),
         name: message.name.clone(),
         role: KeyRole::Active as i32,
+        ..Default::default()
     }
 }
 

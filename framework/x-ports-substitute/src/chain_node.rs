@@ -13,7 +13,7 @@
 //! The ante handler runs in the SDK's order (`x/auth/ante/ante.go`): one signature for each
 //! signer of the messages, in their order, each once (`MsgSend`'s is its sender, a module
 //! message's is what its handler names, `MsgExec`'s its grantee); Aura's refusal of a message of
-//! ID-67 inside a `MsgExec` ([`OUTSIDE_AUTHZ`]); the fee taken from the first signer, the fee
+//! ID-67 inside a `MsgExec` ([`is_outside_authz`]); the fee taken from the first signer, the fee
 //! payer, unless it is zero, or with `fee.granter` from the granter, through the allowance it
 //! gave the first signer (module `feegrant`); the signer infos, one per signer, and for every
 //! signer first its public key and its account (`SetPubKeyDecorator`), then for every signer its
@@ -102,7 +102,7 @@ use prost::{Message, Name};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use x_core::{Address, PublicKey};
-use x_ports::chain::delegation::OUTSIDE_AUTHZ;
+use x_ports::chain::delegation::{carried_by, is_outside_authz};
 use x_ports::chain::{
     ACCOUNT, AccountType, ChainRefusal, QueryMethod, RegisteredError, SDK_CODESPACE, SIMULATE,
 };
@@ -429,6 +429,22 @@ impl Bank<'_> {
             denom,
             amount,
         )
+    }
+
+    /// Moves `amount` of `denom` from the account `from` to the address `to`, whose account the
+    /// transfer creates when it has none, as the bank's `SendCoins` does.
+    pub fn send(
+        &self,
+        from: &Address,
+        to: &str,
+        denom: &str,
+        amount: u128,
+    ) -> Result<(), NodeRefusal> {
+        let accounts = &mut self.state.borrow_mut().accounts;
+        take_from(accounts, from.as_str(), denom, amount)?;
+        credit(accounts, to, denom, amount);
+
+        Ok(())
     }
 }
 
@@ -1176,22 +1192,13 @@ impl SubstituteNode {
             )?;
         }
 
-        let next_number = next_account_number(&state.accounts);
-        let recipient = state
-            .accounts
-            .entry(send.to_address.clone())
-            .or_insert_with(|| NodeAccount::base(next_number, 0, Vec::new()));
         for coin in &send.amount {
-            match recipient
-                .balances
-                .iter_mut()
-                .find(|(denom, _)| *denom == coin.denom)
-            {
-                Some((_, balance)) => *balance += amount_of(coin),
-                None => recipient
-                    .balances
-                    .push((coin.denom.clone(), amount_of(coin))),
-            }
+            credit(
+                &mut state.accounts,
+                &send.to_address,
+                &coin.denom,
+                amount_of(coin),
+            );
         }
 
         Ok(Any {
@@ -1374,6 +1381,23 @@ fn take_from(
     }
 }
 
+/// Adds `amount` of `denom` to the account `address`, which it creates with the next account
+/// number when it has none.
+fn credit(accounts: &mut BTreeMap<String, NodeAccount>, address: &str, denom: &str, amount: u128) {
+    let next_number = next_account_number(accounts);
+    let recipient = accounts
+        .entry(address.to_owned())
+        .or_insert_with(|| NodeAccount::base(next_number, 0, Vec::new()));
+    match recipient
+        .balances
+        .iter_mut()
+        .find(|(held, _)| held == denom)
+    {
+        Some((_, balance)) => *balance += amount,
+        None => recipient.balances.push((denom.to_owned(), amount)),
+    }
+}
+
 /// The amount of a coin `validate_send` or the check of the fee read.
 fn amount_of(coin: &ChainCoin) -> u128 {
     coin.amount
@@ -1478,25 +1502,42 @@ fn messages_in(messages: &[Any]) -> u64 {
 }
 
 /// Aura's ante decorator of ID-67 (aura-spec, `identities.typ`): the transaction must not carry
-/// a message of the list ([`OUTSIDE_AUTHZ`]) inside a `MsgExec`, at any depth. `aura-node` has
+/// a message of the list ([`is_outside_authz`]) inside a `MsgExec`, at any depth, through
+/// `MsgHostingExec` too. `aura-node` has
 /// no such decorator yet; aura-spec names Evmos's `AuthzLimiterDecorator` as its model, whose
 /// refusal the substitute gives: the SDK's `unauthorized` with `found disabled msg type: <type>`.
 fn refuse_what_authz_never_executes(messages: &[Any]) -> Result<(), NodeRefusal> {
-    fn inside_exec(messages: &[Any]) -> Result<(), NodeRefusal> {
+    // Inside a `MsgExec` the decorator descends into `MsgExec` and `MsgHostingExec` alike (ID-67,
+    // ID-74). A carrier it cannot read is a transaction that does not decode: the SDK's
+    // `tx parse error`, as unpacking the interface does.
+    fn inside_carrier(messages: &[Any]) -> Result<(), NodeRefusal> {
         for message in messages {
-            if OUTSIDE_AUTHZ.contains(&message.type_url.as_str()) {
+            if is_outside_authz(message) {
                 return Err(
                     SDK_UNAUTHORIZED.wrap(format!("found disabled msg type: {}", message.type_url))
                 );
             }
-            inside_exec(&authz::inner_messages(message))?;
+            let carried = carried_by(message).map_err(|_| {
+                SDK_TX_DECODE.wrap(format!(
+                    "the messages {} carries cannot be read",
+                    message.type_url
+                ))
+            })?;
+            inside_carrier(&carried)?;
         }
 
         Ok(())
     }
 
+    // At the top level only a `MsgExec` is descended into. A `MsgHostingExec` signed directly is
+    // the chain's own concern, `ErrInvalidHostingMsg` of ID-74's closed list; the substitute node
+    // has no such list and no handler for it, so it answers as for any message it does not know.
     for message in messages {
-        inside_exec(&authz::inner_messages(message))?;
+        if message.type_url == x_ports::chain::grants::exec_type_url() {
+            let carried = carried_by(message)
+                .map_err(|_| SDK_TX_DECODE.wrap("the messages of a MsgExec cannot be read"))?;
+            inside_carrier(&carried)?;
+        }
     }
 
     Ok(())

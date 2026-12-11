@@ -4,7 +4,10 @@
 //! `identities.typ` and `services.typ`, as far as `x` sees them). A creation takes what it costs
 //! from the signer, as the modules do: an identity its name's price and its deposit, a service
 //! its deposit. The node keeps the modules' state, so a transaction a message of fails changes
-//! none of it.
+//! none of it. The substitute checks the whole of ID-68 and ID-81, the target behavior, and
+//! simulates `ROTATE` and `WHOLE`; it refuses the `IDENTITY` acceptance (ID-69, ID-70, ID-71). The
+//! C1k chain refuses `WHOLE` and `IDENTITY` offers and acceptances, and a price, a refund address
+//! or `expected_*` in them, with `Unimplemented` until stage Ł1b; `x` sends none of them.
 
 use std::cell::RefCell;
 use std::rc::Rc;
@@ -19,8 +22,8 @@ use x_ports::chain::identity::{
 use x_ports::chain::{QueryMethod, RegisteredError};
 
 use crate::chain_node::{
-    Bank, GrpcCode, NodeError, NodeRefusal, RestoreState, SDK_INVALID_ADDRESS, SubstituteNode,
-    page_of,
+    Bank, GrpcCode, NodeError, NodeRefusal, RestoreState, SDK_INVALID_ADDRESS, SDK_INVALID_REQUEST,
+    SubstituteNode, page_of,
 };
 
 /// An error of a module of Aura, as its `types/errors.go` registers it.
@@ -77,6 +80,24 @@ pub const IDENTITY_INVALID_KEY_ROLE: NodeError = module_error(
     IDENTITY_CODESPACE,
     20,
     "invalid key role",
+    GrpcCode::InvalidArgument,
+);
+pub const IDENTITY_INVALID_TRANSFER_MODE: NodeError = module_error(
+    IDENTITY_CODESPACE,
+    24,
+    "invalid transfer mode",
+    GrpcCode::InvalidArgument,
+);
+pub const IDENTITY_INVALID_REFUND_ADDRESS: NodeError = module_error(
+    IDENTITY_CODESPACE,
+    28,
+    "invalid refund address",
+    GrpcCode::InvalidArgument,
+);
+pub const IDENTITY_INVALID_TRANSFER_TERMS: NodeError = module_error(
+    IDENTITY_CODESPACE,
+    29,
+    "invalid transfer terms",
     GrpcCode::InvalidArgument,
 );
 pub const IDENTITY_DISABLED: NodeError = module_error(
@@ -305,28 +326,58 @@ impl SubstituteAura {
         id
     }
 
-    /// Offers `key` the role `role` of the identity `name`, as its control key does with
-    /// `MsgOfferKey`: the offer's issuer is the identity's control key.
-    pub fn offer_key(&self, name: &str, role: identity::KeyRole, key: &Address) {
+    /// Offers `key` the active role of the identity `name`, as its control key does with
+    /// `MsgOfferKey`: the offer's issuer is the identity's control key, and an active offer has
+    /// no transfer mode, price or refund address (ID-68).
+    pub fn offer_active_key(&self, name: &str, key: &Address) {
         let mut registry = self.registry.borrow_mut();
         let found = registry
             .identities
             .iter_mut()
             .find(|identity| identity.name == name)
             .expect("a key is offered by an identity that exists");
-        let issuer = found.control_key.clone();
+        found.pending_active_issuer = found.control_key.clone();
+        found.pending_active_key = key.as_str().to_owned();
+    }
 
-        match role {
-            identity::KeyRole::Active => {
-                found.pending_active_key = key.as_str().to_owned();
-                found.pending_active_issuer = issuer;
-            }
-            identity::KeyRole::Control => {
-                found.pending_control_key = key.as_str().to_owned();
-                found.pending_control_issuer = issuer;
-            }
-            identity::KeyRole::Unspecified => panic!("a key is offered in a role"),
-        }
+    /// Offers `key` the control role of the identity `name` in the transfer mode `mode`, with the
+    /// refund address and the price of the offer (ID-68, ID-81), as its control key does with
+    /// `MsgOfferKey`.
+    ///
+    /// # Panics
+    ///
+    /// When `mode` is `UNSPECIFIED`.
+    pub fn offer_control_key(
+        &self,
+        name: &str,
+        key: &Address,
+        mode: identity::TransferMode,
+        refund_address: Option<&Address>,
+        price: Option<ChainCoin>,
+    ) {
+        assert_ne!(
+            mode,
+            identity::TransferMode::Unspecified,
+            "a control offer has a mode"
+        );
+        let mut registry = self.registry.borrow_mut();
+        let found = registry
+            .identities
+            .iter_mut()
+            .find(|identity| identity.name == name)
+            .expect("a key is offered by an identity that exists");
+        found.pending_control_issuer = found.control_key.clone();
+        found.pending_control_key = key.as_str().to_owned();
+        found.pending_control_mode = mode as i32;
+        found.pending_control_refund = refund_address
+            .map(|address| address.as_str().to_owned())
+            .unwrap_or_default();
+        found.pending_control_price = price;
+    }
+
+    /// The identity `name` as the registry holds it.
+    pub fn identity(&self, name: &str) -> Option<identity::Identity> {
+        self.registry.borrow().identity_named(name).cloned()
     }
 
     /// Deletes the identity `name`, as its controller does with `MsgDeleteIdentity`: it keeps
@@ -565,10 +616,20 @@ impl SubstituteAura {
                         offered.control_key = message.key;
                         offered.pending_control_key.clear();
                         offered.pending_control_issuer.clear();
+                        offered.pending_control_mode = identity::TransferMode::Unspecified as i32;
+                        offered.pending_control_refund.clear();
+                        offered.pending_control_price = None;
                     }
                     (_, false) => {
                         offered.pending_control_key = message.key;
                         offered.pending_control_issuer = signer.to_string();
+                        offered.pending_control_mode = message.transfer_mode;
+                        offered.pending_control_refund = message.refund_address;
+                        offered.pending_control_price =
+                            price_of(message.price.as_ref()).map(|(denom, amount)| ChainCoin {
+                                denom,
+                                amount: amount.to_string(),
+                            });
                     }
                 }
 
@@ -580,7 +641,7 @@ impl SubstituteAura {
         node.answer_message(
             |message: &identity::MsgAcceptKey| message.key.clone(),
             validate_accept_key,
-            move |_signer: &Address, _bank: &Bank<'_>, message: identity::MsgAcceptKey| {
+            move |_signer: &Address, bank: &Bank<'_>, message: identity::MsgAcceptKey| {
                 let mut registry = registry.borrow_mut();
                 let role = identity::KeyRole::try_from(message.role)
                     .unwrap_or(identity::KeyRole::Unspecified);
@@ -625,10 +686,59 @@ impl SubstituteAura {
                         found.id
                     )));
                 }
+                // ID-68, ID-81: in the control role the acceptance repeats the offer's mode,
+                // refund address and price, the price compared by value; `ErrNoKeyOffer` is for
+                // this comparison only, the shape was checked before.
+                let offered_price = price_of(found.pending_control_price.as_ref());
+                let accepted_price = price_of(message.price.as_ref());
+                let control = role == identity::KeyRole::Control;
+                if control
+                    && (message.transfer_mode != found.pending_control_mode
+                        || message.refund_address != found.pending_control_refund
+                        || accepted_price != offered_price)
+                {
+                    return Err(IDENTITY_NO_KEY_OFFER.wrap(format!(
+                        "the control offer of identity {} has the transfer mode {}, the refund \
+                         address {:?} and the price {offered_price:?}; the acceptance has {}, \
+                         {:?} and {accepted_price:?}",
+                        found.id,
+                        identity::TransferMode::try_from(found.pending_control_mode)
+                            .unwrap_or_default()
+                            .as_str_name(),
+                        found.pending_control_refund,
+                        identity::TransferMode::try_from(message.transfer_mode)
+                            .unwrap_or_default()
+                            .as_str_name(),
+                        message.refund_address,
+                    )));
+                }
                 if is_in_use {
                     return Err(IDENTITY_KEY_IN_USE.wrap(format!("{} is an active key", message.key)));
                 }
 
+                // ID-69, ID-70, ID-71: the `IDENTITY` transfer raises the counter, turns what the
+                // seller's organization held into tombstones and certificates that lapse, and asks
+                // the transfer guards; none of it is simulated, so the acceptance is refused
+                // rather than half done.
+                let identity_transfer = found.pending_control_mode
+                    == identity::TransferMode::Identity as i32;
+                if control && identity_transfer {
+                    return Err(SDK_INVALID_REQUEST.wrap(format!(
+                        "the substitute node does not simulate the IDENTITY acceptance of identity \
+                         {}: the control_epoch (ID-69), the tombstones and lapsed certificates \
+                         (ID-70) and the transfer guards (ID-71) are the chain's",
+                        found.id
+                    )));
+                }
+                // ID-81: the price goes from the signer to the refund address in the same
+                // message, when it is above 0. The conditions of `WHOLE` (`expected_balance`,
+                // `expected_funds`) and the guards are not simulated.
+                if let (true, Some((denom, amount))) =
+                    (control, accepted_price.filter(|(_, amount)| *amount > 0))
+                {
+                    let from = Address::parse(&message.key).expect("the key was checked");
+                    bank.send(&from, &message.refund_address, &denom, amount)?;
+                }
                 match role {
                     identity::KeyRole::Active => {
                         found.active_key = message.key;
@@ -636,9 +746,21 @@ impl SubstituteAura {
                         found.pending_active_issuer.clear();
                     }
                     _ => {
+                        let mode = identity::TransferMode::try_from(found.pending_control_mode)
+                            .unwrap_or_default();
                         found.control_key = message.key;
                         found.pending_control_key.clear();
                         found.pending_control_issuer.clear();
+                        found.pending_control_mode = identity::TransferMode::Unspecified as i32;
+                        found.pending_control_refund.clear();
+                        found.pending_control_price = None;
+                        // ID-70: the active key of the previous owner and its offer go with
+                        // `WHOLE`.
+                        if mode == identity::TransferMode::Whole {
+                            found.active_key.clear();
+                            found.pending_active_key.clear();
+                            found.pending_active_issuer.clear();
+                        }
                     }
                 }
 
@@ -747,33 +869,157 @@ impl SubstituteAura {
     }
 }
 
-/// `ValidateBasic` of `MsgOfferKey`: two addresses and a role.
-fn validate_offer_key(message: &identity::MsgOfferKey) -> Result<(), NodeRefusal> {
-    Address::parse(&message.signer)
-        .map_err(|reason| SDK_INVALID_ADDRESS.wrap(format!("signer: {reason}")))?;
-    Address::parse(&message.key)
-        .map_err(|reason| SDK_INVALID_ADDRESS.wrap(format!("key: {reason}")))?;
-    let role = identity::KeyRole::try_from(message.role).unwrap_or(identity::KeyRole::Unspecified);
-    if role == identity::KeyRole::Unspecified {
-        return Err(IDENTITY_INVALID_KEY_ROLE.wrap(format!("role {}", message.role)));
+/// The price of an offer or an acceptance: `None` for an empty one, absent or present with no
+/// denomination and the amount `0` (or none), which is how Go writes it (`price` is
+/// `nullable = false`), else the denomination and the amount; a zero price of `WHOLE` or
+/// `IDENTITY` is no empty price.
+/// `Err` for a coin that is no price in `uakt`.
+fn checked_price(price: Option<&ChainCoin>) -> Result<Option<(String, u128)>, String> {
+    let Some(coin) = price else {
+        return Ok(None);
+    };
+    if coin.denom.is_empty() && (coin.amount.is_empty() || coin.amount == "0") {
+        return Ok(None);
+    }
+    if coin.denom != "uakt" {
+        return Err(format!("the price is in {:?}, not in uakt", coin.denom));
+    }
+    let amount = coin
+        .amount
+        .parse::<u128>()
+        .map_err(|_| format!("{:?} is no amount", coin.amount))?;
+
+    Ok(Some((coin.denom.clone(), amount)))
+}
+
+/// [`checked_price`] of a price whose shape the check has passed.
+fn price_of(price: Option<&ChainCoin>) -> Option<(String, u128)> {
+    checked_price(price).ok().flatten()
+}
+
+/// The shape of a key offer or its acceptance (aura-spec, `MsgOfferKey` and `MsgAcceptKey`), in
+/// the spec's order: the role, the transfer mode (24), the price (29), the refund address (28).
+fn validate_offer_shape(
+    role: i32,
+    transfer_mode: i32,
+    price: Option<&ChainCoin>,
+    refund_address: &str,
+) -> Result<(), NodeRefusal> {
+    let key_role = identity::KeyRole::try_from(role).unwrap_or(identity::KeyRole::Unspecified);
+    if key_role == identity::KeyRole::Unspecified {
+        return Err(IDENTITY_INVALID_KEY_ROLE.wrap(format!("role {role}")));
+    }
+    let role = key_role;
+    // The raw value decides: in the active role any mode but 0 is invalid, in the control role any
+    // value that is no mode of the enumeration, 0 included.
+    let control = role == identity::KeyRole::Control;
+    let valid_mode = if control {
+        (1..=3).contains(&transfer_mode)
+    } else {
+        transfer_mode == 0
+    };
+    if !valid_mode {
+        return Err(IDENTITY_INVALID_TRANSFER_MODE.wrap(format!(
+            "transfer_mode {transfer_mode} in the {} role",
+            role.as_str_name()
+        )));
+    }
+    let mode = identity::TransferMode::try_from(transfer_mode)
+        .unwrap_or(identity::TransferMode::Unspecified);
+    let price =
+        checked_price(price).map_err(|reason| IDENTITY_INVALID_TRANSFER_TERMS.wrap(reason))?;
+    let rotating = !control || mode == identity::TransferMode::Rotate;
+    if rotating && price.is_some() {
+        return Err(IDENTITY_INVALID_TRANSFER_TERMS.wrap(format!(
+            "an offer in the {} role in the {} mode has no price",
+            role.as_str_name(),
+            mode.as_str_name()
+        )));
+    }
+    if !refund_address.is_empty() {
+        Address::parse(refund_address).map_err(|reason| {
+            IDENTITY_INVALID_REFUND_ADDRESS.wrap(format!("refund_address: {reason}"))
+        })?;
+    }
+    let needed = match mode {
+        identity::TransferMode::Identity => true,
+        identity::TransferMode::Whole => price.is_some_and(|(_, amount)| amount > 0),
+        _ => false,
+    };
+    if (rotating && !refund_address.is_empty()) || (needed && refund_address.is_empty()) {
+        return Err(IDENTITY_INVALID_REFUND_ADDRESS.wrap(format!(
+            "refund_address {refund_address:?} in the {} role in the {} mode",
+            role.as_str_name(),
+            mode.as_str_name()
+        )));
     }
 
     Ok(())
 }
 
-/// `ValidateBasic` of `MsgAcceptKey`: an address, a name and a role.
+/// `ValidateBasic` of `MsgOfferKey`: two addresses and the shape of the offer.
+fn validate_offer_key(message: &identity::MsgOfferKey) -> Result<(), NodeRefusal> {
+    Address::parse(&message.signer)
+        .map_err(|reason| SDK_INVALID_ADDRESS.wrap(format!("signer: {reason}")))?;
+    Address::parse(&message.key)
+        .map_err(|reason| SDK_INVALID_ADDRESS.wrap(format!("key: {reason}")))?;
+
+    validate_offer_shape(
+        message.role,
+        message.transfer_mode,
+        message.price.as_ref(),
+        &message.refund_address,
+    )
+}
+
+/// `ValidateBasic` of `MsgAcceptKey`: an address, a name, the shape of an offer, and conditions
+/// of at most 8 denominations, for the control role in the `WHOLE` mode only (29).
 fn validate_accept_key(message: &identity::MsgAcceptKey) -> Result<(), NodeRefusal> {
     Address::parse(&message.key)
         .map_err(|reason| SDK_INVALID_ADDRESS.wrap(format!("key: {reason}")))?;
     if message.name.is_empty() {
         return Err(IDENTITY_INVALID_NAME.wrap("the name is empty"));
     }
-    let role = identity::KeyRole::try_from(message.role).unwrap_or(identity::KeyRole::Unspecified);
-    if role == identity::KeyRole::Unspecified {
-        return Err(IDENTITY_INVALID_KEY_ROLE.wrap(format!("role {}", message.role)));
+    validate_offer_shape(
+        message.role,
+        message.transfer_mode,
+        message.price.as_ref(),
+        &message.refund_address,
+    )?;
+    let whole = message.role == identity::KeyRole::Control as i32
+        && message.transfer_mode == identity::TransferMode::Whole as i32;
+    for coins in [&message.expected_balance, &message.expected_funds] {
+        if !coins.is_empty() && !whole {
+            return Err(IDENTITY_INVALID_TRANSFER_TERMS.wrap(
+                "expected_balance and expected_funds are for the control role in the WHOLE mode",
+            ));
+        }
+        if coins.len() > 8 || !are_valid_coins(coins) {
+            return Err(IDENTITY_INVALID_TRANSFER_TERMS.wrap(format!(
+                "{} conditions: at most 8 coins of valid denominations, positive amounts, sorted \
+                 by denomination without repeats",
+                coins.len()
+            )));
+        }
     }
 
     Ok(())
+}
+
+/// Whether `coins` are valid as the SDK's `Coins.Validate` has it: each denomination of 3 to 128
+/// characters, a letter first, then letters, digits and `/ : . _ -`; each amount a positive
+/// integer; strictly sorted by denomination, so without repeats.
+fn are_valid_coins(coins: &[ChainCoin]) -> bool {
+    let denom_is_valid = |denom: &str| {
+        (3..=128).contains(&denom.len())
+            && denom.starts_with(|first: char| first.is_ascii_alphabetic())
+            && denom
+                .chars()
+                .all(|c| c.is_ascii_alphanumeric() || "/:._-".contains(c))
+    };
+    coins.iter().all(|coin| {
+        denom_is_valid(&coin.denom) && coin.amount.parse::<u128>().is_ok_and(|amount| amount > 0)
+    }) && coins.windows(2).all(|pair| pair[0].denom < pair[1].denom)
 }
 
 /// `ValidateBasic` of `MsgCreateService`: a label for a name, and for a public service a kind of

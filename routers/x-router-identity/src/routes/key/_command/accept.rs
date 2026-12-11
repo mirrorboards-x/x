@@ -1,6 +1,6 @@
 use aura_chain_sdk::aura::identity::v1::{
     Identity as ChainIdentity, KeyRole, MsgAcceptKey, QueryIdentityByActiveKeyRequest,
-    QueryIdentityByNameRequest, QueryIdentityRequest,
+    QueryIdentityByNameRequest, QueryIdentityRequest, TransferMode,
 };
 use korea_core::neutral::{OperationError, OperationRequest, PlanDigest, Refused, operation};
 use serde::{Deserialize, Serialize};
@@ -47,13 +47,15 @@ pub enum Error {
     #[refusal(not_found, code = "identity_not_found", message = "no identity is named {name}")]
     IdentityNotFound { name: String },
 
-    /// The identity offers the acting key no role the chain would accept: no offer names it, or
+    /// The identity has no offer this command accepts for the acting key: no offer names it, or
     /// every offer that does was made by a key that no longer controls the identity (ID-51), or
-    /// offers the active key to a key that is the active key of another identity.
+    /// offers the active key to a key that is the active key of another identity, or is a
+    /// transfer offer in the mode `WHOLE` or `IDENTITY`, which `x identity transfer accept`
+    /// accepts (X-46).
     #[refusal(
         not_found,
         code = "key_offer_not_found",
-        message = "the identity {name} offers {key} no key role: {reason}"
+        message = "the identity {name} has no offer {key} accepts with this command: {reason}"
     )]
     KeyOfferNotFound {
         name: String,
@@ -79,13 +81,14 @@ pub(crate) struct Accepted {
     pub message: MsgAcceptKey,
 }
 
-/// An offer to the acting key the chain would refuse, which the plan skips.
+/// An offer to the acting key the plan skips: one the chain would refuse, or a transfer offer
+/// that `x identity transfer accept` accepts (X-46).
 #[derive(Debug, Clone, Serialize, ToSchema)]
 #[schema(as = IdentityKeyAcceptSkipped)]
 pub struct Skipped {
     /// The role offered.
     pub role: Role,
-    /// Why the chain would refuse its acceptance.
+    /// Why the plan skips it.
     pub reason: String,
 }
 
@@ -120,11 +123,14 @@ async fn controller_of(
 
 /// The offers the identity of a request makes to the acting key, in the order a transaction
 /// accepts them: the active key first, then the control key, since accepting the control key
-/// changes the controller an offer's issuer must be (ID-51). An offer the chain would refuse is
-/// skipped with its reason, so it never blocks the other: one whose issuer no longer controls
-/// the identity, and an active offer to a key that is the active key of another identity
-/// already (`key in use`). `identity_not_found` without the identity and `key_offer_not_found`
-/// without an offer the chain would accept, listing the reasons, before anything is signed.
+/// changes the controller an offer's issuer must be (ID-51). An offer this command does not
+/// accept is skipped with its reason, so it never blocks the other. Two kinds are offers the
+/// chain would refuse: one whose issuer no longer controls the identity, and an active offer to a
+/// key that is the active key of another identity already (`key in use`). The third is a control
+/// offer in the mode `WHOLE` or `IDENTITY`, which the chain would accept and
+/// `x identity transfer accept` takes (X-46). `identity_not_found` without the identity and
+/// `key_offer_not_found` without an offer this command accepts, listing the reasons, before
+/// anything is signed.
 pub(crate) async fn checked_offers(
     context: &CallContext,
     chain: &ChainRead,
@@ -194,12 +200,40 @@ pub(crate) async fn checked_offers(
             continue;
         }
 
+        // ID-68: the acceptance repeats the offer's transfer mode and refund address. Only
+        // ROTATE, whose offer has no price (ID-81), is a plain acceptance: the other modes sell
+        // or give the organization away and are accepted with a price and conditions (X-46).
+        let transfer_mode = match role {
+            KeyRole::Control => identity.pending_control_mode,
+            _ => TransferMode::Unspecified as i32,
+        };
+        if role == KeyRole::Control && transfer_mode != TransferMode::Rotate as i32 {
+            offers.skipped.push(Skipped {
+                role: name,
+                reason: format!(
+                    "a transfer offer in the mode {} is pending for it, which this command does \
+                     not accept: use `x identity transfer accept {}` (X-46)",
+                    TransferMode::try_from(transfer_mode)
+                        .unwrap_or_default()
+                        .as_str_name(),
+                    request.name
+                ),
+            });
+            continue;
+        }
+
         offers.accepted.push(Accepted {
             role: name.name(),
             message: MsgAcceptKey {
                 key: key.clone(),
                 name: request.name.clone(),
                 role: role as i32,
+                transfer_mode,
+                refund_address: match role {
+                    KeyRole::Control => identity.pending_control_refund.clone(),
+                    _ => String::new(),
+                },
+                ..Default::default()
             },
         });
     }

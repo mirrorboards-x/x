@@ -44,10 +44,11 @@
 //!   still pending; and a transaction broadcast and not seen in a block keeps its
 //!   `tx_not_included`, saying that the identity or the acceptance may be in a block;
 //! - `identity key accept` accepts an active offer, a control offer, and both in one
-//!   transaction, the active first; it skips an offer the chain would refuse, with the reason,
-//!   so that offer no longer blocks the other: one whose issuer no longer controls the identity,
-//!   and an active offer to a key that is the active key of another identity; without an offer
-//!   the chain would accept it is `key_offer_not_found`, listing the reasons;
+//!   transaction, the active first; it skips an offer with the reason, so that offer no longer
+//!   blocks the other: one whose issuer no longer controls the identity, an active offer to a key
+//!   that is the active key of another identity, and a control offer in the mode `WHOLE` or
+//!   `IDENTITY`, which `x identity transfer accept` accepts (X-46); without an offer this command
+//!   accepts it is `key_offer_not_found`, listing the reasons;
 //! - `identity key replace` funds the new key in a first transaction and replaces the key of the
 //!   role in a second of several signers, the controller first: for the active role with
 //!   `--replaced-key` the new key gives the delegations x gives of the current active key again,
@@ -66,7 +67,7 @@ use std::cell::RefCell;
 use std::rc::Rc;
 
 use async_trait::async_trait;
-use aura_chain_sdk::aura::identity::v1::KeyRole;
+use aura_chain_sdk::aura::identity::v1::TransferMode;
 use korea_core::neutral::CallError;
 use serde_json::{Value, json};
 use x_core::network::LOCALNET;
@@ -1550,8 +1551,10 @@ async fn a_key_offered_both_roles_accepts_both_in_one_transaction_the_active_fir
     let bob = substitute_public_key("bob").address();
     let control = substitute_public_key("delta-control").address();
     world.aura.add_identity("delta-team", &control, &control);
-    world.aura.offer_key("delta-team", KeyRole::Active, &bob);
-    world.aura.offer_key("delta-team", KeyRole::Control, &bob);
+    world.aura.offer_active_key("delta-team", &bob);
+    world
+        .aura
+        .offer_control_key("delta-team", &bob, TransferMode::Rotate, None, None);
     let flow = flow_on(&world);
 
     let accepted = flow
@@ -1595,15 +1598,15 @@ async fn an_offer_of_a_former_controller_is_key_offer_not_found() {
     let world = ExampleWorld::new();
     let control = substitute_public_key("delta-control").address();
     world.aura.add_identity("delta-team", &control, &control);
-    world.aura.offer_key(
+    world
+        .aura
+        .offer_active_key("delta-team", &substitute_public_key("bob").address());
+    world.aura.offer_control_key(
         "delta-team",
-        KeyRole::Active,
-        &substitute_public_key("bob").address(),
-    );
-    world.aura.offer_key(
-        "delta-team",
-        KeyRole::Control,
         &substitute_public_key("alice").address(),
+        TransferMode::Rotate,
+        None,
+        None,
     );
     let flow = flow_on(&world);
     flow.call(accept("delta-team", "alice", Consent::GivenInAdvance))
@@ -1632,15 +1635,19 @@ async fn a_stale_offer_is_skipped_and_the_valid_one_accepted() {
     let alice = substitute_public_key("alice").address();
     let bob = substitute_public_key("bob").address();
     world.aura.add_identity("delta-team", &control, &control);
-    world.aura.offer_key("delta-team", KeyRole::Active, &bob);
-    world.aura.offer_key("delta-team", KeyRole::Control, &alice);
+    world.aura.offer_active_key("delta-team", &bob);
+    world
+        .aura
+        .offer_control_key("delta-team", &alice, TransferMode::Rotate, None, None);
     let flow = flow_on(&world);
     flow.call(accept("delta-team", "alice", Consent::GivenInAdvance))
         .await
         .unwrap();
     // alice controls delta-team now, and offers bob its control key; bob's active offer is
     // delta-control's, a former controller's.
-    world.aura.offer_key("delta-team", KeyRole::Control, &bob);
+    world
+        .aura
+        .offer_control_key("delta-team", &bob, TransferMode::Rotate, None, None);
 
     let plan = flow
         .call(options(
@@ -1674,6 +1681,86 @@ async fn a_stale_offer_is_skipped_and_the_valid_one_accepted() {
     );
 }
 
+/// A control offer in the mode `WHOLE` or `IDENTITY` is accepted by `x identity transfer accept`
+/// (X-46), not by `identity key accept`: the plan skips it with that reason while the active
+/// offer is accepted, and nothing of the transfer is signed.
+#[scenario]
+async fn a_whole_offer_is_skipped_while_the_active_offer_is_accepted() {
+    let world = ExampleWorld::new();
+    let control = substitute_public_key("delta-control").address();
+    let bob = substitute_public_key("bob").address();
+    world.aura.add_identity("delta-team", &control, &control);
+    world.aura.offer_active_key("delta-team", &bob);
+    world
+        .aura
+        .offer_control_key("delta-team", &bob, TransferMode::Whole, None, None);
+    let flow = flow_on(&world);
+
+    let plan = flow
+        .call(options(
+            "identity.key.query.accept",
+            json!({"name": "delta-team"}),
+            Some("bob"),
+            Consent::NobodyToAsk,
+        ))
+        .await
+        .unwrap();
+    let accepted = flow
+        .call(accept("delta-team", "bob", Consent::GivenInAdvance))
+        .await
+        .unwrap();
+
+    assert_eq!(plan["roles"], json!(["active"]));
+    assert_eq!(plan["skipped"][0]["role"], json!("control"));
+    let reason = plan["skipped"][0]["reason"].as_str().unwrap();
+    assert!(reason.contains("WHOLE"), "{reason}");
+    assert!(
+        reason.contains("`x identity transfer accept delta-team`"),
+        "{reason}"
+    );
+    assert_eq!(accepted["roles"], json!(["active"]));
+    let shown = flow.call(show("delta-team")).await.unwrap();
+    assert_eq!(shown["identity"]["active_key"], json!(bob.to_string()));
+    assert_eq!(shown["identity"]["control_key"], json!(control.to_string()));
+    assert_eq!(
+        shown["identity"]["pending_control_key"],
+        json!(bob.to_string()),
+        "the transfer offer stays pending"
+    );
+}
+
+/// With only a `WHOLE` offer pending the command is `key_offer_not_found`, whose message does not
+/// say the identity offers no role: it says a transfer offer is pending and names the command.
+#[scenario]
+async fn a_whole_offer_alone_is_key_offer_not_found_with_the_reason() {
+    let world = ExampleWorld::new();
+    let control = substitute_public_key("delta-control").address();
+    let bob = substitute_public_key("bob").address();
+    world.aura.add_identity("delta-team", &control, &control);
+    world
+        .aura
+        .offer_control_key("delta-team", &bob, TransferMode::Whole, None, None);
+    let flow = flow_on(&world);
+
+    let refused = flow
+        .call(accept("delta-team", "bob", Consent::GivenInAdvance))
+        .await
+        .unwrap_err();
+
+    assert_eq!(refused.code, "key_offer_not_found");
+    assert!(
+        refused
+            .message
+            .contains("a transfer offer in the mode TRANSFER_MODE_WHOLE is pending")
+            && refused
+                .message
+                .contains("`x identity transfer accept delta-team`"),
+        "{refused:?}"
+    );
+    assert!(!refused.message.contains("offers"), "{refused:?}");
+    assert_eq!(changing_calls(&world), 0);
+}
+
 /// An active offer to a key that is the active key of another identity is one the chain would
 /// refuse (`key in use`): the plan skips it with its reason, so a valid control offer is still
 /// accepted, and without another offer the command is `key_offer_not_found` with the reason.
@@ -1688,10 +1775,12 @@ async fn an_active_offer_to_a_key_active_elsewhere_is_skipped() {
         &bob,
     );
     world.aura.add_identity("delta-team", &control, &control);
-    world.aura.offer_key("delta-team", KeyRole::Active, &bob);
+    world.aura.offer_active_key("delta-team", &bob);
     world.aura.add_identity("gamma-team", &control, &control);
-    world.aura.offer_key("gamma-team", KeyRole::Active, &bob);
-    world.aura.offer_key("gamma-team", KeyRole::Control, &bob);
+    world.aura.offer_active_key("gamma-team", &bob);
+    world
+        .aura
+        .offer_control_key("gamma-team", &bob, TransferMode::Rotate, None, None);
     let flow = flow_on(&world);
 
     let refused = flow
@@ -2167,6 +2256,11 @@ async fn a_control_key_s_replacement_is_signed_by_the_old_and_the_new_control_ke
 
     assert_eq!(plan["replacement_plan"]["signers"], json!(["alice", "bob"]));
     assert_eq!(plan["moved_grants"], json!([]));
+    let steps = plan["plan"]["steps"].to_string();
+    assert!(
+        steps.contains("the control key of `acme` in the transfer mode ROTATE"),
+        "the plan names the mode of the offer (ID-68): {steps}"
+    );
     let shown = flow.call(show("acme")).await.unwrap();
     let alice = substitute_public_key("alice").address().to_string();
     assert_eq!(
