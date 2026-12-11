@@ -204,6 +204,7 @@ fn a_call_that_outlives_the_closing_time_ends_with_engine_stopped() {
             simple: SimplePorts {
                 network: ports.network,
                 clock: ports.clock,
+                randomness: ports.randomness,
                 signer: Rc::new(SignerThatNeverAnswers { asked }),
             },
             networks: world.networks(),

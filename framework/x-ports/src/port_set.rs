@@ -39,12 +39,14 @@ use self::failures::CALL_ENDED;
 use crate::chain::{Chain, ChainLimits, ChainRead};
 use crate::clock::Clock;
 use crate::network::{CallNetwork, CallNetworkRead, Network, NetworkRead};
+use crate::randomness::Randomness;
 use crate::signer::{Signer, SignerRead};
 
 /// What a host implements, in the full versions; the reading ones are the same values.
 pub struct SimplePorts {
     pub network: Rc<dyn Network>,
     pub clock: Arc<dyn Clock>,
+    pub randomness: Arc<dyn Randomness>,
     pub signer: Rc<dyn Signer>,
 }
 
@@ -53,6 +55,7 @@ pub struct SimplePorts {
 pub struct PortSet {
     network: Rc<dyn Network>,
     clock: Arc<dyn Clock>,
+    randomness: Arc<dyn Randomness>,
     signer: Rc<dyn Signer>,
     limits: ChainLimits,
     /// The chain id each node answered with, by the node's RPC address: read once per port set,
@@ -140,6 +143,7 @@ impl BoundCall {
 pub struct CallPorts {
     pub network: Rc<CallNetwork>,
     pub clock: Arc<dyn Clock>,
+    pub randomness: Arc<dyn Randomness>,
     pub signer: Rc<dyn SignerRead>,
     pub chain: Rc<Chain>,
 }
@@ -150,6 +154,7 @@ pub struct CallPorts {
 pub struct CallPortsRead {
     pub network: Rc<CallNetworkRead>,
     pub clock: Arc<dyn Clock>,
+    pub randomness: Arc<dyn Randomness>,
     pub signer: Rc<dyn SignerRead>,
     pub chain: Rc<ChainRead>,
 }
@@ -165,6 +170,7 @@ impl PortSet {
         Self {
             network: simple.network,
             clock: simple.clock,
+            randomness: simple.randomness,
             signer: simple.signer,
             limits,
             node_chain_ids: Rc::new(RefCell::new(BTreeMap::new())),
@@ -204,6 +210,7 @@ impl PortSet {
         let ports = CallPorts {
             network: Rc::new(network),
             clock: self.clock.clone(),
+            randomness: self.randomness.clone(),
             signer: self.signer(),
             chain: Rc::new(chain),
         };
@@ -218,6 +225,7 @@ impl CallPorts {
         CallPortsRead {
             network: self.network.reading(),
             clock: self.clock.clone(),
+            randomness: self.randomness.clone(),
             signer: self.signer.clone(),
             chain: self.chain.reading(),
         }

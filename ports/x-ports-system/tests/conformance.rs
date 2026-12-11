@@ -1,5 +1,5 @@
-//! The system's network and clock pass the conformance suites of their ports (decision X-18).
-//! The network talks to the local test server of `x-ports-conformance`.
+//! The system's network, clock and randomness pass the conformance suites of their ports
+//! (decision X-18). The network talks to the local test server of `x-ports-conformance`.
 
 use std::rc::Rc;
 use std::sync::Arc;
@@ -8,12 +8,14 @@ use std::time::{Duration, Instant};
 use async_trait::async_trait;
 use x_ports::clock::Clock;
 use x_ports::network::Network;
+use x_ports::randomness::Randomness;
 use x_ports_conformance::clock::{ClockUnderTest, check_clock};
 use x_ports_conformance::network::{
     ANSWER_LIMIT_BYTES, NetworkUnderTest, ReceivedCall, TestEndpoint, check_network,
 };
+use x_ports_conformance::randomness::{RandomnessUnderTest, check_randomness};
 use x_ports_conformance::test_server::TestServer;
-use x_ports_system::{SystemClock, SystemNetwork, SystemNetworkOptions};
+use x_ports_system::{SystemClock, SystemNetwork, SystemNetworkOptions, SystemRandomness};
 
 struct SystemClockUnderTest;
 
@@ -74,4 +76,21 @@ async fn the_system_network_conforms() {
     };
 
     check_network(&mut under_test).await.unwrap();
+}
+
+struct SystemRandomnessUnderTest;
+
+impl RandomnessUnderTest for SystemRandomnessUnderTest {
+    fn randomness(&mut self) -> Arc<dyn Randomness> {
+        Arc::new(SystemRandomness::new())
+    }
+
+    fn seeded(&mut self, _seed: u64) -> Option<Arc<dyn Randomness>> {
+        None
+    }
+}
+
+#[test]
+fn the_system_randomness_conforms() {
+    check_randomness(&mut SystemRandomnessUnderTest).unwrap();
 }

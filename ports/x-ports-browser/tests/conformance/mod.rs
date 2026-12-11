@@ -10,11 +10,13 @@ use std::time::Duration;
 use async_trait::async_trait;
 use x_ports::clock::Clock;
 use x_ports::network::Network;
-use x_ports_browser::{BrowserClock, BrowserNetwork, BrowserNetworkOptions};
+use x_ports::randomness::Randomness;
+use x_ports_browser::{BrowserClock, BrowserNetwork, BrowserNetworkOptions, BrowserRandomness};
 use x_ports_conformance::clock::{ClockUnderTest, check_clock};
 use x_ports_conformance::network::{
     ANSWER_LIMIT_BYTES, NetworkUnderTest, ReceivedCall, TestEndpoint, check_network,
 };
+use x_ports_conformance::randomness::{RandomnessUnderTest, check_randomness};
 use x_ports_conformance::test_server_control::TestServerControl;
 
 /// The test server's address, given at build time by `bin/test-browser-conformance.sh`.
@@ -91,4 +93,20 @@ pub async fn the_browser_network_conforms() {
     };
 
     check_network(&mut under_test).await.unwrap();
+}
+
+struct BrowserRandomnessUnderTest;
+
+impl RandomnessUnderTest for BrowserRandomnessUnderTest {
+    fn randomness(&mut self) -> Arc<dyn Randomness> {
+        Arc::new(BrowserRandomness::new())
+    }
+
+    fn seeded(&mut self, _seed: u64) -> Option<Arc<dyn Randomness>> {
+        None
+    }
+}
+
+pub fn the_browser_randomness_conforms() {
+    check_randomness(&mut BrowserRandomnessUnderTest).unwrap();
 }

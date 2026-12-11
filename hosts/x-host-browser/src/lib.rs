@@ -7,10 +7,11 @@
 //! engine.cancel(JSON.stringify({cancel: {id: 1}}));
 //! ```
 //!
-//! [`BrowserEngine`] (`Engine` in JavaScript) builds the browser's network and clock, the signer
-//! that holds no key (the vault comes later) and the networks the page gives, mounts the routers
-//! of [`with_the_browsers_routers`] and hands every message to the engine as it is. It runs on
-//! the event loop of the window or worker that loaded it; nothing in it blocks.
+//! [`BrowserEngine`] (`Engine` in JavaScript) builds the browser's network, clock and
+//! randomness, the signer that holds no key (the vault comes later) and the networks the page
+//! gives, mounts the routers of [`with_the_browsers_routers`] and hands every message to the
+//! engine as it is. It runs on the event loop of the window or worker that loaded it; nothing
+//! in it blocks.
 
 #![forbid(unsafe_code)]
 
@@ -23,7 +24,7 @@ use x_engine::{Engine, networks_of_json};
 use x_flow::CallFlow;
 use x_ports::port_set::SimplePorts;
 use x_ports::signer::NoSigner;
-use x_ports_browser::{BrowserClock, BrowserNetwork, BrowserNetworkOptions};
+use x_ports_browser::{BrowserClock, BrowserNetwork, BrowserNetworkOptions, BrowserRandomness};
 use x_router_account::XAccountRouter;
 use x_router_chain::XChainRouter;
 use x_router_grant::XGrantRouter;
@@ -77,6 +78,7 @@ impl BrowserEngine {
         let simple = SimplePorts {
             network: Rc::new(BrowserNetwork::new(BrowserNetworkOptions::default())),
             clock: Arc::new(BrowserClock::new()),
+            randomness: Arc::new(BrowserRandomness::new()),
             signer: Rc::new(NoSigner),
         };
 

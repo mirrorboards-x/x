@@ -1,6 +1,7 @@
-# The simple ports of a browser (x-spec, chapter "Porty"): the network over `fetch` and the
-# clock over `Date.now` and `performance.now`, for wasm32-unknown-unknown. They reach the
-# browser through the global scope, so they run in a window, in a worker and under Node alike.
+# The simple ports of a browser (x-spec, chapter "Porty"): the network over `fetch`, the clock
+# over `Date.now` and `performance.now` and the randomness over `crypto.getRandomValues`, for
+# wasm32-unknown-unknown. They reach the browser through the global scope, so they run in a
+# window, in a worker and under Node alike.
 # The browser has no signer yet: the vault comes later as one.
 [package]
 name = "x-ports-browser"
@@ -24,6 +25,7 @@ wasm-bindgen-futures = "0.4"
 web-sys = { version = "0.3", features = [
     "AbortController",
     "AbortSignal",
+    "Crypto",
     "Headers",
     "Performance",
     "ReadableStream",

@@ -22,7 +22,7 @@ use x_engine::{Engine, networks_of_json};
 use x_flow::CallFlow;
 use x_ports::port_set::SimplePorts;
 use x_ports::signer::NoSigner;
-use x_ports_system::{SystemClock, SystemNetwork, SystemNetworkOptions};
+use x_ports_system::{SystemClock, SystemNetwork, SystemNetworkOptions, SystemRandomness};
 
 use crate::with_the_apps_routers;
 
@@ -74,6 +74,7 @@ impl FlutterEngine {
                 simple: SimplePorts {
                     network: Rc::new(network),
                     clock: Arc::new(SystemClock::new()),
+                    randomness: Arc::new(SystemRandomness::new()),
                     signer: Rc::new(NoSigner),
                 },
                 networks,

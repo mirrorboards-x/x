@@ -27,6 +27,7 @@ use crate::aura::SubstituteAura;
 use crate::chain_node::{NodeAccount, SubstituteNode};
 use crate::clock::SteeredClock;
 use crate::network::SubstituteNetwork;
+use crate::randomness::SeededRandomness;
 use crate::signer::{SubstituteSigner, substitute_public_key};
 
 /// The substitute ports and the chain behind them, in the state of the examples.
@@ -35,12 +36,16 @@ pub struct ExampleWorld {
     pub node: Rc<SubstituteNode>,
     pub aura: SubstituteAura,
     pub clock: SteeredClock,
+    pub randomness: Arc<SeededRandomness>,
     pub signer: Rc<SubstituteSigner>,
 }
 
 impl ExampleWorld {
     /// The network every example is called on.
     pub const NETWORK: &'static str = LOCALNET;
+
+    /// The seed of the world's randomness.
+    pub const RANDOMNESS_SEED: u64 = 1;
 
     /// The key every example that takes one acts with.
     pub const KEY: &'static str = "alice";
@@ -103,6 +108,7 @@ impl ExampleWorld {
             node,
             aura,
             clock,
+            randomness: Arc::new(SeededRandomness::new(Self::RANDOMNESS_SEED)),
             signer: Rc::new(SubstituteSigner::with_keys(&["alice", "bob"]).delegating(
                 Self::DELEGATED_KEY,
                 Delegation {
@@ -118,6 +124,7 @@ impl ExampleWorld {
         SimplePorts {
             network: self.network.clone(),
             clock: Arc::new(self.clock.clone()),
+            randomness: self.randomness.clone(),
             signer: self.signer.clone(),
         }
     }

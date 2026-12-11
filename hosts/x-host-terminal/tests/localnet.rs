@@ -42,7 +42,7 @@ use x_ports::chain::{ChainRead, QueryMethod, Submitted, TxMessage};
 use x_ports::port_set::{CallBinding, CallLife, CallPorts, PortSet, SimplePorts};
 use x_ports_substitute::SubstituteSigner;
 use x_ports_substitute::signer::substitute_public_key;
-use x_ports_system::{SystemClock, SystemNetwork, SystemNetworkOptions};
+use x_ports_system::{SystemClock, SystemNetwork, SystemNetworkOptions, SystemRandomness};
 
 const VALIDATOR: &str = "ax-aura-local-1-validator-0";
 
@@ -233,6 +233,7 @@ async fn on_the_localnet() {
     let port_set = PortSet::new(SimplePorts {
         network: Rc::new(SystemNetwork::new(SystemNetworkOptions::default()).unwrap()),
         clock: Arc::new(SystemClock::new()),
+        randomness: Arc::new(SystemRandomness::new()),
         signer,
     });
     eprintln!("keys {active}, {other} and {delegated}; identity {identity}");
@@ -466,6 +467,7 @@ async fn grants_and_a_replacement() {
         SimplePorts {
             network: Rc::new(SystemNetwork::new(SystemNetworkOptions::default()).unwrap()),
             clock: Arc::new(SystemClock::new()),
+            randomness: Arc::new(SystemRandomness::new()),
             signer,
         },
         Network::built_in_networks(),

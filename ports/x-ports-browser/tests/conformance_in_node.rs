@@ -16,3 +16,8 @@ fn the_browser_clock_conforms_in_node() {
 async fn the_browser_network_conforms_in_node() {
     conformance::the_browser_network_conforms().await;
 }
+
+#[wasm_bindgen_test]
+fn the_browser_randomness_conforms_in_node() {
+    conformance::the_browser_randomness_conforms();
+}

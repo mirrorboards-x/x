@@ -134,6 +134,10 @@ pub const TESTS: &[ListedTest] = &[
                 file: "ports/x-ports-system/tests/conformance.rs",
                 name: "the_system_network_conforms",
             },
+            Place::Test {
+                file: "ports/x-ports-system/tests/conformance.rs",
+                name: "the_system_randomness_conforms",
+            },
             Place::Scenario {
                 file: "framework/x-ports-substitute/tests/conformance.rs",
                 name: "the_steered_clock_conforms",
@@ -141,6 +145,10 @@ pub const TESTS: &[ListedTest] = &[
             Place::Scenario {
                 file: "framework/x-ports-substitute/tests/conformance.rs",
                 name: "the_substitute_network_conforms",
+            },
+            Place::Scenario {
+                file: "framework/x-ports-substitute/tests/conformance.rs",
+                name: "the_seeded_randomness_conforms",
             },
             Place::Test {
                 file: "ports/x-ports-delegated-key/tests/conformance.rs",
@@ -172,12 +180,20 @@ pub const TESTS: &[ListedTest] = &[
                 name: "the_browser_network_conforms_in_a_window",
             },
             Place::Test {
+                file: "ports/x-ports-browser/tests/conformance_in_window.rs",
+                name: "the_browser_randomness_conforms_in_a_window",
+            },
+            Place::Test {
                 file: "ports/x-ports-browser/tests/conformance_in_worker.rs",
                 name: "the_browser_clock_conforms_in_a_worker",
             },
             Place::Test {
                 file: "ports/x-ports-browser/tests/conformance_in_worker.rs",
                 name: "the_browser_network_conforms_in_a_worker",
+            },
+            Place::Test {
+                file: "ports/x-ports-browser/tests/conformance_in_worker.rs",
+                name: "the_browser_randomness_conforms_in_a_worker",
             },
             Place::Script {
                 file: "bin/test-browser-conformance.sh",
@@ -786,6 +802,43 @@ pub const TESTS: &[ListedTest] = &[
             Place::Test {
                 file: "hosts/x-host-terminal/tests/process.rs",
                 name: "the_terminal_signs_with_the_delegated_key_s_file_alone",
+            },
+        ],
+    },
+    ListedTest {
+        number: 22,
+        sentence: "Zestaw zgodności losowości przechodzi każda implementacja portu, także \
+                   przeglądarkowa w oknie i w workerze, a odrzuca generator, który zawodzi, \
+                   oddaje złą liczbę bajtów, te same bajty dwa razy, zera w ogonie dużego \
+                   losowania albo stałe ziarno udające prawdziwy generator; zastępcza z ziarna \
+                   daje te same bajty dla tego samego ziarna, inne dla innego i ten sam strumień \
+                   niezależnie od cięcia na losowania.",
+        level: 2,
+        decisions: &["X-35", "X-18"],
+        places: &[
+            Place::Test {
+                file: "ports/x-ports-system/tests/conformance.rs",
+                name: "the_system_randomness_conforms",
+            },
+            Place::Scenario {
+                file: "framework/x-ports-substitute/tests/conformance.rs",
+                name: "the_seeded_randomness_conforms",
+            },
+            Place::Scenario {
+                file: "framework/x-ports-substitute/tests/conformance.rs",
+                name: "the_seeded_stream_is_the_same_however_it_is_drawn",
+            },
+            Place::Scenario {
+                file: "framework/x-ports-substitute/tests/conformance.rs",
+                name: "a_generator_that_breaks_a_promise_fails_the_suite",
+            },
+            Place::Test {
+                file: "ports/x-ports-browser/tests/conformance_in_window.rs",
+                name: "the_browser_randomness_conforms_in_a_window",
+            },
+            Place::Test {
+                file: "ports/x-ports-browser/tests/conformance_in_worker.rs",
+                name: "the_browser_randomness_conforms_in_a_worker",
             },
         ],
     },

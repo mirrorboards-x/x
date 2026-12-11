@@ -12,6 +12,10 @@ pub trait Clock {
     fn now(&self) -> u64;
 }
 
+pub trait Randomness {
+    fn bytes(&self, length: usize) -> Vec<u8>;
+}
+
 pub trait SignerRead {
     fn keys(&self) -> Vec<String>;
 }

@@ -53,7 +53,8 @@ read them: help, `x version` and `x completion` work without `HOME` and with a b
 Cargo.toml rust-toolchain.toml rustfmt.toml clippy.toml deny.toml
 framework/
   x-core/               call context, network as data, keys and addresses, effects, errors
-  x-ports/              network, clock and signer ports; the chain port over CometBFT RPC
+  x-ports/              network, clock, randomness and signer ports; the chain port over
+                        CometBFT RPC
   x-flow/               the one call flow
   x-engine/             the engine of the browser and Flutter: the flow behind JSON messages
   x-ports-substitute/   substitute ports and the world of the examples, for tests
@@ -66,8 +67,9 @@ routers/
                         grant
   clippy.toml           the lists of decision X-8 for the routers
 ports/
-  x-ports-system/       network (reqwest, rustls) and clock of the operating system
-  x-ports-browser/      network (fetch) and clock of a browser, in a window, a worker or Node
+  x-ports-system/       network (reqwest, rustls), clock and randomness of the operating system
+  x-ports-browser/      network (fetch), clock and randomness of a browser, in a window, a
+                        worker or Node
   x-ports-localnet-keys/  the localnet keys, for tests only (cargo feature localnet-keys)
   x-ports-xvault/       the vault xvault over its daemon's socket, and the terminal's two
                         sources of keys: the vault and the localnet keys

@@ -19,6 +19,7 @@ use x_flow::{CallFlow, CallOptions, Consent, ConsentAnswer, PersonAtHost, WhoAct
 use x_ports::clock::Clock;
 use x_ports::network::Network as NetworkPort;
 use x_ports::port_set::SimplePorts;
+use x_ports::randomness::Randomness;
 use x_ports::signer::{NoSigner, Signer};
 
 use crate::command_line::{Call, CommandLine, Parsed, UsageError, value_of_text};
@@ -34,6 +35,7 @@ use crate::with_the_terminals_routers;
 pub struct TerminalHost {
     pub network: Rc<dyn NetworkPort>,
     pub clock: Arc<dyn Clock>,
+    pub randomness: Arc<dyn Randomness>,
     /// Reads the configuration and the data of the host: the networks it knows and the signer.
     pub configure: Box<dyn Fn() -> Result<Configuration, String>>,
 }
@@ -51,6 +53,7 @@ impl TerminalHost {
         let ports = SimplePorts {
             network: self.network.clone(),
             clock: self.clock.clone(),
+            randomness: self.randomness.clone(),
             signer: Rc::new(NoSigner),
         };
 
@@ -63,6 +66,7 @@ impl TerminalHost {
         let ports = SimplePorts {
             network: self.network.clone(),
             clock: self.clock.clone(),
+            randomness: self.randomness.clone(),
             signer,
         };
 

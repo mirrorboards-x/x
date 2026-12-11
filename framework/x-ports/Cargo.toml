@@ -1,6 +1,6 @@
-# The interfaces of the simple ports (network, clock, signer) and the composed chain port, which
-# the framework builds once from the simple ones (x-spec, chapters "Porty", "Łańcuch" and
-# "Podpis"; decisions X-6, X-7, X-9, X-12).
+# The interfaces of the simple ports (network, clock, randomness, signer) and the composed chain
+# port, which the framework builds once from the simple ones (x-spec, chapters "Porty", "Łańcuch"
+# and "Podpis"; decisions X-6, X-7, X-9, X-12).
 [package]
 name = "x-ports"
 version.workspace = true

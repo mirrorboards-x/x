@@ -19,6 +19,7 @@
 pub mod clock;
 pub mod network;
 mod promises;
+pub mod randomness;
 pub mod signer;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod test_server;

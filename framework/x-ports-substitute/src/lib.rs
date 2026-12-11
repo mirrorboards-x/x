@@ -1,6 +1,6 @@
 //! The substitute ports of `x` (x-spec, "Porty zastępcze"): what a test runs a router on
-//! instead of the real network, clock and signer. A test of a router touches no real network,
-//! disk or clock (decision X-19).
+//! instead of the real network, clock, randomness and signer. A test of a router touches no real
+//! network, disk or clock (decision X-19) and no real randomness (decision X-35).
 //!
 //! - [`SubstituteNetwork`]: answers by script, through the servers a test places at addresses,
 //!   and records every call;
@@ -8,6 +8,7 @@
 //!   `abci_query` by path, `broadcast_tx_sync` and `tx`, and state the test sets;
 //! - [`SubstituteAura`]: the identity and service modules of Aura on that node, in memory;
 //! - [`SteeredClock`]: a clock the test moves, which the network's pauses move too;
+//! - [`SeededRandomness`]: a generator whose bytes the test's seed fixes;
 //! - [`SubstituteSigner`]: a signer with fixed test keys.
 //!
 //! [`ExampleWorld`] puts them together into the one state every example of the routers
@@ -24,6 +25,7 @@ pub mod chain_node;
 pub mod clock;
 pub mod example_world;
 pub mod network;
+pub mod randomness;
 pub mod signer;
 
 pub use aura::SubstituteAura;
@@ -31,4 +33,5 @@ pub use chain_node::SubstituteNode;
 pub use clock::SteeredClock;
 pub use example_world::ExampleWorld;
 pub use network::{SubstituteNetwork, SubstituteServer};
+pub use randomness::SeededRandomness;
 pub use signer::SubstituteSigner;

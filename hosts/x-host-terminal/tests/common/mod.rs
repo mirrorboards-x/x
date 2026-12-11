@@ -101,6 +101,7 @@ pub fn host_configured_by(
     TerminalHost {
         network: ports.network,
         clock: ports.clock,
+        randomness: ports.randomness,
         configure,
     }
 }

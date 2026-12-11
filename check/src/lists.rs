@@ -129,6 +129,10 @@ pub const PORTS: &[Port] = &[
         suite: "check_clock",
     },
     Port {
+        traits: &["Randomness"],
+        suite: "check_randomness",
+    },
+    Port {
         traits: &["SignerRead", "Signer"],
         suite: "check_signer",
     },

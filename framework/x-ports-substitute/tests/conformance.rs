@@ -9,12 +9,15 @@ use async_trait::async_trait;
 use x_core::{Failure, KeyLabel};
 use x_ports::clock::Clock;
 use x_ports::network::{HttpAnswer, Network};
+use x_ports::randomness::Randomness;
+use x_ports::randomness::failures::RANDOMNESS_FAILED;
 use x_ports::signer::{Approval, Approved, KeyInfo, Signer, SignerRead, SignsFor};
 use x_ports_conformance::clock::{ClockUnderTest, check_clock};
 use x_ports_conformance::network::{NetworkUnderTest, ReceivedCall, TestEndpoint, check_network};
+use x_ports_conformance::randomness::{RandomnessUnderTest, check_randomness};
 use x_ports_conformance::signer::{SignerUnderTest, check_signer};
 use x_ports_substitute::network::ServerAnswer;
-use x_ports_substitute::{SteeredClock, SubstituteNetwork, SubstituteSigner};
+use x_ports_substitute::{SeededRandomness, SteeredClock, SubstituteNetwork, SubstituteSigner};
 use x_scenario::scenario;
 
 struct SteeredClockUnderTest {
@@ -118,6 +121,144 @@ async fn the_substitute_network_conforms() {
     check_network(&mut substitute_network_under_test())
         .await
         .unwrap();
+}
+
+struct SeededRandomnessUnderTest;
+
+impl RandomnessUnderTest for SeededRandomnessUnderTest {
+    fn randomness(&mut self) -> Arc<dyn Randomness> {
+        Arc::new(SeededRandomness::new(1))
+    }
+
+    fn seeded(&mut self, seed: u64) -> Option<Arc<dyn Randomness>> {
+        Some(Arc::new(SeededRandomness::new(seed)))
+    }
+}
+
+#[scenario]
+fn the_seeded_randomness_conforms() {
+    check_randomness(&mut SeededRandomnessUnderTest).unwrap();
+}
+
+/// The seeded stream does not depend on how it is cut into draws.
+#[scenario]
+fn the_seeded_stream_is_the_same_however_it_is_drawn() {
+    let whole = SeededRandomness::new(7).bytes(100).unwrap();
+    let cut = SeededRandomness::new(7);
+    let mut pieces = cut.bytes(31).unwrap();
+    pieces.extend(cut.bytes(0).unwrap());
+    pieces.extend(cut.bytes(33).unwrap());
+    pieces.extend(cut.bytes(36).unwrap());
+
+    assert_eq!(whole, pieces);
+}
+
+/// How a broken generator breaks its promises.
+#[derive(Clone, Copy)]
+enum Fault {
+    /// A byte short of what is asked for.
+    ShortByOne,
+    /// Zeros of the right length.
+    OnlyZeros,
+    /// Real bytes for the first 64 KiB of a draw and zeros after them.
+    ZeroTail,
+    /// No bytes: the generator fails.
+    Fails,
+    /// The same bytes in every generator, as a seeded one gives, posing as a real generator.
+    FixedSeedPosingAsReal,
+}
+
+struct FaultyGenerator {
+    fault: Fault,
+    inner: SeededRandomness,
+}
+
+impl Randomness for FaultyGenerator {
+    fn bytes(&self, length: usize) -> Result<Vec<u8>, Failure> {
+        if matches!(self.fault, Fault::Fails) {
+            return Err(RANDOMNESS_FAILED.failure("the generator is broken"));
+        }
+        let mut bytes = self.inner.bytes(length)?;
+        match self.fault {
+            Fault::ShortByOne => bytes.truncate(length.saturating_sub(1)),
+            Fault::OnlyZeros => bytes.fill(0),
+            Fault::ZeroTail => bytes.iter_mut().skip(65_536).for_each(|byte| *byte = 0),
+            Fault::Fails | Fault::FixedSeedPosingAsReal => {}
+        }
+
+        Ok(bytes)
+    }
+}
+
+/// Opens faulty generators; each is fresh and unlike the others, except that of a fixed seed.
+struct FaultyUnderTest {
+    fault: Fault,
+    opened: u64,
+}
+
+impl RandomnessUnderTest for FaultyUnderTest {
+    fn randomness(&mut self) -> Arc<dyn Randomness> {
+        self.opened += 1;
+        let seed = match self.fault {
+            Fault::FixedSeedPosingAsReal => 1,
+            _ => self.opened,
+        };
+
+        Arc::new(FaultyGenerator {
+            fault: self.fault,
+            inner: SeededRandomness::new(seed),
+        })
+    }
+
+    fn seeded(&mut self, _seed: u64) -> Option<Arc<dyn Randomness>> {
+        None
+    }
+}
+
+/// A generator that breaks a promise fails the suite, and names the promises it broke.
+#[scenario]
+fn a_generator_that_breaks_a_promise_fails_the_suite() {
+    for (fault, promises) in [
+        (
+            Fault::ShortByOne,
+            &["the_length_asked_for_is_the_length_given"][..],
+        ),
+        (
+            Fault::OnlyZeros,
+            &[
+                "two_draws_differ",
+                "no_block_of_a_large_draw_is_all_zeros",
+                "two_fresh_generators_differ",
+            ][..],
+        ),
+        (
+            Fault::Fails,
+            &[
+                "the_length_asked_for_is_the_length_given",
+                "two_draws_differ",
+                "no_block_of_a_large_draw_is_all_zeros",
+                "two_fresh_generators_differ",
+            ][..],
+        ),
+        (
+            Fault::ZeroTail,
+            &["no_block_of_a_large_draw_is_all_zeros"][..],
+        ),
+        (
+            Fault::FixedSeedPosingAsReal,
+            &["two_fresh_generators_differ"][..],
+        ),
+    ] {
+        let broken = check_randomness(&mut FaultyUnderTest { fault, opened: 0 })
+            .expect_err("the suite passed a broken generator");
+        let named: Vec<&str> = broken
+            .broken
+            .iter()
+            .map(|promise| promise.promise)
+            .collect();
+
+        assert_eq!(named, promises, "{broken:?}");
+    }
 }
 
 /// The substitute signer whose key `alice` signs for `signs_for`.

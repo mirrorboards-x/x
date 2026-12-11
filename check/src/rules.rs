@@ -195,7 +195,7 @@ pub const RULES: &[Rule] = &[
     Rule {
         number: 12,
         sentence: "Cechy portów w `x-ports` pochodzą z zamkniętej listy (`NetworkRead`, \
-                   `Network`, `Clock`, `SignerRead`, `Signer`); inna publiczna cecha \
+                   `Network`, `Clock`, `Randomness`, `SignerRead`, `Signer`); inna publiczna cecha \
                    `x-ports`, którą implementuje host albo implementacja portów, jest odrzucana.",
         decisions: &["X-6"],
         fix: "a new port needs a decision in x-spec's chapter on ports, its interface, an \

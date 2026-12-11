@@ -1,6 +1,6 @@
-//! The program `x`: the terminal host. It catches Ctrl-C, starts the system's network and clock
-//! and runs one command; the configuration and the data are read only by a command that needs
-//! them (x-spec, "Terminal").
+//! The program `x`: the terminal host. It catches Ctrl-C, starts the system's network, clock and
+//! randomness and runs one command; the configuration and the data are read only by a command
+//! that needs them (x-spec, "Terminal").
 
 use std::process::ExitCode;
 use std::rc::Rc;
@@ -13,7 +13,7 @@ use x_host_terminal::show::ExitStatus;
 use x_host_terminal::terminal::{Terminal, cancel_on_interrupt};
 use x_ports::signer::Signer;
 use x_ports_delegated_key::DelegatedKeyFileSigner;
-use x_ports_system::{SystemClock, SystemNetwork, SystemNetworkOptions};
+use x_ports_system::{SystemClock, SystemNetwork, SystemNetworkOptions, SystemRandomness};
 use x_ports_xvault::XvaultSigner;
 use xvault_client::Client;
 
@@ -54,6 +54,7 @@ fn main() -> ExitCode {
     let host = TerminalHost {
         network: Rc::new(network),
         clock: Arc::new(SystemClock::new()),
+        randomness: Arc::new(SystemRandomness::new()),
         configure: Box::new(configuration),
     };
 
