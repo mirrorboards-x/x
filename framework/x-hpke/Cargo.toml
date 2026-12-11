@@ -1,0 +1,38 @@
+# HPKE (RFC 9180) in base mode with the one suite x speaks: DHKEM(X25519, HKDF-SHA256),
+# HKDF-SHA256 and ChaCha20-Poly1305, one Seal or Open with sequence number 0 (the suite of XS-28
+# and of `SealedValue`, SE-6). Pure computation: no port and no randomness of its own, the
+# caller gives the ephemeral key material.
+[package]
+name = "x-hpke"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+# The AEAD of the suite. `default-features = false` keeps `getrandom` out of the build (the
+# defaults read the system's randomness; R-21 forbids that in the framework, but it reads only the
+# direct dependencies, so this line is the protection). `zeroize` wipes the cipher's key on drop.
+chacha20poly1305 = { version = "0.11", default-features = false, features = ["alloc", "zeroize"] }
+# X25519 is the multiplication of a Montgomery point by a clamped scalar.
+curve25519-dalek = { version = "5", default-features = false, features = ["zeroize"] }
+# The KDF of the suite. `zeroize` of sha2 wipes the state of the HMAC the KDF keeps.
+hkdf = { version = "0.13", default-features = false }
+sha2 = { version = "0.11", default-features = false, features = ["zeroize"] }
+# The all-zero shared secret is recognised in constant time.
+subtle = { version = "2", default-features = false }
+# Secret key material is wiped when it is dropped.
+zeroize = { version = "1", default-features = false }
+
+[dev-dependencies]
+hex = "0.4"
+# An independent implementation for the interoperability test (rust-hpke).
+hpke = { version = "0.15", default-features = false, features = ["alloc", "chacha", "x25519"] }
+rand_core = { version = "0.10", default-features = false }
+x-scenario = { path = "../x-scenario" }
+
+[target.'cfg(target_arch = "wasm32")'.dev-dependencies]
+wasm-bindgen-test = "0.3"

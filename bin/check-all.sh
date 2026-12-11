@@ -53,6 +53,7 @@ echo "== scenarios natively and as WASM"
 bin/test-scenarios.sh framework/x-ports chain signers
 bin/test-scenarios.sh framework/x-ports-substitute conformance node
 bin/test-scenarios.sh framework/x-engine protocol
+bin/test-scenarios.sh framework/x-hpke rfc9180_vectors
 bin/test-scenarios.sh hosts/x-host-browser engine
 for ROUTER in routers/*/; do
   bin/test-scenarios.sh "${ROUTER%/}"

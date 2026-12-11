@@ -87,6 +87,7 @@ pub fn router_type(scope: &str) -> String {
 /// no host's work, Korea, aura-chain-sdk and the short list of crates without surroundings.
 pub const ROUTER_DEPENDENCIES: &[&str] = &[
     "x-core",
+    "x-hpke",
     "x-ports",
     "korea-core",
     "aura-chain-sdk",
