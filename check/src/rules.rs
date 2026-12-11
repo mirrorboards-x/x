@@ -234,8 +234,9 @@ pub const RULES: &[Rule] = &[
     },
     Rule {
         number: 16,
-        sentence: "Każdy test z listy istnieje w swoim miejscu, a każda decyzja, którą wymusza \
-                   test, nazywa co najmniej jeden test z listy.",
+        sentence: "Każdy test z listy istnieje w swoim miejscu, a każda zbudowana decyzja, którą \
+                   wymusza test, nazywa co najmniej jeden test z listy; decyzja z etapem budowy \
+                   (`stage`) nazywa test dopiero po zbudowaniu.",
         decisions: &["X-20"],
         fix: "keep check/src/tests.rs, the tests and x-spec in step",
         check: Check::TheLists,
