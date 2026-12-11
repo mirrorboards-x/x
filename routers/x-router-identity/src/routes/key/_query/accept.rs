@@ -102,7 +102,10 @@ pub(crate) async fn planned(
 /// The plan of `identity key accept`: the offers the identity makes to the acting key that the
 /// chain would accept, those it skips with the reason, and the fee of a simulated transaction,
 /// which the command signs.
-#[operation(summary = "Plan the acceptance of the key roles an identity offers", identity = "required")]
+#[operation(
+    summary = "Plan the acceptance of the key roles an identity offers",
+    identity = "required"
+)]
 pub async fn handler(
     context: &CallContext,
     ports: &IdentityPortsRead,

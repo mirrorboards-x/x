@@ -32,7 +32,11 @@ pub struct Response {
 #[derive(Debug, OperationError)]
 pub enum Error {
     /// No identity has this name.
-    #[refusal(not_found, code = "identity_not_found", message = "no identity is named {identity}")]
+    #[refusal(
+        not_found,
+        code = "identity_not_found",
+        message = "no identity is named {identity}"
+    )]
     IdentityNotFound { identity: String },
 }
 
@@ -53,7 +57,10 @@ pub async fn handler(
     let found = match ports.chain.query(IDENTITY_BY_NAME, &query).await {
         Ok(found) => found,
         Err(ChainError::Refused(refusal)) if is_not_found(&refusal) => {
-            return Err(Error::IdentityNotFound { identity: request.identity }.into());
+            return Err(Error::IdentityNotFound {
+                identity: request.identity,
+            }
+            .into());
         }
         Err(error) => return Err(Failure::from(error).into()),
     };
@@ -64,7 +71,8 @@ pub async fn handler(
 
     let services = ports
         .chain
-        .query_every_page(SERVICES_BY_IDENTITY,
+        .query_every_page(
+            SERVICES_BY_IDENTITY,
             |pagination| QueryServicesByIdentityRequest {
                 identity_id,
                 pagination: Some(pagination),

@@ -47,7 +47,11 @@ pub enum Error {
     AddressInvalid { reason: String },
 
     /// The chain has no account of this address: it never received anything.
-    #[refusal(not_found, code = "account_not_found", message = "the chain has no account {address}")]
+    #[refusal(
+        not_found,
+        code = "account_not_found",
+        message = "the chain has no account {address}"
+    )]
     AccountNotFound { address: String },
 }
 
@@ -75,7 +79,8 @@ pub async fn handler(
 
     let balances = ports
         .chain
-        .query_every_page(ALL_BALANCES,
+        .query_every_page(
+            ALL_BALANCES,
             |pagination| QueryAllBalancesRequest {
                 address: address.to_string(),
                 pagination: Some(pagination),

@@ -11,12 +11,12 @@ use x_ports::chain::{ChainRead, Estimate, TxMessage};
 use crate::identity::coin_of;
 use crate::ports::IdentityPortsRead;
 use crate::queries::NAME_PRICE;
-/// The plan shares the request and the errors of its command.
-pub use crate::routes::_command::create::{Error, Request};
 use crate::routes::_command::create::{
     ACCEPTANCE_GAS_EXPECTED, acceptance_of, active_key_funds_of, message_of, other_active_key,
     refusal_of, refuse_what_is_taken,
 };
+/// The plan shares the request and the errors of its command.
+pub use crate::routes::_command::create::{Error, Request};
 
 /// What creating the identity does and costs.
 #[derive(Debug, Serialize, ToSchema)]
@@ -149,7 +149,10 @@ pub(crate) async fn planned(
         message.name, message.control_key
     )];
     match &second {
-        None => steps.push(format!("make {} its active key at once", message.active_key)),
+        None => steps.push(format!(
+            "make {} its active key at once",
+            message.active_key
+        )),
         Some(second) => {
             steps.push(format!(
                 "offer {} (`{}`) the active key",

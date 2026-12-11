@@ -26,7 +26,7 @@ packages_of() {
 }
 
 echo "== rustfmt"
-cargo fmt --all -- --check
+bin/rustfmt.sh --check
 
 echo "== the rules of x-check, and its tables in x-spec"
 cargo run --locked --quiet -p x-check

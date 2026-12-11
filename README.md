@@ -85,9 +85,9 @@ hosts/
 contracts/              the contract snapshot of every router
 check/                  x-check, the rule checker: the rules R-n, the tests T-n, x-spec's tables
 release/mirror.toml     the pinned sources of a release: x's closure in the mirror, at commits
-bin/                    check-all.sh, test-scenarios.sh, test-browser-conformance.sh,
-                        localnet-key.sh, localnet-fund.sh, localnet-demo.sh,
-                        localnet-vault-demo.sh, localnet-delegation-demo.sh,
+bin/                    check-all.sh, rustfmt.sh, test-scenarios.sh,
+                        test-browser-conformance.sh, localnet-key.sh, localnet-fund.sh,
+                        localnet-demo.sh, localnet-vault-demo.sh, localnet-delegation-demo.sh,
                         localnet-browser-smoke.sh, pin-release.sh
 ```
 
@@ -110,10 +110,12 @@ cd mirrorboards/mirrorboards-x/x
 cargo build -p x-host-terminal                          # target/debug/x, signing with the vault
 cargo build -p x-host-terminal --features localnet-keys # the vault and the localnet keys
 bin/check-all.sh                                        # every check
+bin/rustfmt.sh                                          # format every Rust file of x
 ```
 
-`bin/check-all.sh` runs every cargo command with `--locked`: rustfmt, the rule checker `x-check`
-with its tables, clippy with
+`bin/check-all.sh` runs every cargo command with `--locked`: rustfmt on every Rust file of x but
+x-check's fixtures (`bin/rustfmt.sh --check`; `cargo fmt` does not reach a router's routes, which
+Korea's build script declares), the rule checker `x-check` with its tables, clippy with
 `-D warnings` (natively, and for wasm32 on the browser's crates), cargo-deny, the wasm32 build of
 the framework, the routers and the browser's crates, the native tests, every scenario natively
 and as WASM under Node (`bin/test-scenarios.sh <crate> [<test target>…]`, through

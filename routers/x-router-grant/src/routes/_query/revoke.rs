@@ -57,8 +57,8 @@ pub(crate) async fn planned(
         .into());
     }
     let granter = acting.address();
-    let grantee =
-        address_of(&request.grantee, "grantee").map_err(|reason| Error::AddressInvalid { reason })?;
+    let grantee = address_of(&request.grantee, "grantee")
+        .map_err(|reason| Error::AddressInvalid { reason })?;
 
     let (grants, not_revocable): (Vec<_>, Vec<_>) = chain
         .grants_of_granter(&granter)
@@ -95,7 +95,9 @@ pub(crate) async fn planned(
     let mut messages = Vec::new();
     let mut steps = Vec::new();
     for grant in &grants {
-        let revoked = grant.revoked().expect("a revocable grant names its messages' type");
+        let revoked = grant
+            .revoked()
+            .expect("a revocable grant names its messages' type");
         messages.push(TxMessage::of(&revoked));
         steps.push(format!(
             "stop letting {grantee} send {} as {granter}",
@@ -157,7 +159,10 @@ pub(crate) async fn planned(
 
 /// The plan of `grant revoke`: every grant of the acting key to the grantee, its allowance, and
 /// the fee of a simulated transaction, which the command signs.
-#[operation(summary = "Plan the revocation of the grants to a grantee", identity = "required")]
+#[operation(
+    summary = "Plan the revocation of the grants to a grantee",
+    identity = "required"
+)]
 pub async fn handler(
     context: &CallContext,
     ports: &GrantPortsRead,

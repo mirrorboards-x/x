@@ -58,7 +58,10 @@ pub enum Error {
 /// transaction of the acting key; a grant of another authorization stays. The command computes its plan as the plan query does and
 /// signs the fee that plan shows; with the digest of the plan the person saw, a plan that
 /// changed since is `plan_changed` and nothing is signed.
-#[operation(summary = "Revoke the grants of the acting key to a grantee", identity = "required")]
+#[operation(
+    summary = "Revoke the grants of the acting key to a grantee",
+    identity = "required"
+)]
 pub async fn handler(
     context: &CallContext,
     ports: &GrantPorts,

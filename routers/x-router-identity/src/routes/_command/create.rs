@@ -13,9 +13,7 @@ use x_ports::chain::identity::{IDENTITY_BY_ACTIVE_KEY, IDENTITY_BY_NAME};
 use x_ports::chain::{Chain, ChainError, ChainRead, TxMessage};
 
 use crate::ports::IdentityPorts;
-use crate::queries::{
-    ERRORS, INVALID_NAME, KEY_IN_USE, NAME_TAKEN, is_identity_not_found,
-};
+use crate::queries::{ERRORS, INVALID_NAME, KEY_IN_USE, NAME_TAKEN, is_identity_not_found};
 use crate::routes::_query::create::{PlannedAcceptance, planned};
 
 /// The gas the plan assumes the second transaction, the active key's `MsgAcceptKey`, uses in
@@ -89,11 +87,19 @@ pub enum Error {
     ActiveKeyFundsInvalid { reason: String },
 
     /// The chain takes no identity of this name.
-    #[refusal(bad_request, code = "name_invalid", message = "the chain takes no identity named {name}: {log}")]
+    #[refusal(
+        bad_request,
+        code = "name_invalid",
+        message = "the chain takes no identity named {name}: {log}"
+    )]
     NameInvalid { name: String, log: String },
 
     /// Another identity has the name.
-    #[refusal(conflict, code = "name_taken", message = "an identity is named {name} already")]
+    #[refusal(
+        conflict,
+        code = "name_taken",
+        message = "an identity is named {name} already"
+    )]
     NameTaken { name: String },
 
     /// The active key is the active key of another identity; a key acts for one identity.
@@ -179,7 +185,9 @@ pub(crate) fn active_key_funds_of(
 
     funds.as_str().parse::<u128>().map_err(|_| {
         Error::ActiveKeyFundsInvalid {
-            reason: format!("{funds} is no amount: a whole number of the fee denomination, at least 0"),
+            reason: format!(
+                "{funds} is no amount: a whole number of the fee denomination, at least 0"
+            ),
         }
         .into()
     })
@@ -388,7 +396,10 @@ fn is_cancelled(failure: &Failure) -> bool {
 /// once the first is in a block, it accepts its offer with its own signature. Ctrl-C at any
 /// point is `cancelled`; every failure after the first transaction's broadcast says in its
 /// message whether the identity exists or may exist, how to see it and how to finish it.
-#[operation(summary = "Create an identity controlled by the acting key", identity = "required")]
+#[operation(
+    summary = "Create an identity controlled by the acting key",
+    identity = "required"
+)]
 pub async fn handler(
     context: &CallContext,
     ports: &IdentityPorts,

@@ -30,7 +30,10 @@ pub struct Response {
 pub enum Error {}
 
 /// The node's own status, read with CometBFT's `status`.
-#[operation(summary = "Show the node of the network: chain, height and version", identity = "none")]
+#[operation(
+    summary = "Show the node of the network: chain, height and version",
+    identity = "none"
+)]
 pub async fn handler(
     _context: &CallContext,
     ports: &ChainPortsRead,

@@ -13,9 +13,7 @@ use x_ports::chain::{ChainError, ChainRead};
 
 use crate::identity::Role;
 use crate::ports::IdentityPorts;
-use crate::queries::{
-    ERRORS, IDENTITY, KEY_IN_USE, NO_KEY_OFFER, is_identity_not_found,
-};
+use crate::queries::{ERRORS, IDENTITY, KEY_IN_USE, NO_KEY_OFFER, is_identity_not_found};
 use crate::routes::key::_query::accept::planned;
 
 /// The command and its plan take this request.
@@ -44,7 +42,11 @@ pub struct Response {
 #[derive(Debug, OperationError)]
 pub enum Error {
     /// No identity has this name.
-    #[refusal(not_found, code = "identity_not_found", message = "no identity is named {name}")]
+    #[refusal(
+        not_found,
+        code = "identity_not_found",
+        message = "no identity is named {name}"
+    )]
     IdentityNotFound { name: String },
 
     /// The identity has no offer this command accepts for the acting key: no offer names it, or
@@ -101,10 +103,7 @@ pub(crate) struct Offers {
 /// The controller of `identity` now, as the module's `isController` decides an offer's issuer
 /// must be (ID-51): the control key of a top-level identity, the active key of the owner of an
 /// owned one.
-async fn controller_of(
-    chain: &ChainRead,
-    identity: &ChainIdentity,
-) -> Result<String, Failure> {
+async fn controller_of(chain: &ChainRead, identity: &ChainIdentity) -> Result<String, Failure> {
     if identity.owner_id == 0 {
         return Ok(identity.control_key.clone());
     }
@@ -260,10 +259,7 @@ pub(crate) async fn checked_offers(
 
 /// The name of the identity whose active key is `key`, or `None` when it is the active key of
 /// none.
-async fn identity_acting_as(
-    chain: &ChainRead,
-    key: &str,
-) -> Result<Option<String>, Failure> {
+async fn identity_acting_as(chain: &ChainRead, key: &str) -> Result<Option<String>, Failure> {
     let query = QueryIdentityByActiveKeyRequest {
         address: key.to_owned(),
     };
@@ -313,7 +309,10 @@ pub(crate) fn refusal_of(error: ChainError, request: &Request, key: &str) -> Ref
 /// identity. The command computes its plan as the plan query does and signs the fee that plan shows; with
 /// the digest of the plan the person saw, a plan that changed since is `plan_changed` and
 /// nothing is signed.
-#[operation(summary = "Accept the key roles an identity offers the acting key", identity = "required")]
+#[operation(
+    summary = "Accept the key roles an identity offers the acting key",
+    identity = "required"
+)]
 pub async fn handler(
     context: &CallContext,
     ports: &IdentityPorts,

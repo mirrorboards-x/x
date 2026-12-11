@@ -57,16 +57,16 @@ pub async fn handler(
 ) -> Result<Response, Refused<Error>> {
     let (grants, allowances) = match (&request.granter, &request.grantee) {
         (Some(granter), None) => {
-            let granter =
-                address_of(granter, "granter").map_err(|reason| Error::AddressInvalid { reason })?;
+            let granter = address_of(granter, "granter")
+                .map_err(|reason| Error::AddressInvalid { reason })?;
             (
                 ports.chain.grants_of_granter(&granter).await,
                 ports.chain.allowances_of_granter(&granter).await,
             )
         }
         (None, Some(grantee)) => {
-            let grantee =
-                address_of(grantee, "grantee").map_err(|reason| Error::AddressInvalid { reason })?;
+            let grantee = address_of(grantee, "grantee")
+                .map_err(|reason| Error::AddressInvalid { reason })?;
             (
                 ports.chain.grants_of_grantee(&grantee).await,
                 ports.chain.allowances_of_grantee(&grantee).await,
