@@ -12,19 +12,14 @@ name: CI
 # step, no checkout keeps it, and the step right after the layout removes it, before anything is
 # built: no code of x, Korea or a build tool ever runs while the key is on the runner.
 #
-# The repository is public, but the mirror it builds in is not: a pull request from a fork gets
-# no secret, so it cannot lay the mirror out, and its run is skipped rather than failing on a
-# missing key.
+# The job runs only when the x session starts it, once per closed step, never from an agent: the
+# owner decided to spare Actions minutes ("a - po prostu oszczędzamy minuty", 2026-12-11).
 on:
-  push:
-    branches:
-      - main
-  pull_request:
+  workflow_dispatch:
 
 concurrency:
-  group: ${{ github.workflow }}-${{ github.ref == 'refs/heads/main' && github.sha || github.ref }}
-  # A newer push to a branch or pull request cancels its older run; a run of main never is.
-  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
+  group: ${{ github.workflow }}-${{ github.sha }}
+  cancel-in-progress: false
 
 permissions:
   contents: read
@@ -38,7 +33,6 @@ env:
 jobs:
   check-all:
     name: check-all
-    if: github.event_name == 'push' || github.event.pull_request.head.repo.full_name == github.repository
     runs-on: ubuntu-latest
     timeout-minutes: 60
     steps:
