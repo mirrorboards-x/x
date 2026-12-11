@@ -26,6 +26,7 @@ use x_ports::port_set::SimplePorts;
 use crate::aura::SubstituteAura;
 use crate::chain_node::{NodeAccount, SubstituteNode};
 use crate::clock::SteeredClock;
+use crate::files::SubstituteFiles;
 use crate::network::SubstituteNetwork;
 use crate::randomness::SeededRandomness;
 use crate::signer::{SubstituteSigner, substitute_public_key};
@@ -36,6 +37,7 @@ pub struct ExampleWorld {
     pub node: Rc<SubstituteNode>,
     pub aura: SubstituteAura,
     pub clock: SteeredClock,
+    pub files: SubstituteFiles,
     pub randomness: Arc<SeededRandomness>,
     pub signer: Rc<SubstituteSigner>,
 }
@@ -108,6 +110,7 @@ impl ExampleWorld {
             node,
             aura,
             clock,
+            files: SubstituteFiles::new(),
             randomness: Arc::new(SeededRandomness::new(Self::RANDOMNESS_SEED)),
             signer: Rc::new(SubstituteSigner::with_keys(&["alice", "bob"]).delegating(
                 Self::DELEGATED_KEY,
@@ -124,6 +127,7 @@ impl ExampleWorld {
         SimplePorts {
             network: self.network.clone(),
             clock: Arc::new(self.clock.clone()),
+            files: Rc::new(self.files.clone()),
             randomness: self.randomness.clone(),
             signer: self.signer.clone(),
         }

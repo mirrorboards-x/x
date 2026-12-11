@@ -136,6 +136,10 @@ pub const TESTS: &[ListedTest] = &[
             },
             Place::Test {
                 file: "ports/x-ports-system/tests/conformance.rs",
+                name: "the_system_files_conform",
+            },
+            Place::Test {
+                file: "ports/x-ports-system/tests/conformance.rs",
                 name: "the_system_randomness_conforms",
             },
             Place::Scenario {
@@ -145,6 +149,10 @@ pub const TESTS: &[ListedTest] = &[
             Place::Scenario {
                 file: "framework/x-ports-substitute/tests/conformance.rs",
                 name: "the_substitute_network_conforms",
+            },
+            Place::Scenario {
+                file: "framework/x-ports-substitute/tests/conformance.rs",
+                name: "the_substitute_files_conform",
             },
             Place::Scenario {
                 file: "framework/x-ports-substitute/tests/conformance.rs",
@@ -996,6 +1004,138 @@ pub const TESTS: &[ListedTest] = &[
             Place::Script {
                 file: "bin/check-all.sh",
                 text: "framework/x-ports chain data_keys signers",
+            },
+        ],
+    },
+    ListedTest {
+        number: 24,
+        sentence: "Port plików (X-34): zestaw zgodności plików przechodzi każda implementacja, \
+                   systemowa na prawdziwym katalogu i zastępcza w pamięci, a odrzuca port, który \
+                   ucina ostatni kawałek odczytu, daje kawałki krótsze niż pełne albo większe od \
+                   granicy, czyta brakujący plik jako pusty, trzyma cały zapis w pamięci, pisze \
+                   w miejscu celu albo odsuwa stary cel, zostawia plik tymczasowy, ignoruje \
+                   przerwanie wywołania także w czekaniu na kawałek albo nie zgłasza skutku \
+                   `file_written`; plik pusty i duży (8 MiB) wracają co do bajtu w kawałkach po \
+                   64 KiB (ostatni może być krótszy), a zapis dociera do magazynu w miarę \
+                   pobierania kawałków; \
+                   zapis jest wszystko albo nic: do końca cel jest taki, jaki był (stary z \
+                   dawnym rozmiarem, nowy nieobecny), a nieudany, przerwany albo porzucony \
+                   zostawia go takim i bez pliku tymczasowego; plik tymczasowy istniejącego celu \
+                   od początku ma prawa celu i nie ujawnia jego treści; ścieżka jest taka, jak \
+                   podana (`..`, ścieżka względna, `*` i `~` jako część nazwy, nazwa 255 bajtów), \
+                   dowiązanie przy odczycie jest śledzone, a przy zapisie zastępowane, FIFO nie \
+                   blokuje odczytu, a cel inny niż zwykły plik albo tylko do odczytu jest \
+                   odmową; port wywołania kończy się z wywołaniem (`call_ended`, `cancelled`) \
+                   i zgłasza skutek do wywołania; host bez portu (przeglądarka do XS3 1b, O-9) \
+                   daje w jego miejscu odmowę `port_unavailable` z nazwą portu i hosta, zanim \
+                   cokolwiek zostanie pobrane lub zapisane (ta odmowa nie przechodzi zestawu: \
+                   nic nie przechowuje, więc ma wyjątek od R-13 i własny test).",
+        level: 2,
+        decisions: &["X-34", "X-18"],
+        places: &[
+            Place::Test {
+                file: "ports/x-ports-system/tests/conformance.rs",
+                name: "the_system_files_conform",
+            },
+            Place::Scenario {
+                file: "framework/x-ports-substitute/tests/conformance.rs",
+                name: "the_substitute_files_conform",
+            },
+            Place::Scenario {
+                file: "framework/x-ports-substitute/tests/conformance.rs",
+                name: "a_files_port_that_breaks_a_promise_fails_the_suite",
+            },
+            Place::Scenario {
+                file: "framework/x-ports/tests/files.rs",
+                name: "the_refusal_refuses_every_call_before_asking_for_anything",
+            },
+            Place::Scenario {
+                file: "framework/x-ports/tests/files.rs",
+                name: "a_call_writes_and_reads_a_file_and_reports_its_effect_to_the_call",
+            },
+            Place::Scenario {
+                file: "framework/x-ports/tests/files.rs",
+                name: "a_stream_and_a_port_of_an_ended_call_are_call_ended",
+            },
+            Place::Scenario {
+                file: "framework/x-ports/tests/files.rs",
+                name: "a_read_of_a_cancelled_call_ends_with_cancelled",
+            },
+            Place::Scenario {
+                file: "framework/x-ports/tests/files.rs",
+                name: "a_write_of_a_cancelled_call_changes_nothing",
+            },
+            Place::Test {
+                file: "ports/x-ports-system/tests/files.rs",
+                name: "a_relative_path_with_dot_dot_is_taken_as_given",
+            },
+            Place::Test {
+                file: "ports/x-ports-system/tests/files.rs",
+                name: "a_star_and_a_tilde_are_part_of_the_name",
+            },
+            Place::Test {
+                file: "ports/x-ports-system/tests/files.rs",
+                name: "a_directory_is_no_file_to_read_or_to_replace",
+            },
+            Place::Test {
+                file: "ports/x-ports-system/tests/files.rs",
+                name: "a_write_into_a_missing_directory_is_file_not_found_and_creates_nothing",
+            },
+            Place::Test {
+                file: "ports/x-ports-system/tests/files.rs",
+                name: "a_read_follows_a_link",
+            },
+            Place::Test {
+                file: "ports/x-ports-system/tests/files.rs",
+                name: "a_write_replaces_a_link_and_never_writes_through_it",
+            },
+            Place::Test {
+                file: "ports/x-ports-system/tests/files.rs",
+                name: "a_replaced_file_keeps_its_permissions",
+            },
+            Place::Test {
+                file: "ports/x-ports-system/tests/files.rs",
+                name: "a_file_the_system_refuses_is_file_access_denied",
+            },
+            Place::Test {
+                file: "ports/x-ports-system/tests/files.rs",
+                name: "a_write_into_a_directory_the_system_refuses_is_file_access_denied",
+            },
+            Place::Test {
+                file: "ports/x-ports-system/tests/files.rs",
+                name: "a_write_that_is_dropped_leaves_no_temporary",
+            },
+            Place::Test {
+                file: "ports/x-ports-system/tests/files.rs",
+                name: "the_temporary_of_a_private_target_is_never_readable_by_others",
+            },
+            Place::Test {
+                file: "ports/x-ports-system/tests/files.rs",
+                name: "a_fifo_is_no_file_to_read_and_the_read_does_not_wait_for_a_writer",
+            },
+            Place::Test {
+                file: "ports/x-ports-system/tests/files.rs",
+                name: "a_target_that_is_a_fifo_is_not_replaced",
+            },
+            Place::Test {
+                file: "ports/x-ports-system/tests/files.rs",
+                name: "a_read_only_target_is_file_access_denied_and_stays",
+            },
+            Place::Test {
+                file: "ports/x-ports-system/tests/files.rs",
+                name: "a_path_the_file_system_cannot_take_is_file_path_invalid",
+            },
+            Place::Test {
+                file: "ports/x-ports-system/tests/files.rs",
+                name: "a_name_of_255_bytes_is_written",
+            },
+            Place::Test {
+                file: "ports/x-ports-system/tests/files.rs",
+                name: "a_socket_is_no_file_to_read_or_to_replace",
+            },
+            Place::Test {
+                file: "ports/x-ports-system/tests/files.rs",
+                name: "a_write_dropped_after_any_poll_is_the_old_target_or_the_whole_new_one",
             },
         ],
     },

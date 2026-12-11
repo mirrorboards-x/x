@@ -8,10 +8,11 @@
 //! ```
 //!
 //! [`BrowserEngine`] (`Engine` in JavaScript) builds the browser's network, clock and
-//! randomness, the signer that holds no key (the vault comes later) and the networks the page
-//! gives, mounts the routers of [`with_the_browsers_routers`] and hands every message to the
-//! engine as it is. It runs on the event loop of the window or worker that loaded it; nothing
-//! in it blocks.
+//! randomness, the refusal `port_unavailable` in the place of the files port until a page gives
+//! it file handles (decisions X-34 and O-9), the signer that holds no key (the vault comes later)
+//! and the networks the page gives, mounts the routers of [`with_the_browsers_routers`] and hands
+//! every message to the engine as it is. It runs on the event loop of the window or worker that
+//! loaded it; nothing in it blocks.
 
 #![forbid(unsafe_code)]
 
@@ -22,6 +23,7 @@ use wasm_bindgen::prelude::*;
 use x_core::Network;
 use x_engine::{Engine, networks_of_json};
 use x_flow::CallFlow;
+use x_ports::files::unavailable_files::UnavailableFiles;
 use x_ports::port_set::SimplePorts;
 use x_ports::signer::NoSigner;
 use x_ports_browser::{BrowserClock, BrowserNetwork, BrowserNetworkOptions, BrowserRandomness};
@@ -78,6 +80,7 @@ impl BrowserEngine {
         let simple = SimplePorts {
             network: Rc::new(BrowserNetwork::new(BrowserNetworkOptions::default())),
             clock: Arc::new(BrowserClock::new()),
+            files: Rc::new(UnavailableFiles::new("browser")),
             randomness: Arc::new(BrowserRandomness::new()),
             signer: Rc::new(NoSigner),
         };

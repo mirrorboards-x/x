@@ -7,15 +7,23 @@ use std::time::{Duration, Instant};
 
 use async_trait::async_trait;
 use x_ports::clock::Clock;
+use x_ports::files::Files;
 use x_ports::network::Network;
 use x_ports::randomness::Randomness;
 use x_ports_conformance::clock::{ClockUnderTest, check_clock};
+use x_ports_conformance::files::{FilesUnderTest, Storage, check_files};
 use x_ports_conformance::network::{
     ANSWER_LIMIT_BYTES, NetworkUnderTest, ReceivedCall, TestEndpoint, check_network,
 };
 use x_ports_conformance::randomness::{RandomnessUnderTest, check_randomness};
 use x_ports_conformance::test_server::TestServer;
-use x_ports_system::{SystemClock, SystemNetwork, SystemNetworkOptions, SystemRandomness};
+use x_ports_system::{
+    SystemClock, SystemFiles, SystemNetwork, SystemNetworkOptions, SystemRandomness,
+};
+
+mod directory;
+
+use directory::TestDirectory;
 
 struct SystemClockUnderTest;
 
@@ -93,4 +101,60 @@ impl RandomnessUnderTest for SystemRandomnessUnderTest {
 #[test]
 fn the_system_randomness_conforms() {
     check_randomness(&mut SystemRandomnessUnderTest).unwrap();
+}
+
+/// The system's files over a directory of their own, a fresh one for each port.
+struct SystemFilesUnderTest {
+    directory: Option<TestDirectory>,
+}
+
+impl SystemFilesUnderTest {
+    fn directory(&self) -> &TestDirectory {
+        self.directory
+            .as_ref()
+            .expect("the suite opened the port first")
+    }
+}
+
+impl FilesUnderTest for SystemFilesUnderTest {
+    fn files(&mut self) -> Rc<dyn Files> {
+        self.directory = Some(TestDirectory::new());
+
+        Rc::new(SystemFiles::new())
+    }
+
+    fn path(&mut self, name: &str) -> String {
+        self.directory()
+            .path()
+            .join(name)
+            .to_str()
+            .unwrap()
+            .to_owned()
+    }
+
+    fn storage(&mut self) -> Storage {
+        let path = self.directory().path().to_path_buf();
+
+        Rc::new(move || {
+            let mut stored: Vec<(String, u64)> = std::fs::read_dir(&path)
+                .unwrap()
+                .map(|entry| {
+                    let entry = entry.unwrap();
+                    let name = entry.file_name().into_string().unwrap();
+
+                    (name, entry.metadata().unwrap().len())
+                })
+                .collect();
+            stored.sort();
+
+            stored
+        })
+    }
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn the_system_files_conform() {
+    check_files(&mut SystemFilesUnderTest { directory: None })
+        .await
+        .unwrap();
 }

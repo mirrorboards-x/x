@@ -6,18 +6,24 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use async_trait::async_trait;
-use x_core::{Failure, KeyLabel};
+use futures::StreamExt as _;
+use x_core::{CallContext, CallContextOptions, Cancellation, Failure, KeyLabel};
 use x_ports::clock::Clock;
+use x_ports::files::failures::FILE_NOT_FOUND;
+use x_ports::files::{FileChunks, FileWritten, Files, FilesRead};
 use x_ports::network::{HttpAnswer, Network};
 use x_ports::randomness::Randomness;
 use x_ports::randomness::failures::RANDOMNESS_FAILED;
 use x_ports::signer::{Approval, Approved, KeyInfo, Signer, SignerRead, SignsFor};
 use x_ports_conformance::clock::{ClockUnderTest, check_clock};
+use x_ports_conformance::files::{FilesUnderTest, Storage, check_files};
 use x_ports_conformance::network::{NetworkUnderTest, ReceivedCall, TestEndpoint, check_network};
 use x_ports_conformance::randomness::{RandomnessUnderTest, check_randomness};
 use x_ports_conformance::signer::{SignerUnderTest, check_signer};
 use x_ports_substitute::network::ServerAnswer;
-use x_ports_substitute::{SeededRandomness, SteeredClock, SubstituteNetwork, SubstituteSigner};
+use x_ports_substitute::{
+    SeededRandomness, SteeredClock, SubstituteFiles, SubstituteNetwork, SubstituteSigner,
+};
 use x_scenario::scenario;
 
 struct SteeredClockUnderTest {
@@ -251,6 +257,381 @@ fn a_generator_that_breaks_a_promise_fails_the_suite() {
     ] {
         let broken = check_randomness(&mut FaultyUnderTest { fault, opened: 0 })
             .expect_err("the suite passed a broken generator");
+        let named: Vec<&str> = broken
+            .broken
+            .iter()
+            .map(|promise| promise.promise)
+            .collect();
+
+        assert_eq!(named, promises, "{broken:?}");
+    }
+}
+
+struct SubstituteFilesUnderTest {
+    files: SubstituteFiles,
+}
+
+impl FilesUnderTest for SubstituteFilesUnderTest {
+    fn files(&mut self) -> Rc<dyn Files> {
+        self.files = SubstituteFiles::new();
+
+        Rc::new(self.files.clone())
+    }
+
+    fn path(&mut self, name: &str) -> String {
+        name.to_owned()
+    }
+
+    fn storage(&mut self) -> Storage {
+        let files = self.files.clone();
+
+        Rc::new(move || files.stored())
+    }
+}
+
+#[scenario]
+async fn the_substitute_files_conform() {
+    check_files(&mut SubstituteFilesUnderTest {
+        files: SubstituteFiles::new(),
+    })
+    .await
+    .unwrap();
+}
+
+/// How a broken files port breaks its promises.
+#[derive(Clone, Copy)]
+enum FilesFault {
+    /// A read that leaves out its last chunk.
+    DropsTheLastChunkOfARead,
+    /// A read that gives the whole file as one chunk, past the bound.
+    OneChunkForAWholeRead,
+    /// A read of a file that is not there that gives an empty file.
+    ReadsAMissingFileAsEmpty,
+    /// A write that takes all the chunks into memory and stores them at the end.
+    HoldsTheWholeWriteInMemory,
+    /// A write that puts its bytes in the target as they come, and fails with them in place.
+    WritesInPlace,
+    /// A write that fails and leaves its temporary file behind.
+    LeavesItsTemporaryBehind,
+    /// A write that does not look at the call's cancellation.
+    IgnoresTheCancellation,
+    /// A write that looks at the cancellation before it asks for a chunk, but not while it waits.
+    WaitsForAChunkWithoutWatchingTheCancellation,
+    /// A write that does not report its effect.
+    ForgetsTheEffect,
+    /// A read that gives chunks of a thousand bytes, as a short read of the system would.
+    GivesShortChunks,
+    /// A write that makes a new target appear as the chunks come, and takes it away on failure.
+    WritesANewTargetInPlace,
+    /// A write that puts the old target aside under another name until it is done.
+    MovesTheOldTargetAside,
+}
+
+struct FaultyFiles {
+    fault: FilesFault,
+    inner: SubstituteFiles,
+}
+
+#[async_trait(?Send)]
+impl FilesRead for FaultyFiles {
+    async fn read(&self, path: &str) -> Result<FileChunks, Failure> {
+        let chunks = match self.inner.read(path).await {
+            Err(failure)
+                if failure.code == FILE_NOT_FOUND.code
+                    && matches!(self.fault, FilesFault::ReadsAMissingFileAsEmpty) =>
+            {
+                return Ok(Box::pin(futures::stream::empty()));
+            }
+            outcome => outcome?,
+        };
+
+        match self.fault {
+            FilesFault::DropsTheLastChunkOfARead => {
+                let mut all: Vec<_> = chunks.collect().await;
+                all.pop();
+
+                Ok(Box::pin(futures::stream::iter(all)))
+            }
+            FilesFault::OneChunkForAWholeRead => {
+                let whole: Vec<u8> = chunks
+                    .collect::<Vec<_>>()
+                    .await
+                    .into_iter()
+                    .flat_map(|chunk| chunk.unwrap())
+                    .collect();
+
+                Ok(Box::pin(futures::stream::iter(
+                    (!whole.is_empty()).then_some(Ok(whole)),
+                )))
+            }
+            FilesFault::GivesShortChunks => {
+                let whole: Vec<u8> = chunks
+                    .collect::<Vec<_>>()
+                    .await
+                    .into_iter()
+                    .flat_map(|chunk| chunk.unwrap())
+                    .collect();
+                let pieces: Vec<_> = whole.chunks(1000).map(|piece| Ok(piece.to_vec())).collect();
+
+                Ok(Box::pin(futures::stream::iter(pieces)))
+            }
+            _ => Ok(chunks),
+        }
+    }
+}
+
+#[async_trait(?Send)]
+impl Files for FaultyFiles {
+    async fn write(
+        &self,
+        context: &CallContext,
+        path: &str,
+        mut chunks: FileChunks,
+    ) -> Result<FileWritten, Failure> {
+        match self.fault {
+            FilesFault::HoldsTheWholeWriteInMemory => {
+                let mut held = Vec::new();
+                while let Some(chunk) = chunks.next().await {
+                    held.extend(chunk?);
+                }
+
+                self.inner
+                    .write(context, path, Box::pin(futures::stream::iter([Ok(held)])))
+                    .await
+            }
+            FilesFault::WritesInPlace | FilesFault::LeavesItsTemporaryBehind => {
+                let mut written = Vec::new();
+                while let Some(chunk) = chunks.next().await {
+                    match chunk {
+                        Ok(chunk) => written.extend(chunk),
+                        Err(failure) => {
+                            match self.fault {
+                                FilesFault::WritesInPlace => self.inner.put(path, written),
+                                _ => self.inner.put(&format!(".{path}.partial"), written),
+                            }
+
+                            return Err(failure);
+                        }
+                    }
+                }
+
+                self.inner
+                    .write(
+                        context,
+                        path,
+                        Box::pin(futures::stream::iter([Ok(written)])),
+                    )
+                    .await
+            }
+            FilesFault::IgnoresTheCancellation => {
+                // The inner port gets a context that is never cancelled; the effect is kept.
+                let own = context_of(Cancellation::new());
+                let written = self.inner.write(&own, path, chunks).await?;
+                x_ports::files::effects::report_file_written(context, path, written.bytes);
+
+                Ok(written)
+            }
+            FilesFault::ForgetsTheEffect => {
+                let own = context_of(context.cancellation().clone());
+
+                self.inner.write(&own, path, chunks).await
+            }
+            FilesFault::WaitsForAChunkWithoutWatchingTheCancellation => {
+                let cancellation = context.cancellation().clone();
+                let watching_before_asking: FileChunks =
+                    Box::pin(futures::stream::unfold(chunks, move |mut chunks| {
+                        let cancellation = cancellation.clone();
+                        async move {
+                            if cancellation.is_cancelled() {
+                                return Some((Err(Failure::cancelled()), chunks));
+                            }
+
+                            // The wait itself is not watched.
+                            chunks.next().await.map(|chunk| (chunk, chunks))
+                        }
+                    }));
+                let own = context_of(Cancellation::new());
+                let written = self.inner.write(&own, path, watching_before_asking).await?;
+                x_ports::files::effects::report_file_written(context, path, written.bytes);
+
+                Ok(written)
+            }
+            FilesFault::WritesANewTargetInPlace => {
+                // Only a target that is not there is written in place; the rest is the port's.
+                if self.inner.get(path).is_some() || path.is_empty() || path.contains('\0') {
+                    return self.inner.write(context, path, chunks).await;
+                }
+
+                let mut written = Vec::new();
+                loop {
+                    if context.cancellation().is_cancelled() {
+                        self.inner.remove(path);
+
+                        return Err(Failure::cancelled());
+                    }
+                    let chunk = context
+                        .until_cancelled(async { chunks.next().await.transpose() })
+                        .await;
+                    match chunk {
+                        Ok(Some(chunk)) => {
+                            written.extend(chunk);
+                            self.inner.put(path, written.clone());
+                        }
+                        Ok(None) => break,
+                        Err(failure) => {
+                            self.inner.remove(path);
+
+                            return Err(failure);
+                        }
+                    }
+                }
+                self.inner.put(path, written.clone());
+                let bytes = written.len() as u64;
+                x_ports::files::effects::report_file_written(context, path, bytes);
+
+                Ok(FileWritten { bytes })
+            }
+            FilesFault::MovesTheOldTargetAside => {
+                let old = self.inner.get(path);
+                if let Some(old) = &old {
+                    self.inner.put(&format!("{path}.old"), old.clone());
+                    self.inner.remove(path);
+                }
+                let outcome = self.inner.write(context, path, chunks).await;
+                if let Some(old) = old {
+                    self.inner.remove(&format!("{path}.old"));
+                    if outcome.is_err() {
+                        self.inner.put(path, old);
+                    }
+                }
+
+                outcome
+            }
+            _ => self.inner.write(context, path, chunks).await,
+        }
+    }
+}
+
+fn context_of(cancellation: Cancellation) -> CallContext {
+    CallContext::new(CallContextOptions {
+        acting_key: None,
+        named_keys: Vec::new(),
+        cancellation,
+    })
+}
+
+struct FaultyFilesUnderTest {
+    fault: FilesFault,
+    files: SubstituteFiles,
+}
+
+impl FilesUnderTest for FaultyFilesUnderTest {
+    fn files(&mut self) -> Rc<dyn Files> {
+        self.files = SubstituteFiles::new();
+
+        Rc::new(FaultyFiles {
+            fault: self.fault,
+            inner: self.files.clone(),
+        })
+    }
+
+    fn path(&mut self, name: &str) -> String {
+        name.to_owned()
+    }
+
+    fn storage(&mut self) -> Storage {
+        let files = self.files.clone();
+
+        Rc::new(move || files.stored())
+    }
+}
+
+/// A files port that breaks a promise fails the suite, and names the promises it broke.
+#[scenario]
+async fn a_files_port_that_breaks_a_promise_fails_the_suite() {
+    for (fault, promises) in [
+        (
+            FilesFault::DropsTheLastChunkOfARead,
+            &[
+                "every_byte_value_is_written_and_read_back_exactly",
+                "chunks_of_any_size_are_read_back_in_chunks_of_at_most_the_bound",
+                "every_chunk_of_a_read_but_the_last_is_a_full_chunk",
+                "a_large_file_is_read_back_exactly_in_chunks",
+                "a_write_replaces_the_target_whole",
+                "a_failed_write_leaves_the_target_as_it_was",
+                "a_cancelled_write_leaves_the_target_as_it_was",
+            ][..],
+        ),
+        (
+            FilesFault::OneChunkForAWholeRead,
+            &[
+                "chunks_of_any_size_are_read_back_in_chunks_of_at_most_the_bound",
+                "every_chunk_of_a_read_but_the_last_is_a_full_chunk",
+                "a_large_file_is_read_back_exactly_in_chunks",
+                "a_failed_write_leaves_the_target_as_it_was",
+            ][..],
+        ),
+        (
+            FilesFault::ReadsAMissingFileAsEmpty,
+            &["a_missing_file_is_file_not_found"][..],
+        ),
+        (
+            FilesFault::HoldsTheWholeWriteInMemory,
+            &[
+                "a_large_write_reaches_storage_as_it_is_pulled",
+                "a_cancelled_write_leaves_the_target_as_it_was",
+                "an_invalid_path_is_refused",
+            ][..],
+        ),
+        (
+            FilesFault::WritesInPlace,
+            &[
+                "a_large_write_reaches_storage_as_it_is_pulled",
+                "a_failed_write_leaves_the_target_as_it_was",
+                "a_cancelled_write_leaves_the_target_as_it_was",
+                "an_invalid_path_is_refused",
+            ][..],
+        ),
+        (
+            FilesFault::LeavesItsTemporaryBehind,
+            &[
+                "a_large_write_reaches_storage_as_it_is_pulled",
+                "a_failed_write_leaves_the_target_as_it_was",
+                "a_cancelled_write_leaves_the_target_as_it_was",
+                "an_invalid_path_is_refused",
+            ][..],
+        ),
+        (
+            FilesFault::IgnoresTheCancellation,
+            &["a_cancelled_write_leaves_the_target_as_it_was"][..],
+        ),
+        (
+            FilesFault::ForgetsTheEffect,
+            &["a_write_reports_its_effect_once"][..],
+        ),
+        (
+            FilesFault::WaitsForAChunkWithoutWatchingTheCancellation,
+            &["a_cancelled_write_leaves_the_target_as_it_was"][..],
+        ),
+        (
+            FilesFault::GivesShortChunks,
+            &["every_chunk_of_a_read_but_the_last_is_a_full_chunk"][..],
+        ),
+        (
+            FilesFault::WritesANewTargetInPlace,
+            &["a_write_leaves_the_target_as_it_was_until_it_is_whole"][..],
+        ),
+        (
+            FilesFault::MovesTheOldTargetAside,
+            &["a_write_leaves_the_target_as_it_was_until_it_is_whole"][..],
+        ),
+    ] {
+        let broken = check_files(&mut FaultyFilesUnderTest {
+            fault,
+            files: SubstituteFiles::new(),
+        })
+        .await
+        .expect_err("the suite passed a broken files port");
         let named: Vec<&str> = broken
             .broken
             .iter()

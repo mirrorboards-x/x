@@ -1,5 +1,6 @@
 # The substitute ports for tests (x-spec, "Porty zastępcze"): a scripted network with a substitute
-# CometBFT node behind it, a steered clock, a seeded randomness and a signer with fixed test keys.
+# CometBFT node behind it, a steered clock, files in memory, a seeded randomness and a signer with
+# fixed test keys.
 # Each passes the same conformance suite as the real port (decision X-18). A test-support crate:
 # routers and hosts take it as a dev-dependency only, never into a release (rule R-14).
 [package]
@@ -17,6 +18,8 @@ async-trait = "0.1"
 # The chain's types: the node reads transactions and answers queries in them.
 aura-chain-sdk = { path = "../../../../mirrorboards-aura/aura-chain-sdk/rs" }
 base64 = "0.22"
+# The substitute files port streams: its reads are streams, its writes pull from one.
+futures = { version = "0.3", default-features = false, features = ["std"] }
 hex = "0.4"
 # The test keys sign as the real signer does: secp256k1, RFC 6979, low s; the node checks it.
 k256 = { version = "0.14", default-features = false, features = ["ecdsa", "sha256"] }

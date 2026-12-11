@@ -11,8 +11,8 @@
 //! [`FlutterEngine`] runs the engine on a thread of its own with a current-thread runtime,
 //! because an operation is not `Send`, and hands it each message over a channel; its futures
 //! are `Send`, so a bridge of flutter_rust_bridge can await them on its own threads. The engine
-//! mounts the routers of [`with_the_apps_routers`] on the system's network, clock and randomness
-//! and the signer that holds no key (the vault comes later), and adds nothing to a call.
+//! mounts the routers of [`with_the_apps_routers`] on the system's network, clock, files and
+//! randomness and the signer that holds no key (the vault comes later), and adds nothing to a call.
 
 #![forbid(unsafe_code)]
 

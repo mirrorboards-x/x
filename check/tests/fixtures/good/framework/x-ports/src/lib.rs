@@ -12,6 +12,14 @@ pub trait Clock {
     fn now(&self) -> u64;
 }
 
+pub trait FilesRead {
+    fn read(&self, path: &str) -> Vec<u8>;
+}
+
+pub trait Files: FilesRead {
+    fn write(&self, path: &str, bytes: &[u8]);
+}
+
 pub trait Randomness {
     fn bytes(&self, length: usize) -> Vec<u8>;
 }

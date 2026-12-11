@@ -195,8 +195,9 @@ pub const RULES: &[Rule] = &[
     Rule {
         number: 12,
         sentence: "Cechy portów w `x-ports` pochodzą z zamkniętej listy (`NetworkRead`, \
-                   `Network`, `Clock`, `Randomness`, `SignerRead`, `Signer`); inna publiczna cecha \
-                   `x-ports`, którą implementuje host albo implementacja portów, jest odrzucana.",
+                   `Network`, `Clock`, `FilesRead`, `Files`, `Randomness`, `SignerRead`, \
+                   `Signer`); inna publiczna cecha `x-ports`, którą implementuje host albo \
+                   implementacja portów, jest odrzucana.",
         decisions: &["X-6"],
         fix: "a new port needs a decision in x-spec's chapter on ports, its interface, an \
               implementation on every host, a substitute and a conformance suite (X-6)",
@@ -327,6 +328,17 @@ pub const EXCEPTIONS: &[Exception] = &[
                  the vault reaches them): it holds no key and reaches no surroundings, so the \
                  signer's suite, whose promises are about a key the signer holds, has nothing to \
                  run on",
+    },
+    Exception {
+        rule: 13,
+        path: "framework/x-ports/src/files/unavailable_files.rs",
+        about: "`UnavailableFiles`",
+        decision: "X-18",
+        reason: "UnavailableFiles is the framework's refusal in the place of the files port of a \
+                 host that has none (the browser until a page gives it file handles): every call \
+                 of it ends with port_unavailable and it stores nothing, so the files suite, \
+                 whose promises are about files that are written and read, has nothing to run \
+                 on; x-ports' own tests check the refusal",
     },
     Exception {
         rule: 19,

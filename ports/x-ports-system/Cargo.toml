@@ -1,5 +1,6 @@
 # The simple ports of the operating system, for the terminal and later Flutter (x-spec, chapter
-# "Porty"): the network over an async HTTP client with rustls, the clock and the randomness.
+# "Porty"): the network over an async HTTP client with rustls, the clock, the files and the
+# randomness.
 [package]
 name = "x-ports-system"
 version.workspace = true
@@ -12,14 +13,21 @@ workspace = true
 
 [dependencies]
 async-trait = "0.1"
+# The files port streams: a read is a stream of chunks, a write pulls from one.
+futures = { version = "0.3", default-features = false, features = ["std"] }
 # The operating system's cryptographic generator, for the randomness port.
 getrandom = "0.4"
 # The HTTP client: rustls instead of the system's TLS, no redirects followed.
 reqwest = { version = "0.12", default-features = false, features = ["rustls-tls", "http2"] }
-# reqwest runs on Tokio; the host's runtime is a current-thread one. `time`: a pause.
-tokio = { version = "1", features = ["time"] }
+# reqwest runs on Tokio; the host's runtime is a current-thread one. `time`: a pause. `fs` and
+# `io-util`: the files port's asynchronous reads and writes of a file.
+tokio = { version = "1", features = ["fs", "io-util", "time"] }
 x-core = { path = "../../framework/x-core" }
 x-ports = { path = "../../framework/x-ports" }
+
+# `O_NONBLOCK`, with which a read opens a file, so that a FIFO never waits for its writer.
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"
 
 [dev-dependencies]
 tokio = { version = "1", features = ["rt", "macros", "time"] }

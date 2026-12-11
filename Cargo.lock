@@ -3149,6 +3149,7 @@ version = "0.1.0"
 dependencies = [
  "async-trait",
  "aura-chain-sdk",
+ "futures",
  "k256",
  "pbjson-types",
  "prost",
@@ -3222,7 +3223,9 @@ name = "x-ports-system"
 version = "0.1.0"
 dependencies = [
  "async-trait",
+ "futures",
  "getrandom 0.4.4",
+ "libc",
  "reqwest",
  "tokio",
  "x-core",

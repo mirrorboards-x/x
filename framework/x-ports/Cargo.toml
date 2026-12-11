@@ -1,7 +1,7 @@
-# The interfaces of the simple ports (network, clock, randomness, signer) and the composed chain
-# port, which the framework builds once from the simple ones, and the in-memory store of XS3's data
-# keys, which is no port (x-spec, chapters "Porty", "Łańcuch" and "Podpis"; decisions X-6, X-7,
-# X-9, X-12).
+# The interfaces of the simple ports (network, clock, files, randomness, signer) and the composed
+# chain port, which the framework builds once from the simple ones, and the in-memory store of
+# XS3's data keys, which is no port (x-spec, chapters "Porty", "Łańcuch" and "Podpis"; decisions
+# X-6, X-7, X-9, X-12).
 [package]
 name = "x-ports"
 version.workspace = true
@@ -36,7 +36,8 @@ x-core = { path = "../x-core" }
 zeroize = { version = "1", default-features = false }
 
 # The chain port runs on the substitute simple ports, natively and as WASM:
-# `bin/test-scenarios.sh framework/x-ports chain`. The substitute ports depend on this crate;
+# `bin/test-scenarios.sh framework/x-ports chain`; so do the files port of a call and the refusal
+# in the place of a files port (`… files`). The substitute ports depend on this crate;
 # Cargo allows the cycle for tests, which therefore live in tests/.
 [dev-dependencies]
 futures = { version = "0.3", default-features = false, features = ["std", "executor"] }

@@ -130,6 +130,10 @@ pub const PORTS: &[Port] = &[
         suite: "check_clock",
     },
     Port {
+        traits: &["FilesRead", "Files"],
+        suite: "check_files",
+    },
+    Port {
         traits: &["Randomness"],
         suite: "check_randomness",
     },

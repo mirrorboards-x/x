@@ -1,6 +1,7 @@
 //! The substitute ports of `x` (x-spec, "Porty zastępcze"): what a test runs a router on
-//! instead of the real network, clock, randomness and signer. A test of a router touches no real
-//! network, disk or clock (decision X-19) and no real randomness (decision X-35).
+//! instead of the real network, clock, files, randomness and signer. A test of a router touches
+//! no real network, disk or clock (decision X-19), no real file (decision X-34) and no real
+//! randomness (decision X-35).
 //!
 //! - [`SubstituteNetwork`]: answers by script, through the servers a test places at addresses,
 //!   and records every call;
@@ -8,6 +9,7 @@
 //!   `abci_query` by path, `broadcast_tx_sync` and `tx`, and state the test sets;
 //! - [`SubstituteAura`]: the identity and service modules of Aura on that node, in memory;
 //! - [`SteeredClock`]: a clock the test moves, which the network's pauses move too;
+//! - [`SubstituteFiles`]: files kept in memory, read and written in chunks as the port says;
 //! - [`SeededRandomness`]: a generator whose bytes the test's seed fixes;
 //! - [`SubstituteSigner`]: a signer with fixed test keys.
 //!
@@ -24,6 +26,7 @@ pub mod aura;
 pub mod chain_node;
 pub mod clock;
 pub mod example_world;
+pub mod files;
 pub mod network;
 pub mod randomness;
 pub mod signer;
@@ -32,6 +35,7 @@ pub use aura::SubstituteAura;
 pub use chain_node::SubstituteNode;
 pub use clock::SteeredClock;
 pub use example_world::ExampleWorld;
+pub use files::SubstituteFiles;
 pub use network::{SubstituteNetwork, SubstituteServer};
 pub use randomness::SeededRandomness;
 pub use signer::SubstituteSigner;

@@ -480,6 +480,25 @@ mod test_support {
     }
 
     #[async_trait(?Send)]
+    impl crate::files::FilesRead for Unused {
+        async fn read(&self, _path: &str) -> Result<crate::files::FileChunks, Failure> {
+            unreachable!("no test of this crate reads a file")
+        }
+    }
+
+    #[async_trait(?Send)]
+    impl crate::files::Files for Unused {
+        async fn write(
+            &self,
+            _context: &CallContext,
+            _path: &str,
+            _chunks: crate::files::FileChunks,
+        ) -> Result<crate::files::FileWritten, Failure> {
+            unreachable!("no test of this crate writes a file")
+        }
+    }
+
+    #[async_trait(?Send)]
     impl NetworkRead for Unused {
         async fn read(&self, _request: HttpRead) -> Result<HttpAnswer, Failure> {
             unreachable!("no test of this crate reads")
@@ -588,6 +607,7 @@ mod test_support {
         PortSet::new(SimplePorts {
             network: unused.clone(),
             clock: clock.clone(),
+            files: unused.clone(),
             randomness: Arc::new(Unused),
             signer: unused,
         })

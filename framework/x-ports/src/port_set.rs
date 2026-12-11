@@ -24,6 +24,10 @@
 //! `<Scope>Ports`, filled from [`CallPorts`] ([`FromCallPorts`]). A router without commands has
 //! none, and Korea's `NoCommandPorts` stands in for it.
 //!
+//! The files port is a simple port of the host, held and bound like the network port: a call
+//! reaches it only through its own [`CallFiles`] or [`CallFilesRead`], with the call's
+//! cancellation and effects, and `call_ended` once the call ended.
+//!
 //! The set also owns the data keys of XS3, in memory (decision X-6; module [`crate::data_keys`]),
 //! which are not a port. A call reaches them through [`CallDataKeys`], the same in
 //! [`CallPortsRead`] and in [`CallPorts`], and a router can only read: only the framework puts a
@@ -45,6 +49,7 @@ use self::failures::CALL_ENDED;
 use crate::chain::{Chain, ChainLimits, ChainRead};
 use crate::clock::Clock;
 use crate::data_keys::{CallDataKeys, DataKeys};
+use crate::files::{CallFiles, CallFilesRead, Files, FilesRead};
 use crate::network::{CallNetwork, CallNetworkRead, Network, NetworkRead};
 use crate::randomness::Randomness;
 use crate::signer::{Signer, SignerRead};
@@ -53,6 +58,7 @@ use crate::signer::{Signer, SignerRead};
 pub struct SimplePorts {
     pub network: Rc<dyn Network>,
     pub clock: Arc<dyn Clock>,
+    pub files: Rc<dyn Files>,
     pub randomness: Arc<dyn Randomness>,
     pub signer: Rc<dyn Signer>,
 }
@@ -62,6 +68,7 @@ pub struct SimplePorts {
 pub struct PortSet {
     network: Rc<dyn Network>,
     clock: Arc<dyn Clock>,
+    files: Rc<dyn Files>,
     randomness: Arc<dyn Randomness>,
     signer: Rc<dyn Signer>,
     /// The data keys of XS3, in memory, apart from the signer: held for the host's life, gone
@@ -153,6 +160,7 @@ impl BoundCall {
 pub struct CallPorts {
     pub network: Rc<CallNetwork>,
     pub clock: Arc<dyn Clock>,
+    pub files: Rc<CallFiles>,
     pub randomness: Arc<dyn Randomness>,
     pub signer: Rc<dyn SignerRead>,
     pub chain: Rc<Chain>,
@@ -165,6 +173,7 @@ pub struct CallPorts {
 pub struct CallPortsRead {
     pub network: Rc<CallNetworkRead>,
     pub clock: Arc<dyn Clock>,
+    pub files: Rc<CallFilesRead>,
     pub randomness: Arc<dyn Randomness>,
     pub signer: Rc<dyn SignerRead>,
     pub chain: Rc<ChainRead>,
@@ -183,6 +192,7 @@ impl PortSet {
             data_keys: Rc::new(DataKeys::new(simple.clock.clone())),
             network: simple.network,
             clock: simple.clock,
+            files: simple.files,
             randomness: simple.randomness,
             signer: simple.signer,
             limits,
@@ -229,6 +239,12 @@ impl PortSet {
             self.network.clone(),
         );
 
+        let files_read: Rc<dyn FilesRead> = self.files.clone();
+        let files = CallFiles::bound(
+            Rc::new(CallFilesRead::bound(files_read, call.clone())),
+            self.files.clone(),
+        );
+
         // Expired keys go at every call, though a host that lives long also sweeps on a timer.
         self.data_keys.sweep();
         let data_keys = CallDataKeys::bound(Rc::downgrade(&self.data_keys), call.clone());
@@ -236,6 +252,7 @@ impl PortSet {
         let ports = CallPorts {
             network: Rc::new(network),
             clock: self.clock.clone(),
+            files: Rc::new(files),
             randomness: self.randomness.clone(),
             signer: self.signer(),
             chain: Rc::new(chain),
@@ -252,6 +269,7 @@ impl CallPorts {
         CallPortsRead {
             network: self.network.reading(),
             clock: self.clock.clone(),
+            files: self.files.reading(),
             randomness: self.randomness.clone(),
             signer: self.signer.clone(),
             chain: self.chain.reading(),

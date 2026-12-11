@@ -17,6 +17,7 @@ use serde_json::{Map, Value};
 pub enum PortName {
     Network,
     Clock,
+    Files,
     Randomness,
     Signer,
     Chain,

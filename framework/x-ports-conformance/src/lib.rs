@@ -17,6 +17,7 @@
 #![forbid(unsafe_code)]
 
 pub mod clock;
+pub mod files;
 pub mod network;
 mod promises;
 pub mod randomness;
