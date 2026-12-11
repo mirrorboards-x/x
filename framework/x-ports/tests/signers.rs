@@ -1086,7 +1086,7 @@ async fn a_generic_authorization_on_hosting_exec_passes_the_port_s_check_of_the_
     let sent_through = sent(
         &deploy,
         &[DEPLOY],
-        vec![hosting_exec_of(vec![hosted_send(), close_deployment()])],
+        vec![hosting_exec_of(vec![hosted_send()])],
     )
     .await;
 

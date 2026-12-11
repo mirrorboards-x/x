@@ -10,8 +10,10 @@
 //! join it with the `xs3` module in stage L4a. aura-chain-sdk has no constant of the list, so the
 //! types are named here from the SDK's own messages.
 //!
-//! The substitute node executes none of these messages: it has no hosting account balances and
-//! no deployments. They come with the next step of `x` (SV-9).
+//! The substitute node executes the transfer of `x/bank` ([`execute`]), which is how the owner
+//! drains the account before the deletion or the takeover of its identity (ID-35, ID-71), and
+//! refuses every other message of the list: it has no deployments, leases, swaps, escrows or
+//! buckets to run them on.
 
 use aura_chain_sdk::aura::bme::v1::{MsgBurnAct, MsgBurnMint, MsgMintAct};
 use aura_chain_sdk::aura::deployment::v1beta4::{
@@ -26,6 +28,11 @@ use aura_chain_sdk::cosmos::bank::v1beta1::MsgSend;
 use pbjson_types::Any;
 use prost::{Message, Name};
 use x_core::Address;
+
+use crate::aura::are_valid_coins;
+use crate::chain_node::{
+    Bank, NodeRefusal, SDK_INVALID_ADDRESS, SDK_INVALID_COINS, SDK_INVALID_REQUEST,
+};
 
 /// The one signer of the message in `any` if its type is on the list of ID-74, `None` if it is
 /// not; `Err` when it does not decode.
@@ -112,6 +119,44 @@ pub fn check(any: &Any, account: &Address) -> Result<(), String> {
                 id.xid
             ));
         }
+    }
+
+    Ok(())
+}
+
+/// Executes `any`, a message `check` passed, with the hosting account `account` as its signer: a
+/// `MsgSend` moves its coins from the account through the bank, `insufficient funds` when it
+/// holds less, and any other message of the list is refused as `invalid request`, as the
+/// `IDENTITY` acceptance the node does not simulate is, since the substitute has nothing to run
+/// it on. The bank's checks of a `MsgSend` (`invalid address`, `invalid coins`) run here, in the
+/// order of the messages. The bank's blocked addresses (a module account as the recipient) are not
+/// modelled.
+pub fn execute(any: &Any, account: &Address, bank: &Bank<'_>) -> Result<(), NodeRefusal> {
+    if any.type_url != MsgSend::type_url() {
+        return Err(SDK_INVALID_REQUEST.wrap(format!(
+            "the substitute node does not simulate {} inside a MsgHostingExec: it models the \
+             MsgSend of x/bank only",
+            any.type_url
+        )));
+    }
+
+    // The bank's handler checks the message as it runs it: `MsgSend` has no `ValidateBasic` and
+    // the application's `CheckHostingMsg` takes it.
+    let send = MsgSend::decode(any.value.as_ref()).expect("the message was checked");
+    Address::parse(&send.to_address)
+        .map_err(|reason| SDK_INVALID_ADDRESS.wrap(format!("invalid to address: {reason}")))?;
+    if send.amount.is_empty() || !are_valid_coins(&send.amount) {
+        return Err(SDK_INVALID_COINS.wrap(format!(
+            "{:?}: one or more coins, sorted by denomination without repeats, each positive",
+            send.amount
+        )));
+    }
+    for coin in &send.amount {
+        let amount = coin
+            .amount
+            .parse::<u128>()
+            .expect("the message was checked");
+        bank.send(account, &send.to_address, &coin.denom, amount)?;
     }
 
     Ok(())

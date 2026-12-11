@@ -17,7 +17,8 @@
 //! ```
 //!
 //! It acts with fresh keys of random labels, funds them from `tenant` (the first test with the
-//! node's own CLI in the validator container, the second with `ax fund`), creates identities of
+//! node's own CLI in the validator container, the second with `ax fund`, and the second funds the
+//! hosting account of its identity with the deposits of its services too), creates identities of
 //! random names and stops, restarts or reconfigures nothing. It prints the gas and fees it
 //! measured.
 
@@ -51,6 +52,9 @@ const VALIDATOR: &str = "ax-aura-local-1-validator-0";
 
 const SEND: &str = "/cosmos.bank.v1beta1.MsgSend";
 const EXEC: &str = "/cosmos.authz.v1beta1.MsgExec";
+
+/// The deposit of a service on the localnet, in uakt.
+const SERVICE_DEPOSIT: u128 = 1_000_000;
 
 /// The spend limit of the allowance the active key gives the delegated key, in uakt.
 const SPEND_LIMIT: u128 = 2_000_000;
@@ -493,6 +497,15 @@ async fn grants_and_a_replacement() {
     .await
     .unwrap();
     measured("identity create", &created["transaction"]);
+    // The deposit of a service comes from the hosting account of the identity (SV-9), so the
+    // account is funded with exactly the deposits of the two services the delegated key
+    // creates: the third creation is refused after the revocation, before anything is
+    // simulated, so it takes none.
+    let identity_id: u64 = created["id"].as_str().unwrap().parse().unwrap();
+    ax_fund(
+        &x_ports::chain::identity::hosting_account(identity_id).to_string(),
+        2 * SERVICE_DEPOSIT,
+    );
 
     let term = SystemTime::now()
         .checked_add(Duration::from_secs(30 * 86_400))

@@ -327,6 +327,11 @@ fn the_terminal_signs_with_the_delegated_key_s_file_alone() {
         &substitute_public_key("demo-7-control").address(),
         &active,
     );
+    // The deposit of the service comes from the hosting account of the identity (SV-9).
+    node.set_account(
+        &x_ports::chain::identity::hosting_account(1),
+        NodeAccount::base(2, 0, vec![("uakt".to_owned(), 10_000_000)]),
+    );
     node.set_grant(
         &active,
         &delegated,

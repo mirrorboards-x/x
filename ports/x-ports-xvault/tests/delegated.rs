@@ -198,6 +198,11 @@ fn a_delegated_key_signs_its_msg_exec_without_a_window() {
     );
     let aura = SubstituteAura::mount_on(&node);
     aura.add_identity(TEST_IDENTITY, &control.address(), &active.address());
+    // The deposit of the service comes from the hosting account of the identity (SV-9).
+    node.set_account(
+        &x_ports::chain::identity::hosting_account(1),
+        NodeAccount::base(2, 0, vec![("uakt".to_owned(), 10_000_000)]),
+    );
     node.set_grant(&active.address(), &delegated.address(), &in_scope(), None);
     node.set_allowance(
         &active.address(),

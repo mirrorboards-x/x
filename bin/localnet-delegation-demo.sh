@@ -11,7 +11,9 @@
 #
 # 1. checks the node answers, every label is a key x signs with, and the delegated key's scope
 #    names the identity;
-# 2. grants the delegated key its types and a fee allowance from the active key (x grant create);
+# 2. funds the hosting account of the identity, which pays the deposits of its services (aura-spec
+#    SV-9, ID-73), through the caller's `--fund-command`, and grants the delegated key its types
+#    and a fee allowance from the active key (x grant create);
 # 3. lets the delegated key create the service `<name>:delegated-1` for the active key, which the
 #    vault signs without asking;
 # 4. renews the grants (x grant renew), one transaction;
@@ -25,12 +27,17 @@
 #    `approval_out_of_scope` before anything is sent;
 # 10. checks on the chain that the identity's active key is the next one.
 #
-# The script funds nothing. The control key pays the funds of the next active key, the fee of
-# the funding and the fee of the replacement, whose first signer it is. The active key pays its
-# own fees and, through the delegated key, the fees of the delegated key's transactions (through
-# the allowance) and the deposits of the services created through it, `<name>:delegated-1` and
-# `<name>:delegated-2`. After the replacement the next active key pays them instead: its funds
-# must cover the deposit of `<name>:delegated-3`, the fee of that transaction and the fee of the
+# The script funds nothing itself: x has no transfer command, so the hosting account, whose
+# address `x identity show` gives, is funded by `--fund-command` with `--hosting-funds` uakt, which
+# must cover the three deposits the script needs, those of `<name>:delegated-1`,
+# `<name>:delegated-2` and `<name>:delegated-3`: the creation of `<name>:delegated-4` is refused
+# with `approval_out_of_scope` before anything is simulated, so it takes none. The deposit of a
+# service never comes from the key that signs its creation.
+# The control key pays the funds of the next active key, the fee of sending them and the fee of
+# the replacement, whose first signer it is, not the hosting account's funds, which the fund
+# command gives. The active key pays its own fees and, through the allowance, the fees of the
+# delegated key's transactions. After the replacement the next active key pays them instead: its
+# funds must cover the fee of the transaction creating `<name>:delegated-3` and the fee of the
 # revocation. On failure it names the step, x's error code and message, and ends with 1; on
 # success with 0.
 #
@@ -39,6 +46,7 @@
 #     --active-key <ACTIVE LABEL> --delegated-key <DELEGATED LABEL>
 #     --delegated-key-file <PATH> --new-active-key <NEXT ACTIVE LABEL>
 #     --new-active-key-funds <AMOUNT IN uakt> --spend-limit <COINS>
+#     --hosting-funds <AMOUNT IN uakt> --fund-command <EXECUTABLE>
 #     [--expires <RFC 3339 TIME IN UTC>] [--x-bin <PATH>]
 #
 # - `--rpc`: the node's CometBFT RPC on a loopback host. `http://localhost:26657` is x's built-in
@@ -47,6 +55,11 @@
 # - `--spend-limit`: the fee allowance, as the chain writes coins, e.g. `5000000uakt`.
 # - `--expires`: the term of the authz grants, e.g. `2027-01-31T00:00:00Z`; without it they last
 #   until revoked. The fee allowance never has a term (x-spec X-30).
+# - `--fund-command`: an executable the script runs as `<EXECUTABLE> <ADDRESS> <AMOUNT IN uakt>`;
+#   it puts that much on the address from an account of the caller's (the localnet's `tenant`)
+#   and ends with 0 only when the coins are in a block.
+#   On a localnet, bin/localnet-fund.sh is that program: it funds from `tenant` through the
+#   validator container.
 # - `--x-bin`: the x binary; without it, `target/release/x` of this repository.
 # - The vault's socket is found as x finds it: through `XDG_RUNTIME_DIR`.
 #
@@ -82,12 +95,15 @@ DELEGATED_KEY_FILE=""
 NEW_ACTIVE_KEY=""
 NEW_ACTIVE_KEY_FUNDS=""
 SPEND_LIMIT=""
+HOSTING_FUNDS=""
+FUND_COMMAND=""
 EXPIRES=""
 X="$ROOT/target/release/x"
 while [ "$#" -gt 0 ]; do
   case "$1" in
     --rpc | --name | --key | --active-key | --delegated-key | --delegated-key-file | \
-      --new-active-key | --new-active-key-funds | --spend-limit | --expires | --x-bin)
+      --new-active-key | --new-active-key-funds | --spend-limit | --hosting-funds | \
+      --fund-command | --expires | --x-bin)
       [ "$#" -ge 2 ] || fail "$1 needs a value"
       case "$1" in
         --rpc) RPC="$2" ;;
@@ -99,6 +115,8 @@ while [ "$#" -gt 0 ]; do
         --new-active-key) NEW_ACTIVE_KEY="$2" ;;
         --new-active-key-funds) NEW_ACTIVE_KEY_FUNDS="$2" ;;
         --spend-limit) SPEND_LIMIT="$2" ;;
+        --hosting-funds) HOSTING_FUNDS="$2" ;;
+        --fund-command) FUND_COMMAND="$2" ;;
         --expires) EXPIRES="$2" ;;
         --x-bin) X="$2" ;;
       esac
@@ -108,11 +126,15 @@ while [ "$#" -gt 0 ]; do
   esac
 done
 for REQUIRED in RPC NAME KEY ACTIVE_KEY DELEGATED_KEY DELEGATED_KEY_FILE NEW_ACTIVE_KEY \
-  NEW_ACTIVE_KEY_FUNDS SPEND_LIMIT; do
+  NEW_ACTIVE_KEY_FUNDS SPEND_LIMIT HOSTING_FUNDS FUND_COMMAND; do
   eval "VALUE=\${$REQUIRED}"
   [ -n "$VALUE" ] || fail "--$(echo "$REQUIRED" | tr 'A-Z_' 'a-z-') is required"
 done
 [ -r "$DELEGATED_KEY_FILE" ] || fail "cannot read the delegated key file $DELEGATED_KEY_FILE"
+case "$HOSTING_FUNDS" in
+  *[!0123456789]* | 0*) fail "--hosting-funds is no positive integer: $HOSTING_FUNDS" ;;
+esac
+[ -x "$FUND_COMMAND" ] || fail "--fund-command $FUND_COMMAND is no executable"
 [ -x "$X" ] || fail "no x binary at $X; build it (cargo build --release -p x-host-terminal) or give --x-bin"
 
 case "$RPC" in
@@ -218,6 +240,21 @@ done
 check "$(printf '%s' "$OUT" | jq -r --arg label "$DELEGATED_KEY" \
   '.keys[] | select(.label == $label) | .delegation.identity // "null"')" "$NAME" \
   "the delegated key's identity"
+
+step "the hosting account of the identity" identity show "$NAME" --network "$NETWORK"
+HOSTING_ADDRESS="$(printf '%s' "$OUT" | jq -r '.hosting_account')"
+case "$HOSTING_ADDRESS" in
+  aura1*) ;;
+  *) fail "step \"$STEP\" failed: the answer has no hosting account: $HOSTING_ADDRESS" ;;
+esac
+STEP="the hosting account is funded"
+printf '\n== %s\n$ %s %s %s\n' "$STEP" "$FUND_COMMAND" "$HOSTING_ADDRESS" "$HOSTING_FUNDS" >&2
+"$FUND_COMMAND" "$HOSTING_ADDRESS" "$HOSTING_FUNDS" >&2 ||
+  fail "step \"$STEP\" failed: $FUND_COMMAND ended with an error"
+step "the hosting account holds the funds" account show "$HOSTING_ADDRESS" --network "$NETWORK"
+HELD="$(printf '%s' "$OUT" | jq -r '[.balances[] | select(.denom == "uakt") | .amount | tonumber] | add // 0')"
+[ "$HELD" -ge "$HOSTING_FUNDS" ] ||
+  fail "step \"$STEP\" failed: the hosting account $HOSTING_ADDRESS holds $HELD uakt, want $HOSTING_FUNDS"
 
 if [ -n "$EXPIRES" ]; then
   set -- --expires "$EXPIRES"

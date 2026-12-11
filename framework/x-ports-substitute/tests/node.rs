@@ -1741,8 +1741,8 @@ fn hosting_exec_by(key: &str, identity_id: u64, inner: Vec<Any>) -> TxMessage {
 /// 1 to 16 messages (`ErrInvalidHostingMsg`, 26); each type on the application's list (26);
 /// each message's only signer the hosting account of `identity_id` (26); then the signer the
 /// active key of `identity_id` (`ErrNotAllowed`, 6) and of a top-level identity
-/// (`ErrNotTopLevel`, 7). The node executes none of the messages, so a message that passes
-/// every check is delivered with no effect.
+/// (`ErrNotTopLevel`, 7). A message that passes every check is executed, as
+/// `a_hosting_exec_sends_from_the_hosting_account` shows.
 #[scenario]
 async fn a_hosting_exec_is_checked_as_the_keeper_checks_it() {
     let (world, signer) = grant_world();
@@ -1834,11 +1834,7 @@ async fn a_hosting_exec_is_checked_as_the_keeper_checks_it() {
         &world,
         &signer,
         "alice",
-        vec![hosting_exec_by(
-            "alice",
-            1,
-            vec![hosted_send(1), hosted_close(1)],
-        )],
+        vec![hosting_exec_by("alice", 1, vec![hosted_send(1)])],
     )
     .await;
     assert!(ok.is_ok(), "{ok:?}");
@@ -1854,4 +1850,449 @@ async fn a_hosting_exec_is_checked_as_the_keeper_checks_it() {
     )
     .await;
     assert_eq!((codespace.as_str(), code), ("identity", 9), "{log}");
+}
+
+/// The balance of `address` in uakt on the node, 0 for an account the node has not.
+fn balance_of(world: &ExampleWorld, address: &x_core::Address) -> u128 {
+    world
+        .node
+        .account(address)
+        .and_then(|account| {
+            account
+                .balances
+                .iter()
+                .find(|(denom, _)| denom == "uakt")
+                .map(|(_, amount)| *amount)
+        })
+        .unwrap_or(0)
+}
+
+/// Sets the balance of the hosting account of the identity `identity_id` to `amount` uakt,
+/// with no other coin.
+fn fund_hosting(world: &ExampleWorld, identity_id: u64, amount: u128) {
+    let account = x_ports::chain::identity::hosting_account(identity_id);
+    let number = world
+        .node
+        .account(&account)
+        .map_or(900 + identity_id, |held| held.account_number);
+    world.node.set_account(
+        &account,
+        NodeAccount::base(number, 0, vec![("uakt".to_owned(), amount)]),
+    );
+}
+
+/// A `MsgCreateService` of a public `xagent` named `name`, signed by the key `key`.
+fn create_service_by(key: &str, name: &str) -> TxMessage {
+    TxMessage::of(&aura_chain_sdk::aura::service::v1::MsgCreateService {
+        signer: address(key),
+        name: name.to_owned(),
+        kind: "xagent".to_owned(),
+        capabilities_hash: vec![7; 32].into(),
+        sealed: false,
+    })
+}
+
+/// SV-9: `MsgCreateService` takes the deposit from the hosting account of the service's
+/// organization, not from its signer, and fails with the bank's `insufficient funds` (`sdk` 5)
+/// when that account holds less, whatever the signer holds; the signer pays the fee only. The
+/// organization of an identity in a namespace is its owner (SV-38).
+#[scenario]
+async fn a_service_takes_its_deposit_from_the_hosting_account_of_its_organization() {
+    let (world, signer) = grant_world();
+    let hosting = x_ports::chain::identity::hosting_account(1);
+    let alice = substitute_public_key("alice").address();
+    let deposit = x_ports_substitute::aura::SERVICE_DEPOSIT;
+
+    // One uakt short: refused, nothing taken from either account but the fee, which a refused
+    // transaction keeps.
+    fund_hosting(&world, 1, deposit - 1);
+    let before = balance_of(&world, &alice);
+    let (codespace, code, log) = in_the_block(
+        &world,
+        &signer,
+        "alice",
+        create_service_by("alice", "agent"),
+    )
+    .await;
+    assert_eq!((codespace.as_str(), code), ("sdk", 5), "{log}");
+    assert_eq!(balance_of(&world, &hosting), deposit - 1);
+    assert!(
+        before - balance_of(&world, &alice) < deposit,
+        "alice paid the deposit"
+    );
+
+    // Exactly the deposit: the account is emptied, the signer pays the fee.
+    fund_hosting(&world, 1, deposit);
+    let before = balance_of(&world, &alice);
+    by(
+        &world,
+        &signer,
+        "alice",
+        vec![create_service_by("alice", "agent")],
+    )
+    .await
+    .unwrap();
+    assert_eq!(balance_of(&world, &hosting), 0);
+    let paid = before - balance_of(&world, &alice);
+    assert!(
+        paid > 0 && paid < deposit,
+        "alice paid {paid}, the fee only"
+    );
+
+    // An identity in the space of `acme` creates its service from the account of `acme`.
+    let bob = substitute_public_key("bob").address();
+    world.aura.add_owned_identity("acme/ci", "acme", &bob);
+    fund_hosting(&world, 1, deposit);
+    let before = balance_of(&world, &bob);
+    by(
+        &world,
+        &signer,
+        "bob",
+        vec![create_service_by("bob", "ci-agent")],
+    )
+    .await
+    .unwrap();
+    assert_eq!(balance_of(&world, &hosting), 0);
+    assert!(
+        before - balance_of(&world, &bob) < deposit,
+        "bob paid the deposit"
+    );
+}
+
+/// ID-74: `MsgHostingExec` executes its messages with the hosting account as the signer: a
+/// `MsgSend` moves coins out of it through the bank, and a short account is the bank's
+/// `insufficient funds` (`sdk` 5), which reverts the whole message. A message the substitute does
+/// not model, here a deployment's, is refused with `sdk` 6 and changes nothing.
+#[scenario]
+async fn a_hosting_exec_sends_from_the_hosting_account() {
+    let (world, signer) = grant_world();
+    let hosting = x_ports::chain::identity::hosting_account(1);
+    let carol = substitute_public_key("carol").address();
+    let send = |amount: u128| {
+        any_of(&MsgSend {
+            from_address: hosting.to_string(),
+            to_address: carol.to_string(),
+            amount: vec![uakt(amount)],
+        })
+    };
+    fund_hosting(&world, 1, 10);
+
+    by(
+        &world,
+        &signer,
+        "alice",
+        vec![hosting_exec_by("alice", 1, vec![send(4)])],
+    )
+    .await
+    .unwrap();
+    assert_eq!(
+        (balance_of(&world, &hosting), balance_of(&world, &carol)),
+        (6, 4)
+    );
+
+    // The second message is short: the first is undone too.
+    let (codespace, code, log) = in_the_block(
+        &world,
+        &signer,
+        "alice",
+        hosting_exec_by("alice", 1, vec![send(5), send(5)]),
+    )
+    .await;
+    assert_eq!((codespace.as_str(), code), ("sdk", 5), "{log}");
+    assert_eq!(
+        (balance_of(&world, &hosting), balance_of(&world, &carol)),
+        (6, 4)
+    );
+
+    let (codespace, code, log) = in_the_block(
+        &world,
+        &signer,
+        "alice",
+        hosting_exec_by("alice", 1, vec![send(1), hosted_close(1)]),
+    )
+    .await;
+    // The same code as the `IDENTITY` acceptance the node does not simulate: `invalid request`.
+    assert_eq!((codespace.as_str(), code), ("sdk", 18), "{log}");
+    assert!(
+        log.contains("message 1 of the hosting account")
+            && log.contains("does not simulate")
+            && log.contains("MsgCloseDeployment"),
+        "{log}"
+    );
+    assert_eq!(
+        (balance_of(&world, &hosting), balance_of(&world, &carol)),
+        (6, 4)
+    );
+
+    // Draining it empties the account: all the rest, through the owner's own message.
+    by(
+        &world,
+        &signer,
+        "alice",
+        vec![hosting_exec_by("alice", 1, vec![send(6)])],
+    )
+    .await
+    .unwrap();
+    assert_eq!(
+        (balance_of(&world, &hosting), balance_of(&world, &carol)),
+        (0, 10)
+    );
+}
+
+/// The bank checks a `MsgSend` inside a `MsgHostingExec` when it runs it, not the keeper before
+/// (`MsgSend` has no `ValidateBasic` and `CheckHostingMsg` takes it): an address that is none is
+/// `invalid address` (`sdk` 7, "invalid to address"), no coin, a coin of 0, coins not sorted by
+/// denomination and a denomination twice are `invalid coins` (`sdk` 10), each "message N of the
+/// hosting account", after the earlier messages ran and after the checks of the signer and of
+/// the identity, which come first; the bank's `insufficient funds` says the same.
+#[scenario]
+async fn a_send_inside_a_hosting_exec_is_valid_as_the_banks_msg_send_is() {
+    let (world, signer) = grant_world();
+    let hosting = x_ports::chain::identity::hosting_account(1).to_string();
+    fund_hosting(&world, 1, 10);
+    let coin = |denom: &str, amount: &str| Coin {
+        denom: denom.to_owned(),
+        amount: amount.to_owned(),
+    };
+    let send = |to: &str, amount: Vec<Coin>| {
+        any_of(&MsgSend {
+            from_address: hosting.clone(),
+            to_address: to.to_owned(),
+            amount,
+        })
+    };
+
+    for (case, inner) in [
+        ("no address", send("nobody", vec![uakt(1)])),
+        ("no coin", send(&address("bob"), vec![])),
+        (
+            "a coin of 0",
+            send(&address("bob"), vec![coin("uakt", "0")]),
+        ),
+        (
+            "not sorted",
+            send(&address("bob"), vec![coin("uusd", "1"), coin("uakt", "1")]),
+        ),
+        (
+            "a denomination twice",
+            send(&address("bob"), vec![coin("uakt", "1"), coin("uakt", "1")]),
+        ),
+    ] {
+        let (codespace, code, log) = in_the_block(
+            &world,
+            &signer,
+            "alice",
+            hosting_exec_by("alice", 1, vec![hosted_send(1), inner]),
+        )
+        .await;
+        let want = if case == "no address" { 7 } else { 10 };
+        assert_eq!((codespace.as_str(), code), ("sdk", want), "{case}: {log}");
+        assert!(
+            log.contains("message 1 of the hosting account"),
+            "{case}: {log}"
+        );
+        assert_eq!(
+            balance_of(&world, &x_ports::chain::identity::hosting_account(1)),
+            10
+        );
+    }
+    let (_, _, log) = in_the_block(
+        &world,
+        &signer,
+        "alice",
+        hosting_exec_by("alice", 1, vec![send("nobody", vec![uakt(1)])]),
+    )
+    .await;
+    assert!(log.contains("invalid to address"), "{log}");
+
+    // The checks of the signer and of the identity come first: the key of `acme` naming another
+    // identity is `not allowed` whatever its messages hold.
+    let bad_send = any_of(&MsgSend {
+        from_address: x_ports::chain::identity::hosting_account(2).to_string(),
+        to_address: "nobody".to_owned(),
+        amount: vec![],
+    });
+    let (codespace, code, log) = in_the_block(
+        &world,
+        &signer,
+        "alice",
+        hosting_exec_by("alice", 2, vec![bad_send]),
+    )
+    .await;
+    assert_eq!((codespace.as_str(), code), ("identity", 6), "{log}");
+
+    let (codespace, code, log) = in_the_block(
+        &world,
+        &signer,
+        "alice",
+        hosting_exec_by("alice", 1, vec![send(&address("bob"), vec![uakt(11)])]),
+    )
+    .await;
+    assert_eq!((codespace.as_str(), code), ("sdk", 5), "{log}");
+    assert!(log.contains("message 0 of the hosting account"), "{log}");
+    assert_eq!(
+        balance_of(&world, &x_ports::chain::identity::hosting_account(1)),
+        10
+    );
+}
+
+/// ID-12, ID-35, ID-44: a deletion is refused for a service of the identity and for a live
+/// identity in its space (`identity` 12), for a signer that does not control it (`identity` 6)
+/// and for a tombstone (`identity` 11); the one that succeeds refunds exactly the identity's
+/// deposit to the signer, whose balance falls by the fee only.
+#[scenario]
+async fn the_deletion_of_an_identity_is_refused_as_the_keeper_refuses_it() {
+    let (world, signer) = grant_world();
+    let bob = substitute_public_key("bob").address();
+    world.aura.add_identity("delta-team", &bob, &bob);
+    let delta = world.aura.identity("delta-team").unwrap().id;
+    let delete = |key: &str, id: u64| {
+        TxMessage::of(&aura_chain_sdk::aura::identity::v1::MsgDeleteIdentity {
+            signer: address(key),
+            identity_id: id,
+        })
+    };
+    let refused_as = |code: u32, (codespace, got, log): (String, u32, String)| {
+        assert_eq!((codespace.as_str(), got), ("identity", code), "{log}");
+    };
+
+    // A service of the identity blocks it; so does a live identity in its space.
+    let echo_key = address_of_key("echo");
+    world.aura.add_identity("echo-team", &bob, &echo_key);
+    let echo = world.aura.identity("echo-team").unwrap().id;
+    world
+        .aura
+        .add_service("delta-team", "api", "xmcp", &[7; 32]);
+    world
+        .aura
+        .add_owned_identity("echo-team/ci", "echo-team", &address_of_key("owned"));
+    refused_as(
+        12,
+        in_the_block(&world, &signer, "bob", delete("bob", delta)).await,
+    );
+    refused_as(
+        12,
+        in_the_block(&world, &signer, "bob", delete("bob", echo)).await,
+    );
+
+    // Another key does not control the identity.
+    refused_as(
+        6,
+        in_the_block(&world, &signer, "alice", delete("alice", delta)).await,
+    );
+
+    // Once the space is empty, the deletion succeeds, refunds the deposit to the signer, and its
+    // tombstone is refused as deleted.
+    world.aura.delete_identity("echo-team/ci");
+    let before = balance_of(&world, &bob);
+    let submitted = by(&world, &signer, "bob", vec![delete("bob", echo)])
+        .await
+        .unwrap();
+    let fee: u128 = submitted.fee.amount.to_string().parse().unwrap();
+    assert_eq!(
+        balance_of(&world, &bob),
+        before + x_ports_substitute::aura::TOP_LEVEL_DEPOSIT - fee
+    );
+    refused_as(
+        11,
+        in_the_block(&world, &signer, "bob", delete("bob", echo)).await,
+    );
+}
+
+fn address_of_key(label: &str) -> x_core::Address {
+    substitute_public_key(label).address()
+}
+
+/// ID-35, ID-71: a counted balance on the hosting account of a top-level identity blocks its
+/// deletion (`ErrIdentityHoldsObjects`, `identity` 12) and the `IDENTITY` acceptance of its
+/// control key (`ErrTransferBlocked`, `identity` 25, before the substitute's own refusal of that
+/// mode); the owner drains the account with `MsgHostingExec` of `MsgSend`, and the deletion then
+/// succeeds and refunds the deposit to the signer. An identity in a namespace has no account of
+/// its own, so a balance at the address of its identifier blocks nothing.
+#[scenario]
+async fn a_balance_on_the_hosting_account_blocks_deletion_and_takeover_until_it_is_drained() {
+    let (world, signer) = grant_world();
+    let bob = substitute_public_key("bob").address();
+    let carol = substitute_public_key("carol").address();
+    let control = substitute_public_key("echo-control").address();
+    world.aura.add_identity("delta-team", &bob, &bob);
+    let delta = world.aura.identity("delta-team").unwrap().id;
+    world.aura.add_identity("echo-team", &control, &control);
+    let echo = world.aura.identity("echo-team").unwrap().id;
+    fund_hosting(&world, delta, 7);
+    fund_hosting(&world, echo, 7);
+    world.aura.offer_control_key(
+        "echo-team",
+        &bob,
+        TransferMode::Identity,
+        Some(&carol),
+        None,
+    );
+    let delete = || {
+        TxMessage::of(&aura_chain_sdk::aura::identity::v1::MsgDeleteIdentity {
+            signer: address("bob"),
+            identity_id: delta,
+        })
+    };
+    let accept = any_of(&MsgAcceptKey {
+        key: bob.to_string(),
+        name: "echo-team".to_owned(),
+        role: KeyRole::Control as i32,
+        transfer_mode: TransferMode::Identity as i32,
+        refund_address: carol.to_string(),
+        ..Default::default()
+    });
+
+    let (codespace, code, log) = in_the_block(&world, &signer, "bob", delete()).await;
+    assert_eq!((codespace.as_str(), code), ("identity", 12), "{log}");
+    assert_eq!(
+        world.aura.identity("delta-team").unwrap().status,
+        1,
+        "still enabled"
+    );
+
+    let sequence = Cell::new(world.node.account(&bob).unwrap().sequence);
+    let (codespace, answered) = outcome(&world, &sequence, accept).await;
+    assert_eq!((codespace.as_str(), answered), ("identity", 25));
+    assert_eq!(
+        world.aura.identity("echo-team").unwrap().control_key,
+        control.to_string()
+    );
+
+    // The owner drains the account: the coins go to `carol`, the deletion follows.
+    let drain = any_of(&MsgSend {
+        from_address: x_ports::chain::identity::hosting_account(delta).to_string(),
+        to_address: carol.to_string(),
+        amount: vec![uakt(7)],
+    });
+    by(
+        &world,
+        &signer,
+        "bob",
+        vec![hosting_exec_by("bob", delta, vec![drain])],
+    )
+    .await
+    .unwrap();
+    let before = balance_of(&world, &bob);
+    by(&world, &signer, "bob", vec![delete()]).await.unwrap();
+    let deleted = world.aura.identity("delta-team").unwrap();
+    assert_eq!(deleted.status, 3, "deleted");
+    assert!(
+        balance_of(&world, &bob) + 100_000 > before + x_ports_substitute::aura::TOP_LEVEL_DEPOSIT,
+        "the deposit went back to the signer"
+    );
+
+    // An identity in a namespace has no account: coins at the address its identifier derives
+    // hold nothing, so its controller, the active key of its owner, deletes it.
+    world.aura.add_owned_identity("acme/ci", "acme", &bob);
+    let owned = world.aura.identity("acme/ci").unwrap().id;
+    fund_hosting(&world, owned, 7);
+    let delete_owned = TxMessage::of(&aura_chain_sdk::aura::identity::v1::MsgDeleteIdentity {
+        signer: address("alice"),
+        identity_id: owned,
+    });
+    by(&world, &signer, "alice", vec![delete_owned])
+        .await
+        .unwrap();
+    assert_eq!(world.aura.identity("acme/ci").unwrap().status, 3, "deleted");
 }

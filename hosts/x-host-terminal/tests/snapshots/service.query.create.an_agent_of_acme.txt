@@ -1,7 +1,7 @@
 plan:
   1. create the public service `acme:agent` of the kind xagent with the capabilities hash 2c26b46b68ffc68ff99b453c1d30413413422d706483bfa0f98a5e886266e7ae
   2. sign with aura1dp3qa77cvdc6rzytlu96aftw7exzp0ekrzz07u, the active key of the identity
-  3. lock a deposit of 1000000 uakt
+  3. lock a deposit of 1000000 uakt taken from the hosting account aura1h7466yaq0a7jktaucsh4943wtxgs5ped2y5qv5p4y02lne9dun4su6ed4x of the organization, not from the signer
   4. pay a fee of 3750 uakt for 150000 gas
 
 address: acme:agent
@@ -9,5 +9,6 @@ kind: xagent
 capabilities_hash: 2c26b46b68ffc68ff99b453c1d30413413422d706483bfa0f98a5e886266e7ae
 signer: aura1dp3qa77cvdc6rzytlu96aftw7exzp0ekrzz07u
 deposit: denom: uakt, amount: 1000000
+hosting_account: aura1h7466yaq0a7jktaucsh4943wtxgs5ped2y5qv5p4y02lne9dun4su6ed4x
 gas: 150000
 fee: denom: uakt, amount: 3750

@@ -9,6 +9,7 @@
 //! | node | `aura-local-1` at height 1200 |
 //! | `alice` | account 7, sequence 3, 1000000000 uakt; control and active key of `acme` |
 //! | `bob` | account 8, sequence 0, 25000000 uakt |
+//! | hosting account of `acme` | account 9, [`ExampleWorld::HOSTING_FUNDS`] uakt, funded as an organization funds it before it creates services (SV-9, ID-73); `globex` has an empty one |
 //! | `release` | the delegated key of `acme` that may create services (decision X-29): `alice` grants it `MsgCreateService` until revoked and an allowance of 5000000 uakt for its `MsgExec`, without a term; its account, created by the grant, holds nothing |
 //! | `acme` | identity 1, top level |
 //! | `acme:public` | service 1, kind `xmcp`, capabilities hash [`ExampleWorld::CAPABILITIES_HASH`] |
@@ -70,6 +71,9 @@ impl ExampleWorld {
         "/aura.market.v1beta5.MsgCreateLease",
     ];
 
+    /// What the hosting account of `acme` holds in uakt: the deposits of a few services (SV-9).
+    pub const HOSTING_FUNDS: u128 = 10_000_000;
+
     /// The spend limit of the allowance `alice` gives the delegated key, in uakt.
     pub const DELEGATED_SPEND_LIMIT: u128 = 5_000_000;
 
@@ -95,6 +99,10 @@ impl ExampleWorld {
 
         let aura = SubstituteAura::mount_on(&node);
         aura.add_identity("acme", &alice, &alice);
+        node.set_account(
+            &x_ports::chain::identity::hosting_account(1),
+            NodeAccount::base(9, 0, vec![("uakt".to_owned(), Self::HOSTING_FUNDS)]),
+        );
         let capabilities_hash =
             hex::decode(Self::CAPABILITIES_HASH).expect("the capabilities hash is hex");
         aura.add_service("acme", "public", "xmcp", &capabilities_hash);

@@ -5,7 +5,7 @@ use utoipa::ToSchema;
 use x_core::{CallContext, Failure};
 use x_ports::chain::ChainError;
 use x_ports::chain::failures::NODE_ANSWER_UNREADABLE;
-use x_ports::chain::identity::IDENTITY_BY_NAME;
+use x_ports::chain::identity::{IDENTITY_BY_NAME, organization_hosting_account};
 
 use crate::identity::Identity;
 use crate::ports::IdentityPortsRead;
@@ -26,12 +26,21 @@ pub struct Request {
 #[schema(as = IdentityShowResponse)]
 pub struct Response {
     pub identity: Identity,
+    /// The hosting account of the identity's organization, `aura1…`: its own for a top-level
+    /// identity, its owner's for an identity in a namespace. It pays the deposits of the
+    /// organization's services and gets them back (aura-spec SV-9, ID-73), so it must be funded
+    /// before `x service create`.
+    pub hosting_account: String,
 }
 
 #[derive(Debug, OperationError)]
 pub enum Error {
     /// No identity has this name.
-    #[refusal(not_found, code = "identity_not_found", message = "no identity is named {name}")]
+    #[refusal(
+        not_found,
+        code = "identity_not_found",
+        message = "no identity is named {name}"
+    )]
     IdentityNotFound { name: String },
 }
 
@@ -59,6 +68,7 @@ pub async fn handler(
         .ok_or_else(|| NODE_ANSWER_UNREADABLE.failure("the chain answered no identity"))?;
 
     Ok(Response {
+        hosting_account: organization_hosting_account(&identity).to_string(),
         identity: Identity::of_chain(identity)?,
     })
 }

@@ -11,6 +11,12 @@
 //! - the chain's refusals map to the router's codes as the chain gives them: a kind the chain
 //!   takes not (its `ValidateBasic` in the simulation, `sdk` 6) is `kind_invalid`, an address
 //!   the simulation finds taken `service_name_taken`;
+//! - the deposit comes from the hosting account of the identity's organization (SV-9): the plan
+//!   names that account, also for an identity in a namespace, the creation takes the deposit from
+//!   it and the fee from the signer, and an account that spends less than the deposit is
+//!   `hosting_account_funds_insufficient`, before anything is signed, but only after the
+//!   simulation failed for lack of funds: any other refusal, of a grant or of the module, keeps
+//!   the keeper's order and comes first;
 //! - a plan whose fee changed after the person saw it signs nothing;
 //! - a delegated key of `acme` creates a service as `acme`'s active key, through its grant and
 //!   with its fee paid by the active key's allowance; without a grant it signs nothing, and a
@@ -26,6 +32,7 @@ use x_flow::{CallFlow, CallOptions, Consent, ConsentAnswer, PersonAtHost, exampl
 use x_ports::network::HttpAnswer;
 use x_ports::port_set::SimplePorts;
 use x_ports_substitute::SubstituteSigner;
+use x_ports_substitute::chain_node::NodeAccount;
 use x_ports_substitute::network::{ReceivedCall, ServerAnswer, SubstituteServer};
 use x_ports_substitute::signer::substitute_public_key;
 use x_ports_substitute::{ExampleWorld, SubstituteNode};
@@ -398,4 +405,197 @@ fn simulations(world: &ExampleWorld) -> usize {
             parsed["params"]["path"] == "/cosmos.tx.v1beta1.Service/Simulate"
         })
         .count()
+}
+
+/// The spendable uakt of the account `address` on the world's node, 0 for one it has not.
+fn uakt_of(world: &ExampleWorld, address: &x_core::Address) -> u128 {
+    world
+        .node
+        .account(address)
+        .and_then(|account| {
+            account
+                .balances
+                .iter()
+                .find(|(denom, _)| denom == "uakt")
+                .map(|(_, amount)| *amount)
+        })
+        .unwrap_or(0)
+}
+
+fn plan_of(address: &str, key: &str) -> CallOptions {
+    let request = json!({"address": address, "kind": "xagent", "capabilities_hash": HASH});
+
+    options("service.query.create", request, Some(key))
+}
+
+/// SV-9: the plan names the hosting account of the organization the deposit is taken from, whose
+/// address is derived from its identifier (ID-73), `acme`'s for `acme` and for an identity in its
+/// space; the person is told it is not the signer's.
+#[scenario]
+async fn the_plan_names_the_hosting_account_the_deposit_comes_from() {
+    let world = ExampleWorld::new();
+    let bob = substitute_public_key("bob").address();
+    world.aura.add_owned_identity("acme/ci", "acme", &bob);
+    let flow = flow_on(&world);
+    let hosting = x_ports::chain::identity::hosting_account(1).to_string();
+
+    for (address, key) in [("acme:agent", "alice"), ("acme/ci:agent", "bob")] {
+        let plan = flow.call(plan_of(address, key)).await.unwrap();
+
+        assert_eq!(plan["hosting_account"], json!(hosting), "{address}");
+        let steps = plan["plan"]["steps"].as_array().unwrap();
+        let deposit_step = steps
+            .iter()
+            .filter_map(Value::as_str)
+            .find(|step| step.contains("deposit"))
+            .unwrap();
+        assert!(
+            deposit_step.contains(&hosting) && deposit_step.contains("1000000 uakt"),
+            "{deposit_step}"
+        );
+        assert!(deposit_step.contains("hosting account"), "{deposit_step}");
+    }
+}
+
+/// SV-9: the deposit leaves the hosting account, and the signer pays the fee only; an account
+/// that spends less than the deposit, one uakt or all of it, is
+/// `hosting_account_funds_insufficient` with the address, the deposit and the balance, in the
+/// plan and in the command, and nothing is signed or sent.
+#[scenario]
+async fn a_hosting_account_that_spends_less_than_the_deposit_refuses_before_anything_is_signed() {
+    let world = ExampleWorld::new();
+    let flow = flow_on(&world);
+    let hosting = x_ports::chain::identity::hosting_account(1);
+    let alice = substitute_public_key("alice").address();
+
+    for balance in [999_999, 0] {
+        world.node.set_account(
+            &hosting,
+            NodeAccount::base(9, 0, vec![("uakt".to_owned(), balance)]),
+        );
+        for call in [
+            plan_of("acme:agent", "alice"),
+            create("acme:agent", HASH, "alice"),
+        ] {
+            let operation = call.operation_id.clone();
+            let refused = flow.call(call).await.unwrap_err();
+
+            assert_eq!(
+                (refused.code.as_str(), refused.error_type.as_str()),
+                ("hosting_account_funds_insufficient", "conflict"),
+                "{operation}: {}",
+                refused.message
+            );
+            for part in [
+                hosting.as_str(),
+                "1000000 uakt",
+                &format!("{balance} uakt"),
+                "funded",
+            ] {
+                assert!(
+                    refused.message.contains(part),
+                    "{part}: {}",
+                    refused.message
+                );
+            }
+        }
+        assert!(world.network.calls().iter().all(|call| !call.changing));
+    }
+
+    world.node.set_account(
+        &hosting,
+        NodeAccount::base(9, 0, vec![("uakt".to_owned(), 1_000_000)]),
+    );
+    let before = uakt_of(&world, &alice);
+    flow.call(create("acme:agent", HASH, "alice"))
+        .await
+        .unwrap();
+
+    assert_eq!(uakt_of(&world, &hosting), 0);
+    let paid = before - uakt_of(&world, &alice);
+    assert!(
+        paid > 0 && paid < 1_000_000,
+        "the signer paid {paid}: the fee only"
+    );
+}
+
+/// The hosting account is asked only when the simulation failed for lack of funds, so every
+/// other refusal comes in the keeper's order even when the account is empty: a delegated key
+/// without a grant is `approval_out_of_scope` before anything is simulated, a kind the module
+/// takes not is `kind_invalid`, and a signer that cannot pay the fee, while the account holds the
+/// deposit, gets the chain's own refusal.
+#[scenario]
+async fn only_a_simulation_short_of_funds_asks_the_hosting_account() {
+    let world = ExampleWorld::new();
+    let hosting = x_ports::chain::identity::hosting_account(1);
+    world
+        .node
+        .set_account(&hosting, NodeAccount::base(9, 0, Vec::new()));
+    let flow = flow_with_deploy(&world, "acme");
+
+    let no_grant = flow
+        .call(create("acme:agent", HASH, "deploy"))
+        .await
+        .unwrap_err();
+    assert_eq!(
+        no_grant.code, "approval_out_of_scope",
+        "{}",
+        no_grant.message
+    );
+
+    let request = json!({"address": "acme:agent", "kind": "bogus", "capabilities_hash": HASH});
+    let bad_kind = flow
+        .call(options("service.command.create", request, Some("alice")))
+        .await
+        .unwrap_err();
+    assert_eq!(bad_kind.code, "kind_invalid", "{}", bad_kind.message);
+
+    world.node.set_account(
+        &hosting,
+        NodeAccount::base(9, 0, vec![("uakt".to_owned(), 1_000_000)]),
+    );
+    let alice = substitute_public_key("alice").address();
+    world
+        .node
+        .set_account(&alice, NodeAccount::base(7, 3, Vec::new()));
+    let broke = flow
+        .call(create("acme:agent", HASH, "alice"))
+        .await
+        .unwrap_err();
+    assert_eq!(broke.code, "chain_refused", "{}", broke.message);
+    assert!(world.network.calls().iter().all(|call| !call.changing));
+}
+
+/// An identity in a namespace is short through the account of its organization: the message
+/// names `acme`, not the identity, and `acme`'s account.
+#[scenario]
+async fn an_identity_in_a_namespace_is_short_through_the_account_of_its_organization() {
+    let world = ExampleWorld::new();
+    let bob = substitute_public_key("bob").address();
+    world.aura.add_owned_identity("acme/ci", "acme", &bob);
+    world.node.set_account(
+        &x_ports::chain::identity::hosting_account(1),
+        NodeAccount::base(9, 0, vec![("uakt".to_owned(), 5)]),
+    );
+    let flow = flow_on(&world);
+
+    let refused = flow
+        .call(create("acme/ci:agent", HASH, "bob"))
+        .await
+        .unwrap_err();
+
+    assert_eq!(refused.code, "hosting_account_funds_insufficient");
+    let hosting = x_ports::chain::identity::hosting_account(1).to_string();
+    for part in [
+        "organization acme,",
+        hosting.as_str(),
+        "1000000 uakt",
+        "5 uakt",
+    ] {
+        assert!(
+            refused.message.contains(part),
+            "{part}: {}",
+            refused.message
+        );
+    }
 }

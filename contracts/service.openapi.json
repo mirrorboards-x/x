@@ -145,13 +145,14 @@
           "code": {
             "anyOf": [
               {
-                "description": "`service_address_invalid` (bad_request): The address is not `<identity>:<name>`.\n`capabilities_hash_invalid` (bad_request): The capabilities hash is not 64 hex digits.\n`kind_invalid` (bad_request): The chain takes no public service of this kind.\n`identity_not_found` (not_found): No identity has the name of the address.\n`not_active_key` (forbidden): The acting key is not the identity's active key, which signs for its services.\n`service_name_taken` (conflict): The identity has a service of this name.",
+                "description": "`service_address_invalid` (bad_request): The address is not `<identity>:<name>`.\n`capabilities_hash_invalid` (bad_request): The capabilities hash is not 64 hex digits.\n`kind_invalid` (bad_request): The chain takes no public service of this kind.\n`identity_not_found` (not_found): No identity has the name of the address.\n`not_active_key` (forbidden): The acting key is not the identity's active key, which signs for its services.\n`hosting_account_funds_insufficient` (conflict): The simulation failed for lack of funds and the hosting account of the identity's organization, which the chain takes the deposit from (SV-9), spends less than the deposit; nothing was signed.\n`service_name_taken` (conflict): The identity has a service of this name.",
                 "enum": [
                   "service_address_invalid",
                   "capabilities_hash_invalid",
                   "kind_invalid",
                   "identity_not_found",
                   "not_active_key",
+                  "hosting_account_funds_insufficient",
                   "service_name_taken"
                 ],
                 "type": "string"
@@ -202,7 +203,11 @@
           },
           "deposit": {
             "$ref": "#/components/schemas/Coin",
-            "description": "What the service locks while it exists."
+            "description": "What the service locks while it exists; the chain takes it from the hosting account of the\nidentity's organization, not from the signer, and returns it there on deletion (SV-9)."
+          },
+          "hosting_account": {
+            "description": "The hosting account of the identity's organization, `aura1…`, which pays the deposit.",
+            "type": "string"
           },
           "gas": {
             "$ref": "#/components/schemas/KoreaSafeInteger",
@@ -219,6 +224,7 @@
           "capabilities_hash",
           "signer",
           "deposit",
+          "hosting_account",
           "gas",
           "fee"
         ],
@@ -234,13 +240,14 @@
           "code": {
             "anyOf": [
               {
-                "description": "`service_address_invalid` (bad_request): The address is not `<identity>:<name>`.\n`capabilities_hash_invalid` (bad_request): The capabilities hash is not 64 hex digits.\n`kind_invalid` (bad_request): The chain takes no public service of this kind.\n`identity_not_found` (not_found): No identity has the name of the address.\n`not_active_key` (forbidden): The acting key is not the identity's active key, which signs for its services.\n`service_name_taken` (conflict): The identity has a service of this name.",
+                "description": "`service_address_invalid` (bad_request): The address is not `<identity>:<name>`.\n`capabilities_hash_invalid` (bad_request): The capabilities hash is not 64 hex digits.\n`kind_invalid` (bad_request): The chain takes no public service of this kind.\n`identity_not_found` (not_found): No identity has the name of the address.\n`not_active_key` (forbidden): The acting key is not the identity's active key, which signs for its services.\n`hosting_account_funds_insufficient` (conflict): The simulation failed for lack of funds and the hosting account of the identity's organization, which the chain takes the deposit from (SV-9), spends less than the deposit; nothing was signed.\n`service_name_taken` (conflict): The identity has a service of this name.",
                 "enum": [
                   "service_address_invalid",
                   "capabilities_hash_invalid",
                   "kind_invalid",
                   "identity_not_found",
                   "not_active_key",
+                  "hosting_account_funds_insufficient",
                   "service_name_taken"
                 ],
                 "type": "string"
@@ -519,7 +526,7 @@
   "paths": {
     "/command/create": {
       "post": {
-        "description": "Creates a public service of an identity: its active key, the acting key, signs `MsgCreateService` and pays the deposit and the fee. The command computes its plan as the plan query does and signs the fee that plan shows; with the digest of the plan the person saw, a plan that changed since is `plan_changed` and nothing is signed.",
+        "description": "Creates a public service of an identity: its active key, the acting key, signs `MsgCreateService` and pays the fee; the chain takes the deposit from the hosting account of the identity's organization (SV-9), which must have been funded. The command computes its plan as the plan query does and signs the fee that plan shows; with the digest of the plan the person saw, a plan that changed since is `plan_changed` and nothing is signed.",
         "operationId": "service.command.create",
         "requestBody": {
           "content": {
@@ -590,7 +597,7 @@
     },
     "/query/create": {
       "post": {
-        "description": "The plan of `service create`: the identity's active key is the acting key, the address is free, the deposit, and the fee of a simulated transaction, which the command signs.",
+        "description": "The plan of `service create`: the identity's active key is the acting key, the address is free, the deposit and the hosting account of the organization it comes from, and the fee of a simulated transaction, which the command signs. A simulation that fails for lack of funds is `hosting_account_funds_insufficient` when that account spends less than the deposit.",
         "operationId": "service.query.create",
         "requestBody": {
           "content": {
@@ -622,11 +629,11 @@
                         "steps": [
                           "create the public service `acme:agent` of the kind xagent with the capabilities hash 2c26b46b68ffc68ff99b453c1d30413413422d706483bfa0f98a5e886266e7ae",
                           "sign with aura1dp3qa77cvdc6rzytlu96aftw7exzp0ekrzz07u, the active key of the identity",
-                          "lock a deposit of 1000000 uakt",
+                          "lock a deposit of 1000000 uakt taken from the hosting account aura1h7466yaq0a7jktaucsh4943wtxgs5ped2y5qv5p4y02lne9dun4su6ed4x of the organization, not from the signer",
                           "pay a fee of 3750 uakt for 150000 gas"
                         ],
                         "consent": "required",
-                        "digest": "be5b4923d048a03d3296637e09dff25d00f487e46d54ec51952a8bace1f476e2"
+                        "digest": "2c9178892a8d61025cb0b24159314ddc7ee5fc7252636f78f02966c15525db55"
                       },
                       "address": "acme:agent",
                       "kind": "xagent",
@@ -636,6 +643,7 @@
                         "denom": "uakt",
                         "amount": "1000000"
                       },
+                      "hosting_account": "aura1h7466yaq0a7jktaucsh4943wtxgs5ped2y5qv5p4y02lne9dun4su6ed4x",
                       "gas": 150000,
                       "fee": {
                         "denom": "uakt",

@@ -431,6 +431,24 @@ impl Bank<'_> {
         )
     }
 
+    /// Whether the account `address` holds any coin: the hosting account's balance that blocks
+    /// the deletion and the takeover of its identity (ID-35, ID-71). The node models no
+    /// `OriginalVesting`, so a vesting account counts its whole balance.
+    pub fn holds_any(&self, address: &Address) -> bool {
+        self.state
+            .borrow()
+            .accounts
+            .get(address.as_str())
+            .is_some_and(|account| account.balances.iter().any(|(_, amount)| *amount > 0))
+    }
+
+    /// Pays `amount` of `denom` to the address `to` from a module's account, as a refund of a
+    /// deposit does: the account of `to` is created when it has none. The module's own balance
+    /// is not kept.
+    pub fn pay(&self, to: &str, denom: &str, amount: u128) {
+        credit(&mut self.state.borrow_mut().accounts, to, denom, amount);
+    }
+
     /// Moves `amount` of `denom` from the account `from` to the address `to`, whose account the
     /// transfer creates when it has none, as the bank's `SendCoins` does.
     pub fn send(

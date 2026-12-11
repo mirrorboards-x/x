@@ -1,3 +1,5 @@
+hosting_account: aura1h7466yaq0a7jktaucsh4943wtxgs5ped2y5qv5p4y02lne9dun4su6ed4x
+
 identity:
   id: 1
   name: acme

@@ -41,6 +41,7 @@
 //! of its own module into its own codes through the module's table of [`RegisteredError`]s
 //! ([`ChainRefusal::registered_in`]) and lets the rest become `chain_refused`.
 
+pub mod bank;
 pub mod delegation;
 pub mod effects;
 pub mod failures;
@@ -104,6 +105,14 @@ pub const SDK_KEY_NOT_FOUND: u32 = 22;
 
 /// The SDK's code for "invalid request".
 pub const SDK_INVALID_REQUEST: u32 = 18;
+
+/// The SDK's "insufficient funds", which the bank answers when an account cannot pay what a
+/// message or the fee takes of it.
+pub const SDK_INSUFFICIENT_FUNDS: RegisteredError = RegisteredError {
+    codespace: SDK_CODESPACE,
+    code: 5,
+    description: "insufficient funds",
+};
 
 /// How long the chain port waits, set by the host in one place.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -193,6 +202,11 @@ impl ChainRefusal {
     /// The SDK's "key not found", which a query for a missing object answers with.
     pub fn is_not_found(&self) -> bool {
         self.is(SDK_CODESPACE, SDK_KEY_NOT_FOUND)
+    }
+
+    /// The SDK's "insufficient funds", also wrapped in a simulation's refusal.
+    pub fn is_insufficient_funds(&self) -> bool {
+        self.registered_in(&[SDK_INSUFFICIENT_FUNDS]).is_some()
     }
 
     /// The error of `table` this refusal is. The chain gives a module's error in two ways:

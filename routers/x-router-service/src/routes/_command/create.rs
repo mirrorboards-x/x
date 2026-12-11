@@ -6,9 +6,11 @@ use korea_core::neutral::{OperationError, OperationRequest, PlanDigest, Refused,
 use serde::{Deserialize, Serialize};
 use utoipa::ToSchema;
 use x_core::plan::refuse_a_changed_plan;
-use x_core::{CallContext, DecimalString, Failure, Transaction};
+use x_core::{Address, CallContext, DecimalString, Failure, Transaction};
 use x_ports::chain::failures::NODE_ANSWER_UNREADABLE;
-use x_ports::chain::identity::{IDENTITY_BY_NAME, IDENTITY_NOT_FOUND};
+use x_ports::chain::identity::{
+    IDENTITY_BY_NAME, IDENTITY_NOT_FOUND, organization_hosting_account,
+};
 use x_ports::chain::service::{INVALID_NAME, SERVICE_BY_ADDRESS};
 use x_ports::chain::{ChainError, ChainRead, TxMessage};
 
@@ -84,6 +86,21 @@ pub enum Error {
     )]
     NotActiveKey { identity: String, key: String },
 
+    /// The simulation failed for lack of funds and the hosting account of the identity's
+    /// organization, which the chain takes the deposit from (SV-9), spends less than the
+    /// deposit; nothing was signed.
+    #[refusal(
+        conflict,
+        code = "hosting_account_funds_insufficient",
+        message = "the deposit of {deposit} comes from the hosting account {hosting_account} of the organization {organization}, which can spend {balance}: the account must be funded first, as the signer's own balance does not pay the deposit; nothing was signed"
+    )]
+    HostingAccountFundsInsufficient {
+        organization: String,
+        hosting_account: String,
+        deposit: String,
+        balance: String,
+    },
+
     /// The identity has a service of this name.
     #[refusal(
         conflict,
@@ -93,13 +110,21 @@ pub enum Error {
     ServiceNameTaken { address: String },
 }
 
+/// The message of a request and the hosting account of the identity's organization, which the
+/// chain takes the deposit from (SV-9).
+pub(crate) struct Checked {
+    pub message: MsgCreateService,
+    pub hosting_account: Address,
+}
+
 /// The message of a request, checked on the chain before anything is signed: the identity
-/// exists, the acting key is its active key, and the address is free (X-11).
+/// exists, the acting key is its active key, and the address is free (X-11); and the hosting
+/// account of its organization, which pays the deposit.
 pub(crate) async fn checked_message(
     context: &CallContext,
     chain: &ChainRead,
     request: &Request,
-) -> Result<MsgCreateService, Refused<Error>> {
+) -> Result<Checked, Refused<Error>> {
     let (identity, name) = split_address(&request.address)
         .map_err(|reason| Error::ServiceAddressInvalid { reason })?;
     let capabilities_hash = hex::decode(&request.capabilities_hash)
@@ -126,11 +151,11 @@ pub(crate) async fn checked_message(
         }
         Err(error) => return Err(Failure::from(error).into()),
     };
-    let active_key = found
+    let found = found
         .identity
-        .map(|identity| identity.active_key)
         .ok_or_else(|| NODE_ANSWER_UNREADABLE.failure("the chain answered no identity"))?;
-    if active_key != acting.as_str() {
+    let hosting_account = organization_hosting_account(&found);
+    if found.active_key != acting.as_str() {
         return Err(Error::NotActiveKey {
             identity: identity.to_owned(),
             key: acting.to_string(),
@@ -152,12 +177,15 @@ pub(crate) async fn checked_message(
         Err(error) => return Err(Failure::from(error).into()),
     }
 
-    Ok(MsgCreateService {
-        signer: acting.to_string(),
-        name: name.to_owned(),
-        kind: request.kind.clone(),
-        capabilities_hash: capabilities_hash.into(),
-        sealed: false,
+    Ok(Checked {
+        message: MsgCreateService {
+            signer: acting.to_string(),
+            name: name.to_owned(),
+            kind: request.kind.clone(),
+            capabilities_hash: capabilities_hash.into(),
+            sealed: false,
+        },
+        hosting_account,
     })
 }
 
@@ -206,9 +234,10 @@ pub(crate) fn refusal_of(
 }
 
 /// Creates a public service of an identity: its active key, the acting key, signs
-/// `MsgCreateService` and pays the deposit and the fee. The command computes its plan as the
-/// plan query does and signs the fee that plan shows; with the digest of the plan the person
-/// saw, a plan that changed since is `plan_changed` and nothing is signed.
+/// `MsgCreateService` and pays the fee; the chain takes the deposit from the hosting account of
+/// the identity's organization (SV-9), which must have been funded. The command computes its plan
+/// as the plan query does and signs the fee that plan shows; with the digest of the plan the
+/// person saw, a plan that changed since is `plan_changed` and nothing is signed.
 #[operation(
     summary = "Create a public service of an identity",
     identity = "required"

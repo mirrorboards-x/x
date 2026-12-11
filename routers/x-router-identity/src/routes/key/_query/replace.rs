@@ -3,7 +3,6 @@ use aura_chain_sdk::aura::identity::v1::{
     QueryIdentityByActiveKeyRequest, QueryIdentityByNameRequest, TransferMode,
 };
 use aura_chain_sdk::cosmos::bank::v1beta1::MsgSend;
-use aura_chain_sdk::cosmos::bank::v1beta1::QuerySpendableBalanceByDenomRequest;
 use aura_chain_sdk::cosmos::base::v1beta1::Coin as ChainCoin;
 use korea_core::neutral::{PlanWithConsent, Refused, operation};
 use serde::Serialize;
@@ -12,6 +11,7 @@ use x_core::{
     Address, BudgetSubject, CallContext, Coin, DecimalString, Failure, GrantExpiration, KeyLabel,
     NamedKey, SafeInteger,
 };
+use x_ports::chain::bank::spendable_balance;
 use x_ports::chain::failures::NODE_ANSWER_UNREADABLE;
 use x_ports::chain::grants::{
     DelegatedKey, DelegationGrants, GrantOnChain, budget_subject_contract, delegated_keys_of,
@@ -25,7 +25,7 @@ use x_ports::signer::SignerRead;
 
 use crate::identity::Role;
 use crate::ports::IdentityPortsRead;
-use crate::queries::{IDENTITY, SPENDABLE_BALANCE, is_identity_not_found};
+use crate::queries::{IDENTITY, is_identity_not_found};
 /// The plan shares the request and the errors of its command.
 pub use crate::routes::key::_command::replace::{Error, Request};
 use crate::routes::key::_command::replace::{MOVED_MESSAGE_GAS_EXPECTED, REPLACEMENT_GAS_EXPECTED};
@@ -729,17 +729,7 @@ async fn refuse_what_the_controller_cannot_pay(
     let needed = amount(sent)
         .saturating_add(amount(funding.fee()))
         .saturating_add(amount(replacement.fee()));
-    let query = QuerySpendableBalanceByDenomRequest {
-        address: controller.to_string(),
-        denom: sent.denom.clone(),
-    };
-    let spendable = chain
-        .query(SPENDABLE_BALANCE, &query)
-        .await
-        .map_err(Failure::from)?
-        .balance
-        .map_or(Ok(0), |coin| coin.amount.parse::<u128>())
-        .map_err(|_| NODE_ANSWER_UNREADABLE.failure("the spendable balance is no amount"))?;
+    let spendable = spendable_balance(chain, controller, &sent.denom).await?;
     if spendable < needed {
         return Err(Error::ControllerFundsInsufficient {
             controller: controller.to_string(),

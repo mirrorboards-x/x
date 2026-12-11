@@ -1122,10 +1122,15 @@
         "properties": {
           "identity": {
             "$ref": "#/components/schemas/Identity"
+          },
+          "hosting_account": {
+            "description": "The hosting account of the identity's organization, `aura1…`: its own for a top-level\nidentity, its owner's for an identity in a namespace. It pays the deposits of the\norganization's services and gets them back (aura-spec SV-9, ID-73), so it must be funded\nbefore `x service create`.",
+            "type": "string"
           }
         },
         "required": [
-          "identity"
+          "identity",
+          "hosting_account"
         ],
         "type": "object",
         "x-korea-presentation": {}
@@ -1888,7 +1893,8 @@
                           "denom": "uakt",
                           "amount": "5000000"
                         }
-                      }
+                      },
+                      "hosting_account": "aura1h7466yaq0a7jktaucsh4943wtxgs5ped2y5qv5p4y02lne9dun4su6ed4x"
                     }
                   }
                 },

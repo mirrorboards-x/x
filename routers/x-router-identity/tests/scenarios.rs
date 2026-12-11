@@ -32,6 +32,7 @@
 //!   signer does not hold and `key_for_another_chain` for one bound to another chain; the plan
 //!   refuses the active key of another identity with `active_key_in_use`, and no key is asked
 //!   to sign;
+//! - `identity show` names the hosting account of the identity's organization;
 //! - a plan of two transactions that changed since the person saw it signs nothing;
 //! - Ctrl-C while the acting key is asked to sign the first transaction is `cancelled` with
 //!   nothing broadcast and no identity;
@@ -506,6 +507,25 @@ fn show(name: &str) -> CallOptions {
         None,
         Consent::NobodyToAsk,
     )
+}
+
+/// `identity show` names the hosting account of the identity's organization (ID-73, SV-9), the
+/// one that pays the deposits of its services: `acme`'s for `acme` and for an identity in its
+/// space, which has none of its own.
+#[scenario]
+async fn the_hosting_account_of_the_organization_is_shown() {
+    let world = ExampleWorld::new();
+    let bob = substitute_public_key("bob").address();
+    world.aura.add_owned_identity("acme/ci", "acme", &bob);
+    let flow = flow_on(&world);
+    let acme = x_ports::chain::identity::hosting_account(1).to_string();
+    let globex = x_ports::chain::identity::hosting_account(2).to_string();
+
+    for (name, hosting_account) in [("acme", &acme), ("acme/ci", &acme), ("globex", &globex)] {
+        let shown = flow.call(show(name)).await.unwrap();
+
+        assert_eq!(shown["hosting_account"], json!(hosting_account), "{name}");
+    }
 }
 
 /// The kinds of the effects of an error, in order.

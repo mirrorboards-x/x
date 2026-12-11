@@ -5,7 +5,11 @@
 //! - `service list <IDENTITY>` gives the services of an identity (`ServicesByIdentity`);
 //! - `service create <ADDRESS>` sends `MsgCreateService` with `--kind` and
 //!   `--capabilities-hash`, signed by the acting key, which must be the identity's active key.
-//!   Its plan checks that on the chain and shows the deposit and the fee, and needs consent.
+//!   The acting key pays the fee; the deposit comes from the hosting account of the identity's
+//!   organization (SV-9), which must spend at least the deposit. When the simulation fails for
+//!   lack of funds and that account spends less, the refusal is
+//!   `hosting_account_funds_insufficient`; any other refusal comes first. Its plan checks all that
+//!   on the chain, names the account, shows the deposit and the fee, and needs consent.
 
 #![forbid(unsafe_code)]
 

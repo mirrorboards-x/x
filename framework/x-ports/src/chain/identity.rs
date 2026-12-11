@@ -4,8 +4,9 @@
 //! that needs it.
 
 use aura_chain_sdk::aura::identity::v1::{
-    QueryIdentityByActiveKeyRequest, QueryIdentityByActiveKeyResponse, QueryIdentityByNameRequest,
-    QueryIdentityByNameResponse, QueryIdentityRequest, QueryIdentityResponse,
+    Identity, QueryIdentityByActiveKeyRequest, QueryIdentityByActiveKeyResponse,
+    QueryIdentityByNameRequest, QueryIdentityByNameResponse, QueryIdentityRequest,
+    QueryIdentityResponse,
 };
 
 use x_core::Address;
@@ -36,10 +37,20 @@ pub const IDENTITY_NOT_FOUND: RegisteredError = RegisteredError {
     description: "identity not found",
 };
 
-/// The hosting account of the top-level identity `identity_id` (aura-spec ID-73): the module
-/// account `MsgHostingExec` executes its messages with, which no key holds.
+/// The hosting account of the top-level identity `identity_id` (aura-spec ID-73): the plain
+/// account, no module account, that `MsgHostingExec` executes its messages with and no key holds.
 pub fn hosting_account(identity_id: u64) -> Address {
     Address::from_bytes(&aura_chain_sdk::identity::hosting_account_address(
         identity_id,
     ))
+}
+
+/// The hosting account of the organization of `identity` (aura-spec SV-38, SV-9): its own for a
+/// top-level identity, its owner's for an identity in a namespace, which has none. The chain
+/// takes the deposits of the services of the organization from it and returns them to it.
+pub fn organization_hosting_account(identity: &Identity) -> Address {
+    hosting_account(match identity.owner_id {
+        0 => identity.id,
+        owner_id => owner_id,
+    })
 }
