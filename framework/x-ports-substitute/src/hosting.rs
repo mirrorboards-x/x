@@ -104,6 +104,26 @@ pub(crate) fn mount_message<S, M, R>(
     );
 }
 
+/// Whether the message in `any` is a swap of the module `bme` that burns a coin that is not the
+/// settlement denomination (BU-30): `MsgMintACT` burns `uakt`, which no budget governs, and
+/// `MsgBurnMint` does when it burns `uakt`. `MsgBurnACT` and `MsgBurnMint` from `uact` burn ACT,
+/// which the budget charges, so the chain does not revert them.
+pub(crate) fn burns_unbudgeted_coin(any: &Any) -> bool {
+    let burned = if any.type_url == MsgMintAct::type_url() {
+        MsgMintAct::decode(any.value.as_ref())
+            .ok()
+            .and_then(|message| message.coins_to_burn)
+    } else if any.type_url == MsgBurnMint::type_url() {
+        MsgBurnMint::decode(any.value.as_ref())
+            .ok()
+            .and_then(|message| message.coins_to_burn)
+    } else {
+        None
+    };
+
+    burned.is_some_and(|coin| coin.denom != crate::aura::SETTLEMENT_DENOM)
+}
+
 /// The one signer of the message in `any` if its type is on the list of ID-74, `None` if it is
 /// not; `Err` when it does not decode.
 fn signer_of(any: &Any) -> Result<Option<String>, String> {

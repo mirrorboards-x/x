@@ -57,6 +57,10 @@ pub enum ServerAnswer {
 /// A server on the substitute network.
 pub trait SubstituteServer {
     fn answer(&self, call: &ReceivedCall) -> ServerAnswer;
+
+    /// Time passes while a caller pauses: a node commits the blocks of the seconds that went by.
+    /// A server that has no time does nothing.
+    fn elapse(&self, _duration: Duration) {}
 }
 
 /// A server that gives its answers in order and then repeats the last one.
@@ -218,6 +222,15 @@ impl NetworkRead for SubstituteNetwork {
     async fn pause(&self, duration: Duration) {
         if let Some(clock) = &self.clock {
             clock.advance(duration);
+        }
+        let servers: Vec<_> = self
+            .servers
+            .borrow()
+            .iter()
+            .map(|(_, server)| server.clone())
+            .collect();
+        for server in servers {
+            server.elapse(duration);
         }
     }
 }

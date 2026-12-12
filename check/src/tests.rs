@@ -250,13 +250,23 @@ pub const TESTS: &[ListedTest] = &[
     ListedTest {
         number: 6,
         sentence: "Terminal kończy się kodem 0 przy odpowiedzi, 1 przy błędzie i 2 przy źle \
-                   wpisanym poleceniu.",
+                   wpisanym poleceniu, 3 przy odpowiedzi ze stanem czekania albo niedokończenia, \
+                   które kończy powtórzenie polecenia, i 1 po wypisaniu odpowiedzi z \
+                   niedokończeniem, którego nic nie kończy (`x s3 mb`).",
         level: 1,
         decisions: &["X-16"],
         places: &[
             Place::Test {
                 file: "hosts/x-host-terminal/tests/command_line.rs",
                 name: "the_program_commands_answer_without_a_network",
+            },
+            Place::Test {
+                file: "hosts/x-host-terminal/tests/command_line.rs",
+                name: "a_response_that_says_the_command_is_unfinished_ends_with_3_or_1_by_what_completes_it",
+            },
+            Place::Test {
+                file: "hosts/x-host-terminal/tests/command_line.rs",
+                name: "mb_ends_with_1_after_it_made_the_bucket_and_printed_what_is_not_made",
             },
             Place::Test {
                 file: "hosts/x-host-terminal/tests/command_line.rs",
@@ -2038,7 +2048,7 @@ pub const TESTS: &[ListedTest] = &[
     },
     ListedTest {
         number: 30,
-        sentence: "Router `s3` czyta łańcuch i nic nie podpisuje: `ls` daje buckety organizacji \
+        sentence: "Router `s3` czyta łańcuch, a podpisuje tylko `mb`: `ls` daje buckety organizacji \
                    tożsamości klucza działającego, także tożsamości w jej przestrzeni, z ich \
                    stanami i bez nagrobków, bez flagi tożsamości, \
                    `bucket show` stan (`new`, `active`, `read_only`, `deleted`, `destroyed`), \
@@ -2058,7 +2068,32 @@ pub const TESTS: &[ListedTest] = &[
                    także `repairs`, natywnie i jako WASM. Co żaden łańcuch nie \
                    daje (nazwa bucketu, która nie jest etykietą, ujemny czas albo wysokość, \
                    znacznik inny niż 16 bajtów, `key_check` inny niż 32) to \
-                   `node_answer_unreadable`. Każdy przykład daje swoją odpowiedź.",
+                   `node_answer_unreadable`. Każdy przykład daje swoją odpowiedź. `mb` ma plan \
+                   z rozwiązanymi flagami (`--custody` `platform` i `--require-tee` `true` bez \
+                   flag, wysyłane łańcuchowi jawnie), granicą adresu, uwagą XS-29, ostrzeżeniami \
+                   XS-30 i XS-75, głównym z lease'u jedynej usługi albo `near_unknown`, \
+                   depozytem i grantem `MsgHostingExec` pokazanym, gdy go brak; \
+                   `min_copies_without_backup` i inne odmowy żądania przychodzą przed pierwszym \
+                   zapytaniem do łańcucha. Plan `mb` pokazuje gaz i opłatę każdej transakcji (gaz \
+                   `create` po zamianie to założenie planu), wiąże niedobór ACT i pułap spalenia po \
+                   cenie co najwyżej 1% niższej od ceny wyroczni (decyzja H1 właściciela), więc \
+                   cena w tej samej komórce siatki nie zmienia skrótu planu. Polecenie odmawia \
+                   zmienionego planu (`plan_changed`), braku grantu (`hosting_grant_missing`, \
+                   także grantu `HostingExecAuthorization` bez typu `MsgCreateBucket` i \
+                   wygasłego), wyłączonej tożsamości (`identity_disabled`) i klucza bez środków \
+                   na opłaty (`signer_funds_insufficient`) bez podpisu, zakłada bucket z \
+                   `min_copies`, `custody` i `require_tee` jawnie i zamienia dokładnie niedobór ACT \
+                   konta hostingowego z AKT (cena wyroczni, spread i `min_mint` modułu `bme`, bez \
+                   flagi; poniżej `min_mint` zamienia `min_mint`; gdy ACT wystarcza, zamiany nie \
+                   ma; za mało AKT na depozyt i pułap to `hosting_account_funds_insufficient`). \
+                   Zamianę wysyła tylko aktywny klucz organizacji i bezpośrednio, inny klucz to \
+                   `swap_needs_active_key` z podpowiedzią `x account swap` (BU-30). Cena niższa \
+                   od pułapu to `swap_price_moved` przed podpisem; po rozliczeniu (`swap_cancelled`, \
+                   `swap_not_settled`, `swap_price_unavailable`) `x` sprawdza ACT \
+                   (`swap_fell_short`), tworzenie ponad założony gaz to `create_gas_over_expected`, \
+                   a odmowa łańcucha po zamianie to `create_refused_after_swap`. Nie zostawia \
+                   zamiany po odmowie sprawdzenia planu i kończy się niedokończeniem \
+                   `bucket_without_replicas`.",
         level: 1,
         decisions: &["X-19", "X-48"],
         places: &[
@@ -2097,6 +2132,190 @@ pub const TESTS: &[ListedTest] = &[
             Place::Scenario {
                 file: "routers/x-router-s3/tests/scenarios.rs",
                 name: "an_unknown_or_malformed_bucket_is_refused",
+            },
+            Place::Scenario {
+                file: "routers/x-router-s3/tests/scenarios.rs",
+                name: "mb_plans_a_bucket_with_every_default_resolved_and_where_it_came_from",
+            },
+            Place::Scenario {
+                file: "routers/x-router-s3/tests/scenarios.rs",
+                name: "mb_takes_the_flags_as_given_and_says_they_were",
+            },
+            Place::Scenario {
+                file: "routers/x-router-s3/tests/scenarios.rs",
+                name: "mb_near_a_service_takes_the_provider_that_runs_it",
+            },
+            Place::Scenario {
+                file: "routers/x-router-s3/tests/scenarios.rs",
+                name: "mb_without_a_service_to_be_near_is_near_unknown",
+            },
+            Place::Scenario {
+                file: "routers/x-router-s3/tests/scenarios.rs",
+                name: "mb_with_two_copies_and_no_backups_is_refused_before_any_query",
+            },
+            Place::Scenario {
+                file: "routers/x-router-s3/tests/scenarios.rs",
+                name: "mb_refuses_what_the_request_says_wrong_before_the_chain_is_asked",
+            },
+            Place::Scenario {
+                file: "routers/x-router-s3/tests/scenarios.rs",
+                name: "mb_needs_a_quota_and_takes_platform_and_true_for_the_two_it_defaults",
+            },
+            Place::Scenario {
+                file: "routers/x-router-s3/tests/scenarios.rs",
+                name: "mb_with_require_tee_false_and_without_backups_warns",
+            },
+            Place::Scenario {
+                file: "routers/x-router-s3/tests/scenarios.rs",
+                name: "mb_of_an_owner_bucket_warns_when_the_identity_is_at_the_level_assisted",
+            },
+            Place::Scenario {
+                file: "routers/x-router-s3/tests/scenarios.rs",
+                name: "mb_shows_the_grant_of_the_hosting_account_when_it_is_missing",
+            },
+            Place::Scenario {
+                file: "routers/x-router-s3/tests/scenarios.rs",
+                name: "mb_refuses_a_name_that_is_taken_an_identity_that_is_not_there_and_another_organization",
+            },
+            Place::Scenario {
+                file: "routers/x-router-s3/tests/scenarios.rs",
+                name: "mb_refuses_a_provider_that_would_hold_two_replicas",
+            },
+            Place::Scenario {
+                file: "routers/x-router-s3/tests/scenarios.rs",
+                name: "mb_makes_the_bucket_with_min_copies_custody_and_require_tee_as_sent",
+            },
+            Place::Scenario {
+                file: "routers/x-router-s3/tests/scenarios.rs",
+                name: "mb_sends_platform_and_true_when_the_flags_are_absent",
+            },
+            Place::Scenario {
+                file: "routers/x-router-s3/tests/scenarios.rs",
+                name: "mb_swaps_nothing_when_the_hosting_account_holds_the_act_it_needs",
+            },
+            Place::Scenario {
+                file: "routers/x-router-s3/tests/scenarios.rs",
+                name: "mb_swaps_exactly_the_shortfall_and_the_account_then_covers_the_deposit",
+            },
+            Place::Scenario {
+                file: "routers/x-router-s3/tests/scenarios.rs",
+                name: "mb_sizes_the_swap_by_the_oracles_price_and_leaves_what_the_truncations_leave",
+            },
+            Place::Scenario {
+                file: "routers/x-router-s3/tests/scenarios.rs",
+                name: "mb_swaps_the_minimum_mint_when_the_shortfall_is_below_it",
+            },
+            Place::Scenario {
+                file: "routers/x-router-s3/tests/scenarios.rs",
+                name: "mb_with_too_little_akt_is_funds_insufficient_before_anything_is_sent",
+            },
+            Place::Scenario {
+                file: "routers/x-router-s3/tests/scenarios.rs",
+                name: "mb_cannot_size_a_swap_at_a_price_the_oracle_does_not_stand_behind",
+            },
+            Place::Scenario {
+                file: "routers/x-router-s3/tests/scenarios.rs",
+                name: "mb_reports_a_swap_the_module_cancels_and_leaves_no_bucket",
+            },
+            Place::Scenario {
+                file: "routers/x-router-s3/tests/scenarios.rs",
+                name: "mb_gives_up_on_a_swap_that_never_settles",
+            },
+            Place::Scenario {
+                file: "routers/x-router-s3/tests/scenarios.rs",
+                name: "a_refusal_before_the_swap_leaves_no_swap_behind",
+            },
+            Place::Scenario {
+                file: "routers/x-router-s3/tests/scenarios.rs",
+                name: "mb_with_two_copies_and_no_backups_signs_nothing_either",
+            },
+            Place::Scenario {
+                file: "routers/x-router-s3/tests/scenarios.rs",
+                name: "mb_without_the_hosting_grant_signs_nothing_and_with_it_makes_the_bucket",
+            },
+            Place::Scenario {
+                file: "routers/x-router-s3/tests/scenarios.rs",
+                name: "mb_with_a_plan_that_changed_since_the_person_saw_it_is_plan_changed",
+            },
+            Place::Scenario {
+                file: "routers/x-router-s3/tests/scenarios.rs",
+                name: "mb_sizes_the_swap_at_a_price_that_is_no_whole_number_of_dollars",
+            },
+            Place::Scenario {
+                file: "routers/x-router-s3/tests/scenarios.rs",
+                name: "mb_swaps_the_least_at_a_price_of_ten_to_fifty_cents_and_under_a_tenth_of_a_cent",
+            },
+            Place::Scenario {
+                file: "routers/x-router-s3/tests/scenarios.rs",
+                name: "mb_says_the_amount_is_for_the_deposit_when_no_swap_is_needed",
+            },
+            Place::Scenario {
+                file: "routers/x-router-s3/tests/scenarios.rs",
+                name: "mb_shows_the_gas_and_fee_of_each_transaction_and_the_key_pays_exactly_that",
+            },
+            Place::Scenario {
+                file: "routers/x-router-s3/tests/scenarios.rs",
+                name: "mb_refuses_a_key_that_cannot_pay_the_fees_before_it_signs",
+            },
+            Place::Scenario {
+                file: "routers/x-router-s3/tests/scenarios.rs",
+                name: "a_swap_by_a_grantee_or_a_delegated_key_is_refused_with_the_hint_before_anything_is_sent",
+            },
+            Place::Scenario {
+                file: "routers/x-router-s3/tests/scenarios.rs",
+                name: "mb_refuses_a_disabled_identity_and_a_tombstone_of_the_bucket_and_of_the_acting_key",
+            },
+            Place::Scenario {
+                file: "routers/x-router-s3/tests/scenarios.rs",
+                name: "the_chain_refusing_the_create_after_the_swap_is_said_with_the_swap_that_stays",
+            },
+            Place::Scenario {
+                file: "routers/x-router-s3/tests/scenarios.rs",
+                name: "a_price_that_moves_within_the_threshold_is_no_plan_changed_and_the_swap_goes_ahead",
+            },
+            Place::Scenario {
+                file: "routers/x-router-s3/tests/scenarios.rs",
+                name: "a_price_that_moves_within_the_threshold_while_the_command_works_still_swaps",
+            },
+            Place::Scenario {
+                file: "routers/x-router-s3/tests/scenarios.rs",
+                name: "a_price_that_falls_past_the_ceiling_is_swap_price_moved_with_nothing_signed",
+            },
+            Place::Scenario {
+                file: "routers/x-router-s3/tests/scenarios.rs",
+                name: "a_price_that_falls_past_a_cell_between_the_plan_and_the_command_is_plan_changed",
+            },
+            Place::Scenario {
+                file: "routers/x-router-s3/tests/scenarios.rs",
+                name: "a_swap_that_settles_with_less_than_the_steps_take_is_swap_fell_short",
+            },
+            Place::Scenario {
+                file: "routers/x-router-s3/tests/scenarios.rs",
+                name: "a_create_that_would_use_more_gas_than_the_plan_assumed_is_refused_after_the_swap",
+            },
+            Place::Scenario {
+                file: "routers/x-router-s3/tests/scenarios.rs",
+                name: "mb_reads_the_grant_as_it_is_narrow_expired_or_unreadable",
+            },
+            Place::Scenario {
+                file: "routers/x-router-s3/tests/scenarios.rs",
+                name: "mb_takes_a_deposit_the_chain_does_not_name_as_node_answer_unreadable",
+            },
+            Place::Scenario {
+                file: "routers/x-router-s3/tests/scenarios.rs",
+                name: "mb_warns_of_an_assisted_identity_by_the_identity_of_the_bucket_or_the_organization",
+            },
+            Place::Scenario {
+                file: "routers/x-router-s3/tests/scenarios.rs",
+                name: "mb_ignores_a_binding_that_is_not_live",
+            },
+            Place::Scenario {
+                file: "routers/x-router-s3/tests/scenarios.rs",
+                name: "mb_asks_the_person_the_plan_with_its_swap_and_makes_the_bucket_after_a_yes",
+            },
+            Place::Scenario {
+                file: "routers/x-router-s3/tests/scenarios.rs",
+                name: "mb_with_a_no_or_with_nobody_to_ask_changes_nothing",
             },
             Place::Scenario {
                 file: "routers/x-router-s3/tests/scenarios.rs",

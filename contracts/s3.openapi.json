@@ -45,6 +45,101 @@
         ],
         "type": "string"
       },
+      "KoreaPlanDigest": {
+        "description": "The digest of a plan: 64 lowercase hex digits. The host fills it after the person consented to the plan; a person never types it.",
+        "format": "plan_digest",
+        "type": "string"
+      },
+      "KoreaPlanWithConsent": {
+        "description": "The fixed part of a plan: its steps, whether running it needs a person's consent, and its digest, which the command takes back as `plan_digest`.",
+        "properties": {
+          "steps": {
+            "description": "What the command changes, in order: one English sentence per step.",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "consent": {
+            "description": "`required`: the host shows the plan and asks the person before the command runs.",
+            "enum": [
+              "required"
+            ],
+            "type": "string"
+          },
+          "digest": {
+            "$ref": "#/components/schemas/KoreaPlanDigest"
+          }
+        },
+        "required": [
+          "steps",
+          "consent",
+          "digest"
+        ],
+        "type": "object"
+      },
+      "KoreaSafeInteger": {
+        "description": "A whole number within ±(2^53 − 1), which every host reads exactly.",
+        "maximum": 9007199254740991,
+        "minimum": -9007199254740991,
+        "type": "integer"
+      },
+      "KoreaUnfinished": {
+        "description": "The command changed something and did not finish: it ended without an error, the response says what changed, and `completed_by` says how it is completed.",
+        "properties": {
+          "code": {
+            "description": "Why the command did not finish, a stable code of the command.",
+            "type": "string"
+          },
+          "description": {
+            "description": "The code's one English sentence; a translation goes by `code`.",
+            "type": "string"
+          },
+          "completed_by": {
+            "description": "How the command is completed: `repeating_the_command`, the same command with the same request, now or later; or `nothing`, it cannot be completed.",
+            "enum": [
+              "repeating_the_command",
+              "nothing"
+            ],
+            "type": "string"
+          }
+        },
+        "required": [
+          "code",
+          "description",
+          "completed_by"
+        ],
+        "type": "object"
+      },
+      "S3AddressBoundary": {
+        "description": "The address and what the chain checks of its length (XS-5).",
+        "properties": {
+          "characters": {
+            "description": "The characters of the address, with its dot.",
+            "format": "int32",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "limit": {
+            "description": "The most S3 allows: 63.",
+            "format": "int32",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "room_for_name": {
+            "description": "How many characters the organization leaves for the name, at most 32.",
+            "format": "int32",
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "characters",
+          "limit",
+          "room_for_name"
+        ],
+        "type": "object"
+      },
       "S3Bucket": {
         "description": "A bucket in a list, and the head of a shown one.",
         "properties": {
@@ -430,6 +525,16 @@
         ],
         "type": "string"
       },
+      "S3ChosenBy": {
+        "description": "How the provider of a replica was chosen.",
+        "enum": [
+          "flag",
+          "near",
+          "service_lease",
+          "cheapest_bid"
+        ],
+        "type": "string"
+      },
       "S3Custody": {
         "description": "Who holds the key of a bucket's data (XS-54).",
         "enum": [
@@ -477,6 +582,80 @@
           "days"
         ],
         "type": "object"
+      },
+      "S3Funding": {
+        "description": "What the hosting account pays in ACT, what it holds, and the swap of AKT that makes up the\nshortfall (ID-71, XS-59). The fees of the transactions are the acting key's and are no part of\nit.",
+        "properties": {
+          "act_needed": {
+            "$ref": "#/components/schemas/KoreaDecimalString",
+            "description": "What the steps take from the hosting account in ACT: the deposit when the module names it\nin ACT. The reserves of the replicas join it with the step that makes them."
+          },
+          "act_held": {
+            "$ref": "#/components/schemas/KoreaDecimalString",
+            "description": "What the hosting account can spend in ACT now."
+          },
+          "act_shortfall": {
+            "$ref": "#/components/schemas/KoreaDecimalString",
+            "description": "What it lacks: the amount the plan binds."
+          },
+          "swap": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/S3MbSwapPlan",
+                "description": "The swap that closes the shortfall; `null` when the account holds enough ACT."
+              }
+            ]
+          }
+        },
+        "required": [
+          "act_needed",
+          "act_held",
+          "act_shortfall",
+          "swap"
+        ],
+        "type": "object"
+      },
+      "S3Hosting": {
+        "description": "The hosting account of the bucket's organization and the grant that opens it to the acting\nkey.",
+        "properties": {
+          "account": {
+            "description": "The hosting account, `aura1…`, which pays the deposit and the reserves (XS-59).",
+            "type": "string"
+          },
+          "signer": {
+            "description": "The organization's active key, `aura1…`, which signs `MsgHostingExec` or grants it.",
+            "type": "string"
+          },
+          "grant": {
+            "$ref": "#/components/schemas/S3HostingGrant"
+          },
+          "lacking": {
+            "description": "The types of messages `mb` runs inside `MsgHostingExec` that the grant does not cover;\nempty unless the grant is missing.",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "account",
+          "signer",
+          "grant",
+          "lacking"
+        ],
+        "type": "object"
+      },
+      "S3HostingGrant": {
+        "description": "Whether the acting key may send `MsgHostingExec` for the organization.",
+        "enum": [
+          "not_needed",
+          "present",
+          "missing"
+        ],
+        "type": "string"
       },
       "S3Lease": {
         "description": "A lease: the deployment of a replica at a provider, in the form of the market's `LeaseID`.",
@@ -586,6 +765,504 @@
           "name": "address"
         }
       },
+      "S3MbError": {
+        "description": "An error of `s3.command.mb`.",
+        "properties": {
+          "error_type": {
+            "$ref": "#/components/schemas/KoreaErrorKind"
+          },
+          "code": {
+            "anyOf": [
+              {
+                "description": "`bucket_name_required` (bad_request): The target is a ref: a new bucket has a name, and a ref names a bucket that exists.\n`quota_invalid` (bad_request): The quota is no whole number with a unit, is 0, or is over 32 TiB (XS-37).\n`min_copies_invalid` (bad_request): `--min-copies` is neither 1 nor 2.\n`min_copies_without_backup` (bad_request): Two copies and no backup: the bucket would not confirm a single write (XS-75, W-12).\n`backups_and_no_backups` (bad_request): `--no-backups` and `--backup` together.\n`primary_and_near` (bad_request): `--primary` and `--near` together: both choose the primary.\n`provider_invalid` (bad_request): A provider is no account address, or a backup is no `<provider>:sync|async`.\n`provider_repeated` (bad_request): One provider holds two replicas: the chain keeps the replicas of a bucket at different providers (XS-9).\n`key_without_identity` (not_found): The acting key is the active key of no identity.\n`identity_not_found` (not_found): No identity has the name given with `--identity`.\n`bucket_organization_mismatch` (bad_request): The address, the identity of the bucket and the acting key are not of one organization (XS-5): the address is computed from the identity's organization.\n`bucket_name_taken` (conflict): A bucket that is no tombstone has the name (XS-5).\n`service_not_found` (not_found): No service has the address of `--near`.\n`near_unknown` (bad_request): The primary is not named and no service tells where it runs (XS-16, XS-75).\n`hosting_account_funds_insufficient` (bad_request): The hosting account lacks AKT: for the deposit of the bucket when the module names it in AKT, and for the most the swap that makes up the ACT it lacks may burn. The same code and shape as the refusal of `service create` (aura-spec SV-9), with the amount and what it is for.\n`swap_price_unavailable` (conflict): The oracle's price of AKT cannot be used (the feed is not healthy, or no swap of AKT gives the ACT the account lacks), so the swap cannot be sized.\n`hosting_grant_missing` (forbidden): No grant of `MsgHostingExec` from the organization's active key lets the acting key send what `mb` runs (aura-spec ID-74, ID-80). x refuses it before it signs anything, so no swap is left behind; the chain would refuse the same transaction.\n`swap_cancelled` (conflict): The chain cancelled the swap and gave the coins back: nothing else was done.\n`identity_disabled` (conflict): The identity of the bucket or the acting key's is disabled (`ErrIdentityDisabled`).\n`swap_needs_active_key` (forbidden): A swap is needed and the signer is not the organization's active key signing directly: the chain reverts a swap through a grant or a delegated key (BU-30).\n`signer_funds_insufficient` (bad_request): The key whose fee the transactions take cannot pay both.\n`create_gas_over_expected` (conflict): The simulation of the create, after the swap, uses more gas than the plan assumed.\n`create_refused_after_swap` (conflict): The chain refused the creation of the bucket after the swap settled: the swap stays.\n`swap_price_moved` (conflict): The oracle's price fell below what the plan binds: the swap would burn more AKT than its ceiling.\n`swap_fell_short` (conflict): The swap settled and the account still holds less ACT than the steps take (the price fell before the epoch block).",
+                "enum": [
+                  "bucket_name_required",
+                  "quota_invalid",
+                  "min_copies_invalid",
+                  "min_copies_without_backup",
+                  "backups_and_no_backups",
+                  "primary_and_near",
+                  "provider_invalid",
+                  "provider_repeated",
+                  "key_without_identity",
+                  "identity_not_found",
+                  "bucket_organization_mismatch",
+                  "bucket_name_taken",
+                  "service_not_found",
+                  "near_unknown",
+                  "hosting_account_funds_insufficient",
+                  "swap_price_unavailable",
+                  "hosting_grant_missing",
+                  "swap_cancelled",
+                  "identity_disabled",
+                  "swap_needs_active_key",
+                  "signer_funds_insufficient",
+                  "create_gas_over_expected",
+                  "create_refused_after_swap",
+                  "swap_price_moved",
+                  "swap_fell_short"
+                ],
+                "type": "string"
+              },
+              {
+                "description": "A code of the framework or of a port, e.g. `invalid_request` or `unavailable`.",
+                "type": "string"
+              }
+            ],
+            "description": "The operation's own code, or a code from outside the operation."
+          },
+          "message": {
+            "type": "string"
+          },
+          "effects": {
+            "description": "What happened before the operation failed.",
+            "items": {},
+            "type": "array"
+          }
+        },
+        "required": [
+          "error_type",
+          "code",
+          "message",
+          "effects"
+        ],
+        "type": "object"
+      },
+      "S3MbPlan": {
+        "description": "What creating the bucket does and costs, as far as the chain's reads say.",
+        "properties": {
+          "plan": {
+            "$ref": "#/components/schemas/KoreaPlanWithConsent",
+            "description": "Creating a bucket takes a deposit and reserves, so it asks the person first."
+          },
+          "address": {
+            "description": "`<name>.<organization>` (XS-5), the name the bucket will carry.",
+            "type": "string"
+          },
+          "address_boundary": {
+            "$ref": "#/components/schemas/S3AddressBoundary"
+          },
+          "identity": {
+            "description": "The identity the bucket belongs to, e.g. `acme/xyz`.",
+            "type": "string"
+          },
+          "custody": {
+            "$ref": "#/components/schemas/S3Custody"
+          },
+          "require_tee": {
+            "type": "boolean"
+          },
+          "quota": {
+            "$ref": "#/components/schemas/S3Quota"
+          },
+          "min_copies": {
+            "format": "int32",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "funding": {
+            "$ref": "#/components/schemas/S3Funding",
+            "description": "What the hosting account pays in ACT and the swap that makes up what it lacks."
+          },
+          "transactions": {
+            "description": "The transactions of the command, in order, with their gas and fee.",
+            "items": {
+              "$ref": "#/components/schemas/S3MbTransaction"
+            },
+            "type": "array"
+          },
+          "deposit": {
+            "$ref": "#/components/schemas/Coin",
+            "description": "What the hosting account pays for the bucket itself, in the module's denomination."
+          },
+          "primary": {
+            "$ref": "#/components/schemas/S3Placement",
+            "description": "The primary replica, `sync` always (XS-75)."
+          },
+          "backups": {
+            "description": "The backups; none for `--no-backups`.",
+            "items": {
+              "$ref": "#/components/schemas/S3Placement"
+            },
+            "type": "array"
+          },
+          "hosting": {
+            "$ref": "#/components/schemas/S3Hosting"
+          },
+          "note": {
+            "description": "What the providers see (XS-29).",
+            "type": "string"
+          },
+          "warnings": {
+            "items": {
+              "$ref": "#/components/schemas/S3Warning"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "plan",
+          "address",
+          "address_boundary",
+          "identity",
+          "custody",
+          "require_tee",
+          "quota",
+          "min_copies",
+          "funding",
+          "transactions",
+          "deposit",
+          "primary",
+          "backups",
+          "hosting",
+          "note",
+          "warnings"
+        ],
+        "type": "object",
+        "x-korea-presentation": {}
+      },
+      "S3MbPlanError": {
+        "description": "An error of `s3.query.mb`.",
+        "properties": {
+          "error_type": {
+            "$ref": "#/components/schemas/KoreaErrorKind"
+          },
+          "code": {
+            "anyOf": [
+              {
+                "description": "`bucket_name_required` (bad_request): The target is a ref: a new bucket has a name, and a ref names a bucket that exists.\n`quota_invalid` (bad_request): The quota is no whole number with a unit, is 0, or is over 32 TiB (XS-37).\n`min_copies_invalid` (bad_request): `--min-copies` is neither 1 nor 2.\n`min_copies_without_backup` (bad_request): Two copies and no backup: the bucket would not confirm a single write (XS-75, W-12).\n`backups_and_no_backups` (bad_request): `--no-backups` and `--backup` together.\n`primary_and_near` (bad_request): `--primary` and `--near` together: both choose the primary.\n`provider_invalid` (bad_request): A provider is no account address, or a backup is no `<provider>:sync|async`.\n`provider_repeated` (bad_request): One provider holds two replicas: the chain keeps the replicas of a bucket at different providers (XS-9).\n`key_without_identity` (not_found): The acting key is the active key of no identity.\n`identity_not_found` (not_found): No identity has the name given with `--identity`.\n`bucket_organization_mismatch` (bad_request): The address, the identity of the bucket and the acting key are not of one organization (XS-5): the address is computed from the identity's organization.\n`bucket_name_taken` (conflict): A bucket that is no tombstone has the name (XS-5).\n`service_not_found` (not_found): No service has the address of `--near`.\n`near_unknown` (bad_request): The primary is not named and no service tells where it runs (XS-16, XS-75).\n`hosting_account_funds_insufficient` (bad_request): The hosting account lacks AKT: for the deposit of the bucket when the module names it in AKT, and for the most the swap that makes up the ACT it lacks may burn. The same code and shape as the refusal of `service create` (aura-spec SV-9), with the amount and what it is for.\n`swap_price_unavailable` (conflict): The oracle's price of AKT cannot be used (the feed is not healthy, or no swap of AKT gives the ACT the account lacks), so the swap cannot be sized.\n`hosting_grant_missing` (forbidden): No grant of `MsgHostingExec` from the organization's active key lets the acting key send what `mb` runs (aura-spec ID-74, ID-80). x refuses it before it signs anything, so no swap is left behind; the chain would refuse the same transaction.\n`swap_cancelled` (conflict): The chain cancelled the swap and gave the coins back: nothing else was done.\n`identity_disabled` (conflict): The identity of the bucket or the acting key's is disabled (`ErrIdentityDisabled`).\n`swap_needs_active_key` (forbidden): A swap is needed and the signer is not the organization's active key signing directly: the chain reverts a swap through a grant or a delegated key (BU-30).\n`signer_funds_insufficient` (bad_request): The key whose fee the transactions take cannot pay both.\n`create_gas_over_expected` (conflict): The simulation of the create, after the swap, uses more gas than the plan assumed.\n`create_refused_after_swap` (conflict): The chain refused the creation of the bucket after the swap settled: the swap stays.\n`swap_price_moved` (conflict): The oracle's price fell below what the plan binds: the swap would burn more AKT than its ceiling.\n`swap_fell_short` (conflict): The swap settled and the account still holds less ACT than the steps take (the price fell before the epoch block).",
+                "enum": [
+                  "bucket_name_required",
+                  "quota_invalid",
+                  "min_copies_invalid",
+                  "min_copies_without_backup",
+                  "backups_and_no_backups",
+                  "primary_and_near",
+                  "provider_invalid",
+                  "provider_repeated",
+                  "key_without_identity",
+                  "identity_not_found",
+                  "bucket_organization_mismatch",
+                  "bucket_name_taken",
+                  "service_not_found",
+                  "near_unknown",
+                  "hosting_account_funds_insufficient",
+                  "swap_price_unavailable",
+                  "hosting_grant_missing",
+                  "swap_cancelled",
+                  "identity_disabled",
+                  "swap_needs_active_key",
+                  "signer_funds_insufficient",
+                  "create_gas_over_expected",
+                  "create_refused_after_swap",
+                  "swap_price_moved",
+                  "swap_fell_short"
+                ],
+                "type": "string"
+              },
+              {
+                "description": "A code of the framework or of a port, e.g. `invalid_request` or `unavailable`.",
+                "type": "string"
+              }
+            ],
+            "description": "The operation's own code, or a code from outside the operation."
+          },
+          "message": {
+            "type": "string"
+          },
+          "effects": {
+            "description": "What happened before the operation failed.",
+            "items": {},
+            "type": "array"
+          }
+        },
+        "required": [
+          "error_type",
+          "code",
+          "message",
+          "effects"
+        ],
+        "type": "object"
+      },
+      "S3MbRequest": {
+        "additionalProperties": false,
+        "description": "The command and its plan take this request.",
+        "properties": {
+          "bucket": {
+            "description": "The bucket to create as `xs3://<name>.<organization>`, e.g. `xs3://docs.acme` (XS-5): a\nref names a bucket that exists, so it is refused.",
+            "type": "string"
+          },
+          "quota": {
+            "description": "The capacity of each replica: a whole number and `B`, `KiB`, `MiB`, `GiB` or `TiB`, e.g.\n`10GiB`, up to 32 TiB. It is paid for, so it has no default (XS-12).",
+            "type": "string"
+          },
+          "custody": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/S3Custody",
+                "description": "Who creates the epoch key: `platform` or `owner` (XS-30); `platform` without it. The\nchain gets it always, written out."
+              }
+            ]
+          },
+          "require_tee": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/S3RequireTee",
+                "description": "Whether only service instances in a TEE get the epoch key: `true` or `false` (XS-30);\n`true` without it. The chain gets it always, written out."
+              }
+            ]
+          },
+          "identity": {
+            "description": "The identity the bucket belongs to, e.g. `acme/xyz`; without it the identity whose active\nkey is the acting key. Its organization is the one of the address.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "primary": {
+            "description": "The provider of the primary replica, `aura1…` (XS-75). Without it and without `--near`:\nthe provider of the lease of the identity's single service.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "near": {
+            "description": "A service address `<identity>:<name>`: the primary is the provider that runs it (XS-16).",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "backup": {
+            "description": "A backup, `<provider>:sync` or `<provider>:async`, once for each (XS-75). Without any and\nwithout `--no-backups`: one `sync` backup, at the provider of the cheapest bid.",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "min_copies": {
+            "description": "`1` or `2` (XS-75); without it 1.",
+            "format": "int32",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "no_backups": {
+            "description": "The explicit choice of a bucket with only the primary, with a warning (XS-75).",
+            "type": "boolean"
+          },
+          "plan_digest": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/KoreaPlanDigest",
+                "description": "The digest of the plan the person saw; the host fills it."
+              }
+            ]
+          }
+        },
+        "required": [
+          "bucket",
+          "quota"
+        ],
+        "type": "object",
+        "x-korea-words": [
+          "bucket"
+        ]
+      },
+      "S3MbResponse": {
+        "description": "The bucket the chain made.",
+        "properties": {
+          "bucket": {
+            "$ref": "#/components/schemas/S3Bucket",
+            "description": "The bucket as the chain holds it after the transaction: address, ref, custody,\n`require_tee` and state."
+          },
+          "min_copies": {
+            "description": "The copies a committed write lies on at least (XS-75), as the chain holds it.",
+            "format": "int32",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "swap": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/S3MbSwapDone",
+                "description": "The swap that came first, when the plan had one: the hosting account lacked ACT."
+              }
+            ]
+          },
+          "transaction": {
+            "$ref": "#/components/schemas/Transaction",
+            "description": "The transaction that created the bucket."
+          },
+          "unfinished": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/KoreaUnfinished",
+                "description": "Set while the command has made the bucket and not its replicas."
+              }
+            ]
+          }
+        },
+        "required": [
+          "bucket",
+          "min_copies",
+          "swap",
+          "transaction",
+          "unfinished"
+        ],
+        "type": "object",
+        "x-korea-presentation": {}
+      },
+      "S3MbSwapDone": {
+        "description": "What the swap of AKT for ACT came to.",
+        "properties": {
+          "amount": {
+            "$ref": "#/components/schemas/Coin",
+            "description": "What was burned, e.g. `20050125 uakt`: the least that gave the shortfall at the price of\nthe moment."
+          },
+          "transaction": {
+            "$ref": "#/components/schemas/Transaction"
+          }
+        },
+        "required": [
+          "amount",
+          "transaction"
+        ],
+        "type": "object"
+      },
+      "S3MbSwapPlan": {
+        "description": "The swap of AKT for ACT as the plan binds it (decision H1 of the owner): the shortfall and the\nmost AKT the swap may burn, which is the burn at a price lowered by the threshold. The exact\nprice and the exact burn are not here, since they move with the oracle: the command computes\nthe burn at the price of its moment and refuses `swap_price_moved` when it would exceed the\nceiling.",
+        "properties": {
+          "burn_ceiling": {
+            "$ref": "#/components/schemas/Coin",
+            "description": "The most AKT the swap burns."
+          },
+          "price_bound": {
+            "description": "The price of one AKT in dollars the ceiling is computed at: the oracle's price lowered by\nhalf of `price_threshold_bps` and brought down to a grid whose step is the other half, so\nthat it is at most `price_threshold_bps` below the oracle's price and moves only when the\noracle's price crosses a point of the grid.",
+            "type": "string"
+          },
+          "price_threshold_bps": {
+            "description": "How far the price may fall before the ceiling no longer holds: 1% (owner's decision H1).",
+            "format": "int32",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "mint_spread_bps": {
+            "description": "The module's spread of a mint, in basis points.",
+            "format": "int32",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "min_mint": {
+            "$ref": "#/components/schemas/KoreaDecimalString",
+            "description": "The least ACT the module mints; a smaller mint is cancelled."
+          },
+          "raised_to_min_mint": {
+            "description": "Whether the shortfall is below the module's minimum, so that the swap is the one that\nmints the minimum and ACT is left over.",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "burn_ceiling",
+          "price_bound",
+          "price_threshold_bps",
+          "mint_spread_bps",
+          "min_mint",
+          "raised_to_min_mint"
+        ],
+        "type": "object"
+      },
+      "S3MbTransaction": {
+        "description": "A transaction the command signs: what it does, the gas it asks for and the fee it pays, which\nthe command signs as the plan shows (the one function of every plan).",
+        "properties": {
+          "what": {
+            "$ref": "#/components/schemas/S3MbTransactionKind"
+          },
+          "gas": {
+            "$ref": "#/components/schemas/KoreaSafeInteger"
+          },
+          "fee": {
+            "$ref": "#/components/schemas/Coin"
+          },
+          "gas_assumed": {
+            "description": "Whether the gas is the plan's assumption (`CREATE_GAS_EXPECTED`) and not a simulation: a\ncreate that follows a swap cannot be simulated before the swap is in a block.",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "what",
+          "gas",
+          "fee",
+          "gas_assumed"
+        ],
+        "type": "object"
+      },
+      "S3MbTransactionKind": {
+        "description": "What a transaction of the command does.",
+        "enum": [
+          "swap",
+          "create"
+        ],
+        "type": "string"
+      },
+      "S3Placement": {
+        "description": "One replica of the new bucket.",
+        "properties": {
+          "provider": {
+            "description": "The provider's account address, `aura1…`; `null` while the cheapest bid decides.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "mode": {
+            "$ref": "#/components/schemas/S3ReplicaMode"
+          },
+          "chosen_by": {
+            "$ref": "#/components/schemas/S3ChosenBy"
+          }
+        },
+        "required": [
+          "provider",
+          "mode",
+          "chosen_by"
+        ],
+        "type": "object"
+      },
+      "S3Quota": {
+        "description": "The capacity of each replica.",
+        "properties": {
+          "bytes": {
+            "$ref": "#/components/schemas/KoreaDecimalString"
+          },
+          "text": {
+            "description": "The bytes in the largest unit that holds them whole, e.g. `10 GiB`.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "bytes",
+          "text"
+        ],
+        "type": "object"
+      },
       "S3Replica": {
         "description": "A replica of a bucket.",
         "properties": {
@@ -671,6 +1348,14 @@
         ],
         "type": "string"
       },
+      "S3RequireTee": {
+        "description": "`--require-tee true|false`: written out in the request, true when it is absent, and always\nsent to the chain (XS-30, XS-39).",
+        "enum": [
+          "true",
+          "false"
+        ],
+        "type": "string"
+      },
       "S3Retention": {
         "description": "How long and how many noncurrent versions the bucket keeps (XS-79's neighbour, XS-32).",
         "properties": {
@@ -690,6 +1375,23 @@
         "required": [
           "noncurrent_versions",
           "noncurrent_days"
+        ],
+        "type": "object"
+      },
+      "S3Warning": {
+        "description": "A risk the person confirms by confirming the plan.",
+        "properties": {
+          "code": {
+            "description": "`require_tee_false` (XS-30), `assisted_identity` (XS-30), `no_backups` (XS-75) or\n`bucket_without_replicas`.",
+            "type": "string"
+          },
+          "text": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "code",
+          "text"
         ],
         "type": "object"
       },
@@ -713,11 +1415,44 @@
           "tags"
         ],
         "type": "object"
+      },
+      "Transaction": {
+        "description": "A transaction a block took.",
+        "properties": {
+          "hash": {
+            "description": "The transaction's hash, upper-case hex, as the node names it.",
+            "type": "string"
+          },
+          "height": {
+            "$ref": "#/components/schemas/KoreaSafeInteger",
+            "description": "The height of the block that took it."
+          },
+          "gas_wanted": {
+            "$ref": "#/components/schemas/KoreaSafeInteger",
+            "description": "The gas the transaction asked for."
+          },
+          "gas_used": {
+            "$ref": "#/components/schemas/KoreaSafeInteger",
+            "description": "The gas it used."
+          },
+          "fee": {
+            "$ref": "#/components/schemas/Coin",
+            "description": "The fee it paid."
+          }
+        },
+        "required": [
+          "hash",
+          "height",
+          "gas_wanted",
+          "gas_used",
+          "fee"
+        ],
+        "type": "object"
       }
     }
   },
   "info": {
-    "description": "List the buckets of XS3, show their state, replicas and keys.",
+    "description": "List the buckets of XS3, show their state, replicas and keys, and make one.",
     "title": "s3",
     "version": "0.1.0"
   },
@@ -1124,6 +1859,96 @@
         "x-korea-audience": "person"
       }
     },
+    "/command/mb": {
+      "post": {
+        "description": "Makes a bucket: the plan is the plan query's, and a plan that changed since the person saw it is `plan_changed` before anything is signed. The hosting account of the organization pays (XS-59): `MsgCreateBucket` runs through `MsgHostingExec` (ID-74), and the acting key signs it through the call's signer; it is simulated first when no swap precedes it, so a refusal of the chain leaves nothing behind, and after the swap otherwise, the plan's checks standing before it. A swap of `uakt` for `uact` goes first when the plan has one, sent directly by the organization's active key (BU-30), and is waited for until the module settles it: at an epoch block, possibly many blocks later; a swap no check of the plan refused can still fall short, which is `swap_fell_short`. A swap the module cancels, a mint below its minimum for one, is `swap_cancelled`, and the coins are back. The command ends once the bucket exists, and says it has no replicas yet in `unfinished`.",
+        "operationId": "s3.command.mb",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "examples": {
+                "a_new_bucket_of_acme": {
+                  "value": {
+                    "bucket": "xs3://logs.acme",
+                    "quota": "10GiB",
+                    "custody": "owner",
+                    "require_tee": "true",
+                    "backup": [
+                      "aura1lm34hgxcg0pmxhvghyg65axhhqj4u3kxqczcd4:sync"
+                    ]
+                  }
+                }
+              },
+              "schema": {
+                "$ref": "#/components/schemas/S3MbRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "examples": {
+                  "a_new_bucket_of_acme": {
+                    "value": {
+                      "bucket": {
+                        "address": "logs.acme",
+                        "custody": "owner",
+                        "id": "5",
+                        "identity": "acme",
+                        "ref": "bxodtd5jfng656gua6yn6pmax",
+                        "require_tee": true,
+                        "stale": false,
+                        "state": "new"
+                      },
+                      "min_copies": 1,
+                      "swap": null,
+                      "transaction": {
+                        "fee": {
+                          "amount": "3750",
+                          "denom": "uakt"
+                        },
+                        "gas_used": 100000,
+                        "gas_wanted": 150000,
+                        "hash": "773CA085851C6E33F6C08BC5F4338DCF345039496B4329F9316BC35AD52A92E2",
+                        "height": 1201
+                      },
+                      "unfinished": {
+                        "code": "bucket_without_replicas",
+                        "completed_by": "nothing",
+                        "description": "The bucket exists on the chain, and its replicas, their deployments and leases and its primary are not made yet."
+                      }
+                    }
+                  }
+                },
+                "schema": {
+                  "$ref": "#/components/schemas/S3MbResponse"
+                }
+              }
+            },
+            "description": "Successful response"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/S3MbError"
+                }
+              }
+            },
+            "description": "Error response"
+          }
+        },
+        "summary": "Create a bucket of XS3",
+        "tags": [
+          "s3"
+        ],
+        "x-korea-audience": "person",
+        "x-korea-identity": "required"
+      }
+    },
     "/query/ls": {
       "post": {
         "description": "The buckets of the organization of the identity the acting key is the active key of, every page of them, of any identity of the organization (`BucketsByOrganization`).",
@@ -1221,6 +2046,140 @@
         "x-korea-audience": "person",
         "x-korea-identity": "required"
       }
+    },
+    "/query/mb": {
+      "post": {
+        "description": "The plan of `s3 mb`: what the command would do and what it needs, from the chain's reads; the person confirms it, and the command refuses a plan that changed (Korea's `plan_changed`).",
+        "operationId": "s3.query.mb",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "examples": {
+                "a_new_bucket_of_acme": {
+                  "value": {
+                    "backup": [
+                      "aura1lm34hgxcg0pmxhvghyg65axhhqj4u3kxqczcd4:sync"
+                    ],
+                    "bucket": "xs3://logs.acme",
+                    "custody": "owner",
+                    "quota": "10GiB",
+                    "require_tee": "true"
+                  }
+                }
+              },
+              "schema": {
+                "$ref": "#/components/schemas/S3MbRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "examples": {
+                  "a_new_bucket_of_acme": {
+                    "value": {
+                      "address": "logs.acme",
+                      "address_boundary": {
+                        "characters": 9,
+                        "limit": 63,
+                        "room_for_name": 32
+                      },
+                      "backups": [
+                        {
+                          "chosen_by": "flag",
+                          "mode": "sync",
+                          "provider": "aura1lm34hgxcg0pmxhvghyg65axhhqj4u3kxqczcd4"
+                        }
+                      ],
+                      "custody": "owner",
+                      "deposit": {
+                        "amount": "1000000",
+                        "denom": "uakt"
+                      },
+                      "funding": {
+                        "act_held": "0",
+                        "act_needed": "0",
+                        "act_shortfall": "0",
+                        "swap": null
+                      },
+                      "hosting": {
+                        "account": "aura1h7466yaq0a7jktaucsh4943wtxgs5ped2y5qv5p4y02lne9dun4su6ed4x",
+                        "grant": "not_needed",
+                        "lacking": [],
+                        "signer": "aura1dp3qa77cvdc6rzytlu96aftw7exzp0ekrzz07u"
+                      },
+                      "identity": "acme",
+                      "min_copies": 1,
+                      "note": "the storage providers of this bucket see file names, sizes and times; contents and user metadata are encrypted.",
+                      "plan": {
+                        "consent": "required",
+                        "digest": "0e6717d99b93a18957204b9f1edaaec855ed9fa9667e512c71787004df696341",
+                        "steps": [
+                          "create the bucket logs.acme of the identity acme with MsgCreateBucket through MsgHostingExec, the hosting account paying the deposit of 1000000 uakt (ID-74, XS-59): custody owner, require_tee true, min_copies 1; the acting key `alice` (aura1dp3qa77cvdc6rzytlu96aftw7exzp0ekrzz07u) signs it through the call's signer, asking 150000 gas for a fee of 3750 uakt",
+                          "NOT YET, a later step: the primary replica, sync at the provider aura16vspmhcncw8gqnm7kl9xxve6fezwkpc30g509m, with a volume of 10 GiB: MsgCreateDeployment of the fixed group of XS-12, MsgCreateLease without a manifest, MsgDeclareReplica",
+                          "NOT YET, a later step: the backup replica, sync at the provider aura1lm34hgxcg0pmxhvghyg65axhhqj4u3kxqczcd4, with a volume of 10 GiB: MsgCreateDeployment of the fixed group of XS-12, MsgCreateLease without a manifest, MsgDeclareReplica",
+                          "NOT YET, a later step: set the primary with MsgUpdateBucket, a plain transaction of the acting key (XS-41)",
+                          "NOT YET, a later step: finish with the first rotation from the vault, which wraps the first epoch key for the recipients (XS-56)"
+                        ]
+                      },
+                      "primary": {
+                        "chosen_by": "service_lease",
+                        "mode": "sync",
+                        "provider": "aura16vspmhcncw8gqnm7kl9xxve6fezwkpc30g509m"
+                      },
+                      "quota": {
+                        "bytes": "10737418240",
+                        "text": "10 GiB"
+                      },
+                      "require_tee": true,
+                      "transactions": [
+                        {
+                          "fee": {
+                            "amount": "3750",
+                            "denom": "uakt"
+                          },
+                          "gas": 150000,
+                          "gas_assumed": false,
+                          "what": "create"
+                        }
+                      ],
+                      "warnings": [
+                        {
+                          "code": "bucket_without_replicas",
+                          "text": "this command makes the bucket and not its replicas, their deployments and leases, or its primary: those come with the steps after it, and the command says so in `unfinished`"
+                        }
+                      ]
+                    }
+                  }
+                },
+                "schema": {
+                  "$ref": "#/components/schemas/S3MbPlan"
+                }
+              }
+            },
+            "description": "Successful response"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/S3MbPlanError"
+                }
+              }
+            },
+            "description": "Error response"
+          }
+        },
+        "summary": "Plan a new bucket",
+        "tags": [
+          "s3"
+        ],
+        "x-korea-audience": "person",
+        "x-korea-identity": "required"
+      }
     }
   },
   "tags": [
@@ -1229,7 +2188,7 @@
       "name": "bucket"
     },
     {
-      "description": "List the buckets of XS3, show their state, replicas and keys.",
+      "description": "List the buckets of XS3, show their state, replicas and keys, and make one.",
       "name": "s3"
     }
   ]

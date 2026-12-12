@@ -484,3 +484,108 @@ fn the_long_help_shows_the_examples_as_commands() {
         long.standard_output
     );
 }
+
+#[test]
+fn a_flag_given_twice_is_a_list_and_a_flag_of_a_list_is_never_required_to_be_given() {
+    // The primary and two backups, each a provider of the world's keys.
+    let printed = run(&[
+        "s3",
+        "mb",
+        "xs3://logs.acme",
+        "--quota",
+        "1GiB",
+        "--custody",
+        "platform",
+        "--require-tee",
+        "true",
+        "--primary",
+        BOB,
+        "--backup",
+        &format!("{BOB}:sync"),
+        "--backup",
+        "aura16vspmhcncw8gqnm7kl9xxve6fezwkpc30g509m:async",
+        "--yes",
+        "--network",
+        "localnet",
+        "--key",
+        "alice",
+        "-o",
+        "json",
+    ]);
+
+    // Both backups reached the router as one list: the first is the primary's provider.
+    assert_eq!(printed.status, ExitStatus::Error, "{printed:?}");
+    assert_eq!(
+        json_of(&printed.standard_output)["error"]["code"],
+        json!("provider_repeated"),
+        "{printed:?}"
+    );
+
+    let help = run(&["s3", "mb", "--help"]);
+    assert_eq!(help.status, ExitStatus::Response, "{help:?}");
+    assert!(
+        help.standard_output.contains("--backup <BACKUP>"),
+        "{help:?}"
+    );
+    assert!(help.standard_output.contains("--require-tee <REQUIRE_TEE>"));
+    // The quota has no default and is required; the list flag is not, though it may be given
+    // many times.
+    let entry_of = |flag: &str| {
+        help.standard_output
+            .lines()
+            .skip_while(|line| !line.trim_start().starts_with(flag))
+            .take_while(|line| !line.trim().is_empty())
+            .collect::<Vec<_>>()
+            .join("\n")
+    };
+    assert!(
+        entry_of("--quota <QUOTA>").contains("[required]"),
+        "{help:?}"
+    );
+    assert!(entry_of("--backup <BACKUP>").contains("XS-75"), "{help:?}");
+    assert!(
+        !entry_of("--backup <BACKUP>").contains("[required]"),
+        "{help:?}"
+    );
+}
+
+#[test]
+fn a_response_that_says_the_command_is_unfinished_ends_with_3_or_1_by_what_completes_it() {
+    let repeat = json!({"unfinished": {"completed_by": "repeating_the_command"}});
+    let nothing = json!({"unfinished": {"completed_by": "nothing"}});
+    let done = json!({"unfinished": null});
+    let waiting = json!({"waiting": {"until": "later"}});
+
+    assert_eq!(ExitStatus::of_response(&repeat).code(), 3);
+    assert_eq!(ExitStatus::of_response(&nothing).code(), 1);
+    assert_eq!(ExitStatus::of_response(&done).code(), 0);
+    assert_eq!(ExitStatus::of_response(&waiting).code(), 3);
+}
+
+#[test]
+fn mb_ends_with_1_after_it_made_the_bucket_and_printed_what_is_not_made() {
+    let printed = run(&[
+        "s3",
+        "mb",
+        "xs3://logs.acme",
+        "--quota",
+        "1GiB",
+        "--yes",
+        "--network",
+        "localnet",
+        "--key",
+        "alice",
+        "-o",
+        "json",
+    ]);
+
+    // A response, not an error: the bucket exists. The status says the work is not all done.
+    assert_eq!(printed.status, ExitStatus::Unfinished, "{printed:?}");
+    assert_eq!(printed.status.code(), 1);
+    let response = json_of(&printed.standard_output);
+    assert_eq!(response["bucket"]["address"], json!("logs.acme"));
+    assert_eq!(
+        response["unfinished"]["code"],
+        json!("bucket_without_replicas")
+    );
+}

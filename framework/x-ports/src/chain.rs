@@ -42,11 +42,13 @@
 //! ([`ChainRefusal::registered_in`]) and lets the rest become `chain_refused`.
 
 pub mod bank;
+pub mod bme;
 pub mod delegation;
 pub mod effects;
 pub mod failures;
 pub mod grants;
 pub mod identity;
+pub mod oracle;
 mod rpc;
 pub mod service;
 pub mod subject;
@@ -122,6 +124,9 @@ pub struct ChainLimits {
     pub block_wait: Duration,
     /// The pause between two looks for the transaction.
     pub poll_interval: Duration,
+    /// How long a swap of the `bme` module that a block took may wait for its epoch block
+    /// ([`ChainRead::wait_for_settlement`]).
+    pub swap_wait: Duration,
 }
 
 impl Default for ChainLimits {
@@ -129,6 +134,7 @@ impl Default for ChainLimits {
         Self {
             block_wait: Duration::from_secs(60),
             poll_interval: Duration::from_secs(1),
+            swap_wait: Duration::from_secs(10 * 60),
         }
     }
 }

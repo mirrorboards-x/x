@@ -319,6 +319,10 @@ fn operation_command(command: Command, operation: &Operation, required: Required
         argument = match (field.is_word, field.value) {
             (true, _) => argument.value_name(field.value_name()),
             (false, FieldValue::Boolean) => argument.long(field.flag()).action(ArgAction::SetTrue),
+            (false, FieldValue::TextList) => argument
+                .long(field.flag())
+                .value_name(field.value_name())
+                .action(ArgAction::Append),
             (false, _) => argument.long(field.flag()).value_name(field.value_name()),
         };
         command = command.arg(argument);
@@ -394,6 +398,9 @@ fn call_of(operation: &Operation, matches: &ArgMatches) -> Result<Parsed, UsageE
                 let given = matches.get_flag(&field.name);
                 (given || field.required).then_some(Value::Bool(given))
             }
+            FieldValue::TextList => matches
+                .get_many::<String>(&field.name)
+                .map(|texts| Value::Array(texts.map(|text| Value::String(text.clone())).collect())),
             FieldValue::Text | FieldValue::Integer => matches
                 .get_one::<String>(&field.name)
                 .map(|text| value_of_text(field, text))
@@ -435,6 +442,7 @@ fn call_of(operation: &Operation, matches: &ArgMatches) -> Result<Parsed, UsageE
 pub fn value_of_text(field: &RequestField, text: &str) -> Result<Value, UsageError> {
     match field.value {
         FieldValue::Text => Ok(Value::String(text.to_owned())),
+        FieldValue::TextList => Ok(Value::Array(vec![Value::String(text.to_owned())])),
         FieldValue::Integer => text
             .parse::<i64>()
             .map(|number| Value::Number(Number::from(number)))
@@ -463,6 +471,15 @@ pub fn example_arguments(operation: &Operation, request: &Map<String, Value>) ->
         let Some(value) = request.get(&field.name).filter(|value| !value.is_null()) else {
             continue;
         };
+        if let (false, FieldValue::TextList, Value::Array(texts)) =
+            (field.is_word, field.value, value)
+        {
+            for text in texts.iter().filter_map(Value::as_str) {
+                arguments.push(format!("--{}", field.flag()));
+                arguments.push(text.to_owned());
+            }
+            continue;
+        }
         let text = match value {
             Value::String(text) => text.clone(),
             other => other.to_string(),

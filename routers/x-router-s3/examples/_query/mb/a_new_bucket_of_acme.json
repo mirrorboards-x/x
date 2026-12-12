@@ -1,0 +1,84 @@
+{
+  "request": {
+    "backup": [
+      "aura1lm34hgxcg0pmxhvghyg65axhhqj4u3kxqczcd4:sync"
+    ],
+    "bucket": "xs3://logs.acme",
+    "custody": "owner",
+    "quota": "10GiB",
+    "require_tee": "true"
+  },
+  "response": {
+    "address": "logs.acme",
+    "address_boundary": {
+      "characters": 9,
+      "limit": 63,
+      "room_for_name": 32
+    },
+    "backups": [
+      {
+        "chosen_by": "flag",
+        "mode": "sync",
+        "provider": "aura1lm34hgxcg0pmxhvghyg65axhhqj4u3kxqczcd4"
+      }
+    ],
+    "custody": "owner",
+    "deposit": {
+      "amount": "1000000",
+      "denom": "uakt"
+    },
+    "funding": {
+      "act_held": "0",
+      "act_needed": "0",
+      "act_shortfall": "0",
+      "swap": null
+    },
+    "hosting": {
+      "account": "aura1h7466yaq0a7jktaucsh4943wtxgs5ped2y5qv5p4y02lne9dun4su6ed4x",
+      "grant": "not_needed",
+      "lacking": [],
+      "signer": "aura1dp3qa77cvdc6rzytlu96aftw7exzp0ekrzz07u"
+    },
+    "identity": "acme",
+    "min_copies": 1,
+    "note": "the storage providers of this bucket see file names, sizes and times; contents and user metadata are encrypted.",
+    "plan": {
+      "consent": "required",
+      "digest": "0e6717d99b93a18957204b9f1edaaec855ed9fa9667e512c71787004df696341",
+      "steps": [
+        "create the bucket logs.acme of the identity acme with MsgCreateBucket through MsgHostingExec, the hosting account paying the deposit of 1000000 uakt (ID-74, XS-59): custody owner, require_tee true, min_copies 1; the acting key `alice` (aura1dp3qa77cvdc6rzytlu96aftw7exzp0ekrzz07u) signs it through the call's signer, asking 150000 gas for a fee of 3750 uakt",
+        "NOT YET, a later step: the primary replica, sync at the provider aura16vspmhcncw8gqnm7kl9xxve6fezwkpc30g509m, with a volume of 10 GiB: MsgCreateDeployment of the fixed group of XS-12, MsgCreateLease without a manifest, MsgDeclareReplica",
+        "NOT YET, a later step: the backup replica, sync at the provider aura1lm34hgxcg0pmxhvghyg65axhhqj4u3kxqczcd4, with a volume of 10 GiB: MsgCreateDeployment of the fixed group of XS-12, MsgCreateLease without a manifest, MsgDeclareReplica",
+        "NOT YET, a later step: set the primary with MsgUpdateBucket, a plain transaction of the acting key (XS-41)",
+        "NOT YET, a later step: finish with the first rotation from the vault, which wraps the first epoch key for the recipients (XS-56)"
+      ]
+    },
+    "primary": {
+      "chosen_by": "service_lease",
+      "mode": "sync",
+      "provider": "aura16vspmhcncw8gqnm7kl9xxve6fezwkpc30g509m"
+    },
+    "quota": {
+      "bytes": "10737418240",
+      "text": "10 GiB"
+    },
+    "require_tee": true,
+    "transactions": [
+      {
+        "fee": {
+          "amount": "3750",
+          "denom": "uakt"
+        },
+        "gas": 150000,
+        "gas_assumed": false,
+        "what": "create"
+      }
+    ],
+    "warnings": [
+      {
+        "code": "bucket_without_replicas",
+        "text": "this command makes the bucket and not its replicas, their deployments and leases, or its primary: those come with the steps after it, and the command says so in `unfinished`"
+      }
+    ]
+  }
+}

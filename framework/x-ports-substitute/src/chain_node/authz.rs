@@ -195,6 +195,61 @@ impl SubstituteNode {
         state.grants.push(stored);
     }
 
+    /// Sets a grant of `MsgHostingExec` from `granter` to `grantee` as one `HostingExecAuthorization`
+    /// (ID-80) that lists `inner_types`, as `MsgGrant` with it would, until `expiration`.
+    ///
+    /// # Panics
+    ///
+    /// When `expiration` is not after the last block's time.
+    pub fn set_hosting_exec_grant(
+        &self,
+        granter: &Address,
+        grantee: &Address,
+        inner_types: &[String],
+        expiration: Option<UnixTime>,
+    ) {
+        self.set_grant(granter, grantee, &MsgHostingExec::type_url(), expiration);
+        self.set_stored_authorization(
+            granter,
+            grantee,
+            any_of(&HostingExecAuthorization {
+                msg_type_urls: inner_types.to_vec(),
+                ..Default::default()
+            }),
+        );
+    }
+
+    /// Sets a grant of `MsgHostingExec` whose authorization is of the type
+    /// `HostingExecAuthorization` and whose bytes `bytes` are none of it, as a chain that gave a
+    /// shape x cannot decode would answer.
+    pub fn set_unreadable_hosting_exec_grant(
+        &self,
+        granter: &Address,
+        grantee: &Address,
+        bytes: &[u8],
+    ) {
+        self.set_grant(granter, grantee, &MsgHostingExec::type_url(), None);
+        self.set_stored_authorization(
+            granter,
+            grantee,
+            Any {
+                type_url: HostingExecAuthorization::type_url(),
+                value: bytes.to_vec().into(),
+            },
+        );
+    }
+
+    fn set_stored_authorization(&self, granter: &Address, grantee: &Address, authorization: Any) {
+        let mut state = self.state.borrow_mut();
+        if let Some(stored) = state.grants.iter_mut().find(|kept| {
+            kept.granter == granter.as_str()
+                && kept.grantee == grantee.as_str()
+                && kept.msg_type_url == MsgHostingExec::type_url()
+        }) {
+            stored.authorization = Some(authorization);
+        }
+    }
+
     /// Runs an `x/authz` message; `None` for a message of another module.
     pub(super) fn deliver_authz(&self, message: &Any) -> Option<Result<Any, NodeRefusal>> {
         let url = message.type_url.as_str();
@@ -351,7 +406,10 @@ impl SubstituteNode {
                 accept_hosting_exec(&grant, inner)?;
             }
 
-            let response = self.deliver_message(inner).map_err(|refusal| NodeRefusal {
+            self.state.borrow_mut().in_authz = granter != grantee.as_str();
+            let delivered = self.deliver_message(inner);
+            self.state.borrow_mut().in_authz = false;
+            let response = delivered.map_err(|refusal| NodeRefusal {
                 message: format!(
                     "failed to execute message; message {}: {}",
                     inner.type_url, refusal.message

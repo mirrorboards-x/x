@@ -8,19 +8,22 @@
 
 mod common;
 
+use aura_chain_sdk::aura::bme::v1::{LedgerRecordFilters, QueryLedgerRecordsRequest};
 use aura_chain_sdk::aura::bme::v1::{
     MsgBurnAct, MsgBurnActResponse, MsgBurnMint, MsgMintAct, MsgMintActResponse,
 };
-use aura_chain_sdk::aura::identity::v1::MsgHostingExecResponse;
+use aura_chain_sdk::aura::identity::v1::{MsgHostingExec, MsgHostingExecResponse};
+use aura_chain_sdk::cosmos::authz::v1beta1::MsgExec;
 use prost::Message;
 use x_ports::chain::TxMessage;
 use x_ports::chain::identity::hosting_account;
 use x_ports::clock::UnixTime;
 use x_ports_substitute::chain_node::{BLOCK_INTERVAL_SECONDS, NodeAccount};
+use x_ports_substitute::signer::substitute_public_key;
 use x_ports_substitute::{ExampleWorld, SubstituteSigner};
 use x_scenario::scenario;
 
-use common::{any_of, balance_of, coin, fund_hosting, hosted, refusal, send, world};
+use common::{address, any_of, ask, balance_of, coin, fund_hosting, hosted, refusal, send, world};
 use std::rc::Rc;
 
 fn mint_act(account: &x_core::Address, amount: u128) -> MsgMintAct {
@@ -399,4 +402,231 @@ async fn the_spread_is_taken_before_the_result_is_rounded() {
     .await;
 
     assert_eq!(balance_of(&world, &account, "uact"), 9_970_332);
+}
+
+/// The ledger keeps every request: pending until its epoch block, then executed, or cancelled with
+/// its reason and the coins back; `settlement_of` reads it by the identifier the swap gave, and a
+/// request the ledger does not have is `None`.
+#[scenario]
+async fn the_ledger_says_whether_a_swap_is_pending_executed_or_cancelled() {
+    use x_ports::chain::bme::{CancelReason, Settlement};
+
+    let (world, signer) = world();
+    let account = hosting_account(1);
+    hold(&world, 100_000_000, 0);
+    let (ports, _life) = common::ports_naming(&world, &signer, "alice");
+    let chain = ports.chain.reading();
+    let id_of = |submitted: &x_ports::chain::Submitted| {
+        let executed: MsgHostingExecResponse = submitted.response(0).unwrap();
+
+        MsgMintActResponse::decode(executed.results[0].value.as_ref())
+            .unwrap()
+            .id
+            .unwrap()
+    };
+
+    until_the_next_block_is_an_epoch(&world);
+    let executed = id_of(
+        &swap(
+            &world,
+            &signer,
+            vec![],
+            vec![any_of(&mint_act(&account, 20_000_000))],
+        )
+        .await,
+    );
+    // The next request is not in an epoch block: it waits.
+    let pending = id_of(
+        &swap(
+            &world,
+            &signer,
+            vec![],
+            vec![any_of(&mint_act(&account, 4_000_000))],
+        )
+        .await,
+    );
+
+    assert_eq!(
+        chain.settlement_of(&executed).await.unwrap(),
+        Some(Settlement::Executed)
+    );
+    assert_eq!(
+        chain.settlement_of(&pending).await.unwrap(),
+        Some(Settlement::Pending)
+    );
+    until_the_next_block_is_an_epoch(&world);
+    next_block(&world);
+    assert_eq!(
+        chain.settlement_of(&pending).await.unwrap(),
+        Some(Settlement::Canceled(CancelReason::MinimumMint)),
+        "4 ACT is below the minimum of 10"
+    );
+    let unknown = aura_chain_sdk::aura::bme::v1::LedgerRecordId {
+        height: 1,
+        ..executed.clone()
+    };
+    assert_eq!(chain.settlement_of(&unknown).await.unwrap(), None);
+}
+
+/// A pause moves the node's blocks only when the node is told to: otherwise two looks for a
+/// transaction would change the height the next transaction gets. Told to, a node commits one
+/// block for each whole second a caller pauses, as a chain does while a caller waits.
+#[scenario]
+async fn a_pause_commits_a_block_for_each_second_only_when_the_node_commits_with_time() {
+    use std::time::Duration;
+    use x_ports::network::NetworkRead;
+
+    let (world, _signer) = world();
+    let height = world.node.height();
+
+    world.network.pause(Duration::from_secs(3)).await;
+    assert_eq!(world.node.height(), height, "off at first");
+
+    world.node.set_blocks_with_time(true);
+    world.network.pause(Duration::from_millis(2_500)).await;
+    assert_eq!(world.node.height(), height + 2, "two whole seconds");
+}
+
+/// BU-30: a swap spends AKT, a coin no budget governs, so the chain reverts a `MsgHostingExec`
+/// that burns it (`MsgMintACT`; not `MsgBurnACT`, which burns ACT) when it runs inside a `MsgExec`, of a grant of the organization's active key.
+/// The active key itself swaps, directly, as before; `x s3 mb` sends it no other way.
+#[scenario]
+async fn a_swap_inside_a_grantees_exec_is_reverted_and_the_active_keys_own_is_not() {
+    let (world, signer) = world();
+    let account = hosting_account(1);
+    hold(&world, 100_000_000, 5_000_000);
+    world.node.set_grant(
+        &substitute_public_key("alice").address(),
+        &substitute_public_key("bob").address(),
+        &x_ports::chain::grants::hosting_exec_type_url(),
+        None,
+    );
+    let exec = |inner: Vec<pbjson_types::Any>| {
+        TxMessage::of(&MsgExec {
+            grantee: address("bob"),
+            msgs: vec![any_of(&MsgHostingExec {
+                signer: address("alice"),
+                identity_id: 1,
+                msgs: inner,
+            })],
+        })
+    };
+
+    let (codespace, code, log) = refusal(
+        send(
+            &world,
+            &signer,
+            "bob",
+            vec![exec(vec![any_of(&mint_act(&account, 20_000_000))])],
+        )
+        .await,
+    );
+    assert_eq!((codespace.as_str(), code), ("budget", 19), "{log}");
+    assert!(log.contains("BU-30"), "{log}");
+    // A swap that burns ACT burns a coin the budget charges: the chain does not revert it.
+    send(
+        &world,
+        &signer,
+        "bob",
+        vec![exec(vec![any_of(&burn_act(&account, 1_000_000))])],
+    )
+    .await
+    .unwrap();
+    assert_eq!(balance_of(&world, &account, "uact"), 4_000_000);
+    assert_eq!(balance_of(&world, &account, "uakt"), 100_000_000);
+    assert_eq!(
+        world.bme.pending(),
+        1,
+        "the burn of ACT waits for its epoch"
+    );
+
+    // The same message, directly by the active key, is a swap.
+    swap(
+        &world,
+        &signer,
+        vec![],
+        vec![any_of(&mint_act(&account, 20_000_000))],
+    )
+    .await;
+    assert_eq!(balance_of(&world, &account, "uakt"), 80_000_000);
+}
+
+/// The oracle's price of AKT must be healthy for a swap: `GetAggregatedPrice` answers
+/// `ErrPriceStalled` otherwise, and the request takes no coins.
+#[scenario]
+async fn a_swap_at_a_price_the_oracle_does_not_stand_behind_is_refused() {
+    let (world, signer) = world();
+    let account = hosting_account(1);
+    hold(&world, 100_000_000, 0);
+    world.bme.set_price_healthy(false);
+
+    let (codespace, code, _) = refusal(
+        hosted(
+            &world,
+            &signer,
+            "alice",
+            1,
+            vec![any_of(&mint_act(&account, 20_000_000))],
+        )
+        .await,
+    );
+
+    assert_eq!((codespace.as_str(), code), ("oracle", 4));
+    assert_eq!(balance_of(&world, &account, "uakt"), 100_000_000);
+    assert_eq!(world.bme.pending(), 0);
+}
+
+/// The ledger's status filter names one status, as the enum's name or its last word, and never a
+/// part of one.
+#[scenario]
+async fn the_ledgers_status_filter_names_one_status_exactly() {
+    let (world, signer) = world();
+    let account = hosting_account(1);
+    hold(&world, 100_000_000, 0);
+    until_the_next_block_is_an_epoch(&world);
+    swap(
+        &world,
+        &signer,
+        vec![],
+        vec![any_of(&mint_act(&account, 20_000_000))],
+    )
+    .await;
+    swap(
+        &world,
+        &signer,
+        vec![],
+        vec![any_of(&mint_act(&account, 12_000_000))],
+    )
+    .await;
+    let records = |status: &'static str| {
+        let world = &world;
+        let signer = &signer;
+        async move {
+            ask(
+                world,
+                signer,
+                x_ports::chain::bme::LEDGER_RECORDS,
+                QueryLedgerRecordsRequest {
+                    filters: Some(LedgerRecordFilters {
+                        status: status.to_owned(),
+                        ..Default::default()
+                    }),
+                    pagination: None,
+                },
+            )
+            .await
+            .unwrap()
+            .records
+            .len()
+        }
+    };
+
+    assert_eq!(records("").await, 2);
+    assert_eq!(records("pending").await, 1);
+    assert_eq!(records("ledger_record_status_pending").await, 1);
+    assert_eq!(records("executed").await, 1);
+    assert_eq!(records("PENDING").await, 1);
+    assert_eq!(records("pend").await, 0, "a part of a status");
+    assert_eq!(records("ending").await, 0, "the end of a status");
+    assert_eq!(records("canceled").await, 0);
 }

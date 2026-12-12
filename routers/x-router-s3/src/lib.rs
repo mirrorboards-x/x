@@ -1,5 +1,5 @@
 //! The router `s3`: the buckets of XS3 and, in later steps, their objects (x-spec X-48,
-//! `xs3-spec` XS-39). This step has the reads of the chain only:
+//! `xs3-spec` XS-39). This step has the reads of the chain and the first part of `mb`:
 //!
 //! - `s3 ls` gives the buckets of the organization of the identity whose active key is the acting
 //!   key, those of every identity in its space included (`BucketsByOrganization`);
@@ -10,6 +10,15 @@
 //!   `owner` (`EpochKeys`, `WrappedKeys`): the record of each epoch and the tags of the wrapped
 //!   keys of the current one. A bucket of custody `platform` is refused with
 //!   `bucket_custody_not_owner`.
+//!
+//! - `s3 mb xs3://<name>.<organization> --quota …` makes a bucket (XS-39, XS-59). Its plan, the
+//!   query of the same name, resolves every flag and shows the address boundary, the defaults of
+//!   XS-75, the notes and warnings of XS-29 and XS-30 and the grant that opens the organization's
+//!   hosting account to the acting key, and the swap of AKT for ACT that makes up what the hosting
+//!   account lacks in ACT, sized as the chain's `bme` computes a mint. The command makes that swap
+//!   when the plan has one, waits for the module to settle it, and creates the bucket through
+//!   `MsgHostingExec` (ID-74). It ends once the bucket exists and says so in `unfinished`: the
+//!   replicas are the next step.
 //!
 //! A bucket is named in one form, `xs3://<target>`, where `<target>` is an address
 //! `<name>.<organization>` (XS-5) or a ref (XS-68); the module [`reference`] reads it with the
@@ -23,16 +32,22 @@
 #![forbid(unsafe_code)]
 
 pub mod bucket;
+pub mod funding;
+pub mod hosting;
 pub mod key_check;
+pub mod placement;
 pub mod ports;
+pub mod quota;
 pub mod reference;
+pub mod swap;
 
 korea_core::neutral_router! {
     router: XS3Router,
     context: x_core::CallContext,
     ports: ports::S3PortsRead,
+    command_ports: ports::S3Ports,
     namespace: "s3",
-    description: "List the buckets of XS3, show their state, replicas and keys.",
+    description: "List the buckets of XS3, show their state, replicas and keys, and make one.",
     groups: {
         "bucket": "One bucket of XS3: its state, its replicas and the keys the chain holds of it.",
     },

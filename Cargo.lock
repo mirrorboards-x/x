@@ -3603,6 +3603,7 @@ dependencies = [
  "hex",
  "korea-build",
  "korea-core",
+ "prost",
  "serde",
  "serde_json",
  "utoipa",

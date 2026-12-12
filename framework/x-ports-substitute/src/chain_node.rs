@@ -76,6 +76,7 @@ pub use self::feegrant::{
 use std::cell::RefCell;
 use std::collections::{BTreeMap, VecDeque};
 use std::rc::Rc;
+use std::time::Duration;
 
 use aura_chain_sdk::cosmos::auth::v1beta1::{
     BaseAccount, ModuleAccount, QueryAccountRequest, QueryAccountResponse,
@@ -469,6 +470,10 @@ struct NodeState {
     messages: BTreeMap<String, MessageHandlers>,
     txs: BTreeMap<String, IncludedTx>,
     looks_before_inclusion: u32,
+    /// Whether a message runs for a grantee of `x/authz`, not for its own signer.
+    in_authz: bool,
+    /// Whether a caller's pause commits the blocks of the seconds that went by.
+    blocks_with_time: bool,
     /// The gas the next simulations use, in order, before the gas of their messages.
     scripted_gas: VecDeque<u64>,
     /// The fee of every transaction a block took and charged, in order, as its auth info names
@@ -493,6 +498,12 @@ pub struct Bank<'node> {
 }
 
 impl Bank<'_> {
+    /// Whether the message that runs was sent by a grantee of `x/authz` in a `MsgExec`, not by
+    /// its own signer.
+    pub fn inside_authz(&self) -> bool {
+        self.state.borrow().in_authz
+    }
+
     /// The id of the chain the node serves, as `ctx.ChainID()` is.
     pub fn chain_id(&self) -> String {
         self.state.borrow().chain_id.clone()
@@ -700,6 +711,8 @@ impl SubstituteNode {
                 messages: BTreeMap::new(),
                 txs: BTreeMap::new(),
                 looks_before_inclusion: 0,
+                in_authz: false,
+                blocks_with_time: false,
                 scripted_gas: VecDeque::new(),
                 delivered_fees: Vec::new(),
                 module_states: Vec::new(),
@@ -823,6 +836,13 @@ impl SubstituteNode {
             || authz::signer_of(&probe).is_some()
             || feegrant::signer_of(&probe).is_some()
             || self.state.borrow().messages.contains_key(type_url)
+    }
+
+    /// Makes the node commit a block without transactions for each second a caller pauses
+    /// ([`SubstituteServer::elapse`]), as a real chain does while a caller waits for an epoch
+    /// block; off at first, so that a pause between two looks for a transaction moves nothing.
+    pub fn set_blocks_with_time(&self, on: bool) {
+        self.state.borrow_mut().blocks_with_time = on;
     }
 
     /// How many looks for a new transaction see nothing before it is in a block; `u32::MAX`
@@ -1893,6 +1913,21 @@ struct CheckedTx {
 }
 
 impl SubstituteServer for SubstituteNode {
+    /// Commits a block without transactions for each whole second that went by, one second
+    /// apart ([`BLOCK_INTERVAL_SECONDS`]): the blocks a waiting caller sees come.
+    fn elapse(&self, duration: Duration) {
+        if !self.state.borrow().blocks_with_time {
+            return;
+        }
+        for _ in 0..duration.as_secs() / BLOCK_INTERVAL_SECONDS.unsigned_abs() {
+            let last = self.block_time();
+            self.commit_block_at(UnixTime {
+                seconds: last.seconds + BLOCK_INTERVAL_SECONDS,
+                nanoseconds: last.nanoseconds,
+            });
+        }
+    }
+
     fn answer(&self, call: &ReceivedCall) -> ServerAnswer {
         let parsed: Value = serde_json::from_slice(&call.body).unwrap_or(Value::Null);
         let method = parsed["method"].as_str().unwrap_or_default();

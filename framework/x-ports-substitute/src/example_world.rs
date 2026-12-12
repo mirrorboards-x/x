@@ -15,7 +15,7 @@
 //! | `bme` | no swap; `uakt` at a dollar |
 //! | `xs3` | the params of the genesis, and four buckets, scripted (none in [`ExampleWorld::without_buckets`]), three of `acme`: `docs.acme` (1, platform, led by one of its two voting replicas), `vault.acme` (2, owner, at epoch 2 with its two records and two wrapped keys, led by its one voting replica) and `archive.acme` (3, platform, read-only since [`ExampleWorld::ARCHIVE_READ_ONLY_SINCE`], its one replica retained through the grace period); and `notes.acme` (4, platform, of `acme/xyz`, with no leader yet) |
 //! | opening | the signer opens `vault.acme`: epoch 2 and 1, whose checks the records hold |
-//! | `acme:public` | service 1, kind `xmcp`, capabilities hash [`ExampleWorld::CAPABILITIES_HASH`] |
+//! | `acme:public` | service 1, kind `xmcp`, capabilities hash [`ExampleWorld::CAPABILITIES_HASH`]; its one live binding is the lease 11 at `provider-a` |
 //! | `globex` | identity 2, top level, of keys nobody holds here; offers `alice` its control key |
 //! | `acme/xyz` | identity 3, in the space of `acme`; its active key is held by nobody here |
 
@@ -139,7 +139,8 @@ impl ExampleWorld {
         );
         let capabilities_hash =
             hex::decode(Self::CAPABILITIES_HASH).expect("the capabilities hash is hex");
-        aura.add_service("acme", "public", "xmcp", &capabilities_hash);
+        let public = aura.add_service("acme", "public", "xmcp", &capabilities_hash);
+        aura.add_binding(public, service_lease(11, "provider-a"));
         aura.add_identity(
             "globex",
             &substitute_public_key("globex-control").address(),
@@ -251,6 +252,20 @@ fn lease(dseq: u64, provider: &str) -> LeaseId {
         oseq: 1,
         provider: substitute_public_key(provider).address().to_string(),
         bseq: 0,
+    }
+}
+
+/// The lease of the module `service`, which a binding holds: the same as [`lease`].
+fn service_lease(dseq: u64, provider: &str) -> aura_chain_sdk::aura::service::v1::LeaseId {
+    let lease = lease(dseq, provider);
+
+    aura_chain_sdk::aura::service::v1::LeaseId {
+        owner: lease.owner,
+        dseq: lease.dseq,
+        gseq: lease.gseq,
+        oseq: lease.oseq,
+        provider: lease.provider,
+        bseq: lease.bseq,
     }
 }
 

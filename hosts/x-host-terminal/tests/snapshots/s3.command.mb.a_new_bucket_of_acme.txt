@@ -1,0 +1,10 @@
+bucket: id: 5, ref: bxodtd5jfng656gua6yn6pmax, address: logs.acme, identity: acme, custody: owner, require_tee: true, state: new, stale: false
+min_copies: 1
+unfinished: code: bucket_without_replicas, description: The bucket exists on the chain, and its replicas, their deployments and leases and its primary are not made yet., completed_by: nothing
+
+transaction:
+  hash: 773CA085851C6E33F6C08BC5F4338DCF345039496B4329F9316BC35AD52A92E2
+  height: 1201
+  gas_wanted: 150000
+  gas_used: 100000
+  fee: denom: uakt, amount: 3750

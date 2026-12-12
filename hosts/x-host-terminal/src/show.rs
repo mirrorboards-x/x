@@ -84,8 +84,12 @@ pub enum ExitStatus {
     Error,
     /// The command is written wrongly.
     Usage,
-    /// The response carries a waiting state: its field `waiting` is not null.
+    /// The response carries a waiting state, or an unfinished one that repeating the command
+    /// completes: its field `waiting` or `unfinished` is not null.
     Waiting,
+    /// The response carries an unfinished state that nothing completes: the command did part of
+    /// its work, and the response says which.
+    Unfinished,
 }
 
 impl ExitStatus {
@@ -95,16 +99,23 @@ impl ExitStatus {
             Self::Error => 1,
             Self::Usage => 2,
             Self::Waiting => 3,
+            Self::Unfinished => 1,
         }
     }
 
     /// The status of a run that gave `response`.
     pub fn of_response(response: &Value) -> Self {
-        let waits = response
-            .get("waiting")
-            .is_some_and(|waiting| !waiting.is_null());
+        let present = |field: &str| response.get(field).filter(|value| !value.is_null());
+        let unfinished = present("unfinished")
+            .and_then(|state| state.get("completed_by"))
+            .and_then(Value::as_str);
 
-        if waits { Self::Waiting } else { Self::Response }
+        match unfinished {
+            Some("nothing") => Self::Unfinished,
+            Some(_) => Self::Waiting,
+            None if present("waiting").is_some() => Self::Waiting,
+            None => Self::Response,
+        }
     }
 }
 

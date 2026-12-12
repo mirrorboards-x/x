@@ -1,0 +1,31 @@
+plan:
+  1. create the bucket logs.acme of the identity acme with MsgCreateBucket through MsgHostingExec, the hosting account paying the deposit of 1000000 uakt (ID-74, XS-59): custody owner, require_tee true, min_copies 1; the acting key `alice` (aura1dp3qa77cvdc6rzytlu96aftw7exzp0ekrzz07u) signs it through the call's signer, asking 150000 gas for a fee of 3750 uakt
+  2. NOT YET, a later step: the primary replica, sync at the provider aura16vspmhcncw8gqnm7kl9xxve6fezwkpc30g509m, with a volume of 10 GiB: MsgCreateDeployment of the fixed group of XS-12, MsgCreateLease without a manifest, MsgDeclareReplica
+  3. NOT YET, a later step: the backup replica, sync at the provider aura1lm34hgxcg0pmxhvghyg65axhhqj4u3kxqczcd4, with a volume of 10 GiB: MsgCreateDeployment of the fixed group of XS-12, MsgCreateLease without a manifest, MsgDeclareReplica
+  4. NOT YET, a later step: set the primary with MsgUpdateBucket, a plain transaction of the acting key (XS-41)
+  5. NOT YET, a later step: finish with the first rotation from the vault, which wraps the first epoch key for the recipients (XS-56)
+
+address: logs.acme
+address_boundary: characters: 9, limit: 63, room_for_name: 32
+identity: acme
+custody: owner
+require_tee: true
+quota: bytes: 10737418240, text: 10 GiB
+min_copies: 1
+funding: act_needed: 0, act_held: 0, act_shortfall: 0
+deposit: denom: uakt, amount: 1000000
+primary: provider: aura16vspmhcncw8gqnm7kl9xxve6fezwkpc30g509m, mode: sync, chosen_by: service_lease
+hosting: account: aura1h7466yaq0a7jktaucsh4943wtxgs5ped2y5qv5p4y02lne9dun4su6ed4x, signer: aura1dp3qa77cvdc6rzytlu96aftw7exzp0ekrzz07u, grant: not_needed
+note: the storage providers of this bucket see file names, sizes and times; contents and user metadata are encrypted.
+
+transactions:
+  WHAT    GAS     FEE                        GAS_ASSUMED
+  create  150000  denom: uakt, amount: 3750  false
+
+backups:
+  PROVIDER                                     MODE  CHOSEN_BY
+  aura1lm34hgxcg0pmxhvghyg65axhhqj4u3kxqczcd4  sync  flag
+
+warnings:
+  - code: bucket_without_replicas
+    text: this command makes the bucket and not its replicas, their deployments and leases, or its primary: those come with the steps after it, and the command says so in `unfinished`

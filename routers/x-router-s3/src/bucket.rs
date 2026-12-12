@@ -8,7 +8,7 @@ use aura_chain_sdk::aura::xs3::v1::{
     ReplicaMode as ChainReplicaMode, ReplicaState as ChainReplicaState,
 };
 use aura_chain_sdk::cosmos::base::v1beta1::Coin as ChainCoin;
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use utoipa::ToSchema;
 use x_core::{Coin, DecimalString, Failure};
 use x_ports::chain::failures::NODE_ANSWER_UNREADABLE;
@@ -23,7 +23,7 @@ use xs3_format::BucketTarget;
 use crate::reference::{address_of_chain, bucket_target};
 
 /// Who holds the key of a bucket's data (XS-54).
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, ToSchema)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, Serialize, ToSchema)]
 #[schema(as = S3Custody)]
 #[serde(rename_all = "snake_case")]
 pub enum Custody {

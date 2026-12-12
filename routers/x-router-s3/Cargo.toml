@@ -19,6 +19,8 @@ aura-chain-sdk = { path = "../../../../mirrorboards-aura/aura-chain-sdk/rs" }
 # The neutral form: `#[operation]`, the derives and `neutral_router!`, whose code names
 # `::korea_core`.
 korea-core = { path = "../../../../../mirrorboards-lib/mirrorboards-korea/korea/core" }
+# The type URL of a message `mb` runs inside `MsgHostingExec`.
+prost = "0.13"
 serde = { version = "1", features = ["derive"] }
 utoipa = "5"
 x-core = { path = "../../framework/x-core" }

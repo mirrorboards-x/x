@@ -74,6 +74,8 @@ pub enum FieldValue {
     Text,
     Integer,
     Boolean,
+    /// A list of texts, given by repeating the flag: `--backup a:sync --backup b:sync`.
+    TextList,
 }
 
 /// A field of a request a person gives: a word or a flag.
@@ -559,6 +561,11 @@ fn value_of(property: &Value, schemas: &Map<String, Value>) -> Option<FieldValue
     }
 }
 
+/// Whether `property` is an array whose items are texts.
+fn is_a_list_of_texts(property: &Value) -> bool {
+    property.pointer("/items/type").and_then(Value::as_str) == Some("string")
+}
+
 /// The value of a schema's `type`: text, a whole number or a yes/no, optional or not.
 fn value_of_types(property: &Value) -> Option<FieldValue> {
     let types: Vec<&str> = match property.get("type") {
@@ -569,6 +576,7 @@ fn value_of_types(property: &Value) -> Option<FieldValue> {
     let without_null: Vec<&str> = types.into_iter().filter(|kind| *kind != "null").collect();
 
     match without_null.as_slice() {
+        ["array"] if is_a_list_of_texts(property) => Some(FieldValue::TextList),
         ["string"] => Some(FieldValue::Text),
         ["integer"] => Some(FieldValue::Integer),
         ["boolean"] => Some(FieldValue::Boolean),

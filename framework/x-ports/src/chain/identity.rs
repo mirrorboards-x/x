@@ -4,9 +4,9 @@
 //! that needs it.
 
 use aura_chain_sdk::aura::identity::v1::{
-    Identity, QueryIdentityByActiveKeyRequest, QueryIdentityByActiveKeyResponse,
-    QueryIdentityByNameRequest, QueryIdentityByNameResponse, QueryIdentityRequest,
-    QueryIdentityResponse,
+    Identity, QueryAttestationsBySubjectRequest, QueryAttestationsBySubjectResponse,
+    QueryIdentityByActiveKeyRequest, QueryIdentityByActiveKeyResponse, QueryIdentityByNameRequest,
+    QueryIdentityByNameResponse, QueryIdentityRequest, QueryIdentityResponse,
 };
 
 use x_core::{Address, Failure};
@@ -29,6 +29,12 @@ pub const IDENTITY_BY_ACTIVE_KEY: QueryMethod<
     QueryIdentityByActiveKeyRequest,
     QueryIdentityByActiveKeyResponse,
 > = QueryMethod::new("/aura.identity.v1.Query/IdentityByActiveKey");
+
+/// The attestations of an identity, valid or not, in pages.
+pub const ATTESTATIONS_BY_SUBJECT: QueryMethod<
+    QueryAttestationsBySubjectRequest,
+    QueryAttestationsBySubjectResponse,
+> = QueryMethod::new("/aura.identity.v1.Query/AttestationsBySubject");
 
 /// The module's error of a missing identity (`identity/types/errors.go`).
 pub const IDENTITY_NOT_FOUND: RegisteredError = RegisteredError {
@@ -98,4 +104,29 @@ pub fn is_label(text: &str) -> bool {
 /// Whether `name` is a top-level name: one label of 3 to 32 characters (ID-25).
 pub fn is_top_level_name(name: &str) -> bool {
     name.len() >= 3 && is_label(name)
+}
+
+/// The kinds of the attestations of the identity `subject_id` that are valid in the block of the
+/// answer, e.g. `security.assisted` (ID-53), every page of them.
+pub async fn valid_attestation_kinds(
+    chain: &ChainRead,
+    subject_id: u64,
+) -> Result<Vec<String>, ChainError> {
+    let entries = chain
+        .query_every_page(
+            ATTESTATIONS_BY_SUBJECT,
+            |pagination| QueryAttestationsBySubjectRequest {
+                subject_id,
+                pagination: Some(pagination),
+            },
+            |response| (response.entries, response.pagination),
+        )
+        .await?;
+
+    Ok(entries
+        .into_iter()
+        .filter(|entry| entry.valid)
+        .filter_map(|entry| entry.attestation)
+        .map(|attestation| attestation.kind)
+        .collect())
 }

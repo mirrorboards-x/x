@@ -125,6 +125,15 @@ fn run_of_json_lines(output: &str) -> ExampleRun {
     ExampleRun::new(values, end)
 }
 
+/// The status of a run that gives the example's response: 0, or the status its state of waiting
+/// or of unfinished work says.
+fn status_of_response(example: &ExampleOfRun) -> ExitStatus {
+    match &example.example.end {
+        ExampleEnd::Response(response) => ExitStatus::of_response(response),
+        _ => ExitStatus::Response,
+    }
+}
+
 #[test]
 fn every_example_prints_its_response_or_its_items_and_end_in_json() {
     let runs = example_runs();
@@ -150,7 +159,7 @@ fn every_example_prints_its_response_or_its_items_and_end_in_json() {
             let printed = run_host(&host, &arguments, None, Cancellation::new());
             assert_eq!(
                 printed.status,
-                ExitStatus::Response,
+                status_of_response(example),
                 "{}: {printed:?}",
                 example.name
             );
@@ -187,7 +196,7 @@ fn every_example_prints_its_text() {
 
         let expected_status = match example.example.end {
             ExampleEnd::Error(_) => ExitStatus::Error,
-            _ => ExitStatus::Response,
+            _ => status_of_response(example),
         };
         assert_eq!(
             printed.status, expected_status,

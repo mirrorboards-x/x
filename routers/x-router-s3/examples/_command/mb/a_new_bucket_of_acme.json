@@ -1,0 +1,40 @@
+{
+  "request": {
+    "bucket": "xs3://logs.acme",
+    "quota": "10GiB",
+    "custody": "owner",
+    "require_tee": "true",
+    "backup": [
+      "aura1lm34hgxcg0pmxhvghyg65axhhqj4u3kxqczcd4:sync"
+    ]
+  },
+  "response": {
+    "bucket": {
+      "address": "logs.acme",
+      "custody": "owner",
+      "id": "5",
+      "identity": "acme",
+      "ref": "bxodtd5jfng656gua6yn6pmax",
+      "require_tee": true,
+      "stale": false,
+      "state": "new"
+    },
+    "min_copies": 1,
+    "swap": null,
+    "transaction": {
+      "fee": {
+        "amount": "3750",
+        "denom": "uakt"
+      },
+      "gas_used": 100000,
+      "gas_wanted": 150000,
+      "hash": "773CA085851C6E33F6C08BC5F4338DCF345039496B4329F9316BC35AD52A92E2",
+      "height": 1201
+    },
+    "unfinished": {
+      "code": "bucket_without_replicas",
+      "completed_by": "nothing",
+      "description": "The bucket exists on the chain, and its replicas, their deployments and leases and its primary are not made yet."
+    }
+  }
+}

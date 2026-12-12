@@ -21,33 +21,46 @@
 //! `DefaultParams`; a test sets them ([`SubstituteBme::set_mint_spread`],
 //! [`SubstituteBme::set_settle_spread`], [`SubstituteBme::set_min_mint`]) and the price of `uakt`.
 //!
+//! The ledger answers `LedgerRecords` (the filters `source`, `denom`, `to_denom` and `status`),
+//! with a record for every request: pending until it settles, then executed with what was burned
+//! and minted, or cancelled with its reason (`ErrEpsilon` or `ErrMinimumMint`).
+//!
 //! A request in progress with the hosting account as its source holds the account's identity
 //! (ID-35): `MsgDeleteIdentity` refuses it with `ErrIdentityHoldsObjects`, whatever the account's
 //! balance, until the swap settles. The transfer guard of ID-71 for it is not modelled, since the
 //! node refuses the `IDENTITY` takeover.
 //!
-//! Not modelled: the oracle and its health, the collateral ratio and the circuit breaker, the
-//! two epochs (burn and mint) the module keeps, which here are one, the `max_endblocker_records`
-//! and `max_pending_attempts` limits and the retries of a swap that failed to settle, the
-//! supply check of a burn of `uact`, the ledger, its queries and the cancelled records it keeps,
-//! the events, and the send restriction of `uact` (a payout from a module account always passes
-//! it). The prices are what a test sets, in millionths of a dollar: `uact` is always 1 dollar.
+//! Not modelled: the oracle beyond the one price of `akt` and its health flag, the collateral
+//! ratio and the circuit breaker, the two epochs (burn and mint) the module keeps, which here are
+//! one, the `max_endblocker_records` and `max_pending_attempts` limits and the retries of a swap
+//! that failed to settle, the supply check of a burn of `uact`, the events, and the send
+//! restriction of `uact` (a payout from a module account always passes it). The prices are what a
+//! test sets, in millionths of a dollar: `uact` is always 1 dollar. `Params` and the oracle's
+//! `AggregatedPrice` answer what a caller needs to compute a swap: the spread, the minimum of a
+//! mint and the price of `akt`.
 
 use std::cell::RefCell;
 use std::rc::Rc;
 
 use aura_chain_sdk::aura::bme::v1::{
-    LedgerRecordId, MsgBurnAct, MsgBurnActResponse, MsgBurnMint, MsgBurnMintResponse, MsgMintAct,
-    MsgMintActResponse,
+    CoinPrice, LedgerCanceledRecord, LedgerPendingRecord, LedgerRecord, LedgerRecordId,
+    LedgerRecordStatus, MsgBurnAct, MsgBurnActResponse, MsgBurnMint, MsgBurnMintResponse,
+    MsgMintAct, MsgMintActResponse, Params, QueryLedgerRecordEntry, QueryLedgerRecordsResponse,
+    QueryParamsResponse, ledger_canceled_record::BmCancelReason, query_ledger_record_entry::Record,
+};
+use aura_chain_sdk::aura::oracle::v1::{
+    AggregatedPrice, PriceHealth, QueryAggregatedPriceResponse,
 };
 use aura_chain_sdk::cosmos::base::v1beta1::Coin;
 use x_core::Address;
+use x_ports::chain::bme::{LEDGER_RECORDS, PARAMS};
 use x_ports::chain::identity::hosting_account;
+use x_ports::chain::oracle::{AGGREGATED_PRICE, AKT};
 
 use crate::aura::{DENOM, SETTLEMENT_DENOM, SubstituteAura, module_error};
 use crate::chain_node::{
     Bank, GrpcCode, NodeError, NodeRefusal, RestoreState, SDK_INVALID_ADDRESS, SDK_INVALID_COINS,
-    SubstituteNode,
+    SDK_INVALID_REQUEST, SubstituteNode, paginate,
 };
 use crate::hosting::mount_message;
 
@@ -58,6 +71,10 @@ pub const INVALID_AMOUNT: NodeError =
     module_error(BME, 8, "invalid amount", GrpcCode::InvalidArgument);
 pub const INVALID_DENOM: NodeError =
     module_error(BME, 9, "invalid denomination", GrpcCode::InvalidArgument);
+
+/// The oracle's refusal of a price its feed does not stand behind.
+pub const ORACLE_PRICE_STALLED: NodeError =
+    module_error("oracle", 4, "price stalled", GrpcCode::Unknown);
 
 /// The price of one `uakt` in millionths of a dollar until a test sets another: a dollar.
 pub const AKT_PRICE: u128 = 1_000_000;
@@ -78,6 +95,14 @@ struct Pending {
     mint_denom: String,
 }
 
+/// A request that settled: what became of it.
+#[derive(Clone)]
+struct Settled {
+    pending: Pending,
+    /// The reason it was cancelled, or what was minted and kept back as the spread.
+    outcome: Result<(u128, u128), BmCancelReason>,
+}
+
 #[derive(Clone)]
 struct State {
     /// The price of `uakt`, in millionths of a dollar.
@@ -88,12 +113,15 @@ struct State {
     settle_spread_bps: u32,
     /// The least a mint of `uact` may be.
     min_mint: u128,
+    /// Whether the oracle's feed of the price of `akt` is healthy.
+    price_healthy: bool,
     /// The blocks between two epochs.
     epoch_blocks: u64,
     /// The height of the next epoch block: the first is `epoch_blocks` after the height the
     /// module was mounted at, as `InitGenesis` sets both epochs.
     next_epoch: u64,
     pending: Vec<Pending>,
+    settled: Vec<Settled>,
     /// The height of the block that took the last request, and how many that block took.
     last_request: (i64, i64),
 }
@@ -114,9 +142,11 @@ impl SubstituteBme {
                 mint_spread_bps: 25,
                 settle_spread_bps: 0,
                 min_mint: 10_000_000,
+                price_healthy: true,
                 epoch_blocks: 10,
                 next_epoch: node.height() + 10,
                 pending: Vec::new(),
+                settled: Vec::new(),
                 last_request: (0, 0),
             })),
         };
@@ -141,6 +171,80 @@ impl SubstituteBme {
                 .pending
                 .iter()
                 .any(|pending| pending.id.source == account.as_str())
+        });
+
+        let state = bme.state.clone();
+        node.answer_query(PARAMS, move |_request| {
+            let state = state.borrow();
+
+            Ok(QueryParamsResponse {
+                params: Some(Params {
+                    min_epoch_blocks: i64::try_from(state.epoch_blocks).unwrap_or(i64::MAX),
+                    mint_spread_bps: state.mint_spread_bps,
+                    settle_spread_bps: state.settle_spread_bps,
+                    min_mint: vec![Coin {
+                        denom: SETTLEMENT_DENOM.to_owned(),
+                        amount: state.min_mint.to_string(),
+                    }],
+                    ..Default::default()
+                }),
+            })
+        });
+        // The oracle's price of AKT, which is the price a test sets, as the chain writes a
+        // decimal: 18 digits after the point.
+        let state = bme.state.clone();
+        node.answer_query(AGGREGATED_PRICE, move |request| {
+            if request.denom != AKT {
+                return Err(SDK_INVALID_REQUEST.wrap(format!("no price of {:?}", request.denom)));
+            }
+            let state = state.borrow();
+            let price = state.akt_price;
+
+            Ok(QueryAggregatedPriceResponse {
+                aggregated_price: Some(AggregatedPrice {
+                    denom: AKT.to_owned(),
+                    twap: format!("{}.{:06}000000000000", price / 1_000_000, price % 1_000_000),
+                    ..Default::default()
+                }),
+                price_health: Some(PriceHealth {
+                    denom: AKT.to_owned(),
+                    is_healthy: state.price_healthy,
+                    ..Default::default()
+                }),
+            })
+        });
+
+        let state = bme.state.clone();
+        node.answer_query(LEDGER_RECORDS, move |request| {
+            let filters = request.filters.clone().unwrap_or_default();
+            let wanted = |text: &str, held: &str| text.is_empty() || text == held;
+            let found: Vec<_> = entries(&state.borrow())
+                .into_iter()
+                .filter(|entry| {
+                    let id = entry.id.clone().unwrap_or_default();
+                    let status = LedgerRecordStatus::try_from(entry.status)
+                        .map(|status| status.as_str_name().to_owned())
+                        .unwrap_or_default();
+
+                    // The status filter names one status, as the enum's name or its last word:
+                    // `ledger_record_status_pending` or `pending`, and never a part of one.
+                    let named = filters.status.to_ascii_lowercase();
+                    let status_matches = named.is_empty()
+                        || status == named
+                        || status.strip_prefix("ledger_record_status_") == Some(named.as_str());
+
+                    wanted(&filters.source, &id.source)
+                        && wanted(&filters.denom, &id.denom)
+                        && wanted(&filters.to_denom, &id.to_denom)
+                        && status_matches
+                })
+                .collect();
+            let (records, page) = paginate(&found, request.pagination.as_ref())?;
+
+            Ok(QueryLedgerRecordsResponse {
+                records,
+                pagination: Some(page),
+            })
         });
 
         mount_message(
@@ -248,6 +352,12 @@ impl SubstituteBme {
         self.state.borrow_mut().settle_spread_bps = bps;
     }
 
+    /// Makes the oracle's feed of the price of `akt` healthy or not: the chain's `bme` refuses
+    /// a swap at a price that is not healthy.
+    pub fn set_price_healthy(&self, healthy: bool) {
+        self.state.borrow_mut().price_healthy = healthy;
+    }
+
     /// Sets the least a mint of `uact` may be, in `uact`.
     pub fn set_min_mint(&self, uact: u128) {
         self.state.borrow_mut().min_mint = uact;
@@ -322,6 +432,11 @@ fn request(
     mint_denom: &str,
 ) -> Result<LedgerRecordId, NodeRefusal> {
     let route = (burn.denom.as_str(), mint_denom);
+    // The price of AKT comes from the oracle, whose feed must be healthy
+    // (`GetAggregatedPrice`: `ErrPriceStalled`).
+    if (burn.denom == DENOM || mint_denom == DENOM) && !state.borrow().price_healthy {
+        return Err(ORACLE_PRICE_STALLED.wrap("the price of akt is stalled"));
+    }
     if route != (DENOM, SETTLEMENT_DENOM) && route != (SETTLEMENT_DENOM, DENOM) {
         return Err(
             INVALID_DENOM.wrap(format!("invalid swap route {} -> {mint_denom}", burn.denom))
@@ -408,6 +523,15 @@ fn settle(state: &Rc<RefCell<State>>, height: u64, bank: &Bank<'_>) {
         let too_small = pending.mint_denom == SETTLEMENT_DENOM && minted < min_mint;
         if minted == 0 || too_small {
             bank.pay(&pending.owner, &pending.burn.denom, amount);
+            let reason = if minted == 0 {
+                BmCancelReason::Epsilon
+            } else {
+                BmCancelReason::MinimumMint
+            };
+            state.borrow_mut().settled.push(Settled {
+                pending,
+                outcome: Err(reason),
+            });
             continue;
         }
 
@@ -418,5 +542,66 @@ fn settle(state: &Rc<RefCell<State>>, height: u64, bank: &Bank<'_>) {
         };
         let spread = numerator * u128::from(bps) / (denominator * BASIS_POINTS);
         bank.pay(&pending.to, &pending.mint_denom, minted - spread);
+        state.borrow_mut().settled.push(Settled {
+            pending,
+            outcome: Ok((minted - spread, spread)),
+        });
     }
+}
+
+/// The ledger's entry of a request, by its status.
+fn entries(state: &State) -> Vec<QueryLedgerRecordEntry> {
+    let pending = state.pending.iter().map(|pending| QueryLedgerRecordEntry {
+        id: Some(pending.id.clone()),
+        status: LedgerRecordStatus::Pending as i32,
+        record: Some(Record::PendingRecord(LedgerPendingRecord {
+            owner: pending.owner.clone(),
+            to: pending.to.clone(),
+            coins_to_burn: Some(pending.burn.clone()),
+            denom_to_mint: pending.mint_denom.clone(),
+            attempts: 0,
+        })),
+    });
+    let settled = state.settled.iter().map(|settled| {
+        let pending = &settled.pending;
+        match settled.outcome {
+            Ok((minted, spread)) => QueryLedgerRecordEntry {
+                id: Some(pending.id.clone()),
+                status: LedgerRecordStatus::Executed as i32,
+                record: Some(Record::ExecutedRecord(LedgerRecord {
+                    burned_from: pending.owner.clone(),
+                    minted_to: pending.to.clone(),
+                    burned: Some(CoinPrice {
+                        coin: Some(pending.burn.clone()),
+                        price: String::new(),
+                    }),
+                    minted: Some(CoinPrice {
+                        coin: Some(Coin {
+                            denom: pending.mint_denom.clone(),
+                            amount: minted.to_string(),
+                        }),
+                        price: String::new(),
+                    }),
+                    spread: Some(Coin {
+                        denom: pending.mint_denom.clone(),
+                        amount: spread.to_string(),
+                    }),
+                    ..Default::default()
+                })),
+            },
+            Err(reason) => QueryLedgerRecordEntry {
+                id: Some(pending.id.clone()),
+                status: LedgerRecordStatus::Canceled as i32,
+                record: Some(Record::CanceledRecord(LedgerCanceledRecord {
+                    owner: pending.owner.clone(),
+                    cancel_reason: reason as i32,
+                    to: pending.to.clone(),
+                    coins_to_burn: Some(pending.burn.clone()),
+                    denom_to_mint: pending.mint_denom.clone(),
+                })),
+            },
+        }
+    });
+
+    pending.chain(settled).collect()
 }

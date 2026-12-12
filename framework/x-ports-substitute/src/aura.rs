@@ -28,6 +28,11 @@
 //! accounts to a hosting account (ID-73: they always arrive, a tombstone's account included),
 //! because the substitute has none (see `mount_send_restriction`); the sends of IBC transfer.
 //!
+//! Bindings of a service ([`SubstituteAura::add_binding`], SV-14) and attestations of an identity
+//! ([`SubstituteAura::add_attestation`], ID-53) are scripted: the queries `Bindings` and
+//! `AttestationsBySubject` answer them, all live and valid, and no message makes or ends one.
+//! An attestation does not block the deletion of its identity, as ID-35 says it would.
+//!
 //! The substitute checks the whole of ID-68 and ID-81, the target behavior, and
 //! simulates `ROTATE` and `WHOLE`; it refuses the `IDENTITY` acceptance (ID-69, ID-70, ID-71)
 //! after the check of the hosting account's balance. The
@@ -43,10 +48,13 @@ use aura_chain_sdk::cosmos::base::v1beta1::Coin as ChainCoin;
 use prost::Name as _;
 use x_core::Address;
 use x_ports::chain::identity::{
-    CODESPACE as IDENTITY_CODESPACE, IDENTITY_BY_ACTIVE_KEY, IDENTITY_BY_ID, IDENTITY_BY_NAME,
-    is_label, is_top_level_name, organization_hosting_account,
+    ATTESTATIONS_BY_SUBJECT, CODESPACE as IDENTITY_CODESPACE, IDENTITY_BY_ACTIVE_KEY,
+    IDENTITY_BY_ID, IDENTITY_BY_NAME, is_label, is_top_level_name, organization_hosting_account,
 };
-use x_ports::chain::service::{CODESPACE as SERVICE_CODESPACE, SERVICE_BY_ADDRESS, SERVICE_BY_ID};
+use x_ports::chain::service::{
+    BINDINGS, CODESPACE as SERVICE_CODESPACE, SERVICE_BY_ADDRESS, SERVICE_BY_ID,
+    SERVICES_BY_IDENTITY,
+};
 use x_ports::chain::{QueryMethod, RegisteredError};
 
 use crate::chain_node::{
@@ -147,6 +155,14 @@ pub const IDENTITY_INVALID_TRANSFER_TERMS: NodeError = module_error(
     "invalid transfer terms",
     GrpcCode::InvalidArgument,
 );
+/// The error of the `budget` module that reverts a spend of a coin no budget governs (BU-30).
+pub const BUDGET_UNBUDGETED_SPEND: NodeError = module_error(
+    "budget",
+    19,
+    "unbudgeted spend",
+    GrpcCode::FailedPrecondition,
+);
+
 pub const IDENTITY_DISABLED: NodeError = module_error(
     IDENTITY_CODESPACE,
     9,
@@ -216,10 +232,6 @@ const IDENTITIES_BY_CONTROL_KEY: QueryMethod<
 > = QueryMethod::new("/aura.identity.v1.Query/IdentitiesByControlKey");
 const NAME_PRICE: QueryMethod<identity::QueryNamePriceRequest, identity::QueryNamePriceResponse> =
     QueryMethod::new("/aura.identity.v1.Query/NamePrice");
-const SERVICES_BY_IDENTITY: QueryMethod<
-    service::QueryServicesByIdentityRequest,
-    service::QueryServicesByIdentityResponse,
-> = QueryMethod::new("/aura.service.v1.Query/ServicesByIdentity");
 const SERVICE_PARAMS: QueryMethod<service::QueryParamsRequest, service::QueryParamsResponse> =
     QueryMethod::new("/aura.service.v1.Query/Params");
 
@@ -283,6 +295,10 @@ pub fn name_price(name: &str) -> u128 {
 pub(crate) struct Registry {
     identities: Vec<identity::Identity>,
     services: Vec<service::Service>,
+    /// A binding and whether it is live.
+    bindings: Vec<(service::Binding, bool)>,
+    /// An attestation and whether it is valid.
+    attestations: Vec<(identity::Attestation, bool)>,
 }
 
 impl Registry {
@@ -635,6 +651,66 @@ impl SubstituteAura {
         id
     }
 
+    /// Adds a live, confirmed binding of the service `service_id` to `lease` (SV-14), as the
+    /// provider of the lease confirms it: the lease the service runs in.
+    pub fn add_binding(&self, service_id: u64, lease: service::LeaseId) {
+        self.push_binding(service_id, lease, true);
+    }
+
+    /// Adds a binding of the service `service_id` that is not live: declared and not confirmed, or
+    /// one the organization's control key outlived (SV-14, SV-48), which `Bindings` answers with
+    /// `live: false`.
+    pub fn add_dead_binding(&self, service_id: u64, lease: service::LeaseId) {
+        self.push_binding(service_id, lease, false);
+    }
+
+    fn push_binding(&self, service_id: u64, lease: service::LeaseId, live: bool) {
+        self.registry.borrow_mut().bindings.push((
+            service::Binding {
+                service_id,
+                lease: Some(lease),
+                status: if live {
+                    service::BindingStatus::Confirmed as i32
+                } else {
+                    service::BindingStatus::Declared as i32
+                },
+                control_key: String::new(),
+                control_epoch: 0,
+            },
+            live,
+        ));
+    }
+
+    /// Adds a valid attestation of `kind`, e.g. `security.assisted` (ID-53), of the identity
+    /// `identity_name`, as if a verifier had issued it.
+    pub fn add_attestation(&self, identity_name: &str, kind: &str) {
+        self.push_attestation(identity_name, kind, true);
+    }
+
+    /// Adds an attestation that is no longer valid (the issuer revoked it, or the subject's
+    /// organization changed its keys, ID-70), which `AttestationsBySubject` answers with
+    /// `valid: false`.
+    pub fn add_invalid_attestation(&self, identity_name: &str, kind: &str) {
+        self.push_attestation(identity_name, kind, false);
+    }
+
+    fn push_attestation(&self, identity_name: &str, kind: &str, valid: bool) {
+        let mut registry = self.registry.borrow_mut();
+        let subject_id = registry
+            .identity_named(identity_name)
+            .map(|identity| identity.id)
+            .expect("an attestation is added to an identity that exists");
+
+        registry.attestations.push((
+            identity::Attestation {
+                subject_id,
+                kind: kind.to_owned(),
+                ..Default::default()
+            },
+            valid,
+        ));
+    }
+
     fn mount_identity(&self, node: &SubstituteNode) {
         let registry = self.registry.clone();
         node.answer_query(IDENTITY_BY_ID, move |request| {
@@ -810,6 +886,16 @@ impl SubstituteAura {
                 }
                 let mut results = Vec::new();
                 for (index, inner) in message.msgs.iter().enumerate() {
+                    // BU-30: a swap spends AKT, a coin of no budget, and the chain reverts a
+                    // `MsgHostingExec` that spends it when it runs inside a `MsgExec`, of a grant
+                    // or of a delegated key (aura-node `app/budget_charge.go`): only the active
+                    // key swaps, and directly.
+                    if bank.inside_authz() && hosting::burns_unbudgeted_coin(inner) {
+                        return Err(BUDGET_UNBUDGETED_SPEND.wrap(format!(
+                            "message {index} of the hosting account spent AKT of the organization \
+                             through a grant (BU-30)"
+                        )));
+                    }
                     let result = hosting::execute(inner, &account, bank, &hosted).map_err(
                         |mut refusal| {
                             refusal.message = format!(
@@ -1199,6 +1285,46 @@ impl SubstituteAura {
 
             Ok(service::QueryServicesByIdentityResponse {
                 services,
+                pagination: Some(page),
+            })
+        });
+
+        let registry = self.registry.clone();
+        node.answer_query(BINDINGS, move |request| {
+            let entries: Vec<_> = registry
+                .borrow()
+                .bindings
+                .iter()
+                .filter(|(binding, _)| binding.service_id == request.service_id)
+                .map(|(binding, live)| service::BindingEntry {
+                    binding: Some(binding.clone()),
+                    live: *live,
+                })
+                .collect();
+            let (entries, page) = paginate(&entries, request.pagination.as_ref())?;
+
+            Ok(service::QueryBindingsResponse {
+                entries,
+                pagination: Some(page),
+            })
+        });
+
+        let registry = self.registry.clone();
+        node.answer_query(ATTESTATIONS_BY_SUBJECT, move |request| {
+            let entries: Vec<_> = registry
+                .borrow()
+                .attestations
+                .iter()
+                .filter(|(attestation, _)| attestation.subject_id == request.subject_id)
+                .map(|(attestation, valid)| identity::AttestationEntry {
+                    attestation: Some(attestation.clone()),
+                    valid: *valid,
+                })
+                .collect();
+            let (entries, page) = paginate(&entries, request.pagination.as_ref())?;
+
+            Ok(identity::QueryAttestationsBySubjectResponse {
+                entries,
                 pagination: Some(page),
             })
         });

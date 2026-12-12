@@ -33,6 +33,14 @@ pub const TX_NOT_INCLUDED: ErrorCode = ErrorCode {
     description: "The transaction was sent, and no block took it within the host's limit; its hash is in the effect tx_broadcast.",
 };
 
+/// A swap of the `bme` module that a block took did not settle in the host's limit, or the
+/// ledger has no such request (ID-71).
+pub const SWAP_NOT_SETTLED: ErrorCode = ErrorCode {
+    code: "swap_not_settled",
+    kind: ErrorKind::Conflict,
+    description: "A swap of AKT for ACT was taken by a block and did not settle within the host's limit; it settles at an epoch block of the bme module, and its coins are the module's until then.",
+};
+
 pub const NODE_CALL_FAILED: ErrorCode = ErrorCode {
     code: "node_call_failed",
     kind: ErrorKind::BadGateway,
@@ -74,6 +82,7 @@ pub const ALL: &[ErrorCode] = &[
     ACCOUNT_CANNOT_SIGN,
     CHAIN_REFUSED,
     TX_NOT_INCLUDED,
+    SWAP_NOT_SETTLED,
     NODE_CALL_FAILED,
     NODE_ANSWER_UNREADABLE,
     FEE_NOT_COMPUTABLE,
