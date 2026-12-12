@@ -2296,3 +2296,470 @@ async fn a_balance_on_the_hosting_account_blocks_deletion_and_takeover_until_it_
         .unwrap();
     assert_eq!(world.aura.identity("acme/ci").unwrap().status, 3, "deleted");
 }
+
+/// Gives the account of the test key `key` `amount` of `denom` next to what it holds.
+fn give(world: &ExampleWorld, key: &str, denom: &str, amount: u128) {
+    let address = substitute_public_key(key).address();
+    let mut account = world
+        .node
+        .account(&address)
+        .expect("the key has an account");
+    account.balances.retain(|(held, _)| held != denom);
+    account.balances.push((denom.to_owned(), amount));
+    world.node.set_account(&address, account);
+}
+
+/// Sets the balance of the hosting account of the identity `identity_id` to `amount` of `denom`
+/// only, as a module's payout or the state before the identity (ID-73) leaves it.
+fn fund_hosting_with(world: &ExampleWorld, identity_id: u64, denom: &str, amount: u128) {
+    let account = x_ports::chain::identity::hosting_account(identity_id);
+    let number = world
+        .node
+        .account(&account)
+        .map_or(900 + identity_id, |held| held.account_number);
+    world.node.set_account(
+        &account,
+        NodeAccount::base(number, 0, vec![(denom.to_owned(), amount)]),
+    );
+}
+
+/// The balance of `address` in `denom` on the node.
+fn held_of(world: &ExampleWorld, address: &x_core::Address, denom: &str) -> u128 {
+    world
+        .node
+        .account(address)
+        .and_then(|account| {
+            account
+                .balances
+                .iter()
+                .find(|(held, _)| held == denom)
+                .map(|(_, amount)| *amount)
+        })
+        .unwrap_or(0)
+}
+
+/// A `MsgSend` of `amount` of `denom` from the test key `key` to the hosting account of the
+/// identity `identity_id`.
+fn send_to_hosting(key: &str, identity_id: u64, denom: &str, amount: u128) -> TxMessage {
+    TxMessage::of(&MsgSend {
+        from_address: address(key),
+        to_address: x_ports::chain::identity::hosting_account(identity_id).to_string(),
+        amount: vec![Coin {
+            denom: denom.to_owned(),
+            amount: amount.to_string(),
+        }],
+    })
+}
+
+/// A `MsgSend` of `amount` of `denom` from the hosting account of the identity `identity_id` to
+/// `bob`.
+fn hosted_send_of(identity_id: u64, denom: &str, amount: u128) -> Any {
+    any_of(&MsgSend {
+        from_address: x_ports::chain::identity::hosting_account(identity_id).to_string(),
+        to_address: address("bob"),
+        amount: vec![Coin {
+            denom: denom.to_owned(),
+            amount: amount.to_string(),
+        }],
+    })
+}
+
+/// ID-73: a send of a user to a hosting account carries `uact` or `uakt` only; any other
+/// denomination is `ErrDenomNotAccepted` (`identity` 32) from the bank's send restriction, which
+/// runs before the balance is touched, so nothing moves.
+#[scenario]
+async fn a_hosting_account_receives_only_uact_and_uakt() {
+    let (world, signer) = grant_world();
+    let hosting = x_ports::chain::identity::hosting_account(1);
+    give(&world, "bob", "ufoo", 10);
+    give(&world, "bob", "uact", 10);
+
+    let (codespace, code, log) =
+        in_the_block(&world, &signer, "bob", send_to_hosting("bob", 1, "ufoo", 3)).await;
+    assert_eq!((codespace.as_str(), code), ("identity", 32), "{log}");
+    assert_eq!(held_of(&world, &hosting, "ufoo"), 0);
+    assert_eq!(held_of(&world, &address_of_key("bob"), "ufoo"), 10);
+
+    for denom in ["uact", "uakt"] {
+        let held_before = held_of(&world, &hosting, denom);
+        by(
+            &world,
+            &signer,
+            "bob",
+            vec![send_to_hosting("bob", 1, denom, 3)],
+        )
+        .await
+        .unwrap();
+        assert_eq!(held_of(&world, &hosting, denom), held_before + 3, "{denom}");
+    }
+
+    // A send to any other account takes any denomination.
+    by(
+        &world,
+        &signer,
+        "bob",
+        vec![TxMessage::of(&MsgSend {
+            from_address: address("bob"),
+            to_address: address("carol"),
+            amount: vec![Coin {
+                denom: "ufoo".to_owned(),
+                amount: "2".to_owned(),
+            }],
+        })],
+    )
+    .await
+    .unwrap();
+}
+
+/// ID-73: the hosting account sends no denomination but `uact` and `uakt` either: a `MsgSend`
+/// of another one inside a `MsgHostingExec` is `ErrDenomNotAccepted` (`identity` 32), "message N
+/// of the hosting account" as the keeper wraps it, and reverts the whole message; the two
+/// denominations go out.
+#[scenario]
+async fn a_hosting_account_sends_only_uact_and_uakt() {
+    let (world, signer) = grant_world();
+    let hosting = x_ports::chain::identity::hosting_account(1);
+    let bob = address_of_key("bob");
+    world.node.set_account(
+        &hosting,
+        NodeAccount::base(
+            901,
+            0,
+            vec![
+                ("uact".to_owned(), 5),
+                ("uakt".to_owned(), 5),
+                ("ufoo".to_owned(), 5),
+            ],
+        ),
+    );
+
+    let (codespace, code, log) = in_the_block(
+        &world,
+        &signer,
+        "alice",
+        hosting_exec_by(
+            "alice",
+            1,
+            vec![hosted_send_of(1, "uakt", 1), hosted_send_of(1, "ufoo", 1)],
+        ),
+    )
+    .await;
+    assert_eq!((codespace.as_str(), code), ("identity", 32), "{log}");
+    assert!(log.contains("message 1 of the hosting account"), "{log}");
+    assert_eq!(
+        held_of(&world, &hosting, "uakt"),
+        5,
+        "the first send is undone"
+    );
+    assert_eq!(held_of(&world, &hosting, "ufoo"), 5);
+
+    let before = held_of(&world, &bob, "uact");
+    by(
+        &world,
+        &signer,
+        "alice",
+        vec![hosting_exec_by(
+            "alice",
+            1,
+            vec![hosted_send_of(1, "uact", 2), hosted_send_of(1, "uakt", 2)],
+        )],
+    )
+    .await
+    .unwrap();
+    assert_eq!(held_of(&world, &bob, "uact"), before + 2);
+    assert_eq!(held_of(&world, &hosting, "uakt"), 3);
+}
+
+/// ID-35, ID-71, ID-73: only `uact` and `uakt` of the hosting account count. A balance of another
+/// denomination, which only a module's payout or the time before the identity leaves there,
+/// blocks neither the deletion nor the `IDENTITY` acceptance (it reaches the substitute's own
+/// refusal of that mode, `sdk` 18); a balance of either of the two does (`identity` 12, 25).
+#[scenario]
+async fn only_uact_and_uakt_on_the_hosting_account_block_deletion_and_takeover() {
+    let (world, signer) = grant_world();
+    let bob = substitute_public_key("bob").address();
+    let carol = substitute_public_key("carol").address();
+    let control = substitute_public_key("echo-control").address();
+    world.aura.add_identity("delta-team", &bob, &bob);
+    let delta = world.aura.identity("delta-team").unwrap().id;
+    world.aura.add_identity("echo-team", &control, &control);
+    let echo = world.aura.identity("echo-team").unwrap().id;
+    world.aura.offer_control_key(
+        "echo-team",
+        &bob,
+        TransferMode::Identity,
+        Some(&carol),
+        None,
+    );
+    let delete = || {
+        TxMessage::of(&aura_chain_sdk::aura::identity::v1::MsgDeleteIdentity {
+            signer: address("bob"),
+            identity_id: delta,
+        })
+    };
+    let accept = any_of(&MsgAcceptKey {
+        key: bob.to_string(),
+        name: "echo-team".to_owned(),
+        role: KeyRole::Control as i32,
+        transfer_mode: TransferMode::Identity as i32,
+        refund_address: carol.to_string(),
+        ..Default::default()
+    });
+    let next_sequence = || Cell::new(world.node.account(&bob).unwrap().sequence);
+
+    for denom in ["uact", "uakt"] {
+        fund_hosting_with(&world, delta, denom, 7);
+        fund_hosting_with(&world, echo, denom, 7);
+        let (codespace, code, log) = in_the_block(&world, &signer, "bob", delete()).await;
+        assert_eq!(
+            (codespace.as_str(), code),
+            ("identity", 12),
+            "{denom}: {log}"
+        );
+        let (codespace, answered) = outcome(&world, &next_sequence(), accept.clone()).await;
+        assert_eq!((codespace.as_str(), answered), ("identity", 25), "{denom}");
+    }
+
+    fund_hosting_with(&world, echo, "ufoo", 7);
+    let (codespace, answered) = outcome(&world, &next_sequence(), accept).await;
+    assert_eq!(
+        (codespace.as_str(), answered),
+        ("sdk", 18),
+        "not blocked by ufoo"
+    );
+
+    fund_hosting_with(&world, delta, "ufoo", 7);
+    by(&world, &signer, "bob", vec![delete()]).await.unwrap();
+    assert_eq!(
+        world.aura.identity("delta-team").unwrap().status,
+        3,
+        "deleted"
+    );
+}
+
+/// ID-73, as `app/types/hosting_restriction.go` applies it: the refusal says `denomination not
+/// accepted` and names the account and the two denominations, and it comes before the bank looks
+/// at the sender's balance, so a foreign coin the sender does not hold is identity 32, not
+/// `insufficient funds` (`sdk` 5), as a top-level send and inside a `MsgHostingExec`; all the
+/// coins of one send are checked before one moves, so `[uakt, ufoo]` moves no `uakt`.
+#[scenario]
+async fn the_restriction_comes_before_the_balance_and_before_any_coin_moves() {
+    let (world, signer) = grant_world();
+    let hosting = x_ports::chain::identity::hosting_account(1);
+    let bob = address_of_key("bob");
+
+    // Bob holds no ufoo at all.
+    let (codespace, code, log) =
+        in_the_block(&world, &signer, "bob", send_to_hosting("bob", 1, "ufoo", 3)).await;
+    assert_eq!((codespace.as_str(), code), ("identity", 32), "{log}");
+    assert!(
+        log.contains("denomination not accepted")
+            && log.contains(&format!(
+                "the hosting account {hosting} holds only uact and uakt, not ufoo"
+            )),
+        "{log}"
+    );
+
+    // The hosting account holds no ufoo either.
+    let (codespace, code, log) = in_the_block(
+        &world,
+        &signer,
+        "alice",
+        hosting_exec_by("alice", 1, vec![hosted_send_of(1, "ufoo", 1)]),
+    )
+    .await;
+    assert_eq!((codespace.as_str(), code), ("identity", 32), "{log}");
+    assert!(log.contains("message 0 of the hosting account"), "{log}");
+
+    // One send of both: nothing of it moves.
+    give(&world, "bob", "ufoo", 10);
+    let before = (
+        held_of(&world, &bob, "uakt"),
+        held_of(&world, &hosting, "uakt"),
+    );
+    let both = TxMessage::of(&MsgSend {
+        from_address: address("bob"),
+        to_address: hosting.to_string(),
+        amount: vec![
+            uakt(1),
+            Coin {
+                denom: "ufoo".to_owned(),
+                amount: "1".to_owned(),
+            },
+        ],
+    });
+    let (codespace, code, log) = in_the_block(&world, &signer, "bob", both).await;
+    assert_eq!((codespace.as_str(), code), ("identity", 32), "{log}");
+    // The fee is the only change of bob's uakt.
+    let fee = 7_500;
+    assert_eq!(
+        (
+            held_of(&world, &bob, "uakt") + fee,
+            held_of(&world, &hosting, "uakt")
+        ),
+        before
+    );
+}
+
+/// ID-73: only the hosting account of a top-level identity is restricted: an identity in a
+/// namespace has none, so a send of any denomination to the address its identifier derives
+/// passes.
+#[scenario]
+async fn the_address_of_an_identity_in_a_namespace_is_no_hosting_account() {
+    let (world, signer) = grant_world();
+    let bob = substitute_public_key("bob").address();
+    world.aura.add_owned_identity("acme/ci", "acme", &bob);
+    let owned = world.aura.identity("acme/ci").unwrap().id;
+    give(&world, "bob", "ufoo", 10);
+
+    by(
+        &world,
+        &signer,
+        "bob",
+        vec![send_to_hosting("bob", owned, "ufoo", 3)],
+    )
+    .await
+    .unwrap();
+    assert_eq!(
+        held_of(
+            &world,
+            &x_ports::chain::identity::hosting_account(owned),
+            "ufoo"
+        ),
+        3
+    );
+}
+
+/// ID-73, ID-34: the hosting account of a tombstone takes no denomination, `uact` and `uakt`
+/// included: `ErrIdentityDeleted` (`identity` 11), after the sender's check and before the
+/// recipient's, so a foreign denomination is 11 too. An account of a live identity takes the two.
+#[scenario]
+async fn the_hosting_account_of_a_tombstone_takes_nothing() {
+    let (world, signer) = grant_world();
+    let bob = substitute_public_key("bob").address();
+    world.aura.add_identity("delta-team", &bob, &bob);
+    let delta = world.aura.identity("delta-team").unwrap().id;
+    give(&world, "bob", "ufoo", 10);
+
+    by(
+        &world,
+        &signer,
+        "bob",
+        vec![send_to_hosting("bob", delta, "uakt", 1)],
+    )
+    .await
+    .unwrap();
+    by(
+        &world,
+        &signer,
+        "bob",
+        vec![hosting_exec_by(
+            "bob",
+            delta,
+            vec![hosted_send_of(delta, "uakt", 1)],
+        )],
+    )
+    .await
+    .unwrap();
+    by(
+        &world,
+        &signer,
+        "bob",
+        vec![TxMessage::of(
+            &aura_chain_sdk::aura::identity::v1::MsgDeleteIdentity {
+                signer: address("bob"),
+                identity_id: delta,
+            },
+        )],
+    )
+    .await
+    .unwrap();
+
+    for denom in ["uakt", "ufoo"] {
+        let (codespace, code, log) = in_the_block(
+            &world,
+            &signer,
+            "bob",
+            send_to_hosting("bob", delta, denom, 1),
+        )
+        .await;
+        assert_eq!(
+            (codespace.as_str(), code),
+            ("identity", 11),
+            "{denom}: {log}"
+        );
+    }
+}
+
+/// ID-81 (identity v26): `expected_balance` has at most 2 denominations as a shape rule (29) and
+/// only those of the hosting account, `uact` and `uakt`; the handler refuses any other with
+/// `ErrInvalidTransferTerms` (29) as its first condition, before the identity is looked up
+/// (`ErrIdentityNotFound`, 2); `expected_funds` stays at 8 denominations.
+#[scenario]
+async fn the_expected_balance_is_in_the_two_denominations_of_the_hosting_account() {
+    let world = ExampleWorld::new();
+    let sequence = Cell::new(0);
+    let one = |denom: &str| Coin {
+        denom: denom.to_owned(),
+        amount: "1".to_owned(),
+    };
+    let alice = substitute_public_key("alice").address();
+    // The name is of no identity: what passes the first condition is `identity not found`.
+    let accept = |balance: Vec<Coin>, funds: Vec<Coin>| {
+        any_of(&MsgAcceptKey {
+            key: substitute_public_key("bob").address().to_string(),
+            name: "nobody-team".to_owned(),
+            role: KeyRole::Control as i32,
+            transfer_mode: TransferMode::Whole as i32,
+            refund_address: alice.to_string(),
+            price: price("5"),
+            expected_balance: balance,
+            expected_funds: funds,
+        })
+    };
+    let eight: Vec<Coin> = (0..8).map(|n| one(&format!("den{n}"))).collect();
+    let nine: Vec<Coin> = (0..9).map(|n| one(&format!("den{n}"))).collect();
+
+    // Where the refusal happens: a shape refusal (`ValidateBasic`) is the check's, the fee is not
+    // taken and the sequence stays; a refusal of the handler is the block's, after the check
+    // passed, so the sequence moves.
+    for (case, message, code, in_the_block) in [
+        (
+            "3 denominations",
+            accept(vec![one("uact"), one("uakt"), one("ufoo")], vec![]),
+            29,
+            false,
+        ),
+        (
+            "another denomination",
+            accept(vec![one("ufoo")], vec![]),
+            29,
+            true,
+        ),
+        (
+            "one of the two and another",
+            accept(vec![one("uakt"), one("ufoo")], vec![]),
+            29,
+            true,
+        ),
+        (
+            "the two",
+            accept(vec![one("uact"), one("uakt")], vec![]),
+            2,
+            true,
+        ),
+        ("one of the two", accept(vec![one("uakt")], vec![]), 2, true),
+        ("no condition", accept(vec![], vec![]), 2, true),
+        ("8 denominations of funds", accept(vec![], eight), 2, true),
+        ("9 denominations of funds", accept(vec![], nine), 29, false),
+    ] {
+        let before = sequence.get();
+        let (codespace, answered) = outcome(&world, &sequence, message).await;
+        assert_eq!((codespace.as_str(), answered), ("identity", code), "{case}");
+        assert_eq!(
+            sequence.get() > before,
+            in_the_block,
+            "{case}: where it is refused"
+        );
+    }
+}

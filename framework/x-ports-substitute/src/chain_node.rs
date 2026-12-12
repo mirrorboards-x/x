@@ -370,6 +370,9 @@ type Deliver = Rc<dyn Fn(&Address, &Bank<'_>, &Any) -> Result<Any, NodeRefusal>>
 /// Puts back what a module kept when its state was saved.
 pub type RestoreState = Box<dyn FnOnce()>;
 type SaveState = Rc<dyn Fn() -> RestoreState>;
+/// A bank send restriction: the sender, the recipient and the denominations of the coins of one
+/// send.
+type SendRestriction = Rc<dyn Fn(&str, &str, &[&str]) -> Result<(), NodeRefusal>>;
 
 /// A message type's signer, its `ValidateBasic` and its handler.
 #[derive(Clone)]
@@ -411,6 +414,8 @@ struct NodeState {
     delivered_fees: Vec<Fee>,
     /// How each module mounted on the node saves its state.
     module_states: Vec<SaveState>,
+    /// The send restriction of the application, if a module mounted one.
+    send_restriction: Option<SendRestriction>,
 }
 
 /// The bank as a message's handler sees it: what the message costs leaves an account here.
@@ -421,7 +426,8 @@ pub struct Bank<'node> {
 impl Bank<'_> {
     /// Takes `amount` of `denom` from the account `address`, as the module's
     /// `SendCoinsFromAccountToModule` does: the SDK's `insufficient funds` when its balance is
-    /// smaller. Nothing is taken for 0.
+    /// smaller. Nothing is taken for 0. It runs no send restriction, which is harmless: the
+    /// only deposit taken is in `uakt`, a denomination every account takes.
     pub fn take(&self, address: &Address, denom: &str, amount: u128) -> Result<(), NodeRefusal> {
         take_from(
             &mut self.state.borrow_mut().accounts,
@@ -431,15 +437,31 @@ impl Bank<'_> {
         )
     }
 
-    /// Whether the account `address` holds any coin: the hosting account's balance that blocks
-    /// the deletion and the takeover of its identity (ID-35, ID-71). The node models no
+    /// Whether the account `address` holds any coin of the `denoms`: the hosting account's
+    /// balance that blocks the deletion and the takeover of its identity (ID-35, ID-71), which
+    /// counts the two denominations of the account only (ID-73). The node models no
     /// `OriginalVesting`, so a vesting account counts its whole balance.
-    pub fn holds_any(&self, address: &Address) -> bool {
+    pub fn holds_any_of(&self, address: &Address, denoms: &[&str]) -> bool {
         self.state
             .borrow()
             .accounts
             .get(address.as_str())
-            .is_some_and(|account| account.balances.iter().any(|(_, amount)| *amount > 0))
+            .is_some_and(|account| {
+                account
+                    .balances
+                    .iter()
+                    .any(|(denom, amount)| *amount > 0 && denoms.contains(&denom.as_str()))
+            })
+    }
+
+    /// Runs the send restriction a module mounted on the node (`SubstituteNode::restrict_sends`)
+    /// on a send of coins of the `denoms` from `from` to `to`, as the bank's `SendCoins` does
+    /// before it touches a balance. Nothing is refused when no module mounted one. A payout of
+    /// [`Bank::pay`] never runs it: it stands for a module account as the sender (ID-73).
+    pub fn check_send(&self, from: &str, to: &str, denoms: &[&str]) -> Result<(), NodeRefusal> {
+        let restriction = self.state.borrow().send_restriction.clone();
+
+        restriction.map_or(Ok(()), |restriction| restriction(from, to, denoms))
     }
 
     /// Pays `amount` of `denom` to the address `to` from a module's account, as a refund of a
@@ -450,7 +472,8 @@ impl Bank<'_> {
     }
 
     /// Moves `amount` of `denom` from the account `from` to the address `to`, whose account the
-    /// transfer creates when it has none, as the bank's `SendCoins` does.
+    /// transfer creates when it has none, as the bank's `SendCoins` does after its send
+    /// restriction: the caller runs [`Bank::check_send`] first, on all the coins of its send.
     pub fn send(
         &self,
         from: &Address,
@@ -545,6 +568,7 @@ impl SubstituteNode {
                 scripted_gas: VecDeque::new(),
                 delivered_fees: Vec::new(),
                 module_states: Vec::new(),
+                send_restriction: None,
             }),
         }
     }
@@ -682,6 +706,17 @@ impl SubstituteNode {
     /// its state as in a block, always.
     pub fn keep_module_state(&self, save: impl Fn() -> RestoreState + 'static) {
         self.state.borrow_mut().module_states.push(Rc::new(save));
+    }
+
+    /// Mounts the send restriction of the application, which `x/bank` runs on every send of a
+    /// user (a `MsgSend`, the one of a `MsgHostingExec`) before it touches a balance: `restrict`
+    /// gets the sender, the recipient and the denominations of the coins, and its refusal is the
+    /// send's. A second call replaces the first.
+    pub fn restrict_sends(
+        &self,
+        restrict: impl Fn(&str, &str, &[&str]) -> Result<(), NodeRefusal> + 'static,
+    ) {
+        self.state.borrow_mut().send_restriction = Some(Rc::new(restrict));
     }
 
     /// Takes the messages of the type `M`: `signer` is the address that signs one, as its
@@ -1200,6 +1235,15 @@ impl SubstituteNode {
     /// from the sender to the recipient, whose account the transfer creates when it has none,
     /// with the next account number.
     fn send(&self, send: &MsgSend) -> Result<Any, NodeRefusal> {
+        Bank { state: &self.state }.check_send(
+            &send.from_address,
+            &send.to_address,
+            &send
+                .amount
+                .iter()
+                .map(|coin| coin.denom.as_str())
+                .collect::<Vec<_>>(),
+        )?;
         let mut state = self.state.borrow_mut();
         for coin in &send.amount {
             take_from(

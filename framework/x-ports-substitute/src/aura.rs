@@ -7,13 +7,19 @@
 //! service its deposit from the hosting account of its organization (SV-9, ID-73), which someone
 //! must have funded: anyone can send coins to it. A balance on that account blocks the deletion
 //! of its identity and the `IDENTITY` takeover (ID-35, ID-71), and `MsgHostingExec` drains it
-//! through `MsgSend`. The node keeps the modules' state, so a transaction a message of fails
-//! changes none of it.
+//! through `MsgSend`. The hosting account has two denominations, `uact` and `uakt` (ID-73): the
+//! node refuses a send to it or from it in another one with `ErrDenomNotAccepted` (`identity`
+//! 32), a send to the account of a tombstone with `ErrIdentityDeleted` (`identity` 11), as the
+//! application's send restriction of `x/bank` does (`app/types/hosting_restriction.go`), and only
+//! the two denominations count for the balance that blocks the deletion and the takeover. The
+//! node keeps the modules' state, so a transaction a message of fails changes none of it.
 //!
 //! Not modelled: the deletion of a service and so the refund of its deposit to the hosting
 //! account (SV-9); deployments and swaps of `bme` of the hosting account, which would block the
 //! deletion and the takeover too; the `OriginalVesting` of a vesting account at the hosting
-//! address (ID-35), so every coin there counts.
+//! address (ID-35), so every coin of the two denominations there counts; the payouts of module
+//! accounts to a hosting account (ID-73: they always arrive, a tombstone's account included),
+//! because the substitute has none (see `mount_send_restriction`); the sends of IBC transfer.
 //!
 //! The substitute checks the whole of ID-68 and ID-81, the target behavior, and
 //! simulates `ROTATE` and `WHOLE`; it refuses the `IDENTITY` acceptance (ID-69, ID-70, ID-71)
@@ -140,12 +146,29 @@ pub const IDENTITY_DISABLED: NodeError = module_error(
     "identity disabled",
     GrpcCode::FailedPrecondition,
 );
+pub const IDENTITY_DENOM_NOT_ACCEPTED: NodeError = module_error(
+    IDENTITY_CODESPACE,
+    32,
+    "denomination not accepted",
+    GrpcCode::InvalidArgument,
+);
 pub const IDENTITY_DELETED: NodeError = module_error(
     IDENTITY_CODESPACE,
     11,
     "identity deleted",
     GrpcCode::FailedPrecondition,
 );
+
+/// Refuses a coin of a denomination other than the two of the hosting account `account`, with
+/// the chain's text.
+fn accept_denominations(account: &str, denoms: &[&str]) -> Result<(), NodeRefusal> {
+    match denoms.iter().find(|denom| !HOSTING_DENOMS.contains(denom)) {
+        Some(foreign) => Err(IDENTITY_DENOM_NOT_ACCEPTED.wrap(format!(
+            "the hosting account {account} holds only {SETTLEMENT_DENOM} and {DENOM}, not {foreign}"
+        ))),
+        None => Ok(()),
+    }
+}
 
 /// The errors of the service module the substitute refuses with.
 pub const SERVICE_NOT_FOUND: NodeError = NodeError {
@@ -195,6 +218,15 @@ const SERVICE_PARAMS: QueryMethod<service::QueryParamsRequest, service::QueryPar
 
 /// The denomination of every price and deposit.
 pub const DENOM: &str = "uakt";
+
+/// The settlement denomination, `settlement_denom` of the pricing module (aura-spec PR-4): with
+/// [`DENOM`], the staking denomination, the only two denominations a hosting account holds and
+/// sends (ID-73).
+pub const SETTLEMENT_DENOM: &str = "uact";
+
+/// The denominations of a hosting account (ID-73), the two that count for its balance in ID-35
+/// and ID-71.
+pub const HOSTING_DENOMS: [&str; 2] = [SETTLEMENT_DENOM, DENOM];
 
 /// The price of a name by its length, as the localnet's parameters say: the longest
 /// `min_length` the name reaches decides.
@@ -266,6 +298,39 @@ struct Registry {
 }
 
 impl Registry {
+    /// The top-level identity whose hosting account `address` is, a tombstone included (ID-73:
+    /// the chain knows the account by the entry `0x0F` of its state, which only a top-level
+    /// identity has), `None` for any other address.
+    fn hosting_identity(&self, address: &str) -> Option<&identity::Identity> {
+        self.identities.iter().find(|identity| {
+            identity.owner_id == 0
+                && x_ports::chain::identity::hosting_account(identity.id).as_str() == address
+        })
+    }
+
+    /// The send restriction of ID-73, in the order of `HostingRestriction.SendRestriction`: a
+    /// hosting account, alive or a tombstone, sends the two denominations only; the module
+    /// account exemption comes next, which the substitute does not need (it has no module
+    /// account as a sender); a send to the account of a tombstone is `ErrIdentityDeleted`
+    /// whatever it carries; any other send to a hosting account carries the two denominations
+    /// only.
+    fn restrict_send(&self, from: &str, to: &str, denoms: &[&str]) -> Result<(), NodeRefusal> {
+        if self.hosting_identity(from).is_some() {
+            accept_denominations(from, denoms)?;
+        }
+        let Some(recipient) = self.hosting_identity(to) else {
+            return Ok(());
+        };
+        if recipient.status == identity::IdentityStatus::Deleted as i32 {
+            return Err(IDENTITY_DELETED.wrap(format!(
+                "the hosting account {to} belongs to the deleted identity {}",
+                recipient.id
+            )));
+        }
+
+        accept_denominations(to, denoms)
+    }
+
     fn identity_named(&self, name: &str) -> Option<&identity::Identity> {
         self.identities
             .iter()
@@ -315,8 +380,30 @@ impl SubstituteAura {
         });
         aura.mount_identity(node);
         aura.mount_service(node);
+        aura.mount_send_restriction(node);
 
         aura
+    }
+
+    /// The send restriction of `x/bank` of `aura-node` for the hosting accounts (ID-73,
+    /// `restrict_send`), for a `MsgSend` and for the `MsgSend` of a `MsgHostingExec`. The
+    /// substitute pays a price only in a `WHOLE` acceptance, in `uakt` only (`checked_price`
+    /// refuses another denomination with `ErrInvalidTransferTerms`), and the restriction never
+    /// refuses a coin of that denomination, so the acceptance does not run it. A refund address
+    /// that is the hosting account of a tombstone, which the chain refuses with
+    /// `ErrIdentityDeleted` (identity 11) when the price goes there, is not modelled either.
+    ///
+    /// Not modelled: the payouts of module accounts to a hosting account, which the chain always
+    /// lets through, a tombstone's account included (a refusal would halt the chain). The
+    /// substitute has no module account as a sender, and what it pays from its modules (the
+    /// refund of a deposit, `Bank::pay`) goes to the signer of a message, a key, never to a
+    /// hosting account. The sends of the IBC transfer module, which the chain restricts like a
+    /// user's, are not modelled either.
+    fn mount_send_restriction(&self, node: &SubstituteNode) {
+        let registry = self.registry.clone();
+        node.restrict_sends(move |from, to, denoms| {
+            registry.borrow().restrict_send(from, to, denoms)
+        });
     }
 
     /// Adds an identity, as if it had been created: enabled, its active key accepted.
@@ -690,8 +777,8 @@ impl SubstituteAura {
                     .any(|service| service.identity_id == found.id);
                 // An owned identity has no hosting account: a balance at the address of its
                 // identifier belongs to nobody (ID-73).
-                let hosting_holds =
-                    found.owner_id == 0 && bank.holds_any(&organization_hosting_account(&found));
+                let hosting_holds = found.owner_id == 0
+                    && bank.holds_any_of(&organization_hosting_account(&found), &HOSTING_DENOMS);
                 if lives_in_its_space || has_services || hosting_holds {
                     return Err(IDENTITY_HOLDS_OBJECTS.wrap(format!("identity {}", found.id)));
                 }
@@ -807,6 +894,19 @@ impl SubstituteAura {
             |message: &identity::MsgAcceptKey| message.key.clone(),
             validate_accept_key,
             move |_signer: &Address, bank: &Bank<'_>, message: identity::MsgAcceptKey| {
+                // ID-81, the first condition: `expected_balance` is in the denominations of the
+                // hosting account (the handler checks it, since the module knows none, ID-40).
+                if let Some(coin) = message
+                    .expected_balance
+                    .iter()
+                    .find(|coin| !HOSTING_DENOMS.contains(&coin.denom.as_str()))
+                {
+                    return Err(IDENTITY_INVALID_TRANSFER_TERMS.wrap(format!(
+                        "expected_balance is in {}, the hosting account holds {SETTLEMENT_DENOM} \
+                         and {DENOM} only",
+                        coin.denom
+                    )));
+                }
                 let mut registry = registry.borrow_mut();
                 let role = identity::KeyRole::try_from(message.role)
                     .unwrap_or(identity::KeyRole::Unspecified);
@@ -890,7 +990,7 @@ impl SubstituteAura {
                     == identity::TransferMode::Identity as i32;
                 if control
                     && identity_transfer
-                    && bank.holds_any(&organization_hosting_account(found))
+                    && bank.holds_any_of(&organization_hosting_account(found), &HOSTING_DENOMS)
                 {
                     return Err(IDENTITY_TRANSFER_BLOCKED.wrap(format!(
                         "the hosting account of identity {} has a counted balance",
@@ -1178,7 +1278,8 @@ fn validate_offer_key(message: &identity::MsgOfferKey) -> Result<(), NodeRefusal
 }
 
 /// `ValidateBasic` of `MsgAcceptKey`: an address, a name, the shape of an offer, and conditions
-/// of at most 8 denominations, for the control role in the `WHOLE` mode only (29).
+/// of at most 2 (`expected_balance`) and 8 (`expected_funds`) denominations, for the control role
+/// in the `WHOLE` mode only (29).
 fn validate_accept_key(message: &identity::MsgAcceptKey) -> Result<(), NodeRefusal> {
     Address::parse(&message.key)
         .map_err(|reason| SDK_INVALID_ADDRESS.wrap(format!("key: {reason}")))?;
@@ -1193,16 +1294,20 @@ fn validate_accept_key(message: &identity::MsgAcceptKey) -> Result<(), NodeRefus
     )?;
     let whole = message.role == identity::KeyRole::Control as i32
         && message.transfer_mode == identity::TransferMode::Whole as i32;
-    for coins in [&message.expected_balance, &message.expected_funds] {
+    // ID-81: at most 2 denominations of `expected_balance`, 8 of `expected_funds`.
+    for (name, coins, most) in [
+        ("expected_balance", &message.expected_balance, 2),
+        ("expected_funds", &message.expected_funds, 8),
+    ] {
         if !coins.is_empty() && !whole {
             return Err(IDENTITY_INVALID_TRANSFER_TERMS.wrap(
                 "expected_balance and expected_funds are for the control role in the WHOLE mode",
             ));
         }
-        if coins.len() > 8 || !are_valid_coins(coins) {
+        if coins.len() > most || !are_valid_coins(coins) {
             return Err(IDENTITY_INVALID_TRANSFER_TERMS.wrap(format!(
-                "{} conditions: at most 8 coins of valid denominations, positive amounts, sorted \
-                 by denomination without repeats",
+                "{} coins of {name}: at most {most} coins of valid denominations, positive \
+                 amounts, sorted by denomination without repeats",
                 coins.len()
             )));
         }

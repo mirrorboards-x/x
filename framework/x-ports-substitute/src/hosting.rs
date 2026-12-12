@@ -129,8 +129,8 @@ pub fn check(any: &Any, account: &Address) -> Result<(), String> {
 /// holds less, and any other message of the list is refused as `invalid request`, as the
 /// `IDENTITY` acceptance the node does not simulate is, since the substitute has nothing to run
 /// it on. The bank's checks of a `MsgSend` (`invalid address`, `invalid coins`) run here, in the
-/// order of the messages. The bank's blocked addresses (a module account as the recipient) are not
-/// modelled.
+/// order of the messages, and the send restriction of ID-73 after them. The bank's blocked
+/// addresses (a module account as the recipient) are not modelled.
 pub fn execute(any: &Any, account: &Address, bank: &Bank<'_>) -> Result<(), NodeRefusal> {
     if any.type_url != MsgSend::type_url() {
         return Err(SDK_INVALID_REQUEST.wrap(format!(
@@ -151,6 +151,9 @@ pub fn execute(any: &Any, account: &Address, bank: &Bank<'_>) -> Result<(), Node
             send.amount
         )));
     }
+    // The bank's send restriction runs before any balance is touched, on all the coins (ID-73).
+    let denoms: Vec<&str> = send.amount.iter().map(|coin| coin.denom.as_str()).collect();
+    bank.check_send(account.as_str(), &send.to_address, &denoms)?;
     for coin in &send.amount {
         let amount = coin
             .amount
