@@ -139,10 +139,12 @@ impl Signer for XvaultSigner {
             .collect();
 
         // No plan digest: the digest the vault takes is of its own plan of the approval
-        // (`vault.approvals.query.approve`), which x never shows; x's plans are x's.
+        // (`vault.approvals.query.approve`), which x never shows; x's plans are x's. No job
+        // cancels: x builds no `MsgRevokeDelegation` of kind JOB yet; `x jobs cancel` will pass
+        // its run here (XV-68, XJ-43, xvault-spec XV-X-21).
         let answer = self
             .client
-            .approve(&signers, None)
+            .approve(&signers, &[], None)
             .await
             .map_err(failure_of)?;
 
