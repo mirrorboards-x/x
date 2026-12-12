@@ -1,5 +1,6 @@
 //! The closed lists the rules compare the repository with. A list changes by a decision of
-//! x-spec, in the same commit as the code it allows.
+//! x-spec, in the same commit as the code it allows. The one exception: a module's crates in
+//! `ROUTER_MODULE_DEPENDENCIES` may name a router whose code is not yet written.
 
 /// A layer of the repository (decision X-5): a directory under the root.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -108,6 +109,23 @@ pub const ROUTER_DEPENDENCIES: &[&str] = &[
     "hex",
     "sha2",
 ];
+
+/// What only the router of a module takes besides the list above (decision X-5): the crates its
+/// module gives, as the module's specification names them. The scope is the router's, and the
+/// crates are allowed as a normal and as a development dependency of that router alone; no
+/// other router takes them. A scope need not be in `ROUTERS` yet: it joins there with its code.
+pub const ROUTER_MODULE_DEPENDENCIES: &[(&str, &[&str])] = &[("s3", &["xs3-format", "xs3-client"])];
+
+/// The crates the router of the package `name` takes as its module's, none for any other package.
+pub fn module_dependencies(name: &str) -> &'static [&'static str] {
+    let Some(scope) = name.strip_prefix(ROUTER_CRATE_PREFIX) else {
+        return &[];
+    };
+    ROUTER_MODULE_DEPENDENCIES
+        .iter()
+        .find(|(module, _)| *module == scope)
+        .map_or(&[], |(_, crates)| crates)
+}
 
 /// What a router's `build.rs` takes: Korea's build step, which reads the route tree.
 pub const ROUTER_BUILD_DEPENDENCIES: &[&str] = &["korea-build"];

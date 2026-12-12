@@ -17,3 +17,7 @@ path = "chain/aura-chain-sdk"
 [[repositories]]
 git = "git@github.com:fixture/x.git"
 path = "mirrorboards/mirrorboards-x/x"
+
+[[repositories]]
+git = "git@github.com:fixture/xs3.git"
+path = "mirrorboards/mirrorboards-xs3/xs3"

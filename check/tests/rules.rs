@@ -8,6 +8,7 @@
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
+use std::sync::atomic::{AtomicUsize, Ordering};
 
 const FIXTURES: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures");
 const REMOVALS: &str = "fixture-removes.txt";
@@ -20,6 +21,9 @@ const X_IN_MIRROR: &str = "mirrorboards/mirrorboards-x/x";
 const TREE_RULES: &[u16] = &[
     2, 3, 4, 7, 9, 10, 11, 12, 13, 14, 17, 18, 19, 20, 21, 22, 23,
 ];
+
+/// Tells the copies of the tests, which run in parallel, apart.
+static COPIES: AtomicUsize = AtomicUsize::new(0);
 
 struct Run {
     findings: Vec<String>,
@@ -50,7 +54,8 @@ struct Assembled {
 
 fn assemble(overlay: Option<&str>) -> Assembled {
     let name = overlay.unwrap_or("good");
-    let mirror = std::env::temp_dir().join(format!("x-check-{name}-{}", std::process::id()));
+    let copy = COPIES.fetch_add(1, Ordering::Relaxed);
+    let mirror = std::env::temp_dir().join(format!("x-check-{name}-{}-{copy}", std::process::id()));
     if mirror.exists() {
         fs::remove_dir_all(&mirror).expect("an old copy is removed");
     }
@@ -73,9 +78,9 @@ fn assemble(overlay: Option<&str>) -> Assembled {
     Assembled { mirror, tree }
 }
 
-fn run_on(tree: &Path) -> Run {
+fn run_on(tree: &Path, rules: &[u16]) -> Run {
     let mut arguments = vec!["--root".to_owned(), tree.to_string_lossy().into_owned()];
-    for rule in TREE_RULES {
+    for rule in rules {
         arguments.push("--rule".to_owned());
         arguments.push(format!("R-{rule}"));
     }
@@ -104,7 +109,7 @@ fn refuses(overlay: &str, rule: u16, expected: &[&str], prepare: impl FnOnce(&Pa
     let assembled = assemble(Some(overlay));
     prepare(&assembled.tree);
 
-    let run = run_on(&assembled.tree);
+    let run = run_on(&assembled.tree, TREE_RULES);
     let _ = fs::remove_dir_all(&assembled.mirror);
 
     assert_eq!(run.exit_code, Some(1), "{overlay}:\n{}", run.output);
@@ -127,7 +132,7 @@ fn refuses(overlay: &str, rule: u16, expected: &[&str], prepare: impl FnOnce(&Pa
 #[test]
 fn the_good_tree_keeps_every_rule() {
     let assembled = assemble(None);
-    let run = run_on(&assembled.tree);
+    let run = run_on(&assembled.tree, TREE_RULES);
     let _ = fs::remove_dir_all(&assembled.mirror);
 
     assert_eq!(run.exit_code, Some(0), "{}", run.output);
@@ -159,6 +164,50 @@ fn r3_refuses_a_router_taking_crates_off_its_list() {
             "the router `x-fixture-router` takes `reqwest` as a dev",
         ],
         |_| {},
+    );
+}
+
+/// A router of a module takes the crates its module gives, and no other router does (decision
+/// X-5): the overlay's `x-router-s3` takes `xs3-format` and `xs3-client` and is not refused,
+/// while `x-router-chain` taking them is. The router `s3` is not on the list of R-10 until its
+/// code is written, so only R-3 looks at the tree.
+#[test]
+fn r3_lets_only_the_router_of_a_module_take_its_crates() {
+    let assembled = assemble(Some("r3-module-crates-of-another-router"));
+    let run = run_on(&assembled.tree, &[3]);
+    let _ = fs::remove_dir_all(&assembled.mirror);
+
+    assert_eq!(run.exit_code, Some(1), "{}", run.output);
+    for text in [
+        "the router `x-router-chain` takes `xs3-client` as a normal",
+        "the router `x-router-chain` takes `xs3-format` as a dev",
+        "the router `x-router-s3` takes `xs3-format` as a build",
+        "`x-ports`, the framework, takes `xs3-format` as a normal",
+    ] {
+        assert!(
+            run.findings.iter().any(|finding| finding.contains(text)),
+            "no finding with `{text}`:\n{}",
+            run.output
+        );
+    }
+    assert_eq!(run.findings.len(), 4, "{}", run.output);
+}
+
+/// The overlay's `x-router-s3` takes the xs3 stand-in by path, so R-22 finds the repository the
+/// fixture mirror lists unpinned.
+#[test]
+fn r22_sees_the_xs3_repository_a_router_takes() {
+    let assembled = assemble(Some("r3-module-crates-of-another-router"));
+    let run = run_on(&assembled.tree, &[22]);
+    let _ = fs::remove_dir_all(&assembled.mirror);
+
+    assert_eq!(run.exit_code, Some(1), "{}", run.output);
+    assert!(
+        run.findings.iter().any(|finding| finding.contains(
+            "lies in `mirrorboards/mirrorboards-xs3/xs3`, which release/mirror.toml does not pin"
+        )),
+        "{}",
+        run.output
     );
 }
 
@@ -208,7 +257,7 @@ fn r23_refuses_a_stream_file_without_its_types_and_with_the_wrong_ports() {
     );
 
     let assembled = assemble(Some("r23-stream-files"));
-    let run = run_on(&assembled.tree);
+    let run = run_on(&assembled.tree, TREE_RULES);
     let _ = fs::remove_dir_all(&assembled.mirror);
     for kept in ["fine.rs", "planned.rs"] {
         assert!(
@@ -257,7 +306,7 @@ fn r10_lets_a_host_test_mount_the_test_router_and_refuses_the_rest() {
     );
 
     let assembled = assemble(Some("r10-the-test-router"));
-    let run = run_on(&assembled.tree);
+    let run = run_on(&assembled.tree, TREE_RULES);
     let _ = fs::remove_dir_all(&assembled.mirror);
     assert!(
         run.findings

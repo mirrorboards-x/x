@@ -107,15 +107,19 @@ pub const RULES: &[Rule] = &[
     },
     Rule {
         number: 3,
-        sentence: "Router zależy tylko od `x-core`, `x-ports`, Korei, `aura-chain-sdk` i listy \
-                   kratek bez otoczenia (`serde`, `serde_json`, `utoipa`, `prost`, `futures`, \
-                   `async-trait`, `hex`, `sha2`), a w testach także od `x-flow`, \
-                   `x-ports-substitute`, `x-scenario` i `wasm-bindgen-test`.",
+        sentence: "Router zależy tylko od `x-core`, `x-ports`, `x-hpke`, Korei, \
+                   `aura-chain-sdk` i listy kratek bez otoczenia (`serde`, `serde_json`, \
+                   `utoipa`, `prost`, `futures`, `async-trait`, `hex`, `sha2`), a w testach \
+                   także od `x-flow`, `x-ports-substitute`, `x-scenario` i `wasm-bindgen-test`; \
+                   router modułu zależy też od kratek swojego modułu i tylko on, żadna inna \
+                   kratka `x` (`s3`: `xs3-format` i `xs3-client`).",
         decisions: &["X-5", "X-8"],
         fix: "remove the dependency and reach the surroundings through a port; a router takes \
-              x-core, x-ports, korea-core, aura-chain-sdk, serde, serde_json, utoipa, prost, \
-              futures, async-trait, hex and sha2, its build.rs korea-build, and its tests also \
-              x-flow, x-ports-substitute, x-scenario and wasm-bindgen-test (X-5)",
+              x-core, x-ports, x-hpke, korea-core, aura-chain-sdk, serde, serde_json, utoipa, \
+              prost, futures, async-trait, hex and sha2, its build.rs korea-build, and its tests \
+              also x-flow, x-ports-substitute, x-scenario and wasm-bindgen-test, and the router \
+              of a module also the crates of its module, which no other crate of x takes (s3: \
+              xs3-format and xs3-client; X-5)",
         check: Check::Tool(router_dependencies::check),
     },
     Rule {

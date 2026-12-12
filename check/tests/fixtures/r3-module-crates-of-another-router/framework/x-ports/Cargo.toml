@@ -1,0 +1,11 @@
+[package]
+name = "x-ports"
+version.workspace = true
+edition.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+x-core = { path = "../x-core" }
+xs3-format = { path = "../../../../mirrorboards-xs3/xs3/framework/xs3-format" }

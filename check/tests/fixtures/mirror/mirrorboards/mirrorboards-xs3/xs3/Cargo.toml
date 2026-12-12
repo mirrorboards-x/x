@@ -1,0 +1,6 @@
+[workspace]
+resolver = "3"
+members = ["framework/xs3-format", "client/xs3-client"]
+
+[workspace.package]
+edition = "2024"

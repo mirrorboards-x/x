@@ -1,5 +1,5 @@
 # The mirror of x-check's tests: the good tree and its overlays lie at
-# mirrorboards/mirrorboards-x/x, the stand-ins of Korea and aura-chain-sdk beside it, in
+# mirrorboards/mirrorboards-x/x, the stand-ins of Korea, aura-chain-sdk and xs3 beside it, in
 # repositories this file and the file it includes list, as the real mirror lists them.
 [[repositories]]
 git = "git@github.com:fixture/workspace.git"

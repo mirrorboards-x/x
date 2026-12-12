@@ -1,5 +1,5 @@
 # The Cargo root of the fixture mirror: Korea's stand-ins inherit from it, as the real ones do;
-# x and aura-chain-sdk have workspaces of their own.
+# x, aura-chain-sdk and xs3 have workspaces of their own.
 [workspace]
 resolver = "3"
 members = ["lib/korea/core", "lib/korea-build", "lib/korea-macros"]
