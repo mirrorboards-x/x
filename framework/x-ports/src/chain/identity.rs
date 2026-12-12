@@ -54,3 +54,22 @@ pub fn organization_hosting_account(identity: &Identity) -> Address {
         owner_id => owner_id,
     })
 }
+
+/// Whether `text` is a label of ID-25: 1 to 32 characters `a-z`, `0-9` and `-`, starting with a
+/// letter, not ending with `-` and without `--`.
+pub fn is_label(text: &str) -> bool {
+    let bytes = text.as_bytes();
+
+    (1..=32).contains(&bytes.len())
+        && bytes[0].is_ascii_lowercase()
+        && bytes[bytes.len() - 1] != b'-'
+        && !text.contains("--")
+        && bytes
+            .iter()
+            .all(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit() || *byte == b'-')
+}
+
+/// Whether `name` is a top-level name: one label of 3 to 32 characters (ID-25).
+pub fn is_top_level_name(name: &str) -> bool {
+    name.len() >= 3 && is_label(name)
+}

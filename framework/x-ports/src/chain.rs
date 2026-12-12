@@ -51,6 +51,7 @@ mod rpc;
 pub mod service;
 pub mod subject;
 mod transaction;
+pub mod xs3;
 
 use std::cell::RefCell;
 use std::collections::BTreeMap;

@@ -37,7 +37,7 @@ use prost::Name as _;
 use x_core::Address;
 use x_ports::chain::identity::{
     CODESPACE as IDENTITY_CODESPACE, IDENTITY_BY_ACTIVE_KEY, IDENTITY_BY_ID, IDENTITY_BY_NAME,
-    organization_hosting_account,
+    is_label, is_top_level_name, organization_hosting_account,
 };
 use x_ports::chain::service::{CODESPACE as SERVICE_CODESPACE, SERVICE_BY_ADDRESS, SERVICE_BY_ID};
 use x_ports::chain::{QueryMethod, RegisteredError};
@@ -249,25 +249,6 @@ fn coin(amount: u128) -> ChainCoin {
         denom: DENOM.to_owned(),
         amount: amount.to_string(),
     }
-}
-
-/// Whether `text` is a label of ID-25: 1 to 32 characters `a-z`, `0-9` and `-`, starting with a
-/// letter, not ending with `-` and without `--`.
-pub fn is_label(text: &str) -> bool {
-    let bytes = text.as_bytes();
-
-    (1..=32).contains(&bytes.len())
-        && bytes[0].is_ascii_lowercase()
-        && bytes[bytes.len() - 1] != b'-'
-        && !text.contains("--")
-        && bytes
-            .iter()
-            .all(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit() || *byte == b'-')
-}
-
-/// Whether `name` is a top-level name: one label of 3 to 32 characters (ID-25).
-pub fn is_top_level_name(name: &str) -> bool {
-    name.len() >= 3 && is_label(name)
 }
 
 /// `ErrInvalidName` unless `name` is a top-level name, as `ValidateTopLevelName` refuses.

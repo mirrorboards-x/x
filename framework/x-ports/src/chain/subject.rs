@@ -20,7 +20,9 @@ use aura_chain_sdk::aura::identity::v1::{
 };
 use aura_chain_sdk::aura::service::v1::{QueryServiceByAddressRequest, QueryServiceRequest};
 
-use super::identity::{IDENTITY_BY_ID, IDENTITY_BY_NAME, IDENTITY_NOT_FOUND};
+use super::identity::{
+    IDENTITY_BY_ID, IDENTITY_BY_NAME, IDENTITY_NOT_FOUND, is_label, is_top_level_name,
+};
 use super::service::{INVALID_NAME, SERVICE_BY_ADDRESS, SERVICE_BY_ID, SERVICE_NOT_FOUND};
 use super::{ChainError, ChainRead, ChainRefusal};
 
@@ -48,26 +50,11 @@ pub fn organization_of(name: &str) -> &str {
     name.split('/').next().unwrap_or(name)
 }
 
-/// Whether `text` is a label of ID-25.
-fn is_label(text: &str) -> bool {
-    let bytes = text.as_bytes();
-
-    (1..=32).contains(&bytes.len())
-        && bytes[0].is_ascii_lowercase()
-        && bytes[bytes.len() - 1] != b'-'
-        && !text.contains("--")
-        && bytes
-            .iter()
-            .all(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit() || *byte == b'-')
-}
-
 /// Whether `name` is an identity name of ID-25: a top-level name, or `<top-level name>/<label>`.
 fn is_identity_name(name: &str) -> bool {
-    let is_top_level = |text: &str| text.len() >= 3 && is_label(text);
-
     match name.split_once('/') {
-        None => is_top_level(name),
-        Some((owner, label)) => is_top_level(owner) && is_label(label),
+        None => is_top_level_name(name),
+        Some((owner, label)) => is_top_level_name(owner) && is_label(label),
     }
 }
 

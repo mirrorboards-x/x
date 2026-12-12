@@ -15,9 +15,22 @@ use async_trait::async_trait;
 use aura_chain_sdk::aura::identity::v1::{
     MsgCreateIdentity, MsgCreateIdentityResponse, QueryIdentityByNameRequest,
 };
+use aura_chain_sdk::aura::xs3::v1::{
+    Bucket, BucketEntry, BucketFunds, EpochKey, LeaseId, Params, QueryBucketByAddressRequest,
+    QueryBucketByAddressResponse, QueryBucketByLeaseRequest, QueryBucketByLeaseResponse,
+    QueryBucketByRefRequest, QueryBucketByRefResponse, QueryBucketRequest, QueryBucketResponse,
+    QueryBucketsByIdentityRequest, QueryBucketsByIdentityResponse,
+    QueryBucketsByOrganizationRequest, QueryBucketsByOrganizationResponse, QueryBucketsRequest,
+    QueryBucketsResponse, QueryEpochKeyResponse, QueryEpochKeysRequest, QueryEpochKeysResponse,
+    QueryOrganizationFundsRequest, QueryOrganizationFundsResponse, QueryParamsResponse,
+    QueryReplicasByProviderRequest, QueryReplicasByProviderResponse, QueryReplicasRequest,
+    QueryReplicasResponse, QueryWrappedKeysRequest, QueryWrappedKeysResponse, Replica, WrappedKey,
+    WrappedKeys,
+};
 use aura_chain_sdk::cosmos::bank::v1beta1::{
     MsgSend, QueryAllBalancesRequest, QueryAllBalancesResponse,
 };
+use aura_chain_sdk::cosmos::base::query::v1beta1::{PageRequest, PageResponse};
 use aura_chain_sdk::cosmos::base::v1beta1::Coin as ChainCoin;
 use aura_chain_sdk::cosmos::tx::v1beta1::{AuthInfo, SimulateRequest, TxRaw};
 use base64::Engine as _;
@@ -27,6 +40,8 @@ use serde_json::{Value, json};
 use x_core::network::LOCALNET;
 use x_core::{CallContext, CallContextOptions, Cancellation, KeyLabel, NamedKey, Network};
 use x_ports::chain::identity::{IDENTITY_BY_NAME, IDENTITY_NOT_FOUND};
+use x_ports::chain::xs3::address::{BucketAddress, BucketRef};
+use x_ports::chain::xs3::{self, BucketRecord};
 use x_ports::chain::{AccountType, ChainError, Estimate, QueryMethod, RegisteredError, TxMessage};
 use x_ports::network::{
     HttpAnswer, HttpCommand, HttpMethod, HttpRead, Network as NetworkPort, NetworkRead,
@@ -1449,4 +1464,749 @@ async fn a_node_that_stops_answering_after_the_broadcast_ends_with_tx_not_includ
         "{failure:?}"
     );
     assert_eq!(call.effect_kinds(), ["command_sent", "tx_broadcast"]);
+}
+
+const A_REF: &str = "bq7f3kaq2m4xr2t5wcy3z7aho";
+
+/// The node answers every `abci_query` of `path` with `answer`, the `response` of CometBFT;
+/// the request's protobuf, which the node got, goes to `seen`.
+fn answer_query(
+    world: &ExampleWorld,
+    path: &'static str,
+    seen: Rc<RefCell<Vec<Vec<u8>>>>,
+    answer: impl Fn(&[u8]) -> Value + 'static,
+) {
+    place_in_front(world, move |method, params| {
+        if method != "abci_query" || params["path"] != path {
+            return None;
+        }
+        let data = hex::decode(params["data"].as_str().unwrap()).unwrap();
+        let response = answer(&data);
+        seen.borrow_mut().push(data);
+
+        Some(json_rpc_result(json!({ "response": response })))
+    });
+}
+
+fn query_value(message: &impl prost::Message) -> Value {
+    json!({
+        "code": 0, "log": "", "codespace": "",
+        "value": BASE64.encode(message.encode_to_vec()),
+    })
+}
+
+/// What a query for a missing object answers with: the SDK's code 22 and the module's error in
+/// the log (`xs3/keeper/query_server.go`).
+fn query_refusal(log: &str) -> Value {
+    json!({"code": 22, "log": log, "codespace": "sdk", "value": null})
+}
+
+/// A refusal of a query with a module's own error, which the chain's gRPC status of
+/// `FailedPrecondition` (`ErrCustodyMismatch`, `ErrBucketDestroyed`, ...) reaches the client as:
+/// the SDK's "invalid request", code 18, with the module's text in the log.
+fn query_precondition_refusal(log: &str) -> Value {
+    json!({"code": 18, "log": log, "codespace": "sdk", "value": null})
+}
+
+fn a_bucket(id: u64) -> Bucket {
+    Bucket {
+        id,
+        r#ref: A_REF.to_owned(),
+        identity_id: 4,
+        name: "docs".to_owned(),
+        epoch: 1,
+        ..Default::default()
+    }
+}
+
+#[scenario]
+async fn the_bucket_of_an_unknown_ref_is_bucket_not_found() {
+    let world = ExampleWorld::new();
+    let seen = Rc::new(RefCell::new(Vec::new()));
+    answer_query(&world, xs3::BUCKET_BY_REF.path(), seen.clone(), |_| {
+        query_refusal(&format!("ref {A_REF}: bucket not found: key not found"))
+    });
+    let call = localnet_call(&world);
+    let chain = call.ports.chain.reading();
+    let reference = BucketRef::parse(A_REF).unwrap();
+
+    let failure = xs3::bucket_of_ref(&chain, &reference).await.unwrap_err();
+
+    assert_eq!(failure.code, "bucket_not_found");
+    assert_eq!(failure.kind, x_core::ErrorKind::NotFound);
+    assert!(failure.message.contains(A_REF), "{failure:?}");
+    assert_eq!(
+        QueryBucketByRefRequest::decode(seen.borrow()[0].as_slice())
+            .unwrap()
+            .r#ref,
+        A_REF
+    );
+    // As a read that may find nothing, the same refusal is no bucket.
+    assert_eq!(xs3::bucket_by_ref(&chain, &reference).await.unwrap(), None);
+}
+
+#[scenario]
+async fn a_bucket_comes_with_its_stale_flag() {
+    let world = ExampleWorld::new();
+    let seen = Rc::new(RefCell::new(Vec::new()));
+    answer_query(&world, xs3::BUCKET_BY_REF.path(), seen.clone(), |_| {
+        query_value(&QueryBucketByRefResponse {
+            bucket: Some(a_bucket(9)),
+            stale: true,
+        })
+    });
+    let call = localnet_call(&world);
+    let chain = call.ports.chain.reading();
+
+    let record = xs3::bucket_of_ref(&chain, &BucketRef::parse(A_REF).unwrap())
+        .await
+        .unwrap();
+
+    assert_eq!(
+        record,
+        BucketRecord {
+            bucket: a_bucket(9),
+            stale: true
+        }
+    );
+}
+
+#[scenario]
+async fn a_bucket_is_read_by_its_address_with_the_address_the_caller_wrote() {
+    let world = ExampleWorld::new();
+    let seen = Rc::new(RefCell::new(Vec::new()));
+    answer_query(&world, xs3::BUCKET_BY_ADDRESS.path(), seen.clone(), |_| {
+        query_value(&QueryBucketByAddressResponse {
+            bucket: Some(a_bucket(3)),
+            stale: false,
+        })
+    });
+    let call = localnet_call(&world);
+    let chain = call.ports.chain.reading();
+
+    let record = xs3::bucket_by_address(&chain, &BucketAddress::parse("docs.acme").unwrap())
+        .await
+        .unwrap();
+
+    assert_eq!(record.map(|record| record.bucket.id), Some(3));
+    assert_eq!(
+        QueryBucketByAddressRequest::decode(seen.borrow()[0].as_slice())
+            .unwrap()
+            .address,
+        "docs.acme"
+    );
+}
+
+#[scenario]
+async fn an_answer_without_a_bucket_is_unreadable() {
+    let world = ExampleWorld::new();
+    answer_query(&world, xs3::BUCKET_BY_LEASE.path(), Rc::default(), |_| {
+        query_value(&QueryBucketByLeaseResponse::default())
+    });
+    let call = localnet_call(&world);
+    let chain = call.ports.chain.reading();
+
+    let found = xs3::bucket_by_lease(&chain, LeaseId::default()).await;
+
+    let Err(ChainError::Failed(failure)) = found else {
+        panic!("{found:?}");
+    };
+    assert_eq!(failure.code, "node_answer_unreadable");
+}
+
+#[scenario]
+async fn a_lease_without_a_replica_has_no_bucket() {
+    let world = ExampleWorld::new();
+    answer_query(&world, xs3::BUCKET_BY_LEASE.path(), Rc::default(), |_| {
+        query_refusal("lease a/1/1/1/b/0: replica not found: key not found")
+    });
+    let call = localnet_call(&world);
+    let chain = call.ports.chain.reading();
+
+    let found = xs3::bucket_by_lease(&chain, LeaseId::default()).await;
+
+    assert_eq!(found.unwrap(), None);
+}
+
+#[scenario]
+async fn a_refusal_that_is_no_absence_stays_a_refusal() {
+    let world = ExampleWorld::new();
+    answer_query(&world, xs3::BUCKET_BY_REF.path(), Rc::default(), |_| {
+        json!({
+            "code": 18, "codespace": "sdk", "value": null,
+            "log": "ref \"x\" has the character \"x\" outside a-z and 2-7: invalid bucket: invalid request",
+        })
+    });
+    let call = localnet_call(&world);
+    let chain = call.ports.chain.reading();
+
+    let found = xs3::bucket_by_ref(&chain, &BucketRef::parse(A_REF).unwrap()).await;
+
+    let Err(ChainError::Refused(refusal)) = found else {
+        panic!("{found:?}");
+    };
+    assert_eq!(
+        refusal.registered_in(xs3::ERRORS),
+        Some(&xs3::INVALID_BUCKET)
+    );
+    // `bucket_of_ref` is the Failure of it: not `bucket_not_found`.
+    let failure = xs3::bucket_of_ref(&chain, &BucketRef::parse(A_REF).unwrap())
+        .await
+        .unwrap_err();
+    assert_eq!(failure.code, "chain_refused");
+}
+
+#[scenario]
+async fn an_epoch_without_a_record_is_no_key_and_a_custody_platform_bucket_is_a_refusal() {
+    let world = ExampleWorld::new();
+    answer_query(&world, xs3::EPOCH_KEY.path(), Rc::default(), |data| {
+        let request = aura_chain_sdk::aura::xs3::v1::QueryEpochKeyRequest::decode(data).unwrap();
+        match request.epoch {
+            1 => query_value(&QueryEpochKeyResponse {
+                epoch_key: Some(EpochKey {
+                    epoch: 1,
+                    ..Default::default()
+                }),
+            }),
+            2 => query_refusal("epoch 2 of bucket 5: epoch key not found: key not found"),
+            _ => query_precondition_refusal(
+                "bucket 5 has custody CUSTODY_PLATFORM: custody mismatch: invalid request",
+            ),
+        }
+    });
+    let call = localnet_call(&world);
+    let chain = call.ports.chain.reading();
+
+    let first = xs3::epoch_key(&chain, 5, 1).await.unwrap();
+    let missing = xs3::epoch_key(&chain, 5, 2).await.unwrap();
+    let mismatch = xs3::epoch_key(&chain, 5, 3).await;
+
+    assert_eq!(first.map(|key| key.epoch), Some(1));
+    assert_eq!(missing, None);
+    let Err(ChainError::Refused(refusal)) = mismatch else {
+        panic!("{mismatch:?}");
+    };
+    assert_eq!(
+        refusal.registered_in(xs3::ERRORS),
+        Some(&xs3::CUSTODY_MISMATCH)
+    );
+}
+
+#[scenario]
+async fn the_epoch_keys_are_read_to_their_last_page() {
+    let world = ExampleWorld::new();
+    answer_query(&world, xs3::EPOCH_KEYS.path(), Rc::default(), |data| {
+        let request = QueryEpochKeysRequest::decode(data).unwrap();
+        let first = request.pagination.unwrap().key.is_empty();
+        query_value(&QueryEpochKeysResponse {
+            epoch_keys: vec![EpochKey {
+                epoch: if first { 1 } else { 2 },
+                ..Default::default()
+            }],
+            pagination: Some(PageResponse {
+                next_key: if first {
+                    b"more".to_vec().into()
+                } else {
+                    Default::default()
+                },
+                total: 0,
+            }),
+        })
+    });
+    let call = localnet_call(&world);
+    let chain = call.ports.chain.reading();
+
+    let keys = xs3::epoch_keys(&chain, 5).await.unwrap();
+
+    assert_eq!(keys.iter().map(|key| key.epoch).collect::<Vec<_>>(), [1, 2]);
+}
+
+/// The bytes of a response as the node answers them.
+fn raw_value(bytes: &[u8]) -> Value {
+    json!({"code": 0, "log": "", "codespace": "", "value": BASE64.encode(bytes)})
+}
+
+/// The page a request asks for: its key, empty for the first.
+fn page_key(page: Option<PageRequest>) -> Vec<u8> {
+    page.unwrap().key.to_vec()
+}
+
+/// The page of a list: followed by `next` unless that is empty.
+fn page_after(next: &[u8]) -> Option<PageResponse> {
+    Some(PageResponse {
+        next_key: next.to_vec().into(),
+        total: 0,
+    })
+}
+
+fn entry(id: u64, stale: bool) -> BucketEntry {
+    BucketEntry {
+        bucket: Some(a_bucket(id)),
+        stale,
+    }
+}
+
+#[scenario]
+async fn a_bucket_is_read_by_its_identifier_and_only_a_missing_one_is_none() {
+    let world = ExampleWorld::new();
+    let seen = Rc::new(RefCell::new(Vec::new()));
+    answer_query(
+        &world,
+        xs3::BUCKET.path(),
+        seen.clone(),
+        |data| match QueryBucketRequest::decode(data).unwrap().bucket_id {
+            1 => query_value(&QueryBucketResponse {
+                bucket: Some(a_bucket(1)),
+                stale: true,
+            }),
+            2 => query_value(&QueryBucketResponse {
+                bucket: Some(a_bucket(2)),
+                stale: false,
+            }),
+            3 => query_precondition_refusal("bucket 3: bucket destroyed: invalid request"),
+            4 => query_precondition_refusal("bucket 4: bucket stale: invalid request"),
+            _ => query_refusal("bucket 9: bucket not found: key not found"),
+        },
+    );
+    let call = localnet_call(&world);
+    let chain = call.ports.chain.reading();
+
+    let stale = xs3::bucket(&chain, 1).await.unwrap().unwrap();
+    let fresh = xs3::bucket(&chain, 2).await.unwrap().unwrap();
+    let destroyed = xs3::bucket(&chain, 3).await;
+    let stale_error = xs3::bucket(&chain, 4).await;
+    let missing = xs3::bucket(&chain, 9).await.unwrap();
+
+    assert_eq!((stale.bucket.id, stale.stale), (1, true));
+    assert_eq!((fresh.bucket.id, fresh.stale), (2, false));
+    assert_eq!(missing, None);
+    for (found, error) in [
+        (destroyed, xs3::BUCKET_DESTROYED),
+        (stale_error, xs3::BUCKET_STALE),
+    ] {
+        let Err(ChainError::Refused(refusal)) = found else {
+            panic!("{found:?}");
+        };
+        assert_eq!(refusal.registered_in(xs3::ERRORS), Some(&error));
+    }
+    let asked: Vec<u64> = seen
+        .borrow()
+        .iter()
+        .map(|data| {
+            QueryBucketRequest::decode(data.as_slice())
+                .unwrap()
+                .bucket_id
+        })
+        .collect();
+    assert_eq!(asked, [1, 2, 3, 4, 9]);
+}
+
+#[scenario]
+async fn the_address_of_no_bucket_is_none_and_one_of_another_error_is_a_refusal() {
+    let world = ExampleWorld::new();
+    answer_query(
+        &world,
+        xs3::BUCKET_BY_ADDRESS.path(),
+        Rc::default(),
+        |data| match QueryBucketByAddressRequest::decode(data)
+            .unwrap()
+            .address
+            .as_str()
+        {
+            "docs.acme" => query_refusal("address docs.acme: bucket not found: key not found"),
+            _ => query_refusal("\"x\" is not a bucket address: invalid bucket: invalid request"),
+        },
+    );
+    let call = localnet_call(&world);
+    let chain = call.ports.chain.reading();
+
+    let none = xs3::bucket_by_address(&chain, &BucketAddress::parse("docs.acme").unwrap()).await;
+    let other = xs3::bucket_by_address(&chain, &BucketAddress::parse("logs.acme").unwrap()).await;
+
+    assert_eq!(none.unwrap(), None);
+    let Err(ChainError::Refused(refusal)) = other else {
+        panic!("{other:?}");
+    };
+    assert_eq!(
+        refusal.registered_in(xs3::ERRORS),
+        Some(&xs3::INVALID_BUCKET)
+    );
+}
+
+#[scenario]
+async fn the_bucket_of_a_lease_is_asked_with_the_lease() {
+    let world = ExampleWorld::new();
+    let seen = Rc::new(RefCell::new(Vec::new()));
+    answer_query(&world, xs3::BUCKET_BY_LEASE.path(), seen.clone(), |_| {
+        query_value(&aura_chain_sdk::aura::xs3::v1::QueryBucketByLeaseResponse {
+            bucket: Some(a_bucket(2)),
+            stale: true,
+        })
+    });
+    let call = localnet_call(&world);
+    let chain = call.ports.chain.reading();
+    let lease = LeaseId {
+        owner: "aura1owner".to_owned(),
+        dseq: 11,
+        gseq: 2,
+        oseq: 3,
+        provider: "aura1provider".to_owned(),
+        bseq: 4,
+    };
+
+    let record = xs3::bucket_by_lease(&chain, lease.clone())
+        .await
+        .unwrap()
+        .unwrap();
+
+    assert_eq!((record.bucket.id, record.stale), (2, true));
+    assert_eq!(
+        QueryBucketByLeaseRequest::decode(seen.borrow()[0].as_slice())
+            .unwrap()
+            .lease,
+        Some(lease)
+    );
+}
+
+#[scenario]
+async fn a_bucket_the_chain_has_no_replica_state_of_for_a_bucket_is_a_refusal_not_none() {
+    let world = ExampleWorld::new();
+    answer_query(&world, xs3::BUCKET_BY_LEASE.path(), Rc::default(), |_| {
+        query_refusal("bucket 4: bucket not found: key not found")
+    });
+    let call = localnet_call(&world);
+    let chain = call.ports.chain.reading();
+
+    let found = xs3::bucket_by_lease(&chain, LeaseId::default()).await;
+
+    assert!(matches!(found, Err(ChainError::Refused(_))), "{found:?}");
+}
+
+#[scenario]
+async fn every_bucket_is_read_to_the_last_page_and_stale_ones_stay() {
+    let world = ExampleWorld::new();
+    let seen = Rc::new(RefCell::new(Vec::new()));
+    answer_query(&world, xs3::BUCKETS.path(), seen.clone(), |data| {
+        let first = page_key(QueryBucketsRequest::decode(data).unwrap().pagination).is_empty();
+        query_value(&QueryBucketsResponse {
+            entries: vec![if first {
+                entry(1, true)
+            } else {
+                entry(2, false)
+            }],
+            pagination: page_after(if first { b"next" } else { b"" }),
+        })
+    });
+    let call = localnet_call(&world);
+    let chain = call.ports.chain.reading();
+
+    let records = xs3::buckets(&chain).await.unwrap();
+
+    let read: Vec<(u64, bool)> = records
+        .iter()
+        .map(|record| (record.bucket.id, record.stale))
+        .collect();
+    assert_eq!(read, [(1, true), (2, false)]);
+    assert_eq!(seen.borrow().len(), 2);
+}
+
+#[scenario]
+async fn the_buckets_of_an_identity_are_read_with_its_id_on_every_page() {
+    let world = ExampleWorld::new();
+    let seen = Rc::new(RefCell::new(Vec::new()));
+    answer_query(
+        &world,
+        xs3::BUCKETS_BY_IDENTITY.path(),
+        seen.clone(),
+        |data| {
+            let request = QueryBucketsByIdentityRequest::decode(data).unwrap();
+            let first = page_key(request.pagination).is_empty();
+            query_value(&QueryBucketsByIdentityResponse {
+                entries: vec![if first {
+                    entry(1, false)
+                } else {
+                    entry(2, true)
+                }],
+                pagination: page_after(if first { b"next" } else { b"" }),
+            })
+        },
+    );
+    let call = localnet_call(&world);
+    let chain = call.ports.chain.reading();
+
+    let records = xs3::buckets_by_identity(&chain, 7).await.unwrap();
+
+    let read: Vec<(u64, bool)> = records
+        .iter()
+        .map(|record| (record.bucket.id, record.stale))
+        .collect();
+    assert_eq!(read, [(1, false), (2, true)]);
+    let asked: Vec<u64> = seen
+        .borrow()
+        .iter()
+        .map(|data| {
+            QueryBucketsByIdentityRequest::decode(data.as_slice())
+                .unwrap()
+                .identity_id
+        })
+        .collect();
+    assert_eq!(asked, [7, 7]);
+}
+
+#[scenario]
+async fn the_buckets_of_an_organization_are_read_with_its_id_on_every_page() {
+    let world = ExampleWorld::new();
+    let seen = Rc::new(RefCell::new(Vec::new()));
+    answer_query(
+        &world,
+        xs3::BUCKETS_BY_ORGANIZATION.path(),
+        seen.clone(),
+        |data| {
+            let request = QueryBucketsByOrganizationRequest::decode(data).unwrap();
+            let first = page_key(request.pagination).is_empty();
+            query_value(&QueryBucketsByOrganizationResponse {
+                entries: vec![if first {
+                    entry(1, false)
+                } else {
+                    entry(2, false)
+                }],
+                pagination: page_after(if first { b"next" } else { b"" }),
+            })
+        },
+    );
+    let call = localnet_call(&world);
+    let chain = call.ports.chain.reading();
+
+    let records = xs3::buckets_by_organization(&chain, 8).await.unwrap();
+
+    assert_eq!(
+        records
+            .iter()
+            .map(|record| record.bucket.id)
+            .collect::<Vec<_>>(),
+        [1, 2]
+    );
+    let asked: Vec<u64> = seen
+        .borrow()
+        .iter()
+        .map(|data| {
+            QueryBucketsByOrganizationRequest::decode(data.as_slice())
+                .unwrap()
+                .organization_id
+        })
+        .collect();
+    assert_eq!(asked, [8, 8]);
+}
+
+#[scenario]
+async fn an_entry_without_a_bucket_is_unreadable() {
+    let world = ExampleWorld::new();
+    answer_query(&world, xs3::BUCKETS.path(), Rc::default(), |_| {
+        query_value(&QueryBucketsResponse {
+            entries: vec![BucketEntry::default()],
+            pagination: None,
+        })
+    });
+    let call = localnet_call(&world);
+    let chain = call.ports.chain.reading();
+
+    let found = xs3::buckets(&chain).await;
+
+    let Err(ChainError::Failed(failure)) = found else {
+        panic!("{found:?}");
+    };
+    assert_eq!(failure.code, "node_answer_unreadable");
+}
+
+#[scenario]
+async fn the_replicas_of_a_bucket_are_asked_with_its_id() {
+    let world = ExampleWorld::new();
+    let seen = Rc::new(RefCell::new(Vec::new()));
+    answer_query(&world, xs3::REPLICAS.path(), seen.clone(), |_| {
+        query_value(&QueryReplicasResponse {
+            replicas: vec![
+                Replica {
+                    bucket_id: 6,
+                    voting_since: 1,
+                    ..Default::default()
+                },
+                Replica {
+                    bucket_id: 6,
+                    voting_since: 2,
+                    ..Default::default()
+                },
+            ],
+        })
+    });
+    let call = localnet_call(&world);
+    let chain = call.ports.chain.reading();
+
+    let replicas = xs3::replicas(&chain, 6).await.unwrap();
+
+    assert_eq!(
+        replicas
+            .iter()
+            .map(|replica| replica.voting_since)
+            .collect::<Vec<_>>(),
+        [1, 2]
+    );
+    assert_eq!(
+        QueryReplicasRequest::decode(seen.borrow()[0].as_slice())
+            .unwrap()
+            .bucket_id,
+        6
+    );
+}
+
+#[scenario]
+async fn the_replicas_of_a_provider_are_read_on_every_page_with_its_address() {
+    let world = ExampleWorld::new();
+    let seen = Rc::new(RefCell::new(Vec::new()));
+    answer_query(
+        &world,
+        xs3::REPLICAS_BY_PROVIDER.path(),
+        seen.clone(),
+        |data| {
+            let request = QueryReplicasByProviderRequest::decode(data).unwrap();
+            let first = page_key(request.pagination).is_empty();
+            query_value(&QueryReplicasByProviderResponse {
+                replicas: vec![Replica {
+                    bucket_id: if first { 4 } else { 5 },
+                    ..Default::default()
+                }],
+                pagination: page_after(if first { b"next" } else { b"" }),
+            })
+        },
+    );
+    let call = localnet_call(&world);
+    let chain = call.ports.chain.reading();
+    let provider = substitute_public_key("bob").address();
+
+    let replicas = xs3::replicas_by_provider(&chain, &provider).await.unwrap();
+
+    assert_eq!(
+        replicas
+            .iter()
+            .map(|replica| replica.bucket_id)
+            .collect::<Vec<_>>(),
+        [4, 5]
+    );
+    let asked: Vec<String> = seen
+        .borrow()
+        .iter()
+        .map(|data| {
+            QueryReplicasByProviderRequest::decode(data.as_slice())
+                .unwrap()
+                .provider
+        })
+        .collect();
+    assert_eq!(asked, [provider.to_string(), provider.to_string()]);
+}
+
+/// The chain answers `WrappedKeys` of a bucket before its first key with a value, not with
+/// none: `0a 00`, the field 1 as an empty message (`keys_test.go`).
+#[scenario]
+async fn the_wrapped_keys_before_the_first_key_are_epoch_0_and_no_keys() {
+    let world = ExampleWorld::new();
+    let seen = Rc::new(RefCell::new(Vec::new()));
+    answer_query(&world, xs3::WRAPPED_KEYS.path(), seen.clone(), |data| {
+        match QueryWrappedKeysRequest::decode(data).unwrap().bucket_id {
+            5 => raw_value(&[0x0a, 0x00]),
+            6 => raw_value(&[]),
+            _ => query_value(&QueryWrappedKeysResponse {
+                wrapped_keys: Some(WrappedKeys {
+                    epoch: 3,
+                    wrapped_keys: vec![WrappedKey::default()],
+                }),
+            }),
+        }
+    });
+    let call = localnet_call(&world);
+    let chain = call.ports.chain.reading();
+
+    let before = xs3::wrapped_keys(&chain, 5).await.unwrap();
+    let nothing = xs3::wrapped_keys(&chain, 6).await.unwrap();
+    let after = xs3::wrapped_keys(&chain, 7).await.unwrap();
+
+    assert_eq!((before.epoch, before.wrapped_keys.len()), (0, 0));
+    assert_eq!((nothing.epoch, nothing.wrapped_keys.len()), (0, 0));
+    assert_eq!((after.epoch, after.wrapped_keys.len()), (3, 1));
+    let asked: Vec<u64> = seen
+        .borrow()
+        .iter()
+        .map(|data| {
+            QueryWrappedKeysRequest::decode(data.as_slice())
+                .unwrap()
+                .bucket_id
+        })
+        .collect();
+    assert_eq!(asked, [5, 6, 7]);
+}
+
+#[scenario]
+async fn the_funds_of_an_organization_have_no_default() {
+    let world = ExampleWorld::new();
+    let seen = Rc::new(RefCell::new(Vec::new()));
+    answer_query(
+        &world,
+        xs3::ORGANIZATION_FUNDS.path(),
+        seen.clone(),
+        |data| match QueryOrganizationFundsRequest::decode(data)
+            .unwrap()
+            .organization_id
+        {
+            8 => query_value(&QueryOrganizationFundsResponse {
+                funds: Some(BucketFunds::default()),
+            }),
+            _ => query_value(&QueryOrganizationFundsResponse { funds: None }),
+        },
+    );
+    let call = localnet_call(&world);
+    let chain = call.ports.chain.reading();
+
+    let funds = xs3::organization_funds(&chain, 8).await;
+    let missing = xs3::organization_funds(&chain, 9).await;
+
+    assert_eq!(funds.unwrap(), BucketFunds::default());
+    let Err(ChainError::Failed(failure)) = missing else {
+        panic!("{missing:?}");
+    };
+    assert_eq!(failure.code, "node_answer_unreadable");
+    let asked: Vec<u64> = seen
+        .borrow()
+        .iter()
+        .map(|data| {
+            QueryOrganizationFundsRequest::decode(data.as_slice())
+                .unwrap()
+                .organization_id
+        })
+        .collect();
+    assert_eq!(asked, [8, 9]);
+}
+
+#[scenario]
+async fn the_params_are_read_and_an_answer_without_them_is_unreadable() {
+    let world = ExampleWorld::new();
+    let present = Rc::new(Cell::new(true));
+    let switch = present.clone();
+    answer_query(&world, xs3::PARAMS.path(), Rc::default(), move |_| {
+        query_value(&QueryParamsResponse {
+            params: switch.get().then(|| Params {
+                max_recipients: 9,
+                ..Default::default()
+            }),
+        })
+    });
+    let call = localnet_call(&world);
+    let chain = call.ports.chain.reading();
+
+    let params = xs3::params(&chain).await.unwrap();
+    present.set(false);
+    let missing = xs3::params(&chain).await;
+
+    assert_eq!(params.max_recipients, 9);
+    let Err(ChainError::Failed(failure)) = missing else {
+        panic!("{missing:?}");
+    };
+    assert_eq!(failure.code, "node_answer_unreadable");
 }
