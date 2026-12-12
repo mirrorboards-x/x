@@ -18,6 +18,8 @@ async-trait = "0.1"
 # The chain's types: the node reads transactions and answers queries in them.
 aura-chain-sdk = { path = "../../../../mirrorboards-aura/aura-chain-sdk/rs" }
 base64 = "0.22"
+# The queries of the Aura modules parse an address as the SDK does: bech32 of 1 to 255 bytes.
+bech32 = { version = "0.11", default-features = false, features = ["alloc"] }
 # The substitute files port streams: its reads are streams, its writes pull from one.
 futures = { version = "0.3", default-features = false, features = ["std"] }
 hex = "0.4"

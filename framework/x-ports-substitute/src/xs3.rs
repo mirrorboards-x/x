@@ -71,8 +71,8 @@ use x_ports::chain::xs3::address::{MAX_ADDRESS_LENGTH, REF_LENGTH};
 
 use crate::aura::{DENOM, IDENTITY_DISABLED, IDENTITY_NOT_FOUND, Registry, SubstituteAura};
 use crate::chain_node::{
-    Bank, GrpcCode, NodeError, NodeRefusal, PLAIN_ERROR, RestoreState, SDK_INVALID_ADDRESS,
-    SDK_INVALID_REQUEST, SubstituteNode, page_of,
+    Bank, GrpcCode, NodeError, NodeRefusal, RestoreState, SDK_INVALID_ADDRESS, SDK_INVALID_REQUEST,
+    SubstituteNode, paginate, sdk_address,
 };
 use crate::hosting::mount_message;
 
@@ -342,7 +342,7 @@ impl SubstituteXs3 {
         // No bucket has a replica yet, so no lease is one.
         node.answer_query(chain::BUCKET_BY_LEASE, move |request| {
             let lease = request.lease.unwrap_or_default();
-            validate_lease(&lease)?;
+            validate_lease(&lease).map_err(NodeRefusal::input_error)?;
 
             Err::<QueryBucketByLeaseResponse, _>(
                 REPLICA_NOT_FOUND.wrap(format!("lease {}", lease_path(&lease))),
@@ -352,7 +352,7 @@ impl SubstituteXs3 {
         let module = self.module.clone();
         node.answer_query(chain::BUCKETS, move |request| {
             let entries = module.entries(|_| true);
-            let (entries, page) = page_of(&entries, request.pagination.as_ref())?;
+            let (entries, page) = paginate(&entries, request.pagination.as_ref())?;
 
             Ok(QueryBucketsResponse {
                 entries,
@@ -363,7 +363,7 @@ impl SubstituteXs3 {
         let module = self.module.clone();
         node.answer_query(chain::BUCKETS_BY_IDENTITY, move |request| {
             let entries = module.entries(|bucket| bucket.identity_id == request.identity_id);
-            let (entries, page) = page_of(&entries, request.pagination.as_ref())?;
+            let (entries, page) = paginate(&entries, request.pagination.as_ref())?;
 
             Ok(QueryBucketsByIdentityResponse {
                 entries,
@@ -388,7 +388,7 @@ impl SubstituteXs3 {
                 .filter_map(|id| module.state.borrow().buckets.get(&id).cloned())
                 .map(|bucket| module.entry(bucket))
                 .collect();
-            let (entries, page) = page_of(&entries, request.pagination.as_ref())?;
+            let (entries, page) = paginate(&entries, request.pagination.as_ref())?;
 
             Ok(QueryBucketsByOrganizationResponse {
                 entries,
@@ -434,7 +434,7 @@ impl SubstituteXs3 {
                 .range((request.bucket_id, 0)..=(request.bucket_id, u64::MAX))
                 .map(|(_, record)| record.clone())
                 .collect();
-            let (epoch_keys, page) = page_of(&records, request.pagination.as_ref())?;
+            let (epoch_keys, page) = paginate(&records, request.pagination.as_ref())?;
 
             Ok(QueryEpochKeysResponse {
                 epoch_keys,
@@ -468,12 +468,15 @@ impl SubstituteXs3 {
         });
 
         node.answer_query(chain::REPLICAS_BY_PROVIDER, move |request| {
-            Address::parse(&request.provider)
-                .map_err(|reason| PLAIN_ERROR.wrap(format!("provider: {reason}")))?;
+            sdk_address(&request.provider).map_err(|reason| {
+                SDK_INVALID_ADDRESS
+                    .wrap(format!("provider: {reason}"))
+                    .input_error()
+            })?;
 
             Ok(QueryReplicasByProviderResponse {
                 replicas: Vec::new(),
-                pagination: Some(page_of::<()>(&[], None)?.1),
+                pagination: Some(paginate::<()>(&[], request.pagination.as_ref())?.1),
             })
         });
     }
@@ -1044,9 +1047,9 @@ fn lease_path(lease: &LeaseId) -> String {
 
 /// `LeaseID.Validate`: two addresses that are not one, and a sequence of each kind above 0.
 fn validate_lease(lease: &LeaseId) -> Result<(), NodeRefusal> {
-    let owner = Address::parse(&lease.owner)
+    let owner = sdk_address(&lease.owner)
         .map_err(|reason| SDK_INVALID_ADDRESS.wrap(format!("lease.owner: {reason}")))?;
-    let provider = Address::parse(&lease.provider)
+    let provider = sdk_address(&lease.provider)
         .map_err(|reason| SDK_INVALID_ADDRESS.wrap(format!("lease.provider: {reason}")))?;
     if owner == provider {
         return Err(SDK_INVALID_REQUEST.wrap(format!("lease owner and provider are both {owner}")));

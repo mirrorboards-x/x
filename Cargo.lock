@@ -3422,6 +3422,7 @@ dependencies = [
  "async-trait",
  "aura-chain-sdk",
  "base64 0.22.1",
+ "bech32",
  "futures",
  "hex",
  "hkdf 0.12.4",

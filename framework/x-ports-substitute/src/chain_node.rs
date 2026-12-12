@@ -6,6 +6,7 @@
 //! | Where | What runs | A refusal |
 //! |-------|-----------|-----------|
 //! | a query (`abci_query`) | the query's handler | `sdk` 22, 18, 4 or 6 by the error's gRPC code, the log `<message>: <description>: <sdk description>` |
+//! | a query with bad input (an address, a lease, a page with an offset and a key) | the query's handler | `sdk` 18, the log `rpc error: code = InvalidArgument desc = <message>: <description>: invalid request` |
 //! | `Simulate` | the ante handler but its check of the signer's public key and of the signature, then every message's handler in order, on a copy of the state it drops | `sdk` 6, the log `rpc error: code = Unknown desc = <error> [<place>] with gas used: '<gas>': unknown request` |
 //! | `check_tx` | the decoding, each message's `ValidateBasic` and the ante handler | the error's own codespace and code, the log `<message>: <description>` |
 //! | the block | the ante handler again, then the gas limit, then every message's handler in order | the error's own codespace and code, the log `failed to execute message; message index: <i>: <message>: <description>`, or `out of gas in location: …` |
@@ -96,6 +97,8 @@ use aura_chain_sdk::cosmos::vesting::v1beta1::{
 };
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD as BASE64;
+use bech32::Bech32;
+use bech32::primitives::decode::CheckedHrpstring;
 use k256::ecdsa::signature::Verifier as _;
 use k256::ecdsa::{Signature as EcdsaSignature, VerifyingKey};
 use pbjson_types::{Any, Timestamp};
@@ -236,6 +239,7 @@ impl NodeError {
         NodeRefusal {
             error: self,
             message: message.into(),
+            status: false,
         }
     }
 }
@@ -252,8 +256,8 @@ pub const SDK_INVALID_PUBKEY: NodeError = NodeError::sdk(8, "invalid pubkey", Gr
 pub const SDK_UNKNOWN_ADDRESS: NodeError = NodeError::sdk(9, "unknown address", GrpcCode::Unknown);
 pub const SDK_OUT_OF_GAS: NodeError = NodeError::sdk(11, "out of gas", GrpcCode::Unknown);
 pub const SDK_INVALID_REQUEST: NodeError = NodeError::sdk(18, "invalid request", GrpcCode::Unknown);
-/// A plain Go error a query fails with (a request that does not decode, a page key that is none,
-/// an address that does not parse): its gRPC code is `InvalidArgument`, so the query answers
+/// A plain Go error a query fails with (a request that does not decode, a page key that is
+/// none; an address that does not parse is [`sdk_address`], answered as `InvalidArgument`): its gRPC code is `InvalidArgument`, so the query answers
 /// `invalid request` (`sdk` 18). The SDK's registered `ErrInvalidRequest` and `ErrInvalidAddress`
 /// have the code `Unknown`, so a query that fails with them answers `unknown request` (`sdk` 6).
 pub const PLAIN_ERROR: NodeError = NodeError::sdk(18, "invalid request", GrpcCode::InvalidArgument);
@@ -270,11 +274,53 @@ pub const SDK_NOT_FOUND: NodeError = NodeError::sdk(38, "not found", GrpcCode::U
 pub struct NodeRefusal {
     pub error: NodeError,
     pub message: String,
+    /// Whether the query's handler made the refusal itself as a gRPC status (`status.Error`),
+    /// whose text is then the whole `message`, with no error's description after it.
+    pub status: bool,
 }
 
 impl NodeRefusal {
-    /// The refusal's text, as Go's `err.Error()` writes it: `<message>: <description>`.
+    /// The gRPC status of `code` that a query's handler makes itself (`status.Error`) with
+    /// `message`.
+    pub fn status(code: GrpcCode, message: impl Into<String>) -> Self {
+        Self {
+            error: NodeError {
+                registered: code.sdk_error().registered,
+                grpc: code,
+            },
+            message: message.into(),
+            status: true,
+        }
+    }
+
+    /// The refusal of the input of a query as the keepers' `inputError` gives it: the gRPC
+    /// status `InvalidArgument` with the refusal's text when it is `ErrInvalidAddress` or
+    /// `ErrInvalidRequest` of the SDK, which carry no code, so a client would see them as
+    /// `Unknown`. Any other refusal is as it was.
+    pub fn input_error(self) -> Self {
+        let registered = self.error.registered;
+
+        if !self.status
+            && (registered == SDK_INVALID_ADDRESS.registered
+                || registered == SDK_INVALID_REQUEST.registered)
+        {
+            return Self::status(GrpcCode::InvalidArgument, self.text());
+        }
+
+        self
+    }
+
+    /// The refusal's text, as Go's `err.Error()` writes it: `<message>: <description>`, or the
+    /// message alone of a gRPC status.
     pub fn text(&self) -> String {
+        if self.status {
+            return format!(
+                "rpc error: code = {} desc = {}",
+                self.error.grpc.name(),
+                self.message
+            );
+        }
+
         match self.message.as_str() {
             "" => self.error.registered.description.to_owned(),
             message => format!("{message}: {}", self.error.registered.description),
@@ -283,6 +329,10 @@ impl NodeRefusal {
 
     /// The refusal as a query answers it: the SDK's error of its gRPC code, wrapping its text.
     fn of_query(&self) -> ChainRefusal {
+        if self.status {
+            return self.error.grpc.status_refusal(&self.message);
+        }
+
         let sdk = self.error.grpc.sdk_error();
 
         ChainRefusal {
@@ -535,6 +585,56 @@ struct SavedState {
 /// The substitute node; place it on a [`crate::SubstituteNetwork`] at the network's RPC address.
 pub struct SubstituteNode {
     state: RefCell<NodeState>,
+}
+
+/// The prefix of an address of Aura.
+const ADDRESS_PREFIX: &str = "aura";
+
+/// The address in `text` as the SDK parses it in a query (`sdk.AccAddressFromBech32`): bech32
+/// with the prefix `aura`, all in lower case or all in upper case, of 1 to 255 bytes, whatever
+/// the length of an account or a module account. Returns the address in lower case, the form the
+/// stores key by, or the reason the SDK gives.
+pub fn sdk_address(text: &str) -> Result<String, String> {
+    if text.trim().is_empty() {
+        return Err("empty address string is not allowed".to_owned());
+    }
+    let checked = CheckedHrpstring::new::<Bech32>(text)
+        .map_err(|error| format!("decoding bech32 failed: {error}"))?;
+    let prefix = checked.hrp().to_lowercase();
+    if prefix != ADDRESS_PREFIX {
+        return Err(format!(
+            "invalid Bech32 prefix; expected {ADDRESS_PREFIX}, got {prefix}"
+        ));
+    }
+    match checked.byte_iter().count() {
+        0 => Err("empty address string is not allowed".to_owned()),
+        1..=255 => Ok(text.to_ascii_lowercase()),
+        _ => Err("address max length is 255".to_owned()),
+    }
+}
+
+/// The refusal of a page that asks for an offset and a key at once, as the keepers' `checkPage`
+/// gives it: the gRPC status `InvalidArgument`. The Cosmos SDK refuses it with a plain error that
+/// carries no code; only the queries of the Aura modules check it first.
+pub fn check_page(page: Option<&PageRequest>) -> Result<(), NodeRefusal> {
+    match page {
+        Some(page) if page.offset > 0 && !page.key.is_empty() => Err(NodeRefusal::status(
+            GrpcCode::InvalidArgument,
+            "invalid request, either offset or key is expected, got both",
+        )),
+        _ => Ok(()),
+    }
+}
+
+/// [`page_of`] with the page checked by [`check_page`]: the page of a query of an Aura module
+/// (the keepers' `paginate`).
+pub fn paginate<T: Clone>(
+    items: &[T],
+    page: Option<&PageRequest>,
+) -> Result<(Vec<T>, PageResponse), NodeRefusal> {
+    check_page(page)?;
+
+    page_of(items, page)
 }
 
 /// The page of `items` a request's `page` asks for, and the page's answer: at most the page's

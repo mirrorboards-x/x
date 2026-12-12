@@ -9,6 +9,11 @@ mod common;
 
 use aura_chain_sdk::aura::identity::v1::{
     Custody, IdentityStatus, MsgDeleteIdentity, MsgHostingExec, MsgHostingExecResponse,
+    QueryIdentitiesByControlKeyRequest, QueryIdentitiesByControlKeyResponse,
+    QueryIdentityByActiveKeyRequest,
+};
+use aura_chain_sdk::aura::service::v1::{
+    QueryServicesByIdentityRequest, QueryServicesByIdentityResponse,
 };
 use aura_chain_sdk::aura::xs3::v1::{
     ExpiryRule, LeaseId, MsgAddWrappedKeys, MsgCreateBucket, MsgCreateBucketResponse,
@@ -25,9 +30,9 @@ use aura_chain_sdk::cosmos::bank::v1beta1::MsgSend;
 use aura_chain_sdk::cosmos::base::query::v1beta1::PageRequest;
 use pbjson_types::Any;
 use prost::{Message, Name};
-use x_ports::chain::identity::hosting_account;
+use x_ports::chain::identity::{IDENTITY_BY_ACTIVE_KEY, hosting_account};
 use x_ports::chain::xs3::{self, ERRORS};
-use x_ports::chain::{ChainError, RegisteredError, Submitted, TxMessage};
+use x_ports::chain::{ChainError, QueryMethod, RegisteredError, Submitted, TxMessage};
 use x_ports_substitute::ExampleWorld;
 use x_ports_substitute::SubstituteSigner;
 use x_ports_substitute::signer::substitute_public_key;
@@ -1168,22 +1173,6 @@ async fn the_queries_answer_as_the_keeper_answers() {
         let refused = answer.expect_err(case);
         assert_eq!(error_of(&refused), Some(error), "{case}: {refused:?}");
     }
-    let bad_lease = ask(
-        &world,
-        &signer,
-        xs3::BUCKET_BY_LEASE,
-        QueryBucketByLeaseRequest {
-            lease: Some(LeaseId::default()),
-        },
-    )
-    .await
-    .unwrap_err();
-    assert_eq!(
-        (bad_lease.codespace.as_str(), bad_lease.code),
-        ("sdk", 6),
-        "an error of the SDK's registry has the gRPC code Unknown: {bad_lease:?}"
-    );
-
     // No bucket has a replica yet.
     let replicas = ask(
         &world,
@@ -1615,4 +1604,384 @@ async fn the_cleanup_of_a_block_removes_100_records() {
         nanoseconds: 0,
     });
     assert_eq!(records(&world, &signer, id).await, 0);
+}
+
+/// The refusal `refusal` of a query is the gRPC status `InvalidArgument` the keeper's handler
+/// makes of bad input: the SDK's `invalid request` (18) wrapping `rpc error: code =
+/// InvalidArgument desc = <text>`, with a text that starts with `begin` and ends with `end`.
+fn assert_invalid_argument(
+    case: &str,
+    refusal: &x_ports::chain::ChainRefusal,
+    begin: &str,
+    end: &str,
+) {
+    assert_eq!(
+        (refusal.codespace.as_str(), refusal.code),
+        ("sdk", 18),
+        "{case}: {refusal:?}"
+    );
+    let prefix = "rpc error: code = InvalidArgument desc = ";
+    let suffix = ": invalid request";
+    let text = refusal
+        .log
+        .strip_prefix(prefix)
+        .and_then(|rest| rest.strip_suffix(suffix))
+        .unwrap_or_else(|| panic!("{case}: no InvalidArgument status: {refusal:?}"));
+    assert!(
+        text.starts_with(begin) && text.ends_with(end),
+        "{case}: the text is {text:?}, not {begin:?}...{end:?}"
+    );
+}
+
+/// The page of a request that asks for an offset and a non-empty key at once.
+fn offset_and_key() -> Option<PageRequest> {
+    Some(PageRequest {
+        key: vec![1].into(),
+        offset: 1,
+        ..Default::default()
+    })
+}
+
+/// Bad query input is `InvalidArgument` (aura-node-modules 517c1f6, aura-node e69715bb): a bad
+/// lease, a bad provider address and a page with an offset and a key, in the xs3 queries. The
+/// registered errors of the module keep their codes.
+#[scenario]
+async fn bad_xs3_query_input_is_invalid_argument() {
+    let (world, signer) = world();
+    let id = make(&world, &signer, "alice", (1, 1), "keys", Custody::Owner).await;
+    let lease = |owner: String, provider: String, dseq: u64| QueryBucketByLeaseRequest {
+        lease: Some(LeaseId {
+            owner,
+            dseq,
+            gseq: 1,
+            oseq: 1,
+            provider,
+            bseq: 0,
+        }),
+    };
+
+    let refused = ask(
+        &world,
+        &signer,
+        xs3::BUCKET_BY_LEASE,
+        QueryBucketByLeaseRequest {
+            lease: Some(LeaseId::default()),
+        },
+    )
+    .await
+    .unwrap_err();
+    assert_invalid_argument(
+        "a lease of no address",
+        &refused,
+        "lease.owner: ",
+        "invalid address",
+    );
+    let refused = ask(
+        &world,
+        &signer,
+        xs3::BUCKET_BY_LEASE,
+        lease(address("alice"), "nobody".to_owned(), 1),
+    )
+    .await
+    .unwrap_err();
+    assert_invalid_argument(
+        "a bad provider",
+        &refused,
+        "lease.provider: ",
+        "invalid address",
+    );
+    let refused = ask(
+        &world,
+        &signer,
+        xs3::BUCKET_BY_LEASE,
+        lease(address("alice"), address("alice"), 1),
+    )
+    .await
+    .unwrap_err();
+    assert_invalid_argument(
+        "owner is provider",
+        &refused,
+        "lease owner and provider are both ",
+        "",
+    );
+    let refused = ask(
+        &world,
+        &signer,
+        xs3::BUCKET_BY_LEASE,
+        lease(address("alice"), address("bob"), 0),
+    )
+    .await
+    .unwrap_err();
+    assert_invalid_argument(
+        "a zero sequence",
+        &refused,
+        "lease dseq 0, gseq 1 and oseq 1 must be above 0",
+        "",
+    );
+
+    let refused = ask(
+        &world,
+        &signer,
+        xs3::REPLICAS_BY_PROVIDER,
+        QueryReplicasByProviderRequest {
+            provider: "nobody".to_owned(),
+            pagination: None,
+        },
+    )
+    .await
+    .unwrap_err();
+    assert_invalid_argument(
+        "a bad provider address",
+        &refused,
+        "provider: ",
+        "invalid address",
+    );
+
+    let both = "invalid request, either offset or key is expected, got both";
+    let refused = ask(
+        &world,
+        &signer,
+        xs3::BUCKETS,
+        QueryBucketsRequest {
+            pagination: offset_and_key(),
+        },
+    )
+    .await
+    .unwrap_err();
+    assert_invalid_argument("Buckets", &refused, both, both);
+    let refused = ask(
+        &world,
+        &signer,
+        xs3::BUCKETS_BY_IDENTITY,
+        QueryBucketsByIdentityRequest {
+            identity_id: 1,
+            pagination: offset_and_key(),
+        },
+    )
+    .await
+    .unwrap_err();
+    assert_invalid_argument("BucketsByIdentity", &refused, both, both);
+    let refused = ask(
+        &world,
+        &signer,
+        xs3::BUCKETS_BY_ORGANIZATION,
+        QueryBucketsByOrganizationRequest {
+            organization_id: 1,
+            pagination: offset_and_key(),
+        },
+    )
+    .await
+    .unwrap_err();
+    assert_invalid_argument("BucketsByOrganization", &refused, both, both);
+    let refused = ask(
+        &world,
+        &signer,
+        xs3::EPOCH_KEYS,
+        QueryEpochKeysRequest {
+            bucket_id: id,
+            pagination: offset_and_key(),
+        },
+    )
+    .await
+    .unwrap_err();
+    assert_invalid_argument("EpochKeys", &refused, both, both);
+
+    // The page of ReplicasByProvider is checked too.
+    let refused = ask(
+        &world,
+        &signer,
+        xs3::REPLICAS_BY_PROVIDER,
+        QueryReplicasByProviderRequest {
+            provider: address("bob"),
+            pagination: offset_and_key(),
+        },
+    )
+    .await
+    .unwrap_err();
+    assert_invalid_argument("ReplicasByProvider page", &refused, both, both);
+
+    // The address is checked before the page.
+    let refused = ask(
+        &world,
+        &signer,
+        xs3::REPLICAS_BY_PROVIDER,
+        QueryReplicasByProviderRequest {
+            provider: "nobody".to_owned(),
+            pagination: offset_and_key(),
+        },
+    )
+    .await
+    .unwrap_err();
+    assert_invalid_argument(
+        "a bad address and a bad page",
+        &refused,
+        "provider: ",
+        "invalid address",
+    );
+
+    // An offset with no key is no refusal (aura-node-modules 517c1f6).
+    ask(
+        &world,
+        &signer,
+        xs3::BUCKETS,
+        QueryBucketsRequest {
+            pagination: Some(PageRequest {
+                offset: 1,
+                ..Default::default()
+            }),
+        },
+    )
+    .await
+    .unwrap();
+
+    // An address of 33 bytes is an address of the SDK: no refusal, the provider has no replica.
+    let long =
+        bech32::encode::<bech32::Bech32>(bech32::Hrp::parse("aura").unwrap(), &[7; 33]).unwrap();
+    let answer = ask(
+        &world,
+        &signer,
+        xs3::REPLICAS_BY_PROVIDER,
+        QueryReplicasByProviderRequest {
+            provider: long,
+            pagination: None,
+        },
+    )
+    .await
+    .unwrap();
+    assert!(answer.replicas.is_empty());
+}
+
+/// The same for the identity and service queries the substitute serves: a bad address of
+/// `IdentityByActiveKey` and `IdentitiesByControlKey`, a page with an offset and a key of
+/// `IdentitiesByControlKey` and `ServicesByIdentity`.
+#[scenario]
+async fn bad_identity_and_service_query_input_is_invalid_argument() {
+    let (world, signer) = world();
+    let control_keys: QueryMethod<
+        QueryIdentitiesByControlKeyRequest,
+        QueryIdentitiesByControlKeyResponse,
+    > = QueryMethod::new("/aura.identity.v1.Query/IdentitiesByControlKey");
+    let by_identity: QueryMethod<QueryServicesByIdentityRequest, QueryServicesByIdentityResponse> =
+        QueryMethod::new("/aura.service.v1.Query/ServicesByIdentity");
+
+    let refused = ask(
+        &world,
+        &signer,
+        IDENTITY_BY_ACTIVE_KEY,
+        QueryIdentityByActiveKeyRequest {
+            address: "nobody".to_owned(),
+        },
+    )
+    .await
+    .unwrap_err();
+    assert_invalid_argument("IdentityByActiveKey", &refused, "", "invalid address");
+    let refused = ask(
+        &world,
+        &signer,
+        control_keys,
+        QueryIdentitiesByControlKeyRequest {
+            address: "nobody".to_owned(),
+            pagination: None,
+        },
+    )
+    .await
+    .unwrap_err();
+    assert_invalid_argument("IdentitiesByControlKey", &refused, "", "invalid address");
+
+    let both = "invalid request, either offset or key is expected, got both";
+    let refused = ask(
+        &world,
+        &signer,
+        control_keys,
+        QueryIdentitiesByControlKeyRequest {
+            address: address("alice"),
+            pagination: offset_and_key(),
+        },
+    )
+    .await
+    .unwrap_err();
+    assert_invalid_argument("IdentitiesByControlKey page", &refused, both, both);
+    let refused = ask(
+        &world,
+        &signer,
+        by_identity,
+        QueryServicesByIdentityRequest {
+            identity_id: 1,
+            pagination: offset_and_key(),
+        },
+    )
+    .await
+    .unwrap_err();
+    assert_invalid_argument("ServicesByIdentity", &refused, both, both);
+
+    // The address is checked before the page.
+    let refused = ask(
+        &world,
+        &signer,
+        control_keys,
+        QueryIdentitiesByControlKeyRequest {
+            address: "nobody".to_owned(),
+            pagination: offset_and_key(),
+        },
+    )
+    .await
+    .unwrap_err();
+    assert_invalid_argument(
+        "a bad address and a bad page",
+        &refused,
+        "",
+        "invalid address",
+    );
+
+    // An address as the SDK parses it: in upper case it is the same address, of 33 bytes it is
+    // an address that no identity has.
+    let upper = address("alice").to_uppercase();
+    let found = ask(
+        &world,
+        &signer,
+        IDENTITY_BY_ACTIVE_KEY,
+        QueryIdentityByActiveKeyRequest {
+            address: upper.clone(),
+        },
+    )
+    .await
+    .unwrap();
+    assert_eq!(found.identity.unwrap().name, "acme");
+    let found = ask(
+        &world,
+        &signer,
+        control_keys,
+        QueryIdentitiesByControlKeyRequest {
+            address: upper,
+            pagination: None,
+        },
+    )
+    .await
+    .unwrap();
+    assert_eq!(found.identities.len(), 1);
+    let long =
+        bech32::encode::<bech32::Bech32>(bech32::Hrp::parse("aura").unwrap(), &[7; 33]).unwrap();
+    let refused = ask(
+        &world,
+        &signer,
+        IDENTITY_BY_ACTIVE_KEY,
+        QueryIdentityByActiveKeyRequest {
+            address: long.clone(),
+        },
+    )
+    .await
+    .unwrap_err();
+    assert!(refused.is_not_found(), "{refused:?}");
+    let none = ask(
+        &world,
+        &signer,
+        control_keys,
+        QueryIdentitiesByControlKeyRequest {
+            address: long,
+            pagination: None,
+        },
+    )
+    .await
+    .unwrap();
+    assert!(none.identities.is_empty());
 }

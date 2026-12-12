@@ -51,7 +51,7 @@ use x_ports::chain::{QueryMethod, RegisteredError};
 
 use crate::chain_node::{
     Bank, GrpcCode, NodeError, NodeRefusal, RestoreState, SDK_INVALID_ADDRESS, SDK_INVALID_REQUEST,
-    SubstituteNode, page_of,
+    SubstituteNode, paginate, sdk_address,
 };
 use crate::hosting::{self, Hosted};
 
@@ -390,6 +390,12 @@ impl Registry {
     }
 }
 
+/// The address of a query of the identity module (`queryAddress`): a bad one is
+/// `InvalidArgument` with the text of `ErrInvalidAddress`.
+fn query_address(address: &str) -> Result<String, NodeRefusal> {
+    sdk_address(address).map_err(|reason| SDK_INVALID_ADDRESS.wrap(reason).input_error())
+}
+
 /// The two modules, mounted on one node.
 #[derive(Clone, Default)]
 pub struct SubstituteAura {
@@ -662,8 +668,9 @@ impl SubstituteAura {
 
         let registry = self.registry.clone();
         node.answer_query(IDENTITY_BY_ACTIVE_KEY, move |request| {
+            let address = query_address(&request.address)?;
             let registry = registry.borrow();
-            let found = registry.identity_acting_as(&request.address)?.clone();
+            let found = registry.identity_acting_as(&address)?.clone();
 
             Ok(identity::QueryIdentityByActiveKeyResponse {
                 identity: Some(found),
@@ -672,14 +679,15 @@ impl SubstituteAura {
 
         let registry = self.registry.clone();
         node.answer_query(IDENTITIES_BY_CONTROL_KEY, move |request| {
+            let address = query_address(&request.address)?;
             let identities: Vec<_> = registry
                 .borrow()
                 .identities
                 .iter()
-                .filter(|identity| identity.control_key == request.address)
+                .filter(|identity| identity.control_key == address)
                 .cloned()
                 .collect();
-            let (identities, page) = page_of(&identities, request.pagination.as_ref())?;
+            let (identities, page) = paginate(&identities, request.pagination.as_ref())?;
 
             Ok(identity::QueryIdentitiesByControlKeyResponse {
                 identities,
@@ -1187,7 +1195,7 @@ impl SubstituteAura {
                 .filter(|service| service.identity_id == request.identity_id)
                 .cloned()
                 .collect();
-            let (services, page) = page_of(&services, request.pagination.as_ref())?;
+            let (services, page) = paginate(&services, request.pagination.as_ref())?;
 
             Ok(service::QueryServicesByIdentityResponse {
                 services,
