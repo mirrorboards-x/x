@@ -3,9 +3,11 @@
 //! `bin/test-scenarios.sh routers/x-router-s3 scenarios`.
 //!
 //! - every example gives its response;
-//! - `ls` of an identity gives its buckets, by name or as the acting key's identity, with their
-//!   states, and leaves out a tombstone; an unknown identity, a key of none and a call without
-//!   either are refused;
+//! - `ls` gives the buckets of the acting identity's organization, those of an identity in its
+//!   space included, with their states, in the order of their names, and leaves out a tombstone;
+//!   a key of no identity and a call without a key are refused;
+//! - a bucket is named `xs3://<target>` and in no other form: the bare address or ref is
+//!   refused with a hint that names the form, before the chain is asked (XS-39);
 //! - `bucket show` of a read-only bucket shows when it became read-only and the end of its grace,
 //!   the latest of its retained replicas'; of an active one its leader and voting replicas; by
 //!   address or by ref; an unknown bucket and a malformed or too long address are refused before
@@ -36,6 +38,7 @@ use serde_json::{Value, json};
 use x_core::{Cancellation, KeyLabel};
 use x_flow::{CallFlow, CallOptions, PersonAtHost, example_calls, run_example};
 use x_ports_substitute::ExampleWorld;
+use x_ports_substitute::signer::substitute_public_key;
 use x_router_s3::XS3Router;
 use x_router_s3::key_check::S3KeyCheck;
 use x_scenario::scenario;
@@ -57,10 +60,11 @@ fn call(operation_id: &str, request: Value, key: Option<&str>) -> CallOptions {
     }
 }
 
-fn bucket_call(operation: &str, bucket: &str) -> CallOptions {
+/// A call of a bucket operation to the bucket `target`, written as the URI of XS-39.
+fn bucket_call(operation: &str, target: &str) -> CallOptions {
     call(
         &format!("s3.bucket.query.{operation}"),
-        json!({ "bucket": bucket }),
+        json!({ "bucket": format!("xs3://{target}") }),
         None,
     )
 }
@@ -90,18 +94,19 @@ async fn every_example_gives_its_response() {
 }
 
 #[scenario]
-async fn ls_gives_the_buckets_of_the_identity_with_their_states() {
+async fn ls_gives_the_buckets_of_the_organization_with_their_states() {
     let world = ExampleWorld::new();
     let flow = flow_on(&world);
 
     let listed = flow
-        .call(call("s3.query.ls", json!({"identity": "acme"}), None))
+        .call(call("s3.query.ls", json!({}), Some("alice")))
         .await
         .unwrap();
 
+    assert_eq!(listed["organization"], json!("acme"));
     assert_eq!(
         addresses(&listed),
-        ["docs.acme", "vault.acme", "archive.acme"]
+        ["archive.acme", "docs.acme", "notes.acme", "vault.acme"]
     );
     let states: Vec<&Value> = listed["buckets"]
         .as_array()
@@ -111,27 +116,55 @@ async fn ls_gives_the_buckets_of_the_identity_with_their_states() {
         .collect();
     assert_eq!(
         states,
-        [&json!("active"), &json!("active"), &json!("read_only")]
+        [
+            &json!("read_only"),
+            &json!("active"),
+            &json!("new"),
+            &json!("active")
+        ]
     );
-    assert_eq!(listed["buckets"][0]["identity"], json!("acme"));
-    assert_eq!(listed["buckets"][0]["custody"], json!("platform"));
-    assert_eq!(listed["buckets"][1]["custody"], json!("owner"));
-    assert_eq!(listed["buckets"][0]["id"], json!("1"));
+    assert_eq!(listed["buckets"][1]["identity"], json!("acme"));
+    assert_eq!(listed["buckets"][1]["custody"], json!("platform"));
+    assert_eq!(listed["buckets"][3]["custody"], json!("owner"));
+    assert_eq!(listed["buckets"][1]["id"], json!("1"));
     assert_eq!(
-        listed["buckets"][0]["ref"],
+        listed["buckets"][1]["ref"],
         json!("bdocsdocsdocsdocsdocsdocs")
     );
 }
 
 #[scenario]
-async fn ls_without_an_identity_lists_those_of_the_acting_keys_identity() {
+async fn ls_lists_the_buckets_of_an_identity_in_the_space_of_the_organization_too() {
     let world = ExampleWorld::new();
     let flow = flow_on(&world);
 
-    let as_alice = flow
+    let listed = flow
         .call(call("s3.query.ls", json!({}), Some("alice")))
         .await
         .unwrap();
+    // The bucket of `acme/xyz` is listed under its identity, whose organization has its address.
+    assert_eq!(listed["buckets"][2]["address"], json!("notes.acme"));
+    assert_eq!(listed["buckets"][2]["identity"], json!("acme/xyz"));
+
+    // The active key of another identity of `acme`, bob's, lists the same buckets: `ls` has no
+    // flag of an identity.
+    world
+        .aura
+        .add_owned_identity("acme/bob", "acme", &substitute_public_key("bob").address());
+    let as_member = flow
+        .call(call("s3.query.ls", json!({}), Some("bob")))
+        .await
+        .unwrap();
+
+    assert_eq!(as_member["organization"], json!("acme"));
+    assert_eq!(addresses(&as_member), addresses(&listed));
+}
+
+#[scenario]
+async fn ls_refuses_a_key_of_no_identity_and_none_and_is_empty_without_buckets() {
+    let world = ExampleWorld::new();
+    let flow = flow_on(&world);
+
     let as_bob = flow
         .call(call("s3.query.ls", json!({}), Some("bob")))
         .await
@@ -140,28 +173,22 @@ async fn ls_without_an_identity_lists_those_of_the_acting_keys_identity() {
         .call(call("s3.query.ls", json!({}), None))
         .await
         .unwrap_err();
-
-    assert_eq!(addresses(&as_alice).len(), 3);
-    assert_eq!(as_bob.code, "key_without_identity");
-    assert_eq!(as_nobody.code, "identity_required");
-    assert!(world.network.calls().iter().all(|call| !call.changing));
-}
-
-#[scenario]
-async fn ls_of_an_unknown_identity_is_refused_and_of_one_without_buckets_is_empty() {
-    let world = ExampleWorld::new();
-    let flow = flow_on(&world);
-
-    let unknown = flow
-        .call(call("s3.query.ls", json!({"identity": "nobody"}), None))
+    let with_a_flag = flow
+        .call(call(
+            "s3.query.ls",
+            json!({"identity": "acme"}),
+            Some("alice"),
+        ))
         .await
         .unwrap_err();
-    let empty = flow
-        .call(call("s3.query.ls", json!({"identity": "globex"}), None))
+    let empty = flow_on(&ExampleWorld::without_buckets())
+        .call(call("s3.query.ls", json!({}), Some("alice")))
         .await
         .unwrap();
 
-    assert_eq!(unknown.code, "identity_not_found");
+    assert_eq!(as_bob.code, "key_without_identity");
+    assert_eq!(as_nobody.code, "key_required");
+    assert_eq!(with_a_flag.code, "invalid_request", "ls has no --identity");
     assert_eq!(empty["buckets"], json!([]));
 }
 
@@ -181,11 +208,11 @@ async fn ls_leaves_out_a_tombstone() {
     let flow = flow_on(&world);
 
     let listed = flow
-        .call(call("s3.query.ls", json!({"identity": "acme"}), None))
+        .call(call("s3.query.ls", json!({}), Some("alice")))
         .await
         .unwrap();
 
-    assert_eq!(addresses(&listed).len(), 3);
+    assert_eq!(addresses(&listed).len(), 4);
     assert!(!addresses(&listed).contains(&"gone.acme"));
 }
 
@@ -473,13 +500,25 @@ async fn no_read_of_the_router_changes_anything() {
     let world = ExampleWorld::new();
     let flow = flow_on(&world);
 
-    for (operation, request) in [
-        ("s3.query.ls", json!({"identity": "acme"})),
-        ("s3.bucket.query.show", json!({"bucket": "docs.acme"})),
-        ("s3.bucket.query.replicas", json!({"bucket": "docs.acme"})),
-        ("s3.bucket.query.keys", json!({"bucket": "vault.acme"})),
+    for (operation, request, key) in [
+        ("s3.query.ls", json!({}), Some("alice")),
+        (
+            "s3.bucket.query.show",
+            json!({"bucket": "xs3://docs.acme"}),
+            None,
+        ),
+        (
+            "s3.bucket.query.replicas",
+            json!({"bucket": "xs3://docs.acme"}),
+            None,
+        ),
+        (
+            "s3.bucket.query.keys",
+            json!({"bucket": "xs3://vault.acme"}),
+            None,
+        ),
     ] {
-        flow.call(call(operation, request, None)).await.unwrap();
+        flow.call(call(operation, request, key)).await.unwrap();
     }
 
     assert!(!world.network.calls().is_empty());
@@ -641,7 +680,7 @@ async fn a_deleted_bucket_is_deleted_and_its_grace_ends_with_its_last_replica() 
 
     let shown = flow.call(bucket_call("show", "gone.acme")).await.unwrap();
     let listed = flow
-        .call(call("s3.query.ls", json!({"identity": "acme"}), None))
+        .call(call("s3.query.ls", json!({}), Some("alice")))
         .await
         .unwrap();
 
@@ -701,7 +740,7 @@ async fn a_chain_bucket_name_that_is_no_label_is_node_answer_unreadable() {
         .await
         .unwrap_err();
     let listed = flow
-        .call(call("s3.query.ls", json!({"identity": "acme"}), None))
+        .call(call("s3.query.ls", json!({}), Some("alice")))
         .await
         .unwrap_err();
 
@@ -1062,4 +1101,126 @@ async fn a_rotation_between_the_reads_changes_the_bucket_the_records_and_the_key
     assert_eq!(keys["records"].as_array().unwrap().len(), 3);
     assert_eq!(keys["wrapped_keys"]["epoch"], json!("3"));
     assert_eq!(keys["epochs_disagree"], json!(false));
+}
+
+#[scenario]
+async fn a_bare_address_or_ref_is_refused_with_the_hint_that_names_the_form() {
+    let world = ExampleWorld::new();
+    let flow = flow_on(&world);
+    let bare = |operation: &str, bucket: &str| {
+        call(
+            &format!("s3.bucket.query.{operation}"),
+            json!({ "bucket": bucket }),
+            None,
+        )
+    };
+
+    for operation in ["show", "replicas", "keys"] {
+        let address = flow.call(bare(operation, "docs.acme")).await.unwrap_err();
+        let reference = flow
+            .call(bare(operation, "bvaultvaultvaultvaultvaul"))
+            .await
+            .unwrap_err();
+
+        assert_eq!(address.code, "bucket_uri_invalid", "{operation}");
+        assert!(
+            address.message.contains("`xs3://docs.acme`"),
+            "{operation}: {address:?}"
+        );
+        assert_eq!(reference.code, "bucket_uri_invalid", "{operation}");
+        assert!(
+            reference
+                .message
+                .contains("`xs3://bvaultvaultvaultvaultvaul`"),
+            "{operation}: {reference:?}"
+        );
+    }
+    // A text that is no target either gets the form with an example, and the wrong schemes too.
+    let nothing = flow.call(bare("show", "docs")).await.unwrap_err();
+    let upper = flow
+        .call(bare("show", "XS3://docs.acme"))
+        .await
+        .unwrap_err();
+    let other = flow
+        .call(bare("show", "https://docs.acme"))
+        .await
+        .unwrap_err();
+    for refused in [&nothing, &upper, &other] {
+        assert_eq!(refused.code, "bucket_uri_invalid", "{refused:?}");
+        assert!(refused.message.contains("`xs3://docs.acme`"), "{refused:?}");
+    }
+    // The bare form was refused before the chain was asked.
+    assert!(world.network.calls().is_empty());
+}
+
+#[scenario]
+async fn a_bucket_uri_with_a_key_or_no_target_is_refused_before_the_chain_is_asked() {
+    let world = ExampleWorld::new();
+    let flow = flow_on(&world);
+
+    let with_key = flow
+        .call(bucket_call("show", "docs.acme/umowy/q4.pdf"))
+        .await
+        .unwrap_err();
+    let trailing = flow
+        .call(bucket_call("show", "docs.acme/"))
+        .await
+        .unwrap_err();
+    let empty = flow.call(bucket_call("show", "")).await.unwrap_err();
+    let upper = flow
+        .call(bucket_call("show", "Docs.acme"))
+        .await
+        .unwrap_err();
+
+    assert_eq!(with_key.code, "bucket_uri_invalid", "{with_key:?}");
+    assert!(
+        with_key.message.contains("bucket-uri-has-key"),
+        "{with_key:?}"
+    );
+    assert_eq!(trailing.code, "bucket_uri_invalid", "{trailing:?}");
+    assert_eq!(empty.code, "bucket_address_invalid", "{empty:?}");
+    assert!(empty.message.contains("empty-target"), "{empty:?}");
+    assert_eq!(upper.code, "bucket_address_invalid", "{upper:?}");
+    assert!(world.network.calls().is_empty());
+}
+
+#[scenario]
+async fn an_xs3_uri_names_a_bucket_by_address_or_by_ref() {
+    let world = ExampleWorld::new();
+    let flow = flow_on(&world);
+
+    let by_address = flow.call(bucket_call("show", "vault.acme")).await.unwrap();
+    let by_ref = flow
+        .call(bucket_call("show", "bvaultvaultvaultvaultvaul"))
+        .await
+        .unwrap();
+
+    assert_eq!(by_address, by_ref);
+    assert_eq!(
+        by_address["summary"]["ref"],
+        json!("bvaultvaultvaultvaultvaul")
+    );
+}
+
+#[scenario]
+async fn the_refusal_of_a_long_address_says_what_the_spec_shows() {
+    let world = ExampleWorld::new();
+    let flow = flow_on(&world);
+
+    let refused = flow
+        .call(bucket_call(
+            "show",
+            "customer-support-agent-memory-01.international-holdings-of-europe",
+        ))
+        .await
+        .unwrap_err();
+
+    assert_eq!(refused.code, "bucket_address_too_long");
+    assert_eq!(
+        refused.message,
+        "customer-support-agent-memory-01.international-holdings-of-europe has 65 characters; \
+         S3 allows 63. This organization leaves 30 characters for a bucket name. Use a shorter \
+         name."
+    );
+    assert!(world.network.calls().is_empty());
 }

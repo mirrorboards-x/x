@@ -46,7 +46,7 @@ jobs:
           ssh-keyscan github.com >> ~/.ssh/known_hosts
 
       - name: Check out the root of the mirror
-        uses: actions/checkout@v4
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           repository: mirrorboards-aura/workspace
           ssh-key: ${{ secrets.MCTL_SSH_KEY }}
@@ -54,7 +54,7 @@ jobs:
           path: ${{ env.MIRROR_DIR }}
 
       - name: Check out x at the commit under test
-        uses: actions/checkout@v4
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           persist-credentials: false
           path: ${{ env.X_DIR }}
@@ -92,7 +92,7 @@ jobs:
           rustc --version
 
       - name: Cache the Rust build
-        uses: Swatinem/rust-cache@v2
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           workspaces: ${{ env.X_DIR }}
           cache-on-failure: true
@@ -104,13 +104,13 @@ jobs:
         run: sudo apt-get update && sudo apt-get install -y --no-install-recommends libfido2-dev pkg-config
 
       - name: Install cargo-deny and wasm-pack
-        uses: taiki-e/install-action@v2
+        uses: taiki-e/install-action@062d82859d20a0f57c83c675991076a8024f2d02 # v2.91.1
         with:
           tool: cargo-deny,wasm-pack
 
       - name: Set up Node.js
         # wasm-pack runs the WASM scenarios under Node.
-        uses: actions/setup-node@v4
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
         with:
           node-version: 22
 

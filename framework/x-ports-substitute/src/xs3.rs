@@ -70,7 +70,6 @@ use sha2::{Digest, Sha256};
 use x_core::Address;
 use x_ports::chain::identity::{hosting_account, is_label, is_top_level_name};
 use x_ports::chain::xs3 as chain;
-use x_ports::chain::xs3::address::{BucketRef, MAX_ADDRESS_LENGTH, REF_LENGTH};
 
 use crate::aura::{DENOM, IDENTITY_DISABLED, IDENTITY_NOT_FOUND, Registry, SubstituteAura};
 use crate::chain_node::{
@@ -122,6 +121,13 @@ const MAX_MAX_RECIPIENTS: usize = 1024;
 
 /// The prefix of a ref: the letter `b`.
 const REF_PREFIX: char = 'b';
+
+/// The longest address of a bucket, as long as the name of an S3 bucket (XS-5): the chain's own
+/// limit, written here as the keeper writes it.
+const MAX_ADDRESS_LENGTH: usize = 63;
+
+/// The length of a ref: the letter `b` and 24 characters (XS-68).
+const REF_LENGTH: usize = 25;
 /// The domain of the hash a ref comes from (`refDomain`).
 const REF_DOMAIN: &[u8] = b"aura/xs3/bucket-ref/v1";
 
@@ -300,11 +306,8 @@ impl SubstituteXs3 {
             .unwrap_or_else(|| panic!("the identity {identity} has no organization"));
         let mut state = self.module.state.borrow_mut();
 
-        if let Err(failure) = BucketRef::parse(&bucket.r#ref) {
-            panic!(
-                "a scripted bucket needs a ref of XS-68: {}",
-                failure.message
-            );
+        if let Err(refusal) = validate_ref(&bucket.r#ref) {
+            panic!("a scripted bucket needs a ref of XS-68: {refusal:?}");
         }
         assert!(
             !state.refs.contains_key(&bucket.r#ref),

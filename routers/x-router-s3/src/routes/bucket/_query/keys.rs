@@ -17,8 +17,8 @@ use crate::ports::S3PortsRead;
 #[schema(as = S3BucketKeysRequest)]
 #[serde(deny_unknown_fields)]
 pub struct Request {
-    /// The address `<name>.<organization>` (XS-5) or the ref (XS-68) of a bucket of custody
-    /// `owner`.
+    /// The bucket of custody `owner` as `xs3://<target>`: its address
+    /// `<name>.<organization>` (XS-5) or its ref (XS-68). The bare form is refused (lead, C40).
     #[word]
     pub bucket: String,
 }

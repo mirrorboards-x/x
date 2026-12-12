@@ -38,8 +38,9 @@ x-router-s3 = { path = "../../routers/x-router-s3" }
 x-router-service = { path = "../../routers/x-router-service" }
 
 # The engine of the browser on substitute ports, natively and as WASM:
-# `bin/test-scenarios.sh hosts/x-host-browser engine`, and the key check of the s3 router against
-# the vectors of the format: `bin/test-scenarios.sh hosts/x-host-browser format_vectors`.
+# `bin/test-scenarios.sh hosts/x-host-browser engine`, and the key check and the references of the
+# s3 router against the vectors of the format: `bin/test-scenarios.sh hosts/x-host-browser
+# format_vectors reference_vectors`.
 [dev-dependencies]
 async-trait = "0.1"
 aura-chain-sdk = { path = "../../../../mirrorboards-aura/aura-chain-sdk/rs" }

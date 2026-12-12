@@ -65,14 +65,20 @@ pub fn hosting_account(identity_id: u64) -> Address {
     ))
 }
 
+/// The identifier of the organization of `identity`: its own for a top-level identity, its
+/// owner's for an identity in a namespace.
+pub fn organization_id(identity: &Identity) -> u64 {
+    match identity.owner_id {
+        0 => identity.id,
+        owner_id => owner_id,
+    }
+}
+
 /// The hosting account of the organization of `identity` (aura-spec SV-38, SV-9): its own for a
 /// top-level identity, its owner's for an identity in a namespace, which has none. The chain
 /// takes the deposits of the services of the organization from it and returns them to it.
 pub fn organization_hosting_account(identity: &Identity) -> Address {
-    hosting_account(match identity.owner_id {
-        0 => identity.id,
-        owner_id => owner_id,
-    })
+    hosting_account(organization_id(identity))
 }
 
 /// Whether `text` is a label of ID-25: 1 to 32 characters `a-z`, `0-9` and `-`, starting with a

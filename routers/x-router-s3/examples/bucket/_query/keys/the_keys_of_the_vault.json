@@ -1,6 +1,6 @@
 {
   "request": {
-    "bucket": "vault.acme"
+    "bucket": "xs3://vault.acme"
   },
   "response": {
     "epoch": "2",

@@ -1,4 +1,4 @@
-id: 3
+id: 4
 name: beta-team
 sent_to_active_key: denom: uakt, amount: 1003750
 

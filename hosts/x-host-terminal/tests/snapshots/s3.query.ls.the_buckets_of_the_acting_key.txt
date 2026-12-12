@@ -1,4 +1,7 @@
+organization: acme
+
 ID  REF                        ADDRESS       IDENTITY  CUSTODY   REQUIRE_TEE  STATE      STALE
-1   bdocsdocsdocsdocsdocsdocs  docs.acme     acme      platform  true         active     false
-2   bvaultvaultvaultvaultvaul  vault.acme    acme      owner     true         active     false
 3   boldoldoldoldoldoldoldold  archive.acme  acme      platform  true         read_only  false
+1   bdocsdocsdocsdocsdocsdocs  docs.acme     acme      platform  true         active     false
+4   bnotesnotesnotesnotesnote  notes.acme    acme/xyz  platform  true         new        false
+2   bvaultvaultvaultvaultvaul  vault.acme    acme      owner     true         active     false

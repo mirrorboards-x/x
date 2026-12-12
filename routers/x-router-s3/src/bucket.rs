@@ -14,11 +14,13 @@ use x_core::{Coin, DecimalString, Failure};
 use x_ports::chain::failures::NODE_ANSWER_UNREADABLE;
 use x_ports::chain::identity::{IDENTITY_BY_ID, IDENTITY_NOT_FOUND};
 use x_ports::chain::subject::organization_of;
-use x_ports::chain::xs3::address::{BucketAddress, BucketRef};
-use x_ports::chain::xs3::failures::{BUCKET_MISSING, BUCKET_REF_INVALID};
+use x_ports::chain::xs3::failures::BUCKET_MISSING;
 use x_ports::chain::xs3::{BucketRecord, bucket_by_address, bucket_by_ref};
 use x_ports::chain::{ChainError, ChainRead};
 use x_ports::clock::UnixTime;
+use xs3_format::BucketTarget;
+
+use crate::reference::{address_of_chain, bucket_target};
 
 /// Who holds the key of a bucket's data (XS-54).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, ToSchema)]
@@ -180,10 +182,10 @@ impl Bucket {
     pub fn of_chain(record: &BucketRecord, identity: &Identity) -> Result<Self, Failure> {
         let organization = organization_of(&identity.name);
         // A name of the chain that is no label is the chain's fault, not a person's.
-        let address = BucketAddress::new(&record.bucket.name, organization).map_err(|failure| {
+        let address = address_of_chain(&record.bucket.name, organization).map_err(|reason| {
             NODE_ANSWER_UNREADABLE.failure(format!(
-                "the chain has the bucket {} of the identity {} with the name {:?}: {}",
-                record.bucket.id, identity.name, record.bucket.name, failure.message
+                "the chain has the bucket {} of the identity {} with the name {:?}: {reason}",
+                record.bucket.id, identity.name, record.bucket.name
             ))
         })?;
 
@@ -368,27 +370,17 @@ pub fn grace_ends_at(replicas: &[ChainReplica]) -> Result<Option<UnixTime>, Fail
     Ok(latest)
 }
 
-/// The bucket a person named, an address `<name>.<organization>` or a ref, from the chain, a
+/// The bucket a person named with `xs3://<target>`, by its address or its ref, from the chain, a
 /// tombstone included for a ref, and `bucket_not_found` when the chain has none.
-pub async fn bucket_named(chain: &ChainRead, text: &str) -> Result<BucketRecord, Failure> {
-    let found = if text.contains('.') {
-        bucket_by_address(chain, &BucketAddress::parse(text)?).await
-    } else {
-        // A text with no dot is taken for a ref; it names both forms when it is none.
-        let reference = BucketRef::parse(text).map_err(|failure| {
-            BUCKET_REF_INVALID.failure(format!(
-                "{text:?} is neither a bucket address nor a ref: write an address \
-                 `<name>.<organization>`, e.g. `docs.acme`, or a ref, the letter b and 24 \
-                 characters a-z and 2-7 ({})",
-                failure.message
-            ))
-        })?;
-        bucket_by_ref(chain, &reference).await
+pub async fn bucket_named(chain: &ChainRead, argument: &str) -> Result<BucketRecord, Failure> {
+    let found = match bucket_target(argument)? {
+        BucketTarget::Address(address) => bucket_by_address(chain, &address.to_string()).await,
+        BucketTarget::Ref(reference) => bucket_by_ref(chain, reference.as_str()).await,
     };
 
     found
         .map_err(Failure::from)?
-        .ok_or_else(|| BUCKET_MISSING.failure(format!("the chain has no bucket {text}")))
+        .ok_or_else(|| BUCKET_MISSING.failure(format!("the chain has no bucket {argument}")))
 }
 
 /// The identity `id`, a tombstone included, read from the chain.

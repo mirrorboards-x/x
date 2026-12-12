@@ -1,114 +1,89 @@
-use aura_chain_sdk::aura::identity::v1::QueryIdentityByNameRequest;
+use std::collections::HashMap;
+
+use aura_chain_sdk::aura::identity::v1::Identity;
 use korea_core::neutral::{OperationError, OperationRequest, Refused, operation};
 use serde::{Deserialize, Serialize};
 use utoipa::ToSchema;
 use x_core::{CallContext, Failure};
-use x_ports::chain::ChainError;
-use x_ports::chain::failures::NODE_ANSWER_UNREADABLE;
-use x_ports::chain::identity::{IDENTITY_BY_NAME, IDENTITY_NOT_FOUND, identity_acting_as};
-use x_ports::chain::xs3::buckets_by_identity;
+use x_ports::chain::identity::{identity_acting_as, organization_id};
+use x_ports::chain::subject::organization_of;
+use x_ports::chain::xs3::buckets_by_organization;
 
-use crate::bucket::{Bucket, BucketState};
+use crate::bucket::{Bucket, identity_of};
 use crate::ports::S3PortsRead;
 
-/// `s3 ls [--identity <NAME>]`.
+/// `s3 ls` takes no field: the buckets are those of the acting identity's organization.
 #[derive(Debug, Deserialize, ToSchema, OperationRequest)]
 #[schema(as = S3LsRequest)]
 #[serde(deny_unknown_fields)]
-pub struct Request {
-    /// The identity whose buckets are listed, e.g. `acme` or `acme/agent`. Without it, the
-    /// identity whose active key is the acting key.
-    pub identity: Option<String>,
-}
+pub struct Request {}
 
-/// The buckets of the identity.
+/// The buckets of the organization.
 #[derive(Debug, Serialize, ToSchema)]
 #[schema(as = S3LsResponse)]
 pub struct Response {
-    /// The buckets in the order of their numbers; a destroyed one is a tombstone that holds only
-    /// its name in the chain's history, and is not listed.
+    /// The organization whose buckets are listed, e.g. `acme`: the top-level part of the name of
+    /// the identity whose active key is the acting key.
+    pub organization: String,
+    /// The buckets in the order of their names, of every identity of the organization (XS-5); a
+    /// destroyed one is a tombstone that holds only its name in the chain's history, and the
+    /// chain's index of an organization's buckets leaves it out.
     pub buckets: Vec<Bucket>,
 }
 
 #[derive(Debug, OperationError)]
 pub enum Error {
-    /// No identity has the name given.
-    #[refusal(
-        not_found,
-        code = "identity_not_found",
-        message = "no identity is named {identity}"
-    )]
-    IdentityNotFound { identity: String },
-
-    /// The request names no identity and the call has no key whose identity it could be.
-    #[refusal(
-        bad_request,
-        code = "identity_required",
-        message = "name an identity with --identity, or act with --key as the active key of one: the buckets listed are of one identity"
-    )]
-    IdentityRequired,
-
     /// The acting key is the active key of no identity.
     #[refusal(
         not_found,
         code = "key_without_identity",
-        message = "the acting key {key} is the active key of no identity: name one with --identity"
+        message = "the acting key {key} is the active key of no identity: act with --key as the active key of one, whose organization's buckets are listed"
     )]
     KeyWithoutIdentity { key: String },
 }
 
-/// The buckets of an identity, every page of them, in the order of the chain.
+/// The buckets of the organization of the identity the acting key is the active key of, every
+/// page of them, of any identity of the organization (`BucketsByOrganization`).
 #[operation(
-    summary = "List the buckets of an identity",
-    identity = "optional",
+    summary = "List the buckets of the acting identity's organization",
+    identity = "required",
     presentation(list = "buckets", name = "address")
 )]
 pub async fn handler(
     context: &CallContext,
     ports: &S3PortsRead,
-    request: Request,
+    _request: Request,
 ) -> Result<Response, Refused<Error>> {
-    let identity = match request.identity {
-        Some(name) => {
-            let query = QueryIdentityByNameRequest { name: name.clone() };
-            let found = match ports.chain.query(IDENTITY_BY_NAME, &query).await {
-                Ok(found) => found,
-                Err(ChainError::Refused(refusal))
-                    if refusal.is_not_found()
-                        || refusal.registered_in(&[IDENTITY_NOT_FOUND]).is_some() =>
-                {
-                    return Err(Error::IdentityNotFound { identity: name }.into());
-                }
-                Err(error) => return Err(Failure::from(error).into()),
-            };
-            found
-                .identity
-                .ok_or_else(|| NODE_ANSWER_UNREADABLE.failure("the chain answered no identity"))?
-        }
-        None => {
-            let acting = context
-                .acting_key()
-                .ok_or(Error::IdentityRequired)?
-                .acting_address();
+    let acting = context.required_acting_key()?.acting_address();
+    let identity = identity_acting_as(&ports.chain, &acting)
+        .await?
+        .ok_or_else(|| Error::KeyWithoutIdentity {
+            key: acting.to_string(),
+        })?;
+    // `BucketsByOrganization` leaves out the tombstones: its index holds no destroyed bucket
+    // (aura-node-modules `xs3/keeper/query_server.go`), so none is filtered here.
+    let organization_id = organization_id(&identity);
 
-            identity_acting_as(&ports.chain, &acting)
-                .await?
-                .ok_or_else(|| Error::KeyWithoutIdentity {
-                    key: acting.to_string(),
-                })?
-        }
-    };
-
+    let mut owners: HashMap<u64, Identity> = HashMap::new();
     let mut buckets = Vec::new();
-    for record in buckets_by_identity(&ports.chain, identity.id)
+    for record in buckets_by_organization(&ports.chain, organization_id)
         .await
         .map_err(Failure::from)?
     {
-        let bucket = Bucket::of_chain(&record, &identity)?;
-        if bucket.state != BucketState::Destroyed {
-            buckets.push(bucket);
-        }
+        let owner_id = record.bucket.identity_id;
+        let owner = match owners.get(&owner_id).cloned() {
+            Some(owner) => owner,
+            None => {
+                let owner = identity_of(&ports.chain, owner_id).await?;
+                owners.insert(owner_id, owner.clone());
+                owner
+            }
+        };
+        buckets.push(Bucket::of_chain(&record, &owner)?);
     }
 
-    Ok(Response { buckets })
+    Ok(Response {
+        organization: organization_of(&identity.name).to_owned(),
+        buckets,
+    })
 }

@@ -55,7 +55,7 @@ bin/test-scenarios.sh framework/x-ports-substitute conformance data_keys_open no
 bin/test-scenarios.sh framework/x-engine protocol
 bin/test-scenarios.sh framework/x-flow streams
 bin/test-scenarios.sh framework/x-hpke rfc9180_vectors
-bin/test-scenarios.sh hosts/x-host-browser engine format_vectors
+bin/test-scenarios.sh hosts/x-host-browser engine format_vectors reference_vectors
 # The page's function of a stream's items has no native twin: WASM only.
 wasm-pack test --node hosts/x-host-browser --test js_callback --locked
 for ROUTER in routers/*/; do

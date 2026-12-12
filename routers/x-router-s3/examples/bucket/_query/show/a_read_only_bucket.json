@@ -1,6 +1,6 @@
 {
   "request": {
-    "bucket": "archive.acme"
+    "bucket": "xs3://archive.acme"
   },
   "response": {
     "append_only_prefixes": [],

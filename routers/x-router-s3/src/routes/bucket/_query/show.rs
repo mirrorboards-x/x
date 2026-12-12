@@ -15,7 +15,8 @@ use crate::ports::S3PortsRead;
 #[schema(as = S3BucketShowRequest)]
 #[serde(deny_unknown_fields)]
 pub struct Request {
-    /// The bucket's address `<name>.<organization>`, e.g. `docs.acme` (XS-5), or its ref (XS-68).
+    /// The bucket as `xs3://<target>`: its address `<name>.<organization>`, e.g. `xs3://docs.acme`
+    /// (XS-5), or its ref (XS-68). The bare address or ref is refused (lead, C40).
     #[word]
     pub bucket: String,
 }

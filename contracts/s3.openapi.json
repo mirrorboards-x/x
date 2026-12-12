@@ -135,7 +135,7 @@
         "description": "`s3 bucket keys <BUCKET>`.",
         "properties": {
           "bucket": {
-            "description": "The address `<name>.<organization>` (XS-5) or the ref (XS-68) of a bucket of custody\n`owner`.",
+            "description": "The bucket of custody `owner` as `xs3://<target>`: its address\n`<name>.<organization>` (XS-5) or its ref (XS-68). The bare form is refused (lead, C40).",
             "type": "string"
           }
         },
@@ -230,7 +230,7 @@
         "description": "`s3 bucket replicas <BUCKET>`.",
         "properties": {
           "bucket": {
-            "description": "The bucket's address `<name>.<organization>`, e.g. `docs.acme` (XS-5), or its ref (XS-68).",
+            "description": "The bucket as `xs3://<target>`: its address `<name>.<organization>`, e.g. `xs3://docs.acme`\n(XS-5), or its ref (XS-68). The bare address or ref is refused (lead, C40).",
             "type": "string"
           }
         },
@@ -298,7 +298,7 @@
         "description": "`s3 bucket show <BUCKET>`.",
         "properties": {
           "bucket": {
-            "description": "The bucket's address `<name>.<organization>`, e.g. `docs.acme` (XS-5), or its ref (XS-68).",
+            "description": "The bucket as `xs3://<target>`: its address `<name>.<organization>`, e.g. `xs3://docs.acme`\n(XS-5), or its ref (XS-68). The bare address or ref is refused (lead, C40).",
             "type": "string"
           }
         },
@@ -525,10 +525,8 @@
           "code": {
             "anyOf": [
               {
-                "description": "`identity_not_found` (not_found): No identity has the name given.\n`identity_required` (bad_request): The request names no identity and the call has no key whose identity it could be.\n`key_without_identity` (not_found): The acting key is the active key of no identity.",
+                "description": "`key_without_identity` (not_found): The acting key is the active key of no identity.",
                 "enum": [
-                  "identity_not_found",
-                  "identity_required",
                   "key_without_identity"
                 ],
                 "type": "string"
@@ -559,24 +557,19 @@
       },
       "S3LsRequest": {
         "additionalProperties": false,
-        "description": "`s3 ls [--identity <NAME>]`.",
-        "properties": {
-          "identity": {
-            "description": "The identity whose buckets are listed, e.g. `acme` or `acme/agent`. Without it, the\nidentity whose active key is the acting key.",
-            "type": [
-              "string",
-              "null"
-            ]
-          }
-        },
+        "description": "`s3 ls` takes no field: the buckets are those of the acting identity's organization.",
         "type": "object",
         "x-korea-words": []
       },
       "S3LsResponse": {
-        "description": "The buckets of the identity.",
+        "description": "The buckets of the organization.",
         "properties": {
+          "organization": {
+            "description": "The organization whose buckets are listed, e.g. `acme`: the top-level part of the name of\nthe identity whose active key is the acting key.",
+            "type": "string"
+          },
           "buckets": {
-            "description": "The buckets in the order of their numbers; a destroyed one is a tombstone that holds only\nits name in the chain's history, and is not listed.",
+            "description": "The buckets in the order of their names, of every identity of the organization (XS-5); a\ndestroyed one is a tombstone that holds only its name in the chain's history, and the\nchain's index of an organization's buckets leaves it out.",
             "items": {
               "$ref": "#/components/schemas/S3Bucket"
             },
@@ -584,6 +577,7 @@
           }
         },
         "required": [
+          "organization",
           "buckets"
         ],
         "type": "object",
@@ -723,7 +717,7 @@
     }
   },
   "info": {
-    "description": "List the buckets of XS3 and show their state, replicas and keys.",
+    "description": "List the buckets of XS3, show their state, replicas and keys.",
     "title": "s3",
     "version": "0.1.0"
   },
@@ -739,7 +733,7 @@
               "examples": {
                 "the_keys_of_the_vault": {
                   "value": {
-                    "bucket": "vault.acme"
+                    "bucket": "xs3://vault.acme"
                   }
                 }
               },
@@ -828,7 +822,7 @@
               "examples": {
                 "the_replicas_of_docs": {
                   "value": {
-                    "bucket": "docs.acme"
+                    "bucket": "xs3://docs.acme"
                   }
                 }
               },
@@ -938,12 +932,12 @@
               "examples": {
                 "a_read_only_bucket": {
                   "value": {
-                    "bucket": "archive.acme"
+                    "bucket": "xs3://archive.acme"
                   }
                 },
                 "an_active_bucket": {
                   "value": {
-                    "bucket": "docs.acme"
+                    "bucket": "xs3://docs.acme"
                   }
                 }
               },
@@ -1132,17 +1126,12 @@
     },
     "/query/ls": {
       "post": {
-        "description": "The buckets of an identity, every page of them, in the order of the chain.",
+        "description": "The buckets of the organization of the identity the acting key is the active key of, every page of them, of any identity of the organization (`BucketsByOrganization`).",
         "operationId": "s3.query.ls",
         "requestBody": {
           "content": {
             "application/json": {
               "examples": {
-                "the_buckets_of_acme": {
-                  "value": {
-                    "identity": "acme"
-                  }
-                },
                 "the_buckets_of_the_acting_key": {
                   "value": {}
                 }
@@ -1159,45 +1148,20 @@
             "content": {
               "application/json": {
                 "examples": {
-                  "the_buckets_of_acme": {
-                    "value": {
-                      "buckets": [
-                        {
-                          "address": "docs.acme",
-                          "custody": "platform",
-                          "id": "1",
-                          "identity": "acme",
-                          "ref": "bdocsdocsdocsdocsdocsdocs",
-                          "require_tee": true,
-                          "stale": false,
-                          "state": "active"
-                        },
-                        {
-                          "address": "vault.acme",
-                          "custody": "owner",
-                          "id": "2",
-                          "identity": "acme",
-                          "ref": "bvaultvaultvaultvaultvaul",
-                          "require_tee": true,
-                          "stale": false,
-                          "state": "active"
-                        },
-                        {
-                          "address": "archive.acme",
-                          "custody": "platform",
-                          "id": "3",
-                          "identity": "acme",
-                          "ref": "boldoldoldoldoldoldoldold",
-                          "require_tee": true,
-                          "stale": false,
-                          "state": "read_only"
-                        }
-                      ]
-                    }
-                  },
                   "the_buckets_of_the_acting_key": {
                     "value": {
+                      "organization": "acme",
                       "buckets": [
+                        {
+                          "address": "archive.acme",
+                          "custody": "platform",
+                          "id": "3",
+                          "identity": "acme",
+                          "ref": "boldoldoldoldoldoldoldold",
+                          "require_tee": true,
+                          "stale": false,
+                          "state": "read_only"
+                        },
                         {
                           "address": "docs.acme",
                           "custody": "platform",
@@ -1209,6 +1173,16 @@
                           "state": "active"
                         },
                         {
+                          "address": "notes.acme",
+                          "custody": "platform",
+                          "id": "4",
+                          "identity": "acme/xyz",
+                          "ref": "bnotesnotesnotesnotesnote",
+                          "require_tee": true,
+                          "stale": false,
+                          "state": "new"
+                        },
+                        {
                           "address": "vault.acme",
                           "custody": "owner",
                           "id": "2",
@@ -1217,16 +1191,6 @@
                           "require_tee": true,
                           "stale": false,
                           "state": "active"
-                        },
-                        {
-                          "address": "archive.acme",
-                          "custody": "platform",
-                          "id": "3",
-                          "identity": "acme",
-                          "ref": "boldoldoldoldoldoldoldold",
-                          "require_tee": true,
-                          "stale": false,
-                          "state": "read_only"
                         }
                       ]
                     }
@@ -1250,12 +1214,12 @@
             "description": "Error response"
           }
         },
-        "summary": "List the buckets of an identity",
+        "summary": "List the buckets of the acting identity's organization",
         "tags": [
           "s3"
         ],
         "x-korea-audience": "person",
-        "x-korea-identity": "optional"
+        "x-korea-identity": "required"
       }
     }
   },
@@ -1265,7 +1229,7 @@
       "name": "bucket"
     },
     {
-      "description": "List the buckets of XS3 and show their state, replicas and keys.",
+      "description": "List the buckets of XS3, show their state, replicas and keys.",
       "name": "s3"
     }
   ]

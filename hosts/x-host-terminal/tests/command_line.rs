@@ -360,7 +360,7 @@ fn a_person_sees_the_plan_on_standard_error_and_consents() {
         "{printed:?}"
     );
     let response: Value = serde_json::from_str(&printed.standard_output).unwrap();
-    assert_eq!(response["id"], json!("3"));
+    assert_eq!(response["id"], json!("4"));
     assert_eq!(person.questions.borrow().as_slice(), ["Go ahead? [y/N] "]);
 }
 

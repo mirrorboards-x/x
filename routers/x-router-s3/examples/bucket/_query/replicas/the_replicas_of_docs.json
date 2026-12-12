@@ -1,6 +1,6 @@
 {
   "request": {
-    "bucket": "docs.acme"
+    "bucket": "xs3://docs.acme"
   },
   "response": {
     "replicas": [

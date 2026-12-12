@@ -192,7 +192,7 @@ async fn a_person_who_sees_the_plan_and_consents_creates_the_identity() {
         question.plan["name_price"],
         json!({"denom": "uakt", "amount": "5000000"})
     );
-    assert_eq!(created["id"], json!("3"));
+    assert_eq!(created["id"], json!("4"));
     let shown = flow
         .call(options(
             "identity.query.show",

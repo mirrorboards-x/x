@@ -13,10 +13,11 @@
 //! | `release` | the delegated key of `acme` that may create services (decision X-29): `alice` grants it `MsgCreateService` until revoked and an allowance of 5000000 uakt for its `MsgExec`, without a term; its account, created by the grant, holds nothing |
 //! | `acme` | identity 1, top level |
 //! | `bme` | no swap; `uakt` at a dollar |
-//! | `xs3` | the params of the genesis, and three buckets of `acme`, scripted (none in [`ExampleWorld::without_buckets`]): `docs.acme` (1, platform, led by one of its two voting replicas), `vault.acme` (2, owner, at epoch 2 with its two records and two wrapped keys, led by its one voting replica) and `archive.acme` (3, platform, read-only since [`ExampleWorld::ARCHIVE_READ_ONLY_SINCE`], its one replica retained through the grace period) |
+//! | `xs3` | the params of the genesis, and four buckets, scripted (none in [`ExampleWorld::without_buckets`]), three of `acme`: `docs.acme` (1, platform, led by one of its two voting replicas), `vault.acme` (2, owner, at epoch 2 with its two records and two wrapped keys, led by its one voting replica) and `archive.acme` (3, platform, read-only since [`ExampleWorld::ARCHIVE_READ_ONLY_SINCE`], its one replica retained through the grace period); and `notes.acme` (4, platform, of `acme/xyz`, with no leader yet) |
 //! | opening | the signer opens `vault.acme`: epoch 2 and 1, whose checks the records hold |
 //! | `acme:public` | service 1, kind `xmcp`, capabilities hash [`ExampleWorld::CAPABILITIES_HASH`] |
 //! | `globex` | identity 2, top level, of keys nobody holds here; offers `alice` its control key |
+//! | `acme/xyz` | identity 3, in the space of `acme`; its active key is held by nobody here |
 
 use std::rc::Rc;
 
@@ -145,6 +146,17 @@ impl ExampleWorld {
             &substitute_public_key("globex-active").address(),
         );
         aura.offer_control_key("globex", &alice, TransferMode::Rotate, None, None);
+        aura.add_owned_identity(
+            "acme/xyz",
+            "acme",
+            &substitute_public_key("xyz-active").address(),
+        );
+        if with_buckets {
+            xs3.script_bucket(
+                "acme/xyz",
+                bucket("notes", "bnotesnotesnotesnotesnote", Custody::Platform),
+            );
+        }
         let release = substitute_public_key(Self::DELEGATED_KEY).address();
         node.set_grant(&alice, &release, Self::DELEGATED_MESSAGE, None);
         node.set_allowance(

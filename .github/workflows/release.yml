@@ -49,7 +49,7 @@ jobs:
           ssh-keyscan github.com >> ~/.ssh/known_hosts
 
       - name: Check out x at the tag
-        uses: actions/checkout@v4
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           persist-credentials: false
           path: mirror/${{ env.X_PATH }}
@@ -108,7 +108,7 @@ jobs:
         run: tar --exclude=.git --exclude="$X_PATH/target" -czf "$RUNNER_TEMP/mirror.tar.gz" mirror
 
       - name: Hand the layout on
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: mirror-layout
           path: ${{ runner.temp }}/mirror.tar.gz
@@ -140,7 +140,7 @@ jobs:
       X_DIR: mirror/mirrorboards/mirrorboards-x/x
     steps:
       - name: Fetch the layout
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
         with:
           name: mirror-layout
           path: ${{ runner.temp }}/layout
@@ -156,20 +156,20 @@ jobs:
           rustc --version
 
       - name: Cache the Rust build
-        uses: Swatinem/rust-cache@v2
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           workspaces: ${{ env.X_DIR }}
           key: ${{ matrix.target }}
 
       - name: Install cargo-zigbuild
         if: matrix.zigbuild
-        uses: taiki-e/install-action@v2
+        uses: taiki-e/install-action@062d82859d20a0f57c83c675991076a8024f2d02 # v2.91.1
         with:
           tool: cargo-zigbuild
 
       - name: Install Zig
         if: matrix.zigbuild
-        uses: mlugg/setup-zig@v2
+        uses: mlugg/setup-zig@d1434d08867e3ee9daa34448df10607b98908d29 # v2.2.1
         with:
           version: 0.14.1
 
@@ -194,7 +194,7 @@ jobs:
           tar -czf "$RUNNER_TEMP/dist/$NAME.tar.gz" -C "$RUNNER_TEMP/dist" "$NAME"
 
       - name: Hand the archive on
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: x-${{ matrix.target }}
           path: ${{ runner.temp }}/dist/*.tar.gz
@@ -211,7 +211,7 @@ jobs:
       attestations: write
     steps:
       - name: Fetch the archives
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
         with:
           pattern: x-*
           path: dist
@@ -224,7 +224,7 @@ jobs:
           cat SHA256SUMS
 
       - name: Attest the provenance of the archives
-        uses: actions/attest-build-provenance@v2
+        uses: actions/attest-build-provenance@e8998f949152b193b063cb0ec769d69d929409be # v2.4.0
         with:
           subject-path: |
             dist/x-*.tar.gz

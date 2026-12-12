@@ -1,7 +1,18 @@
 {
   "request": {},
   "response": {
+    "organization": "acme",
     "buckets": [
+      {
+        "address": "archive.acme",
+        "custody": "platform",
+        "id": "3",
+        "identity": "acme",
+        "ref": "boldoldoldoldoldoldoldold",
+        "require_tee": true,
+        "stale": false,
+        "state": "read_only"
+      },
       {
         "address": "docs.acme",
         "custody": "platform",
@@ -13,6 +24,16 @@
         "state": "active"
       },
       {
+        "address": "notes.acme",
+        "custody": "platform",
+        "id": "4",
+        "identity": "acme/xyz",
+        "ref": "bnotesnotesnotesnotesnote",
+        "require_tee": true,
+        "stale": false,
+        "state": "new"
+      },
+      {
         "address": "vault.acme",
         "custody": "owner",
         "id": "2",
@@ -21,16 +42,6 @@
         "require_tee": true,
         "stale": false,
         "state": "active"
-      },
-      {
-        "address": "archive.acme",
-        "custody": "platform",
-        "id": "3",
-        "identity": "acme",
-        "ref": "boldoldoldoldoldoldoldold",
-        "require_tee": true,
-        "stale": false,
-        "state": "read_only"
       }
     ]
   }

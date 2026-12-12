@@ -40,7 +40,6 @@ use serde_json::{Value, json};
 use x_core::network::LOCALNET;
 use x_core::{CallContext, CallContextOptions, Cancellation, KeyLabel, NamedKey, Network};
 use x_ports::chain::identity::{IDENTITY_BY_NAME, IDENTITY_NOT_FOUND};
-use x_ports::chain::xs3::address::{BucketAddress, BucketRef};
 use x_ports::chain::xs3::{self, BucketRecord};
 use x_ports::chain::{AccountType, ChainError, Estimate, QueryMethod, RegisteredError, TxMessage};
 use x_ports::network::{
@@ -949,7 +948,7 @@ async fn a_transaction_is_signed_with_the_fee_given_sent_and_taken_by_a_block() 
         0,
         "the fee given is signed, never simulated again"
     );
-    assert_eq!(response.identity_id, 3);
+    assert_eq!(response.identity_id, 4);
     assert_eq!(submitted.height, 1201);
     assert_eq!(submitted.fee.amount.as_str(), "3750");
     let bob = substitute_public_key("bob").address();
@@ -1535,9 +1534,8 @@ async fn the_bucket_of_an_unknown_ref_is_bucket_not_found() {
     });
     let call = localnet_call(&world);
     let chain = call.ports.chain.reading();
-    let reference = BucketRef::parse(A_REF).unwrap();
 
-    let failure = xs3::bucket_of_ref(&chain, &reference).await.unwrap_err();
+    let failure = xs3::bucket_of_ref(&chain, A_REF).await.unwrap_err();
 
     assert_eq!(failure.code, "bucket_not_found");
     assert_eq!(failure.kind, x_core::ErrorKind::NotFound);
@@ -1549,7 +1547,7 @@ async fn the_bucket_of_an_unknown_ref_is_bucket_not_found() {
         A_REF
     );
     // As a read that may find nothing, the same refusal is no bucket.
-    assert_eq!(xs3::bucket_by_ref(&chain, &reference).await.unwrap(), None);
+    assert_eq!(xs3::bucket_by_ref(&chain, A_REF).await.unwrap(), None);
 }
 
 #[scenario]
@@ -1565,9 +1563,7 @@ async fn a_bucket_comes_with_its_stale_flag() {
     let call = localnet_call(&world);
     let chain = call.ports.chain.reading();
 
-    let record = xs3::bucket_of_ref(&chain, &BucketRef::parse(A_REF).unwrap())
-        .await
-        .unwrap();
+    let record = xs3::bucket_of_ref(&chain, A_REF).await.unwrap();
 
     assert_eq!(
         record,
@@ -1591,9 +1587,7 @@ async fn a_bucket_is_read_by_its_address_with_the_address_the_caller_wrote() {
     let call = localnet_call(&world);
     let chain = call.ports.chain.reading();
 
-    let record = xs3::bucket_by_address(&chain, &BucketAddress::parse("docs.acme").unwrap())
-        .await
-        .unwrap();
+    let record = xs3::bucket_by_address(&chain, "docs.acme").await.unwrap();
 
     assert_eq!(record.map(|record| record.bucket.id), Some(3));
     assert_eq!(
@@ -1647,7 +1641,7 @@ async fn a_refusal_that_is_no_absence_stays_a_refusal() {
     let call = localnet_call(&world);
     let chain = call.ports.chain.reading();
 
-    let found = xs3::bucket_by_ref(&chain, &BucketRef::parse(A_REF).unwrap()).await;
+    let found = xs3::bucket_by_ref(&chain, A_REF).await;
 
     let Err(ChainError::Refused(refusal)) = found else {
         panic!("{found:?}");
@@ -1657,9 +1651,7 @@ async fn a_refusal_that_is_no_absence_stays_a_refusal() {
         Some(&xs3::INVALID_BUCKET)
     );
     // `bucket_of_ref` is the Failure of it: not `bucket_not_found`.
-    let failure = xs3::bucket_of_ref(&chain, &BucketRef::parse(A_REF).unwrap())
-        .await
-        .unwrap_err();
+    let failure = xs3::bucket_of_ref(&chain, A_REF).await.unwrap_err();
     assert_eq!(failure.code, "chain_refused");
 }
 
@@ -1827,8 +1819,8 @@ async fn the_address_of_no_bucket_is_none_and_one_of_another_error_is_a_refusal(
     let call = localnet_call(&world);
     let chain = call.ports.chain.reading();
 
-    let none = xs3::bucket_by_address(&chain, &BucketAddress::parse("docs.acme").unwrap()).await;
-    let other = xs3::bucket_by_address(&chain, &BucketAddress::parse("logs.acme").unwrap()).await;
+    let none = xs3::bucket_by_address(&chain, "docs.acme").await;
+    let other = xs3::bucket_by_address(&chain, "logs.acme").await;
 
     assert_eq!(none.unwrap(), None);
     let Err(ChainError::Refused(refusal)) = other else {

@@ -8,8 +8,11 @@
 //!   ([`ERRORS`]); code 1 of every module is the SDK's own;
 //! - typed reads: a bucket by identifier, address, ref or lease with its `stale` flag
 //!   ([`BucketRecord`]), the buckets of an identity or an organization, replicas, epoch keys,
-//!   wrapped keys, the module's parameters and an organization's funds;
-//! - [`address`]: the text forms of a bucket, its address (XS-5) and its ref (XS-68).
+//!   wrapped keys, the module's parameters and an organization's funds.
+//!
+//! A bucket is read by the text of its address (XS-5) or of its ref (XS-68), as the chain takes
+//! them. The framework does not parse either: only the router `s3` depends on `xs3-format` (X-5),
+//! and its parsers (FORMAT.md §29) give the texts the readers below take.
 //!
 //! A read of one object gives `Ok(None)` when the chain answers that the object is not there, with
 //! the module's own error and not with a refusal of the SDK that another object could also be
@@ -20,7 +23,6 @@
 //! `EpochKey`, `EpochKeys` and `WrappedKeys` answer only for a bucket with custody `owner`; the
 //! chain refuses another with [`CUSTODY_MISMATCH`] (XS-54).
 
-pub mod address;
 pub mod failures;
 
 use aura_chain_sdk::aura::xs3::v1::{
@@ -38,7 +40,6 @@ use aura_chain_sdk::aura::xs3::v1::{
 use prost::Message;
 use x_core::{Address, Failure};
 
-use self::address::{BucketAddress, BucketRef};
 use self::failures::BUCKET_MISSING;
 use super::failures::NODE_ANSWER_UNREADABLE;
 use super::{ChainError, ChainRead, QueryMethod, RegisteredError};
@@ -247,10 +248,10 @@ pub async fn bucket(chain: &ChainRead, bucket_id: u64) -> Result<Option<BucketRe
 /// exist (XS-5).
 pub async fn bucket_by_address(
     chain: &ChainRead,
-    address: &BucketAddress,
+    address: &str,
 ) -> Result<Option<BucketRecord>, ChainError> {
     let request = QueryBucketByAddressRequest {
-        address: address.to_string(),
+        address: address.to_owned(),
     };
 
     read_one(chain, BUCKET_BY_ADDRESS, &request, &[BUCKET_NOT_FOUND])
@@ -262,10 +263,10 @@ pub async fn bucket_by_address(
 /// The bucket of a ref, a tombstone included.
 pub async fn bucket_by_ref(
     chain: &ChainRead,
-    reference: &BucketRef,
+    reference: &str,
 ) -> Result<Option<BucketRecord>, ChainError> {
     let request = QueryBucketByRefRequest {
-        r#ref: reference.to_string(),
+        r#ref: reference.to_owned(),
     };
 
     read_one(chain, BUCKET_BY_REF, &request, &[BUCKET_NOT_FOUND])
@@ -291,10 +292,7 @@ pub async fn bucket_by_lease(
 /// The bucket of a ref for a read that cannot go on without it, as the check of an envelope in a
 /// deployment plan reads it (X-67): `bucket_not_found` when the chain has none, any other
 /// refusal as `chain_refused`.
-pub async fn bucket_of_ref(
-    chain: &ChainRead,
-    reference: &BucketRef,
-) -> Result<BucketRecord, Failure> {
+pub async fn bucket_of_ref(chain: &ChainRead, reference: &str) -> Result<BucketRecord, Failure> {
     bucket_by_ref(chain, reference)
         .await
         .map_err(Failure::from)?

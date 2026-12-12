@@ -143,6 +143,15 @@ async fn by_alice<M: Message + Name>(
     send(world, signer, "alice", vec![TxMessage::of(message)]).await
 }
 
+/// The shape of a ref (XS-68): the letter `b` and 24 characters `a-z` and `2-7`.
+fn is_a_ref(text: &str) -> bool {
+    text.len() == 25
+        && text.starts_with('b')
+        && text[1..]
+            .bytes()
+            .all(|byte| byte.is_ascii_lowercase() || (b'2'..=b'7').contains(&byte))
+}
+
 /// The ref of XS-68 is what the SDK's `BucketRef` gives for the chain id, the bytes of the
 /// transaction and the identifier (vectors from `v1.BucketRef` of aura-chain-sdk 93434f43), and it
 /// differs with each of the three.
@@ -161,7 +170,7 @@ async fn a_ref_is_the_one_the_sdk_derives() {
         bucket_ref("aura-1", b"tx", 2),
     ];
     for (index, one) in refs.iter().enumerate() {
-        assert!(xs3::address::BucketRef::parse(one).is_ok(), "{one}");
+        assert!(is_a_ref(one), "{one}");
         assert!(!refs[..index].contains(one), "{one} repeats");
     }
 }
@@ -201,11 +210,7 @@ async fn the_hosting_account_creates_a_bucket_whose_name_is_unique_in_its_organi
         ("docs", 1, Custody::Platform as i32, true, 1, 1, 1)
     );
     assert_eq!(bucket.deposit, Some(coin("uakt", DEPOSIT)));
-    assert!(
-        xs3::address::BucketRef::parse(&bucket.r#ref).is_ok(),
-        "{}",
-        bucket.r#ref
-    );
+    assert!(is_a_ref(&bucket.r#ref), "{}", bucket.r#ref);
     assert_eq!(balance_of(&world, &hosting, "uakt"), before - DEPOSIT);
 
     // The name is taken in the organization, whichever identity of it asks.

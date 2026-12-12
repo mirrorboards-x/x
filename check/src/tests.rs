@@ -2038,17 +2038,24 @@ pub const TESTS: &[ListedTest] = &[
     },
     ListedTest {
         number: 30,
-        sentence: "Router `s3` czyta łańcuch i nic nie podpisuje: `ls` daje buckety tożsamości \
-                   (jej, albo tożsamości klucza działającego) z ich stanami i bez nagrobków, \
+        sentence: "Router `s3` czyta łańcuch i nic nie podpisuje: `ls` daje buckety organizacji \
+                   tożsamości klucza działającego, także tożsamości w jej przestrzeni, z ich \
+                   stanami i bez nagrobków, bez flagi tożsamości, \
                    `bucket show` stan (`new`, `active`, `read_only`, `deleted`, `destroyed`), \
                    lidera, repliki i początek stanu tylko do odczytu, a koniec karencji, czyli \
                    najpóźniejsze `retained_until`, tylko gdy żadna replika nie uczy się ani nie \
                    głosuje (XS-10); `bucket replicas` repliki, a `bucket keys` rekordy epok, \
                    znaczniki zawiniętych kluczy i rozjazd epok bucketu `owner` po ponownym \
-                   odczycie, inaczej `bucket_custody_not_owner`. Adres albo ref `<BUCKET>` zły \
-                   albo nieznany to `bucket_address_invalid`, `bucket_address_too_long`, \
-                   `bucket_ref_invalid` (z nazwaną postacią adresu i refu) albo \
-                   `bucket_not_found`, zanim cokolwiek zostanie podpisane. Co żaden łańcuch nie \
+                   odczycie, inaczej `bucket_custody_not_owner`. Bucket to `xs3://<bucket>` i tylko ta \
+                   postać: goły adres albo ref to `bucket_uri_invalid` z podpowiedzią (lead, \
+                   C40); zły albo nieznany adres, ref albo URI z kluczem to \
+                   `bucket_address_invalid` (`empty-target`, `bad-name`, `bad-organization`), \
+                   `bucket_address_too_long`, `bucket_ref_invalid` (`bad-ref`), \
+                   `bucket_uri_invalid` (`bad-scheme`, `bucket-uri-has-key`) albo \
+                   `bucket_not_found`, zanim cokolwiek zostanie podpisane. URI obiektu, od kroku \
+                   22, odrzuca `object_uri_invalid` (`no-key`, `bad-key`, `bad-query`, \
+                   `bad-version`). Powody zgadzają się z wektorami `references-v1` `xs3-format`, \
+                   także `repairs`, natywnie i jako WASM. Co żaden łańcuch nie \
                    daje (nazwa bucketu, która nie jest etykietą, ujemny czas albo wysokość, \
                    znacznik inny niż 16 bajtów, `key_check` inny niż 32) to \
                    `node_answer_unreadable`. Każdy przykład daje swoją odpowiedź.",
@@ -2057,15 +2064,15 @@ pub const TESTS: &[ListedTest] = &[
         places: &[
             Place::Scenario {
                 file: "routers/x-router-s3/tests/scenarios.rs",
-                name: "ls_gives_the_buckets_of_the_identity_with_their_states",
+                name: "ls_gives_the_buckets_of_the_organization_with_their_states",
             },
             Place::Scenario {
                 file: "routers/x-router-s3/tests/scenarios.rs",
-                name: "ls_without_an_identity_lists_those_of_the_acting_keys_identity",
+                name: "ls_lists_the_buckets_of_an_identity_in_the_space_of_the_organization_too",
             },
             Place::Scenario {
                 file: "routers/x-router-s3/tests/scenarios.rs",
-                name: "ls_of_an_unknown_identity_is_refused_and_of_one_without_buckets_is_empty",
+                name: "ls_refuses_a_key_of_no_identity_and_none_and_is_empty_without_buckets",
             },
             Place::Scenario {
                 file: "routers/x-router-s3/tests/scenarios.rs",
@@ -2090,6 +2097,46 @@ pub const TESTS: &[ListedTest] = &[
             Place::Scenario {
                 file: "routers/x-router-s3/tests/scenarios.rs",
                 name: "an_unknown_or_malformed_bucket_is_refused",
+            },
+            Place::Scenario {
+                file: "routers/x-router-s3/tests/scenarios.rs",
+                name: "a_bare_address_or_ref_is_refused_with_the_hint_that_names_the_form",
+            },
+            Place::Scenario {
+                file: "routers/x-router-s3/tests/scenarios.rs",
+                name: "a_bucket_uri_with_a_key_or_no_target_is_refused_before_the_chain_is_asked",
+            },
+            Place::Scenario {
+                file: "routers/x-router-s3/tests/scenarios.rs",
+                name: "an_xs3_uri_names_a_bucket_by_address_or_by_ref",
+            },
+            Place::Scenario {
+                file: "routers/x-router-s3/tests/scenarios.rs",
+                name: "the_refusal_of_a_long_address_says_what_the_spec_shows",
+            },
+            Place::Scenario {
+                file: "hosts/x-host-browser/tests/reference_vectors.rs",
+                name: "a_bucket_uri_of_the_vectors_is_read_and_the_bare_target_is_refused",
+            },
+            Place::Scenario {
+                file: "hosts/x-host-browser/tests/reference_vectors.rs",
+                name: "the_addresses_and_refs_of_the_vectors_are_read_and_refused_by_reason",
+            },
+            Place::Scenario {
+                file: "hosts/x-host-browser/tests/reference_vectors.rs",
+                name: "the_uri_of_a_version_is_written_from_the_typed_key_and_read_back",
+            },
+            Place::Scenario {
+                file: "hosts/x-host-browser/tests/reference_vectors.rs",
+                name: "a_key_typed_with_a_space_or_a_non_ascii_letter_is_written_in_the_one_form",
+            },
+            Place::Scenario {
+                file: "hosts/x-host-browser/tests/reference_vectors.rs",
+                name: "a_uri_the_vectors_refuse_is_refused_for_its_first_failing_step",
+            },
+            Place::Scenario {
+                file: "hosts/x-host-browser/tests/reference_vectors.rs",
+                name: "the_repairs_of_a_uri_with_several_faults_show_each_fault_in_its_order",
             },
             Place::Scenario {
                 file: "routers/x-router-s3/tests/scenarios.rs",
