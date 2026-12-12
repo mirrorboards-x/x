@@ -13,6 +13,8 @@ mod randomness;
 
 pub use clock::SystemClock;
 pub use connection::{SystemConnection, SystemConnectionOptions};
-pub use files::SystemFiles;
+#[doc(hidden)]
+pub use files::{PartStore, StdPartStore};
+pub use files::{SYNC_EVERY_BYTES, SystemFiles};
 pub use network::{SystemNetwork, SystemNetworkOptions};
 pub use randomness::SystemRandomness;

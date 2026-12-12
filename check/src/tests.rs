@@ -1034,7 +1034,44 @@ pub const TESTS: &[ListedTest] = &[
                    podana (`..`, ścieżka względna, `*` i `~` jako część nazwy, nazwa 255 bajtów), \
                    dowiązanie przy odczycie jest śledzone, a przy zapisie zastępowane, FIFO nie \
                    blokuje odczytu, a cel inny niż zwykły plik albo tylko do odczytu jest \
-                   odmową; port wywołania kończy się z wywołaniem (`call_ended`, `cancelled`) \
+                   odmową; odczyt od przesunięcia jest końcem pełnego odczytu w pełnych \
+                   kawałkach od przesunięcia, przesunięcie za końcem to odmowa \
+                   `file_offset_invalid`, a dowiązanie odczyt śledzi; `stat` nie rozwiązuje \
+                   dowiązań (rodzaj „inne”, także dla dowiązania do niczego), podaje rodzaj, \
+                   rozmiar pliku i czas zmiany, który przy ponownym zapisie rośnie; lista jest \
+                   posortowana bajtowo po nazwie, nie schodzi w głąb i daje dla każdego wpisu \
+                   to, co `stat`; FIFO jest odmową także w odczycie od przesunięcia i jako plik \
+                   częściowy, a dowiązanie jako plik częściowy nie jest przepisywane; \
+                   `write_from` ucina plik częściowy do przesunięcia i dopisuje kawałki, każdy \
+                   zapisany przed prośbą o następny, a przesunięcie za końcem to odmowa przed \
+                   pierwszym kawałkiem; port utrwala zapis (`fsync`) co najwyżej co 8 MiB, po \
+                   cięciu i na końcu wywołania, także nieudanego, a nie po każdym kawałku (kawałek \
+                   przekraczający granicę jest dzielony na niej), co system liczy przez \
+                   magazyn zapisów (`PartStore`, `SYNC_EVERY_BYTES`); cel tylko do odczytu jest \
+                   odmową `file_access_denied` przed pierwszym bajtem; nieudane utrwalenie \
+                   cięcia nadal zgłasza zmieniony plik; część prywatnego celu nie \
+                   jest czytelna dla innych od chwili powstania, a cel po `promote` ma prawa \
+                   starego celu; plik z drugim twardym dowiązaniem albo dowiązanie symboliczne \
+                   jako plik częściowy to `file_not_regular`; zapis porzucony w trakcie \
+                   otwarcia albo zapisu kawałka zgłasza największy rozmiar, jaki plik może mieć, \
+                   a następny `write_from` i `promote` na tym pliku, jakkolwiek zapisaną jego \
+                   ścieżką, czekają na zapis w toku (blokada po urządzeniu i i-węźle); \
+                   `promote` otwiera plik częściowy bez śledzenia dowiązań, sprawdza jego \
+                   rodzaj na uchwycie, utrwala go i dopiero zmienia nazwę, więc cel jest tym \
+                   samym plikiem (i-węzłem) co część; cel o nazwie jak część, w dowolnej \
+                   wielkości liter, jest odmową; `write_from` i `promote` przyjmują tylko `<cel>.x-part` w katalogu \
+                   celu, nigdy sam cel ani plik innego celu, innego katalogu czy z inną \
+                   końcówką (`file_path_invalid`, bez prośby o kawałek); `promote` zmienia nazwę \
+                   pliku częściowego na cel atomowo: cel jest stary albo nowy w całości w \
+                   każdej chwili, której przygląda się obserwator, a plik częściowy znika; oba \
+                   zgłaszają `file_written` (`write_from` ze ścieżką pliku częściowego i jego \
+                   rozmiarem także po przerwanym zapisie, `promote` ze ścieżką celu), a zestaw \
+                   odrzuca port, który przesuwa odczyt o pełne kawałki pliku zamiast od \
+                   przesunięcia, przyjmuje przesunięcie za końcem, sortuje bez względu na wielkość \
+                   liter, schodzi w głąb, nie podaje rozmiaru ani czasu, rozwiązuje dowiązania, \
+                   nie ucina, trzyma kawałki w pamięci, dopełnia lukę zerami, przyjmuje każdą \
+                   ścieżkę, kopiuje cel w miejscu, zostawia plik częściowy albo nie zgłasza \
+                   skutku; port wywołania kończy się z wywołaniem (`call_ended`, `cancelled`) \
                    i zgłasza skutek do wywołania; host bez portu (przeglądarka do XS3 1b, O-9) \
                    daje w jego miejscu odmowę `port_unavailable` z nazwą portu i hosta, zanim \
                    cokolwiek zostanie pobrane lub zapisane (ta odmowa nie przechodzi zestawu: \
@@ -1073,6 +1110,14 @@ pub const TESTS: &[ListedTest] = &[
             Place::Scenario {
                 file: "framework/x-ports/tests/files.rs",
                 name: "a_write_of_a_cancelled_call_changes_nothing",
+            },
+            Place::Scenario {
+                file: "framework/x-ports/tests/files.rs",
+                name: "a_call_reads_from_an_offset_stats_lists_and_resumes_a_part_file",
+            },
+            Place::Scenario {
+                file: "framework/x-ports/tests/files.rs",
+                name: "the_ranges_and_the_part_calls_of_an_ended_or_cancelled_call_change_nothing",
             },
             Place::Test {
                 file: "ports/x-ports-system/tests/files.rs",
@@ -1145,6 +1190,82 @@ pub const TESTS: &[ListedTest] = &[
             Place::Test {
                 file: "ports/x-ports-system/tests/files.rs",
                 name: "a_write_dropped_after_any_poll_is_the_old_target_or_the_whole_new_one",
+            },
+            Place::Test {
+                file: "ports/x-ports-system/tests/files.rs",
+                name: "a_fifo_is_refused_by_a_read_from_an_offset_and_as_a_part_file",
+            },
+            Place::Test {
+                file: "ports/x-ports-system/tests/files.rs",
+                name: "a_link_as_the_part_file_is_refused_and_not_written_through",
+            },
+            Place::Test {
+                file: "ports/x-ports-system/tests/files.rs",
+                name: "a_read_from_an_offset_follows_a_link",
+            },
+            Place::Test {
+                file: "ports/x-ports-system/tests/files.rs",
+                name: "a_list_gives_a_link_as_other_and_refuses_a_name_that_is_no_utf8",
+            },
+            Place::Test {
+                file: "ports/x-ports-system/tests/files.rs",
+                name: "a_promotion_over_a_read_only_target_is_file_access_denied_and_both_stay",
+            },
+            Place::Test {
+                file: "ports/x-ports-system/tests/files.rs",
+                name: "a_write_from_syncs_every_8_mib_and_at_the_end_not_every_chunk",
+            },
+            Place::Test {
+                file: "ports/x-ports-system/tests/files.rs",
+                name: "a_promote_syncs_the_part_and_only_then_renames_it",
+            },
+            Place::Test {
+                file: "ports/x-ports-system/tests/files.rs",
+                name: "a_promotion_gives_the_target_the_very_file_of_the_part",
+            },
+            Place::Test {
+                file: "ports/x-ports-system/tests/files.rs",
+                name: "the_part_of_a_private_target_is_never_readable_by_others",
+            },
+            Place::Test {
+                file: "ports/x-ports-system/tests/files.rs",
+                name: "a_hard_link_as_the_part_file_is_refused_and_the_other_file_is_not_written",
+            },
+            Place::Test {
+                file: "ports/x-ports-system/tests/files.rs",
+                name: "a_link_that_appears_before_the_open_is_file_not_regular",
+            },
+            Place::Test {
+                file: "ports/x-ports-system/tests/files.rs",
+                name: "a_write_from_dropped_while_it_opens_reports_a_part_it_may_have_made",
+            },
+            Place::Test {
+                file: "ports/x-ports-system/tests/files.rs",
+                name: "a_write_from_dropped_with_a_store_in_flight_reports_the_most_the_part_may_hold",
+            },
+            Place::Test {
+                file: "ports/x-ports-system/tests/files.rs",
+                name: "a_new_write_from_or_a_promote_waits_for_a_store_in_flight",
+            },
+            Place::Test {
+                file: "ports/x-ports-system/tests/files.rs",
+                name: "a_cut_whose_sync_fails_still_reports_the_part_it_changed",
+            },
+            Place::Test {
+                file: "ports/x-ports-system/tests/files.rs",
+                name: "a_write_from_for_a_read_only_target_is_file_access_denied_before_a_byte",
+            },
+            Place::Test {
+                file: "ports/x-ports-system/tests/files.rs",
+                name: "a_chunk_that_crosses_the_bound_is_split_so_a_sync_comes_at_exactly_8_mib",
+            },
+            Place::Test {
+                file: "ports/x-ports-system/tests/files.rs",
+                name: "two_spellings_of_one_part_share_the_lock_of_a_store_in_flight",
+            },
+            Place::Test {
+                file: "ports/x-ports-system/tests/files.rs",
+                name: "a_directory_or_a_fifo_as_the_part_is_not_promoted",
             },
         ],
     },

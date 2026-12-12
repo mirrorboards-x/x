@@ -27,7 +27,7 @@ use x_flow::{
     CallFlow, CallOptions, Consent, ConsentAnswer, PersonAtHost, example_calls, run_example,
 };
 use x_ports::files::effects::report_file_written;
-use x_ports::files::{FileChunks, FileWritten, Files, FilesRead};
+use x_ports::files::{FileChunks, FileEntry, FileStat, FileWritten, Files, FilesRead};
 use x_ports::port_set::SimplePorts;
 use x_ports_substitute::{ExampleWorld, SubstituteFiles};
 use x_scenario::scenario;
@@ -397,6 +397,18 @@ impl FilesRead for GatedFiles {
     async fn read(&self, path: &str) -> Result<FileChunks, Failure> {
         self.store.read(path).await
     }
+
+    async fn read_from(&self, path: &str, offset: u64) -> Result<FileChunks, Failure> {
+        self.store.read_from(path, offset).await
+    }
+
+    async fn stat(&self, path: &str) -> Result<FileStat, Failure> {
+        self.store.stat(path).await
+    }
+
+    async fn list(&self, directory: &str) -> Result<Vec<FileEntry>, Failure> {
+        self.store.list(directory).await
+    }
 }
 
 #[async_trait(?Send)]
@@ -426,6 +438,25 @@ impl Files for GatedFiles {
         Ok(FileWritten {
             bytes: bytes.len() as u64,
         })
+    }
+
+    async fn write_from(
+        &self,
+        context: &CallContext,
+        part: &str,
+        offset: u64,
+        chunks: FileChunks,
+    ) -> Result<FileWritten, Failure> {
+        self.store.write_from(context, part, offset, chunks).await
+    }
+
+    async fn promote(
+        &self,
+        context: &CallContext,
+        part: &str,
+        target: &str,
+    ) -> Result<FileWritten, Failure> {
+        self.store.promote(context, part, target).await
     }
 }
 

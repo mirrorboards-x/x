@@ -1,8 +1,10 @@
 //! The files port: a stream of bytes out of a file and into a file, a chunk at a time, so a whole
 //! file never sits in memory (decisions X-34 and XS-44 of `xs3-spec`).
 //!
-//! It comes in two interfaces (decision X-7). [`FilesRead`] reads a file in chunks; queries get
-//! it. [`Files`] extends it with writing a file from chunks, which only a command gets.
+//! It comes in two interfaces (decision X-7). [`FilesRead`] reads a file in chunks, from an
+//! offset too, and tells what a path is ([`FilesRead::stat`]) and what a directory holds
+//! ([`FilesRead::list`]); queries get it. [`Files`] extends it with writing a file from chunks and
+//! with the part file of a download or an upload that is resumed; only a command gets it.
 //!
 //! A path is a plain string, given to the host's file system as it is and never interpreted by
 //! the port: no `~`, no glob, no environment variable. Which paths it may name, and what the host
@@ -30,6 +32,20 @@
 //!   attributes (the terminal's implementation says what it keeps).
 //! - A write reports its effect ([`effects`]) once the target changed, never before. `bytes` is
 //!   a JSON number, so a file of 2^53 bytes or more is out of what an effect says exactly.
+//! - A read from an offset gives the tail of the file in the same chunks as a read: every one but
+//!   the last of exactly [`CHUNK_BYTES`] bytes, counted from the offset. An offset past the end
+//!   is `file_offset_invalid` before the stream; the end itself gives no chunk.
+//! - A stat looks at the path and does not follow a link: it tells the kind ([`FileKind`]), the
+//!   size of a file (0 for anything else) and the time of its last change. A list tells the same
+//!   of each entry of a directory, one level, sorted bytewise by name; what lies deeper is the
+//!   router's to list.
+//! - A part file is the way to a file that arrives in pieces over many calls. It is named
+//!   `<target>.x-part` in the target's directory ([`part_of`]); `write_from` and `promote` take
+//!   no other path, and never the target itself. `write_from` cuts the part to an offset (no
+//!   further than its end), appends the chunks and makes each one durable before it asks for the
+//!   next, so after a break the part is a whole prefix of what the call was handed. `promote`
+//!   renames the part onto the target in one step. Which part is left, and from where to go on,
+//!   is the router's to know; the port keeps no state between calls.
 //!
 //! A router never gets the host's port. It gets the files port of its call, [`CallFilesRead`]
 //! and [`CallFiles`], which the port set builds for the call
@@ -44,7 +60,10 @@
 
 pub mod effects;
 pub mod failures;
+mod parts;
 pub mod unavailable_files;
+
+pub use parts::{PART_SUFFIX, checked_part, checked_promotion, part_of};
 
 use std::pin::Pin;
 use std::rc::Rc;
@@ -54,6 +73,7 @@ use futures::Stream;
 use futures::stream::{self, StreamExt as _};
 use x_core::{CallContext, Failure};
 
+use crate::clock::UnixTime;
 use crate::port_set::BoundCall;
 
 /// The largest chunk a read gives, in bytes: 64 KiB, the fragment of XS3's encryption (XS-44).
@@ -70,6 +90,37 @@ pub struct FileWritten {
     pub bytes: u64,
 }
 
+/// What a path is, as a stat finds it without following a link.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FileKind {
+    /// A regular file.
+    File,
+    /// A directory.
+    Directory,
+    /// Anything else: a link, a FIFO, a socket, a device.
+    Other,
+}
+
+/// What a stat tells of a path.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct FileStat {
+    pub kind: FileKind,
+    /// The bytes of a file; 0 for a directory and for anything else, whatever the host's file
+    /// system says of their own size.
+    pub size: u64,
+    /// The time of the last change of the file's content (or of the directory's entries), in
+    /// the file system's own resolution.
+    pub modified: UnixTime,
+}
+
+/// An entry of a directory listing: its name there, and what a stat of it tells.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FileEntry {
+    /// The name alone, no path; never `.` or `..`.
+    pub name: String,
+    pub stat: FileStat,
+}
+
 #[async_trait(?Send)]
 pub trait FilesRead {
     /// Opens `path` and gives its bytes in chunks. A missing file is `file_not_found` and one
@@ -77,6 +128,23 @@ pub trait FilesRead {
     /// while it runs ends the stream with `file_read_failed`. A link is followed. The stream
     /// holds the file until it is dropped.
     async fn read(&self, path: &str) -> Result<FileChunks, Failure>;
+
+    /// The tail of a file from `offset`, in chunks as [`FilesRead::read`] gives them, counted
+    /// from the offset: all of exactly [`CHUNK_BYTES`] bytes but the last. The same refusals
+    /// before the stream, and an `offset` past the end of the file is `file_offset_invalid`; at
+    /// the end it gives no chunk. The size is taken from the open file, so what is refused is
+    /// what the file held when it was opened.
+    async fn read_from(&self, path: &str, offset: u64) -> Result<FileChunks, Failure>;
+
+    /// What `path` is, a link not followed: `file_not_found` for a path with nothing, and for a
+    /// link its own kind, [`FileKind::Other`], whatever it points at or if it points at nothing.
+    async fn stat(&self, path: &str) -> Result<FileStat, Failure>;
+
+    /// The entries of the directory `directory`, one level and sorted bytewise by name, each as
+    /// a stat of it tells (a link is itself). `file_not_found` for a missing directory and
+    /// `file_path_invalid` for a path that is a file; an entry whose name is no UTF-8 is
+    /// `file_read_failed`, as a name no path of this port can give.
+    async fn list(&self, directory: &str) -> Result<Vec<FileEntry>, Failure>;
 }
 
 #[async_trait(?Send)]
@@ -91,6 +159,53 @@ pub trait Files: FilesRead {
         context: &CallContext,
         path: &str,
         chunks: FileChunks,
+    ) -> Result<FileWritten, Failure>;
+
+    /// Cuts the part file `part` to `offset` bytes and appends the bytes of `chunks`; a part
+    /// that is not there is made when `offset` is 0, and one that is there takes the mode of
+    /// the target (`part` without the suffix) if that is a regular file. `part` is
+    /// `<target>.x-part` ([`part_of`]) and no other path, else `file_path_invalid`; an `offset`
+    /// past the end of the part is `file_offset_invalid`, and a part that is no regular file
+    /// (a link, a file with another hard link) `file_not_regular`, both before a chunk is asked
+    /// for. Each chunk is stored before the next is asked for; the port makes what it stored
+    /// durable (`fsync`) at least every 8 MiB and at the end of the call, also one that ends in a
+    /// failure or a cancellation, and after a cut; a chunk that crosses a multiple of that bound
+    /// is stored in pieces, so no more than the bound is ever not durable. A target that is a
+    /// regular file without the owner's write permission is `file_access_denied` before the part
+    /// is made. A source that fails and a cancellation leave
+    /// the chunks stored so far. A drop leaves the chunk being stored whole or not at all, and
+    /// a later call on the same part, by whatever spelling of its path, waits for it, so nothing
+    /// lands after that call has begun.
+    /// After a crash without `fsync` the tail of the part may hold zeros or old blocks: only a
+    /// read of the whole file tells that it is right. Reports [`effects::FILE_WRITTEN`] for
+    /// `part` with its size when the part changed (made, cut, appended to), also when the write
+    /// ended early, and nothing when it changed nothing. A call dropped while the part is being
+    /// opened or a chunk stored reports the most the part may hold. `bytes` is the size of the
+    /// part after.
+    async fn write_from(
+        &self,
+        context: &CallContext,
+        part: &str,
+        offset: u64,
+        chunks: FileChunks,
+    ) -> Result<FileWritten, Failure>;
+
+    /// Puts the part file `part` in the place of `target` in one step: the part is opened
+    /// without following a link and looked at on the handle, takes the mode of the target if
+    /// that is a regular file (so what was private stays private), is made durable (`fsync`)
+    /// and then renamed, so after a crash the target is its old file or the part whole, and the
+    /// part may still be there. `part` is `<target>.x-part` exactly ([`part_of`]), else
+    /// `file_path_invalid`; so is a target named like a part, in any case. A missing part is
+    /// `file_not_found`, a part that is no regular file, and a target that is a directory or a
+    /// special file, `file_not_regular`, a target without the owner's write permission
+    /// `file_access_denied`; a link as target is replaced. The target is the part's own file
+    /// (the same inode). Waits for a store in flight on the part. Reports
+    /// [`effects::FILE_WRITTEN`] for `target` once it is in place; `bytes` is its size.
+    async fn promote(
+        &self,
+        context: &CallContext,
+        part: &str,
+        target: &str,
     ) -> Result<FileWritten, Failure>;
 }
 
@@ -118,6 +233,49 @@ impl CallFilesRead {
             .context()
             .until_cancelled(self.files.read(path))
             .await?;
+
+        Ok(self.ending_with_the_call(chunks))
+    }
+
+    /// The chunks of a file from `offset` ([`FilesRead::read_from`]), ending with the call as
+    /// those of [`CallFilesRead::read`] do.
+    pub async fn read_from(&self, path: &str, offset: u64) -> Result<FileChunks, Failure> {
+        self.call.refuse_an_ended_call()?;
+
+        let chunks = self
+            .call
+            .context()
+            .until_cancelled(self.files.read_from(path, offset))
+            .await?;
+
+        Ok(self.ending_with_the_call(chunks))
+    }
+
+    /// What `path` is ([`FilesRead::stat`]): `call_ended` once the call ended and `cancelled` as
+    /// soon as it is cancelled.
+    pub async fn stat(&self, path: &str) -> Result<FileStat, Failure> {
+        self.call.refuse_an_ended_call()?;
+
+        self.call
+            .context()
+            .until_cancelled(self.files.stat(path))
+            .await
+    }
+
+    /// The entries of a directory ([`FilesRead::list`]): `call_ended` once the call ended and
+    /// `cancelled` as soon as it is cancelled.
+    pub async fn list(&self, directory: &str) -> Result<Vec<FileEntry>, Failure> {
+        self.call.refuse_an_ended_call()?;
+
+        self.call
+            .context()
+            .until_cancelled(self.files.list(directory))
+            .await
+    }
+
+    /// `chunks` as a stream that ends with the call: each chunk is checked first, so a stream
+    /// that outlives its call gives `call_ended` and no more bytes.
+    fn ending_with_the_call(&self, chunks: FileChunks) -> FileChunks {
         let call = self.call.clone();
 
         let ending_with_the_call = stream::unfold(Some(chunks), move |chunks| {
@@ -140,7 +298,7 @@ impl CallFilesRead {
             }
         });
 
-        Ok(Box::pin(ending_with_the_call))
+        Box::pin(ending_with_the_call)
     }
 }
 
@@ -170,5 +328,31 @@ impl CallFiles {
         call.refuse_an_ended_call()?;
 
         self.files.write(call.context(), path, chunks).await
+    }
+
+    /// Writes into a part file from an offset ([`Files::write_from`]) with the call's context,
+    /// which gets its effect: `call_ended` once the call ended, before anything is read from
+    /// `chunks` or written.
+    pub async fn write_from(
+        &self,
+        part: &str,
+        offset: u64,
+        chunks: FileChunks,
+    ) -> Result<FileWritten, Failure> {
+        let call = &self.read.call;
+        call.refuse_an_ended_call()?;
+
+        self.files
+            .write_from(call.context(), part, offset, chunks)
+            .await
+    }
+
+    /// Puts a part file in its target's place ([`Files::promote`]) with the call's context,
+    /// which gets its effect: `call_ended` once the call ended, before anything changes.
+    pub async fn promote(&self, part: &str, target: &str) -> Result<FileWritten, Failure> {
+        let call = &self.read.call;
+        call.refuse_an_ended_call()?;
+
+        self.files.promote(call.context(), part, target).await
     }
 }

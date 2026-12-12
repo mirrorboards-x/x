@@ -11,6 +11,12 @@
 //! reached it, so a port that keeps the file in memory until it has all of it is refused. The
 //! chunks of a read are all of exactly [`CHUNK_BYTES`] bytes but the last.
 //!
+//! The ranges of a file (`read_from`, `stat`, `list`) and its part file (`write_from`, `promote`)
+//! are checked on every implementation too. A directory, a link and the clock of the storage come
+//! through [`FilesUnderTest`], since no path of the port makes them. `write_from` is checked for
+//! what it has stored at each ask for a chunk: each chunk is durable before the next is asked
+//! for. `promote` is looked at from outside while it runs, so a copy in place shows.
+//!
 //! The refusal in the place of a port (decision X-6) is no implementation of this port to run it
 //! on: its checks are in `x-ports`, in `tests/files.rs`.
 
@@ -23,9 +29,14 @@ use std::task::{Context, Poll, Waker};
 use futures::future::join;
 use futures::stream::{self, StreamExt as _};
 use x_core::{CallContext, CallContextOptions, Cancellation, Failure};
+use x_ports::clock::UnixTime;
 use x_ports::files::effects::FILE_WRITTEN;
-use x_ports::files::failures::{FILE_NOT_FOUND, FILE_PATH_INVALID};
-use x_ports::files::{CHUNK_BYTES, FileChunks, FileWritten, Files};
+use x_ports::files::failures::{
+    FILE_NOT_FOUND, FILE_NOT_REGULAR, FILE_OFFSET_INVALID, FILE_PATH_INVALID,
+};
+use x_ports::files::{
+    CHUNK_BYTES, FileChunks, FileEntry, FileKind, FileWritten, Files, PART_SUFFIX, part_of,
+};
 
 use crate::promises::{Broken, PortNotConforming, Suite, expect, expect_equal};
 
@@ -57,6 +68,23 @@ pub trait FilesUnderTest {
 
     /// What the storage of the latest port holds now.
     fn storage(&mut self) -> Storage;
+
+    /// The path of the file `name` in the directory `directory`, a path of this storage.
+    fn path_in(&mut self, directory: &str, name: &str) -> String;
+
+    /// Makes an empty directory at `path`, a path of this storage whose directory is there.
+    fn make_directory(&mut self, path: &str);
+
+    /// Makes a link at `path`, a path of this storage whose directory is there, to the path
+    /// `target`, which need not name anything.
+    fn make_link(&mut self, path: &str, target: &str);
+
+    /// The time of the storage's own clock now, as a file's `modified` is told by it.
+    fn now(&mut self) -> UnixTime;
+
+    /// Lets the storage's clock go on by so much that a file written after and a file written
+    /// before differ in their `modified`.
+    fn pass_time(&mut self);
 }
 
 /// Checks every promise of the files port.
@@ -114,6 +142,43 @@ pub async fn check_files(under_test: &mut dyn FilesUnderTest) -> Result<(), Port
     suite.record(
         "an_invalid_path_is_refused",
         an_invalid_path_is_refused(under_test).await,
+    );
+    suite.record(
+        "a_read_from_an_offset_is_the_tail_of_a_full_read_in_full_chunks",
+        a_read_from_an_offset_is_the_tail_of_a_full_read_in_full_chunks(under_test).await,
+    );
+    suite.record(
+        "an_offset_past_the_end_of_a_read_is_refused",
+        an_offset_past_the_end_of_a_read_is_refused(under_test).await,
+    );
+    suite.record(
+        "a_stat_tells_the_kind_the_size_and_the_time_and_follows_no_link",
+        a_stat_tells_the_kind_the_size_and_the_time_and_follows_no_link(under_test).await,
+    );
+    suite.record(
+        "a_list_is_sorted_bytewise_and_not_recursive_with_kind_size_and_time",
+        a_list_is_sorted_bytewise_and_not_recursive_with_kind_size_and_time(under_test).await,
+    );
+    suite.record(
+        "a_write_from_truncates_to_the_offset_and_appends_the_chunks_as_they_are_pulled",
+        a_write_from_truncates_to_the_offset_and_appends_the_chunks_as_they_are_pulled(under_test)
+            .await,
+    );
+    suite.record(
+        "a_write_from_past_the_end_of_the_part_is_refused",
+        a_write_from_past_the_end_of_the_part_is_refused(under_test).await,
+    );
+    suite.record(
+        "a_write_from_that_ends_early_keeps_the_chunks_it_stored",
+        a_write_from_that_ends_early_keeps_the_chunks_it_stored(under_test).await,
+    );
+    suite.record(
+        "write_from_and_promote_refuse_any_path_that_is_not_a_part_of_its_target",
+        write_from_and_promote_refuse_any_path_that_is_not_a_part_of_its_target(under_test).await,
+    );
+    suite.record(
+        "a_promote_puts_the_part_in_the_place_of_the_target_whole_or_not_at_all",
+        a_promote_puts_the_part_in_the_place_of_the_target_whole_or_not_at_all(under_test).await,
     );
 
     suite.end()
@@ -792,7 +857,795 @@ pub async fn an_invalid_path_is_refused(under_test: &mut dyn FilesUnderTest) -> 
         expect_equal("the effects", context.effects_as_json(), Vec::new())?;
     }
 
+    for path in ["", "with\0a nul"] {
+        expect_code(
+            &format!("a stat of {path:?}"),
+            files.stat(path).await,
+            FILE_PATH_INVALID.code,
+        )?;
+        expect_code(
+            &format!("a list of {path:?}"),
+            files.list(path).await,
+            FILE_PATH_INVALID.code,
+        )?;
+        expect_code(
+            &format!("a read from an offset of {path:?}"),
+            files.read_from(path, 0).await.map(|_| ()),
+            FILE_PATH_INVALID.code,
+        )?;
+
+        let (context, _) = new_context();
+        let (chunks, pulled) = source_of(b"bytes".to_vec(), 5);
+        expect_code(
+            &format!("a write from an offset to {path:?}"),
+            files.write_from(&context, path, 0, chunks).await,
+            FILE_PATH_INVALID.code,
+        )?;
+        expect_equal("the chunks asked for", pulled.get(), 0)?;
+        expect_code(
+            &format!("a promotion of {path:?}"),
+            files.promote(&context, path, path).await,
+            FILE_PATH_INVALID.code,
+        )?;
+        expect_equal("the effects", context.effects_as_json(), Vec::new())?;
+    }
+
     expect_equal("the files in storage", under_test.storage()(), Vec::new())
+}
+
+/// Writes `bytes` to `part` from `offset`, in chunks of `chunk_bytes`, with what it reported.
+async fn write_part(
+    files: &dyn Files,
+    part: &str,
+    offset: u64,
+    bytes: Vec<u8>,
+    chunk_bytes: usize,
+) -> Result<(FileWritten, Vec<serde_json::Value>), Failure> {
+    let (context, _) = new_context();
+    let (chunks, _) = source_of(bytes, chunk_bytes);
+    let written = files.write_from(&context, part, offset, chunks).await?;
+
+    Ok((written, context.effects_as_json()))
+}
+
+/// An empty directory called `name` in the storage, and its path.
+fn directory_called(under_test: &mut dyn FilesUnderTest, name: &str) -> String {
+    let path = under_test.path(name);
+    under_test.make_directory(&path);
+
+    path
+}
+
+/// A link called `name` in the storage to `target`, and its path.
+fn link_called(under_test: &mut dyn FilesUnderTest, name: &str, target: &str) -> String {
+    let path = under_test.path(name);
+    under_test.make_link(&path, target);
+
+    path
+}
+
+/// The size of the entry called `name` in storage, if there is one.
+fn size_in(storage: &Storage, name: &str) -> Option<u64> {
+    storage()
+        .into_iter()
+        .find(|(stored, _)| stored == name)
+        .map(|(_, size)| size)
+}
+
+/// The effect `file_written` of `path`, now `bytes` long.
+fn file_written(path: &str, bytes: u64) -> serde_json::Value {
+    serde_json::json!({"kind": FILE_WRITTEN.kind, "path": path, "bytes": bytes})
+}
+
+/// The lengths of the chunks a stream gives, and its bytes.
+async fn lengths_and_bytes(mut chunks: FileChunks) -> Result<(Vec<usize>, Vec<u8>), Broken> {
+    let mut lengths = Vec::new();
+    let mut bytes = Vec::new();
+    while let Some(chunk) = chunks.next().await {
+        let chunk = chunk?;
+        lengths.push(chunk.len());
+        bytes.extend_from_slice(&chunk);
+    }
+
+    Ok((lengths, bytes))
+}
+
+/// A read from an offset is the tail of a full read, cut in full chunks from the offset on, not
+/// from the start of the file.
+pub async fn a_read_from_an_offset_is_the_tail_of_a_full_read_in_full_chunks(
+    under_test: &mut dyn FilesUnderTest,
+) -> Result<(), Broken> {
+    let files = under_test.files();
+    let path = under_test.path("tail");
+    let total = 3 * CHUNK_BYTES + 17;
+    let whole = pattern_chunk(0, total);
+    write_bytes(&*files, &path, whole.clone()).await?;
+
+    for offset in [
+        0,
+        1,
+        CHUNK_BYTES - 1,
+        CHUNK_BYTES,
+        CHUNK_BYTES + 5,
+        2 * CHUNK_BYTES + 100,
+        total - 1,
+        total,
+    ] {
+        let (lengths, bytes) =
+            lengths_and_bytes(files.read_from(&path, offset as u64).await?).await?;
+        let left = total - offset;
+        let mut expected = vec![CHUNK_BYTES; left / CHUNK_BYTES];
+        if !left.is_multiple_of(CHUNK_BYTES) {
+            expected.push(left % CHUNK_BYTES);
+        }
+
+        expect_equal(&format!("the chunks from {offset}"), lengths, expected)?;
+        expect_bytes(
+            &format!("the bytes from {offset}"),
+            &bytes,
+            &whole[offset..],
+        )?;
+    }
+
+    // The offset 0 is the whole file, as `read` gives it.
+    let (from_zero, _) = lengths_and_bytes(files.read_from(&path, 0).await?).await?;
+    let (full, _) = lengths_and_bytes(files.read(&path).await?).await?;
+    expect_equal("the chunks of a read from 0 and of a read", from_zero, full)
+}
+
+/// An offset past the end is refused with `file_offset_invalid` before the stream, for a file of
+/// bytes and for an empty one; the end itself is no refusal.
+pub async fn an_offset_past_the_end_of_a_read_is_refused(
+    under_test: &mut dyn FilesUnderTest,
+) -> Result<(), Broken> {
+    let files = under_test.files();
+    let path = under_test.path("short");
+    let empty = under_test.path("none");
+    write_bytes(&*files, &path, b"seven b".to_vec()).await?;
+    write_bytes(&*files, &empty, Vec::new()).await?;
+
+    for offset in [8, 1_000_000, u64::MAX] {
+        expect_code(
+            &format!("a read of 7 bytes from {offset}"),
+            files.read_from(&path, offset).await.map(|_| ()),
+            FILE_OFFSET_INVALID.code,
+        )?;
+    }
+    expect_code(
+        "a read of an empty file from 1",
+        files.read_from(&empty, 1).await.map(|_| ()),
+        FILE_OFFSET_INVALID.code,
+    )?;
+    expect_code(
+        "a read of a file that is not there",
+        files
+            .read_from(&under_test.path("missing"), 0)
+            .await
+            .map(|_| ()),
+        FILE_NOT_FOUND.code,
+    )?;
+
+    let (lengths, _) = lengths_and_bytes(files.read_from(&path, 7).await?).await?;
+    expect_equal("the chunks from the very end", lengths, Vec::new())?;
+    let (lengths, _) = lengths_and_bytes(files.read_from(&empty, 0).await?).await?;
+    expect_equal("the chunks of an empty file", lengths, Vec::new())
+}
+
+/// A stat gives the kind (file, directory, other), the size of a file and a time of change that
+/// moves when the file is written again. A link is not followed: it is `other`, also when it
+/// points at a file or a directory or at nothing, and a read of it still reads what it points at.
+pub async fn a_stat_tells_the_kind_the_size_and_the_time_and_follows_no_link(
+    under_test: &mut dyn FilesUnderTest,
+) -> Result<(), Broken> {
+    let files = under_test.files();
+    let path = under_test.path("stated");
+    let directory = directory_called(under_test, "stated-directory");
+    let bytes = pattern_chunk(5, 1234);
+
+    let before = under_test.now();
+    write_bytes(&*files, &path, bytes.clone()).await?;
+    let after = under_test.now();
+    let stat = files.stat(&path).await?;
+
+    expect_equal("the kind of a file", stat.kind, FileKind::File)?;
+    expect_equal("the size of a file", stat.size, 1234)?;
+    expect(
+        within_seconds(stat.modified, before, after, 2),
+        &format!(
+            "the time of change of a file just written, {}, lies between {before} and {after}",
+            stat.modified
+        ),
+    )?;
+
+    under_test.pass_time();
+    write_bytes(&*files, &path, pattern_chunk(9, 1234)).await?;
+    let rewritten = files.stat(&path).await?;
+    expect(
+        rewritten.modified > stat.modified,
+        &format!(
+            "the time of change of a file written again, {}, is later than {}",
+            rewritten.modified, stat.modified
+        ),
+    )?;
+
+    let stat = files.stat(&directory).await?;
+    expect_equal("the kind of a directory", stat.kind, FileKind::Directory)?;
+    expect_equal("the size of a directory", stat.size, 0)?;
+
+    let to_file = link_called(under_test, "to-file", &path);
+    let to_directory = link_called(under_test, "to-directory", &directory);
+    let to_nothing = {
+        let nothing = under_test.path("nothing-there");
+
+        link_called(under_test, "to-nothing", &nothing)
+    };
+    for (name, link) in [
+        ("a link to a file", &to_file),
+        ("a link to a directory", &to_directory),
+        ("a link to nothing", &to_nothing),
+    ] {
+        let stat = files.stat(link).await?;
+
+        expect_equal(&format!("the kind of {name}"), stat.kind, FileKind::Other)?;
+        expect_equal(&format!("the size of {name}"), stat.size, 0)?;
+    }
+    // A path that ends in a separator is what the link points at, as the file system reads it;
+    // a link to a directory lists as the directory does.
+    let inside = under_test.path_in(&directory, "inside");
+    write_bytes(&*files, &inside, b"in".to_vec()).await?;
+    expect_equal(
+        "the kind of a link to a directory, with a separator after it",
+        files.stat(&format!("{to_directory}/")).await?.kind,
+        FileKind::Directory,
+    )?;
+    expect_equal(
+        "the names a link to a directory lists",
+        names_of(&files.list(&to_directory).await?),
+        vec!["inside"],
+    )?;
+    expect_bytes(
+        "the bytes read through a link",
+        &read_all(&*files, &to_file).await?,
+        &pattern_chunk(9, 1234),
+    )?;
+
+    expect_code(
+        "a stat of a path with nothing",
+        files.stat(&under_test.path("nothing-there")).await,
+        FILE_NOT_FOUND.code,
+    )
+}
+
+/// Whether `time` lies in `from` to `to`, `slack` seconds either side: a file system stamps a
+/// file with a coarser clock than the one the suite reads.
+fn within_seconds(time: UnixTime, from: UnixTime, to: UnixTime, slack: i64) -> bool {
+    let (from, to) = (from.seconds - slack, to.seconds + slack);
+
+    from <= time.seconds && time.seconds <= to
+}
+
+/// A list gives the entries of one directory, sorted bytewise by name, without what lies deeper;
+/// a directory is `directory`, a link `other`, and a file has its size and the time a stat of it
+/// gives.
+pub async fn a_list_is_sorted_bytewise_and_not_recursive_with_kind_size_and_time(
+    under_test: &mut dyn FilesUnderTest,
+) -> Result<(), Broken> {
+    let files = under_test.files();
+    let directory = directory_called(under_test, "listed");
+    let deeper = directory_called(under_test, "deeper");
+    let empty = directory_called(under_test, "hollow");
+    let inner = under_test.path_in(&deeper, "inner");
+    write_bytes(&*files, &inner, b"deep".to_vec()).await?;
+
+    // Not in order, and in cases a sort by letters, or by case, would put elsewhere.
+    let names = ["apple", "Zebra", "a.b", "10", "_under", "Mango", "9", "a-b"];
+    for (index, name) in names.iter().enumerate() {
+        let path = under_test.path_in(&directory, name);
+        write_bytes(&*files, &path, vec![b'x'; index]).await?;
+    }
+    let listed_directory = under_test.path_in(&directory, "sub");
+    under_test.make_directory(&listed_directory);
+    let listed_inner = under_test.path_in(&listed_directory, "inner-too");
+    write_bytes(&*files, &listed_inner, b"deeper".to_vec()).await?;
+
+    let entries = files.list(&directory).await?;
+    let seen: Vec<&str> = entries.iter().map(|entry| entry.name.as_str()).collect();
+    let mut expected: Vec<&str> = names.to_vec();
+    expected.push("sub");
+    expected.sort_unstable_by(|left, right| left.as_bytes().cmp(right.as_bytes()));
+
+    expect_equal("the names listed, in order", seen, expected)?;
+    for entry in &entries {
+        if entry.name == "sub" {
+            expect_equal(
+                "the kind of the directory",
+                entry.stat.kind,
+                FileKind::Directory,
+            )?;
+            expect_equal("the size of the directory", entry.stat.size, 0)?;
+            continue;
+        }
+        let index = names
+            .iter()
+            .position(|name| *name == entry.name)
+            .expect("a name the suite made");
+        expect_equal(
+            &format!("the kind of {}", entry.name),
+            entry.stat.kind,
+            FileKind::File,
+        )?;
+        expect_equal(
+            &format!("the size of {}", entry.name),
+            entry.stat.size,
+            index as u64,
+        )?;
+        let path = under_test.path_in(&directory, &entry.name);
+        expect_equal(
+            &format!("the entry of {} and its stat", entry.name),
+            entry.stat,
+            files.stat(&path).await?,
+        )?;
+    }
+
+    // What lies deeper is listed by listing it.
+    expect_equal(
+        "the names of the directory below",
+        names_of(&files.list(&listed_directory).await?),
+        vec!["inner-too"],
+    )?;
+    expect_equal(
+        "the names of a directory with nothing",
+        names_of(&files.list(&empty).await?),
+        Vec::<&str>::new(),
+    )?;
+
+    // A link is listed as itself.
+    let link = under_test.path_in(&directory, "zz-link");
+    under_test.make_link(&link, &inner);
+    let listed = files.list(&directory).await?;
+    let entry: Option<&FileEntry> = listed.iter().find(|entry| entry.name == "zz-link");
+    expect(entry.is_some(), "a link is listed")?;
+    expect_equal(
+        "the kind of a link",
+        entry.map(|entry| entry.stat.kind),
+        Some(FileKind::Other),
+    )?;
+    expect_equal(
+        "the last name, a link after every file",
+        listed.last().map(|entry| entry.name.as_str()),
+        Some("zz-link"),
+    )?;
+
+    expect_code(
+        "a list of a directory that is not there",
+        files.list(&under_test.path("not-there")).await,
+        FILE_NOT_FOUND.code,
+    )?;
+    expect_code(
+        "a list of a file",
+        files.list(&inner).await,
+        FILE_PATH_INVALID.code,
+    )
+}
+
+fn names_of(entries: &[FileEntry]) -> Vec<&str> {
+    entries.iter().map(|entry| entry.name.as_str()).collect()
+}
+
+/// A write from an offset cuts the part file at the offset, then appends the chunks, each stored
+/// before the next is asked for; what it stored is there when the part is read again, and it
+/// reports the part's size, whatever the target does.
+pub async fn a_write_from_truncates_to_the_offset_and_appends_the_chunks_as_they_are_pulled(
+    under_test: &mut dyn FilesUnderTest,
+) -> Result<(), Broken> {
+    let files = under_test.files();
+    let target = under_test.path("download");
+    let part = part_of(&target);
+    let part_name = "download.x-part";
+    let storage = under_test.storage();
+    let first = pattern_chunk(0, 150_000);
+
+    // The first write creates the part file; at each ask for a chunk the part holds every byte
+    // handed over before it: a chunk is stored before the next is asked for.
+    let (context, _) = new_context();
+    let lag: Rc<RefCell<Option<String>>> = Rc::default();
+    let seen_lag = lag.clone();
+    let looking = storage.clone();
+    let handed = first.clone();
+    let chunks = source(Rc::new(Cell::new(0)), move |index| {
+        let offset = index * 40_000;
+        let stored = size_in(&looking, part_name).unwrap_or(0);
+        if stored != offset.min(150_000) as u64 && seen_lag.borrow().is_none() {
+            *seen_lag.borrow_mut() = Some(format!(
+                "at the ask for chunk {index} the part holds {stored} bytes, not {offset}"
+            ));
+        }
+
+        match handed.chunks(40_000).nth(index) {
+            Some(chunk) => Step::Chunk(chunk.to_vec()),
+            None => Step::End,
+        }
+    });
+    let written = files.write_from(&context, &part, 0, chunks).await?;
+    if let Some(seen) = lag.borrow().as_ref() {
+        return Err(Broken::new(seen.clone()));
+    }
+
+    expect_equal("the size written", written.bytes, 150_000)?;
+    expect_equal(
+        "the effects of the write",
+        context.effects_as_json(),
+        vec![file_written(&part, 150_000)],
+    )?;
+    expect_bytes(
+        "the part read back",
+        &read_all(&*files, &part).await?,
+        &first,
+    )?;
+
+    // Opened again, it is cut at 100 000 and appended to: the 50 000 bytes after are gone.
+    let second = pattern_chunk(500_000, 70_000);
+    let (written, effects) = write_part(&*files, &part, 100_000, second.clone(), 30_000).await?;
+    let mut expected = first[..100_000].to_vec();
+    expected.extend_from_slice(&second);
+
+    expect_equal("the size after the second write", written.bytes, 170_000)?;
+    expect_equal("the effects", effects, vec![file_written(&part, 170_000)])?;
+    expect_bytes(
+        "the part after the second write",
+        &read_all(&*files, &part).await?,
+        &expected,
+    )?;
+
+    // At the end of the part it appends, with nothing cut.
+    let third = pattern_chunk(900_000, 3);
+    let (written, _) = write_part(&*files, &part, 170_000, third.clone(), 3).await?;
+    expected.extend_from_slice(&third);
+    expect_equal("the size after the append", written.bytes, 170_003)?;
+    expect_bytes(
+        "the part after the append",
+        &read_all(&*files, &part).await?,
+        &expected,
+    )?;
+
+    // At the end with nothing to write it changes nothing, and reports nothing.
+    let (written, effects) = write_part(&*files, &part, 170_003, Vec::new(), CHUNK_BYTES).await?;
+    expect_equal(
+        "the size after an append of nothing",
+        written.bytes,
+        170_003,
+    )?;
+    expect_equal("the effects of an append of nothing", effects, Vec::new())?;
+
+    // From 0 with nothing to write it cuts the part to nothing, which is a change.
+    let (written, effects) = write_part(&*files, &part, 0, Vec::new(), CHUNK_BYTES).await?;
+    expect_equal("the size after the cut", written.bytes, 0)?;
+    expect_equal(
+        "the effects of a cut",
+        effects,
+        vec![file_written(&part, 0)],
+    )?;
+    expect_equal(
+        "the files in storage",
+        storage(),
+        vec![(part_name.to_owned(), 0)],
+    )
+}
+
+/// An offset past the end of the part is refused with `file_offset_invalid`, before a chunk is
+/// asked for; the part is as it was, one that was not there is not made, and nothing is reported.
+pub async fn a_write_from_past_the_end_of_the_part_is_refused(
+    under_test: &mut dyn FilesUnderTest,
+) -> Result<(), Broken> {
+    let files = under_test.files();
+    let part = part_of(&under_test.path("download"));
+    let missing = part_of(&under_test.path("fresh"));
+    let before = pattern_chunk(3, 1000);
+    write_part(&*files, &part, 0, before.clone(), CHUNK_BYTES).await?;
+    let storage = under_test.storage();
+    let stored_before = storage();
+
+    for (path, offset) in [(&part, 1001), (&part, u64::MAX), (&missing, 1)] {
+        let (context, _) = new_context();
+        let (chunks, pulled) = source_of(b"more".to_vec(), 4);
+
+        expect_code(
+            &format!("a write to {path} from {offset}"),
+            files.write_from(&context, path, offset, chunks).await,
+            FILE_OFFSET_INVALID.code,
+        )?;
+        expect_equal("the chunks asked for", pulled.get(), 0)?;
+        expect_equal("the effects", context.effects_as_json(), Vec::new())?;
+        expect_equal("the files in storage", storage(), stored_before.clone())?;
+    }
+
+    expect_bytes("the part", &read_all(&*files, &part).await?, &before)
+}
+
+/// A write from an offset that fails, or is cancelled, keeps the chunks it stored before: the
+/// part is a whole prefix of what was handed over, never a cut chunk, and the effect says its
+/// size, since it changed. A call cancelled before it starts changes and reports nothing.
+pub async fn a_write_from_that_ends_early_keeps_the_chunks_it_stored(
+    under_test: &mut dyn FilesUnderTest,
+) -> Result<(), Broken> {
+    let files = under_test.files();
+    let part = part_of(&under_test.path("download"));
+    let part_name = "download.x-part";
+    let before = pattern_chunk(0, 5 * CHUNK_BYTES);
+    write_part(&*files, &part, 0, before.clone(), CHUNK_BYTES).await?;
+    let storage = under_test.storage();
+    let at = (2 * CHUNK_BYTES) as u64;
+
+    // A source that fails after three chunks.
+    let (context, _) = new_context();
+    let chunks = source(Rc::new(Cell::new(0)), |index| match index {
+        0..=2 => Step::Chunk(pattern_chunk(1_000_000 + index * 10, 10)),
+        _ => Step::Fail(SOURCE_FAILED),
+    });
+    expect_code(
+        "a write whose source fails after three chunks",
+        files.write_from(&context, &part, at, chunks).await,
+        SOURCE_FAILED,
+    )?;
+    let mut expected = before[..2 * CHUNK_BYTES].to_vec();
+    expected.extend(pattern_chunk(1_000_000, 10));
+    expected.extend(pattern_chunk(1_000_010, 10));
+    expected.extend(pattern_chunk(1_000_020, 10));
+    expect_bytes(
+        "the part after the failure",
+        &read_all(&*files, &part).await?,
+        &expected,
+    )?;
+    expect_equal(
+        "the effects of the failed write",
+        context.effects_as_json(),
+        vec![file_written(&part, expected.len() as u64)],
+    )?;
+
+    // Cancelled before the write: nothing is asked for, nothing changes.
+    let (context, cancellation) = new_context();
+    cancellation.cancel();
+    let (chunks, pulled) = source_of(pattern_chunk(0, 10), 5);
+    expect_code(
+        "a write of a call cancelled before it",
+        files.write_from(&context, &part, 0, chunks).await,
+        "cancelled",
+    )?;
+    expect_equal("the chunks asked for", pulled.get(), 0)?;
+    expect_equal(
+        "the part's size",
+        size_in(&storage, part_name),
+        Some(expected.len() as u64),
+    )?;
+    expect_equal("the effects", context.effects_as_json(), Vec::new())?;
+
+    // Cancelled while the third chunk is given: it stops at the next, and the part is a prefix.
+    let (context, cancellation) = new_context();
+    let pulled = Rc::new(Cell::new(0));
+    let chunks = source(pulled.clone(), move |index| {
+        if index == 2 {
+            cancellation.cancel();
+        }
+
+        match index {
+            0..16 => Step::Chunk(pattern_chunk(2_000_000 + index * 100, 100)),
+            _ => Step::Fail(WAITED_PAST_THE_CANCELLATION),
+        }
+    });
+    expect_code(
+        "a write cancelled half way",
+        files.write_from(&context, &part, 0, chunks).await,
+        "cancelled",
+    )?;
+    expect(
+        pulled.get() <= 3 + CANCELLED_WRITE_LOOKAHEAD,
+        &format!(
+            "a write asks for at most one chunk after the cancellation, not {}",
+            pulled.get().saturating_sub(3)
+        ),
+    )?;
+    let kept = read_all(&*files, &part).await?;
+    expect(
+        kept.len().is_multiple_of(100) && kept.len() >= 200 && kept.len() <= 400,
+        &format!(
+            "the part holds the chunks stored before the stop, not {}",
+            kept.len()
+        ),
+    )?;
+    expect_bytes(
+        "the part after the cancellation",
+        &kept,
+        &(0..kept.len() / 100)
+            .flat_map(|index| pattern_chunk(2_000_000 + index * 100, 100))
+            .collect::<Vec<u8>>(),
+    )?;
+    expect_equal(
+        "the effects of the cancelled write",
+        context.effects_as_json(),
+        vec![file_written(&part, kept.len() as u64)],
+    )
+}
+
+/// `write_from` takes only a part file, `<target>.x-part`, and `promote` only that part with its
+/// target: never the target itself, a name that only looks like a part, a part of another target
+/// or of another directory. A refusal is `file_path_invalid`, before a chunk is asked for, and
+/// changes and reports nothing.
+pub async fn write_from_and_promote_refuse_any_path_that_is_not_a_part_of_its_target(
+    under_test: &mut dyn FilesUnderTest,
+) -> Result<(), Broken> {
+    let files = under_test.files();
+    let target = under_test.path("target");
+    let other = under_test.path("other");
+    let directory = directory_called(under_test, "elsewhere");
+    let part = part_of(&target);
+    let kept = pattern_chunk(1, 300);
+    write_bytes(&*files, &other, b"other's own".to_vec()).await?;
+    write_part(&*files, &part, 0, kept.clone(), CHUNK_BYTES).await?;
+    let storage = under_test.storage();
+    let stored_before = storage();
+
+    let not_parts = [
+        target.clone(),
+        format!("{target}.part"),
+        format!("{target}{PART_SUFFIX}.old"),
+        format!("{target}{PART_SUFFIX}x"),
+        under_test.path(PART_SUFFIX),
+        under_test.path_in(&directory, PART_SUFFIX),
+    ];
+    for path in &not_parts {
+        let (context, _) = new_context();
+        let (chunks, pulled) = source_of(b"bytes".to_vec(), 5);
+
+        expect_code(
+            &format!("a write from an offset to {path}"),
+            files.write_from(&context, path, 0, chunks).await,
+            FILE_PATH_INVALID.code,
+        )?;
+        expect_equal("the chunks asked for", pulled.get(), 0)?;
+        expect_equal("the effects", context.effects_as_json(), Vec::new())?;
+    }
+
+    let in_another_directory = part_of(&under_test.path_in(&directory, "target"));
+    let pairs = [
+        (target.clone(), target.clone()),
+        (other.clone(), other.clone()),
+        (part.clone(), other.clone()),
+        (part_of(&other), target.clone()),
+        (format!("{target}.part"), target.clone()),
+        (in_another_directory, target.clone()),
+        (part.clone(), under_test.path_in(&directory, "target")),
+        (part.clone(), String::new()),
+        (PART_SUFFIX.to_owned(), String::new()),
+        // The same name in another case is another path, whether the file system tells or not.
+        (part_of(&under_test.path("TARGET")), target.clone()),
+        (
+            part_of(&under_test.path("Target")),
+            under_test.path("target"),
+        ),
+        // A part of a part is no target to promote to.
+        (part_of(&part), part.clone()),
+        (
+            part_of(&format!("{target}.X-PART")),
+            format!("{target}.X-PART"),
+        ),
+    ];
+    for (part_path, target_path) in &pairs {
+        let (context, _) = new_context();
+
+        let outcome = files.promote(&context, part_path, target_path).await;
+        expect_code(
+            &format!("a promotion of {part_path} to {target_path}"),
+            outcome,
+            FILE_PATH_INVALID.code,
+        )?;
+        expect_equal("the effects", context.effects_as_json(), Vec::new())?;
+    }
+
+    expect_equal("the files in storage", storage(), stored_before)?;
+    expect_bytes("the part", &read_all(&*files, &part).await?, &kept)?;
+    expect_code(
+        "a read of the target, which no refusal made",
+        files.read(&target).await.map(|_| ()),
+        FILE_NOT_FOUND.code,
+    )
+}
+
+/// A promote renames the part file onto the target in one step: the target is its old file, or
+/// the part's bytes whole, at every moment a bystander looks, never a half; the part is gone and
+/// the effect `file_written` says the target and its size, once. A missing part, and a directory
+/// as target, are refused with the target as it was.
+pub async fn a_promote_puts_the_part_in_the_place_of_the_target_whole_or_not_at_all(
+    under_test: &mut dyn FilesUnderTest,
+) -> Result<(), Broken> {
+    let files = under_test.files();
+    let storage = under_test.storage();
+    let old = pattern_chunk(11, 3 * CHUNK_BYTES + 5);
+    let new = pattern_chunk(77, 2 * CHUNK_BYTES + 700_007);
+
+    for (name, was) in [("replaced", Some(old.len() as u64)), ("fresh", None)] {
+        let target = under_test.path(name);
+        let part = part_of(&target);
+        if was.is_some() {
+            write_bytes(&*files, &target, old.clone()).await?;
+        }
+        write_part(&*files, &part, 0, new.clone(), CHUNK_BYTES).await?;
+
+        let (context, _) = new_context();
+        let done = Cell::new(false);
+        let seen: RefCell<Vec<Option<u64>>> = RefCell::default();
+        let promoting = async {
+            let outcome = files.promote(&context, &part, &target).await;
+            done.set(true);
+
+            outcome
+        };
+        let watching = async {
+            while !done.get() {
+                seen.borrow_mut().push(size_in(&storage, name));
+                yield_once().await;
+            }
+        };
+        let (outcome, ()) = join(promoting, watching).await;
+        let written = outcome?;
+
+        expect_equal("the size promoted", written.bytes, new.len() as u64)?;
+        for size in seen.borrow().iter() {
+            expect(
+                *size == was || *size == Some(new.len() as u64),
+                &format!(
+                    "`{name}` is {was:?} bytes or {} while a promotion runs, not {size:?}",
+                    new.len()
+                ),
+            )?;
+        }
+        expect_bytes(
+            "the target after the promotion",
+            &read_all(&*files, &target).await?,
+            &new,
+        )?;
+        expect_equal(
+            "the files in storage after the promotion",
+            storage()
+                .into_iter()
+                .filter(|(stored, _)| stored.starts_with(name))
+                .collect::<Vec<_>>(),
+            vec![(name.to_owned(), new.len() as u64)],
+        )?;
+        expect_equal(
+            "the effects of the promotion",
+            context.effects_as_json(),
+            vec![file_written(&target, new.len() as u64)],
+        )?;
+    }
+
+    // A part that is not there: refused, the target as it was.
+    let target = under_test.path("kept");
+    write_bytes(&*files, &target, old.clone()).await?;
+    let (context, _) = new_context();
+    expect_code(
+        "a promotion of a part that is not there",
+        files.promote(&context, &part_of(&target), &target).await,
+        FILE_NOT_FOUND.code,
+    )?;
+    expect_equal("the effects", context.effects_as_json(), Vec::new())?;
+    expect_bytes("the target", &read_all(&*files, &target).await?, &old)?;
+
+    // A directory is no target to replace.
+    let directory = directory_called(under_test, "directory");
+    let part = part_of(&directory);
+    write_part(&*files, &part, 0, b"part".to_vec(), CHUNK_BYTES).await?;
+    let (context, _) = new_context();
+    expect_code(
+        "a promotion onto a directory",
+        files.promote(&context, &part, &directory).await,
+        FILE_NOT_REGULAR.code,
+    )?;
+    expect_equal("the effects", context.effects_as_json(), Vec::new())?;
+    expect_bytes(
+        "the part after the refusal",
+        &read_all(&*files, &part).await?,
+        b"part",
+    )
 }
 
 /// Gives the other future of a join its turn once.

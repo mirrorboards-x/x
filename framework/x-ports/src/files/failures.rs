@@ -7,7 +7,15 @@ pub const FILE_PATH_INVALID: ErrorCode = ErrorCode {
     code: "file_path_invalid",
     kind: ErrorKind::BadRequest,
     description: "The path is empty, holds a NUL, or is one the file system cannot take: too long, \
-                  a loop of links, or a part of it that is a file, not a directory.",
+                  a loop of links, or a part of it that is a file, not a directory; or a path a \
+                  part file's call takes no part for: not `<target>.x-part`.",
+};
+
+pub const FILE_OFFSET_INVALID: ErrorCode = ErrorCode {
+    code: "file_offset_invalid",
+    kind: ErrorKind::BadRequest,
+    description: "The offset lies past the end of the file, or of the part file it would cut: a \
+                  read from there has no bytes, and a write from there would leave a gap.",
 };
 
 pub const FILE_NOT_FOUND: ErrorCode = ErrorCode {
@@ -46,6 +54,7 @@ pub const FILE_WRITE_FAILED: ErrorCode = ErrorCode {
 /// Every code above.
 pub const ALL: &[ErrorCode] = &[
     FILE_PATH_INVALID,
+    FILE_OFFSET_INVALID,
     FILE_NOT_FOUND,
     FILE_NOT_REGULAR,
     FILE_ACCESS_DENIED,

@@ -30,8 +30,9 @@ http = "1"
 rustls = { version = "0.23", default-features = false, features = ["ring", "std"] }
 # reqwest runs on Tokio; the host's runtime is a current-thread one. `time`: a pause. `fs` and
 # `io-util`: the files port's asynchronous reads and writes of a file. `net` and `rt`: the
-# connection port's sockets and the task that drives its HTTP/2 connection.
-tokio = { version = "1", features = ["fs", "io-util", "net", "rt", "time"] }
+# connection port's sockets and the task that drives its HTTP/2 connection. `sync`: the files
+# port's lock of a part file, held by a store that is still under way.
+tokio = { version = "1", features = ["fs", "io-util", "net", "rt", "sync", "time"] }
 # TLS over the connection port's socket, with the same rustls.
 tokio-rustls = { version = "0.26", default-features = false, features = ["ring"] }
 x-core = { path = "../../framework/x-core" }

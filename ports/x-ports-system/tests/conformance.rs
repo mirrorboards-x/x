@@ -6,7 +6,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use async_trait::async_trait;
-use x_ports::clock::Clock;
+use x_ports::clock::{Clock, UnixTime};
 use x_ports::connection::{Connection, ConnectionRequest};
 use x_ports::files::Files;
 use x_ports::network::Network;
@@ -156,6 +156,44 @@ impl FilesUnderTest for SystemFilesUnderTest {
 
             stored
         })
+    }
+
+    fn path_in(&mut self, directory: &str, name: &str) -> String {
+        std::path::Path::new(directory)
+            .join(name)
+            .to_str()
+            .unwrap()
+            .to_owned()
+    }
+
+    fn make_directory(&mut self, path: &str) {
+        std::fs::create_dir(path).unwrap();
+    }
+
+    #[cfg(unix)]
+    fn make_link(&mut self, path: &str, target: &str) {
+        std::os::unix::fs::symlink(target, path).unwrap();
+    }
+
+    #[cfg(not(unix))]
+    fn make_link(&mut self, _path: &str, _target: &str) {
+        unimplemented!("the suite makes its links on a Unix system")
+    }
+
+    fn now(&mut self) -> UnixTime {
+        let since_epoch = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap();
+
+        UnixTime {
+            seconds: since_epoch.as_secs() as i64,
+            nanoseconds: since_epoch.subsec_nanos(),
+        }
+    }
+
+    /// A file system may tell the time of a change only to the second.
+    fn pass_time(&mut self) {
+        std::thread::sleep(Duration::from_millis(1_100));
     }
 }
 

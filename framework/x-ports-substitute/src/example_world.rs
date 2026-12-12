@@ -122,6 +122,7 @@ impl ExampleWorld {
             &[x_ports::chain::grants::exec_type_url()],
         );
 
+        let files = SubstituteFiles::with_clock(clock.clone());
         let network = Rc::new(SubstituteNetwork::with_clock(clock.clone()));
         network.place(&localnet.rpc, node.clone());
 
@@ -130,7 +131,7 @@ impl ExampleWorld {
             node,
             aura,
             clock,
-            files: SubstituteFiles::new(),
+            files,
             connection: SubstituteConnection::new(),
             randomness: Arc::new(SeededRandomness::new(Self::RANDOMNESS_SEED)),
             signer: Rc::new(

@@ -495,6 +495,22 @@ mod test_support {
         async fn read(&self, _path: &str) -> Result<crate::files::FileChunks, Failure> {
             unreachable!("no test of this crate reads a file")
         }
+
+        async fn read_from(
+            &self,
+            _path: &str,
+            _offset: u64,
+        ) -> Result<crate::files::FileChunks, Failure> {
+            unreachable!("no test of this crate reads a file")
+        }
+
+        async fn stat(&self, _path: &str) -> Result<crate::files::FileStat, Failure> {
+            unreachable!("no test of this crate looks at a file")
+        }
+
+        async fn list(&self, _directory: &str) -> Result<Vec<crate::files::FileEntry>, Failure> {
+            unreachable!("no test of this crate lists a directory")
+        }
     }
 
     #[async_trait(?Send)]
@@ -504,6 +520,25 @@ mod test_support {
             _context: &CallContext,
             _path: &str,
             _chunks: crate::files::FileChunks,
+        ) -> Result<crate::files::FileWritten, Failure> {
+            unreachable!("no test of this crate writes a file")
+        }
+
+        async fn write_from(
+            &self,
+            _context: &CallContext,
+            _part: &str,
+            _offset: u64,
+            _chunks: crate::files::FileChunks,
+        ) -> Result<crate::files::FileWritten, Failure> {
+            unreachable!("no test of this crate writes a file")
+        }
+
+        async fn promote(
+            &self,
+            _context: &CallContext,
+            _part: &str,
+            _target: &str,
         ) -> Result<crate::files::FileWritten, Failure> {
             unreachable!("no test of this crate writes a file")
         }

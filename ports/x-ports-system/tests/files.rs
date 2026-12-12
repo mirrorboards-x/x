@@ -7,14 +7,16 @@ mod directory;
 
 use std::future::Future as _;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
+use std::sync::{Arc, Condvar, Mutex};
 use std::time::Duration;
 
 use directory::TestDirectory;
 use futures::StreamExt as _;
 use futures::stream;
 use x_core::{CallContext, CallContextOptions, Cancellation};
-use x_ports::files::{FileChunks, Files, FilesRead};
-use x_ports_system::SystemFiles;
+use x_ports::files::{FileChunks, FileKind, Files, FilesRead};
+use x_ports_system::{PartStore, SYNC_EVERY_BYTES, SystemFiles};
 
 fn context() -> CallContext {
     CallContext::new(CallContextOptions {
@@ -287,6 +289,88 @@ mod unix_targets {
         assert_eq!(failure.code, "file_not_regular");
     }
 
+    /// A FIFO is refused on the open handle by a read from an offset too, and never waited for;
+    /// as a part file it is no file to write to.
+    #[tokio::test(flavor = "current_thread")]
+    async fn a_fifo_is_refused_by_a_read_from_an_offset_and_as_a_part_file() {
+        let directory = TestDirectory::new();
+        let fifo = directory.path().join("pipe");
+        make_fifo(&fifo);
+        let part = directory.path().join("pipe.x-part");
+        make_fifo(&part);
+
+        let from = SystemFiles::new()
+            .read_from(fifo.to_str().unwrap(), 0)
+            .await;
+        let write = tokio::time::timeout(
+            Duration::from_secs(5),
+            SystemFiles::new().write_from(
+                &context(),
+                part.to_str().unwrap(),
+                0,
+                chunks_of(b"bytes"),
+            ),
+        )
+        .await
+        .expect("the write waited for a reader");
+        let promote = SystemFiles::new()
+            .promote(&context(), part.to_str().unwrap(), fifo.to_str().unwrap())
+            .await;
+
+        assert_eq!(from.err().unwrap().code, "file_not_regular");
+        assert_eq!(write.unwrap_err().code, "file_not_regular");
+        assert_eq!(promote.unwrap_err().code, "file_not_regular");
+        assert_eq!(
+            directory.names(),
+            vec!["pipe".to_owned(), "pipe.x-part".to_owned()]
+        );
+    }
+
+    /// A link as the part file is replaced by nothing and written through to nothing: it is
+    /// refused, and what it points at is not touched.
+    #[tokio::test(flavor = "current_thread")]
+    async fn a_link_as_the_part_file_is_refused_and_not_written_through() {
+        let directory = TestDirectory::new();
+        let outside = directory.path().join("outside");
+        std::fs::write(&outside, b"outside").unwrap();
+        let part = directory.path().join("target.x-part");
+        std::os::unix::fs::symlink(&outside, &part).unwrap();
+
+        let write = SystemFiles::new()
+            .write_from(&context(), part.to_str().unwrap(), 0, chunks_of(b"bytes"))
+            .await;
+        let promote = SystemFiles::new()
+            .promote(
+                &context(),
+                part.to_str().unwrap(),
+                directory.path().join("target").to_str().unwrap(),
+            )
+            .await;
+
+        assert_eq!(write.unwrap_err().code, "file_not_regular");
+        assert_eq!(promote.unwrap_err().code, "file_not_regular");
+        assert_eq!(std::fs::read(&outside).unwrap(), b"outside");
+        assert!(!directory.path().join("target").exists());
+    }
+
+    /// A read from an offset follows a link, as a read does.
+    #[tokio::test(flavor = "current_thread")]
+    async fn a_read_from_an_offset_follows_a_link() {
+        let directory = TestDirectory::new();
+        let real = directory.path().join("real.txt");
+        std::fs::write(&real, b"0123456789").unwrap();
+        let link = directory.path().join("link.txt");
+        std::os::unix::fs::symlink(&real, &link).unwrap();
+
+        let mut chunks = SystemFiles::new()
+            .read_from(link.to_str().unwrap(), 6)
+            .await
+            .unwrap();
+
+        assert_eq!(chunks.next().await.unwrap().unwrap(), b"6789");
+        assert!(chunks.next().await.is_none());
+    }
+
     /// A socket cannot be opened as a file: macOS says `EOPNOTSUPP`, Linux `ENXIO`.
     #[tokio::test(flavor = "current_thread")]
     async fn a_socket_is_no_file_to_read_or_to_replace() {
@@ -467,4 +551,781 @@ async fn a_write_dropped_after_any_poll_is_the_old_target_or_the_whole_new_one()
     }
 
     panic!("the write did not complete in {LONGEST} polls");
+}
+
+/// A stat takes no link, a list shows a link as a link, and the name of an entry that is no
+/// UTF-8 is a failure of reading the directory, not a name changed silently.
+#[cfg(unix)]
+#[tokio::test(flavor = "current_thread")]
+async fn a_list_gives_a_link_as_other_and_refuses_a_name_that_is_no_utf8() {
+    use std::os::unix::ffi::OsStrExt as _;
+
+    let directory = TestDirectory::new();
+    std::fs::write(directory.path().join("file"), b"12345").unwrap();
+    std::os::unix::fs::symlink("file", directory.path().join("link")).unwrap();
+
+    let entries = SystemFiles::new()
+        .list(directory.path().to_str().unwrap())
+        .await
+        .unwrap();
+    let kinds: Vec<(&str, FileKind, u64)> = entries
+        .iter()
+        .map(|entry| (entry.name.as_str(), entry.stat.kind, entry.stat.size))
+        .collect();
+    assert_eq!(
+        kinds,
+        vec![("file", FileKind::File, 5), ("link", FileKind::Other, 0)]
+    );
+
+    // macOS (APFS) refuses to make a name that is no UTF-8, so the check below runs on Linux
+    // only; elsewhere the write fails and the test has nothing to look at.
+    let odd = std::ffi::OsStr::from_bytes(b"odd-\xff-name");
+    if std::fs::write(directory.path().join(odd), b"x").is_ok() {
+        let failure = SystemFiles::new()
+            .list(directory.path().to_str().unwrap())
+            .await
+            .unwrap_err();
+
+        assert_eq!(failure.code, "file_read_failed");
+    }
+}
+
+/// A promotion refuses a target without the owner's write permission, as a write does, and
+/// leaves both files as they were.
+#[tokio::test(flavor = "current_thread")]
+async fn a_promotion_over_a_read_only_target_is_file_access_denied_and_both_stay() {
+    let directory = TestDirectory::new();
+    let target = directory.path().join("target");
+    std::fs::write(&target, b"old").unwrap();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt as _;
+
+        std::fs::set_permissions(&target, std::fs::Permissions::from_mode(0o444)).unwrap();
+    }
+    let part = directory.path().join("target.x-part");
+    std::fs::write(&part, b"new").unwrap();
+
+    let failure = SystemFiles::new()
+        .promote(&context(), part.to_str().unwrap(), target.to_str().unwrap())
+        .await
+        .unwrap_err();
+
+    assert_eq!(failure.code, "file_access_denied");
+    assert_eq!(std::fs::read(&target).unwrap(), b"old");
+    assert_eq!(std::fs::read(&part).unwrap(), b"new");
+}
+
+// ---- The durability policy, the privacy of a part, and a write that is dropped ----
+
+/// A store that does what the file system does and records what it was asked: the calls in
+/// order, as text, and the bytes stored. A test may also have it look at the file system at a
+/// call.
+type StoreHook = Box<dyn Fn(&std::fs::File) + Send>;
+
+#[derive(Default)]
+struct Recording {
+    calls: Mutex<Vec<String>>,
+    stored_bytes: AtomicU64,
+    fail_sync: AtomicBool,
+    after_open: Mutex<Option<StoreHook>>,
+    on_sync: Mutex<Option<Box<dyn Fn() + Send>>>,
+    on_store: Mutex<Option<StoreHook>>,
+    before_open: Mutex<Option<Box<dyn Fn() + Send>>>,
+}
+
+impl Recording {
+    fn calls(&self) -> Vec<String> {
+        self.calls.lock().unwrap().clone()
+    }
+
+    fn count(&self, call: &str) -> usize {
+        self.calls().iter().filter(|seen| *seen == call).count()
+    }
+}
+
+impl PartStore for Recording {
+    fn open(&self, options: &std::fs::OpenOptions, path: &Path) -> std::io::Result<std::fs::File> {
+        if let Some(before) = &*self.before_open.lock().unwrap() {
+            before();
+        }
+        self.calls.lock().unwrap().push("open".to_owned());
+        let file = options.open(path)?;
+        if let Some(after_open) = &*self.after_open.lock().unwrap() {
+            after_open(&file);
+        }
+
+        Ok(file)
+    }
+
+    fn store(&self, file: &std::fs::File, at: u64, bytes: &[u8]) -> std::io::Result<()> {
+        use std::io::{Seek as _, Write as _};
+
+        self.calls.lock().unwrap().push("store".to_owned());
+        let mut handle = file;
+        handle.seek(std::io::SeekFrom::Start(at))?;
+        handle.write_all(bytes)?;
+        self.stored_bytes
+            .fetch_add(bytes.len() as u64, Ordering::SeqCst);
+        if let Some(on_store) = &*self.on_store.lock().unwrap() {
+            on_store(file);
+        }
+
+        Ok(())
+    }
+
+    fn sync(&self, file: &std::fs::File) -> std::io::Result<()> {
+        self.calls.lock().unwrap().push("sync".to_owned());
+        if let Some(on_sync) = &*self.on_sync.lock().unwrap() {
+            on_sync();
+        }
+        if self.fail_sync.load(Ordering::SeqCst) {
+            return Err(std::io::Error::other("the test's sync failed"));
+        }
+
+        file.sync_all()
+    }
+}
+
+fn counted() -> (SystemFiles, Arc<Recording>) {
+    let store = Arc::new(Recording::default());
+
+    (SystemFiles::with_part_store(store.clone()), store)
+}
+
+fn chunks_of_sizes(sizes: &[usize]) -> FileChunks {
+    let sizes = sizes.to_vec();
+
+    Box::pin(stream::iter(
+        sizes.into_iter().map(|size| Ok(vec![7_u8; size])),
+    ))
+}
+
+async fn write_part(
+    files: &SystemFiles,
+    part: &Path,
+    offset: u64,
+    chunks: FileChunks,
+) -> Result<u64, x_core::Failure> {
+    let written = files
+        .write_from(&context(), part.to_str().unwrap(), offset, chunks)
+        .await?;
+
+    Ok(written.bytes)
+}
+
+/// A write from an offset makes what it stored durable at least every [`SYNC_EVERY_BYTES`] and
+/// at the end of the call, whether it ended well or not, and once after a cut: not once per
+/// chunk. A call that stored nothing and cut nothing syncs nothing.
+#[tokio::test(flavor = "current_thread")]
+async fn a_write_from_syncs_every_8_mib_and_at_the_end_not_every_chunk() {
+    let directory = TestDirectory::new();
+    let part = directory.path().join("big.x-part");
+    let small = [CHUNK, CHUNK, 5];
+    let (files, store) = counted();
+
+    write_part(&files, &part, 0, chunks_of_sizes(&small))
+        .await
+        .unwrap();
+    assert_eq!(store.count("store"), 3);
+    assert_eq!(
+        store.count("sync"),
+        1,
+        "once, at the end: {:?}",
+        store.calls()
+    );
+
+    // 20 MiB in chunks: a sync at 8 MiB, one at 16 MiB and one at the end.
+    std::fs::remove_file(&part).unwrap();
+    let (files, store) = counted();
+    let chunks = 20 * 1024 * 1024 / CHUNK;
+    write_part(&files, &part, 0, chunks_of_sizes(&vec![CHUNK; chunks]))
+        .await
+        .unwrap();
+    assert_eq!(store.count("store"), chunks);
+    assert_eq!(store.count("sync"), 3, "{}", store.count("sync"));
+
+    // Exactly the bound: the sync at the bound is the one of the end.
+    std::fs::remove_file(&part).unwrap();
+    let (files, store) = counted();
+    let chunks = SYNC_EVERY_BYTES as usize / CHUNK;
+    write_part(&files, &part, 0, chunks_of_sizes(&vec![CHUNK; chunks]))
+        .await
+        .unwrap();
+    assert_eq!(store.count("sync"), 1);
+
+    // A cut alone is made durable once; a cut and an append twice; an append of nothing, never.
+    let length = std::fs::metadata(&part).unwrap().len();
+    let (files, store) = counted();
+    write_part(&files, &part, length, chunks_of_sizes(&[]))
+        .await
+        .unwrap();
+    assert_eq!(store.count("sync"), 0, "nothing was changed");
+    write_part(&files, &part, 400, chunks_of_sizes(&[]))
+        .await
+        .unwrap();
+    assert_eq!(store.count("sync"), 1, "the cut");
+    write_part(&files, &part, 100, chunks_of_sizes(&[50]))
+        .await
+        .unwrap();
+    assert_eq!(store.count("sync"), 3, "a cut and the end");
+
+    // A source that fails after a chunk: what was stored is synced before the failure is told.
+    std::fs::remove_file(&part).unwrap();
+    let (files, store) = counted();
+    let failing: FileChunks = Box::pin(stream::iter(vec![
+        Ok(vec![1_u8; 10]),
+        Err(x_core::Failure::new(
+            x_core::ErrorKind::Internal,
+            "source_failed",
+            "the test's source failed",
+        )),
+    ]));
+    let failure = write_part(&files, &part, 0, failing).await.unwrap_err();
+    assert_eq!(failure.code, "source_failed");
+    assert_eq!(store.count("sync"), 1);
+    assert_eq!(std::fs::metadata(&part).unwrap().len(), 10);
+}
+
+const CHUNK: usize = 64 * 1024;
+
+/// A promotion makes the part durable before it renames it: at the sync the part is still
+/// named as a part and the target is not there.
+#[tokio::test(flavor = "current_thread")]
+async fn a_promote_syncs_the_part_and_only_then_renames_it() {
+    let directory = TestDirectory::new();
+    let target = directory.path().join("done");
+    let part = directory.path().join("done.x-part");
+    std::fs::write(&part, b"the bytes").unwrap();
+    let (files, store) = counted();
+    let seen: Arc<Mutex<Vec<(bool, bool)>>> = Arc::default();
+    let (looking, in_part, in_target) = (seen.clone(), part.clone(), target.clone());
+    *store.on_sync.lock().unwrap() = Some(Box::new(move || {
+        looking
+            .lock()
+            .unwrap()
+            .push((in_part.exists(), in_target.exists()));
+    }));
+
+    files
+        .promote(&context(), part.to_str().unwrap(), target.to_str().unwrap())
+        .await
+        .unwrap();
+
+    assert_eq!(store.count("sync"), 1);
+    assert_eq!(*seen.lock().unwrap(), vec![(true, false)]);
+    assert!(!part.exists());
+    assert_eq!(std::fs::read(&target).unwrap(), b"the bytes");
+}
+
+/// A promotion renames the part itself: the target is the part's file, not a copy of it.
+#[cfg(unix)]
+#[tokio::test(flavor = "current_thread")]
+async fn a_promotion_gives_the_target_the_very_file_of_the_part() {
+    use std::os::unix::fs::MetadataExt as _;
+
+    let directory = TestDirectory::new();
+    let target = directory.path().join("done");
+    let part = directory.path().join("done.x-part");
+    std::fs::write(&target, b"old").unwrap();
+    std::fs::write(&part, b"new bytes").unwrap();
+    let before = std::fs::metadata(&part).unwrap();
+
+    SystemFiles::new()
+        .promote(&context(), part.to_str().unwrap(), target.to_str().unwrap())
+        .await
+        .unwrap();
+
+    let after = std::fs::metadata(&target).unwrap();
+    assert_eq!((after.dev(), after.ino()), (before.dev(), before.ino()));
+}
+
+/// The part of a private target is private from the moment it exists, while it is written, and
+/// the target it becomes has the mode the old target had; a part made before the target was
+/// there takes the target's mode at the promotion.
+#[cfg(unix)]
+#[tokio::test(flavor = "current_thread")]
+async fn the_part_of_a_private_target_is_never_readable_by_others() {
+    use std::os::unix::fs::{MetadataExt as _, PermissionsExt as _};
+
+    let directory = TestDirectory::new();
+    let target = directory.path().join("private.bin");
+    let part = directory.path().join("private.bin.x-part");
+    std::fs::write(&target, b"old").unwrap();
+    std::fs::set_permissions(&target, std::fs::Permissions::from_mode(0o600)).unwrap();
+    let (files, store) = counted();
+    let modes: Arc<Mutex<Vec<u32>>> = Arc::default();
+    let watching = modes.clone();
+    *store.on_store.lock().unwrap() = Some(Box::new(move |file| {
+        watching
+            .lock()
+            .unwrap()
+            .push(file.metadata().unwrap().mode());
+    }));
+    // The mode a part has when it is opened, before anything sets it on the handle: the one it
+    // was made with.
+    let at_open: Arc<Mutex<Vec<u32>>> = Arc::default();
+    let watching_open = at_open.clone();
+    *store.after_open.lock().unwrap() = Some(Box::new(move |file| {
+        watching_open
+            .lock()
+            .unwrap()
+            .push(file.metadata().unwrap().mode());
+    }));
+
+    write_part(&files, &part, 0, chunks_of_sizes(&[100, 100]))
+        .await
+        .unwrap();
+    // A second write opens the part that is there already, and sets the mode on its handle.
+    std::fs::set_permissions(&part, std::fs::Permissions::from_mode(0o644)).unwrap();
+    write_part(&files, &part, 200, chunks_of_sizes(&[10]))
+        .await
+        .unwrap();
+    files
+        .promote(&context(), part.to_str().unwrap(), target.to_str().unwrap())
+        .await
+        .unwrap();
+
+    let at_open = at_open.lock().unwrap().clone();
+    assert_eq!(
+        at_open[0] & 0o077,
+        0,
+        "the part was made with {:o}",
+        at_open[0]
+    );
+    let modes = modes.lock().unwrap().clone();
+    assert_eq!(modes.len(), 3);
+    for mode in modes.iter() {
+        assert_eq!(mode & 0o077, 0, "the part had the mode {mode:o}");
+    }
+    assert_eq!(std::fs::metadata(&target).unwrap().mode() & 0o777, 0o600);
+    assert_eq!(std::fs::metadata(&target).unwrap().len(), 210);
+
+    // A part made before its target existed has the default mode; the target that appeared
+    // since is private, and the promotion gives the part its mode before the rename.
+    let later = directory.path().join("later.bin");
+    let later_part = directory.path().join("later.bin.x-part");
+    std::fs::write(&later_part, b"part").unwrap();
+    std::fs::set_permissions(&later_part, std::fs::Permissions::from_mode(0o644)).unwrap();
+    std::fs::write(&later, b"old").unwrap();
+    std::fs::set_permissions(&later, std::fs::Permissions::from_mode(0o600)).unwrap();
+
+    SystemFiles::new()
+        .promote(
+            &context(),
+            later_part.to_str().unwrap(),
+            later.to_str().unwrap(),
+        )
+        .await
+        .unwrap();
+
+    assert_eq!(std::fs::metadata(&later).unwrap().mode() & 0o777, 0o600);
+    assert_eq!(std::fs::read(&later).unwrap(), b"part");
+}
+
+/// A hard link named as a part would let a write from an offset change another file: it is
+/// refused on the open handle, and the other file is as it was.
+#[cfg(unix)]
+#[tokio::test(flavor = "current_thread")]
+async fn a_hard_link_as_the_part_file_is_refused_and_the_other_file_is_not_written() {
+    let directory = TestDirectory::new();
+    let other = directory.path().join("other.txt");
+    let part = directory.path().join("target.x-part");
+    std::fs::write(&other, b"other's own bytes").unwrap();
+    std::fs::hard_link(&other, &part).unwrap();
+
+    let failure = write_part(&SystemFiles::new(), &part, 0, chunks_of_sizes(&[5]))
+        .await
+        .unwrap_err();
+
+    assert_eq!(failure.code, "file_not_regular");
+    assert_eq!(std::fs::read(&other).unwrap(), b"other's own bytes");
+}
+
+/// A link that appears where the part is between the look and the open is a link, not a path
+/// the file system cannot take.
+#[cfg(unix)]
+#[tokio::test(flavor = "current_thread")]
+async fn a_link_that_appears_before_the_open_is_file_not_regular() {
+    let directory = TestDirectory::new();
+    let outside = directory.path().join("outside");
+    std::fs::write(&outside, b"outside").unwrap();
+    let part = directory.path().join("target.x-part");
+    let (files, store) = counted();
+    let (link, to) = (part.clone(), outside.clone());
+    *store.before_open.lock().unwrap() = Some(Box::new(move || {
+        std::os::unix::fs::symlink(&to, &link).unwrap();
+    }));
+
+    let failure = write_part(&files, &part, 0, chunks_of_sizes(&[5]))
+        .await
+        .unwrap_err();
+
+    assert_eq!(failure.code, "file_not_regular");
+    assert_eq!(std::fs::read(&outside).unwrap(), b"outside");
+}
+
+/// A store that waits at one call until the test lets it go: for a write that is dropped while
+/// the file system is busy with it.
+struct Gated {
+    /// The call to wait at: `open` or `store`.
+    at: &'static str,
+    entered: AtomicBool,
+    stores: AtomicUsize,
+    released: Mutex<bool>,
+    release: Condvar,
+}
+
+impl Gated {
+    fn new(at: &'static str) -> Arc<Self> {
+        Arc::new(Self {
+            at,
+            entered: AtomicBool::new(false),
+            stores: AtomicUsize::new(0),
+            released: Mutex::new(false),
+            release: Condvar::new(),
+        })
+    }
+
+    fn wait(&self) {
+        self.entered.store(true, Ordering::SeqCst);
+        let mut released = self.released.lock().unwrap();
+        while !*released {
+            released = self.release.wait(released).unwrap();
+        }
+    }
+
+    fn let_go(&self) {
+        *self.released.lock().unwrap() = true;
+        self.release.notify_all();
+    }
+
+    async fn entered(&self) {
+        while !self.entered.load(Ordering::SeqCst) {
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+    }
+}
+
+/// Lets the store go when the test ends, however it ends: a store left waiting would keep the
+/// runtime from closing.
+struct LetGo(Arc<Gated>);
+
+impl Drop for LetGo {
+    fn drop(&mut self) {
+        self.0.let_go();
+    }
+}
+
+impl PartStore for Gated {
+    fn open(&self, options: &std::fs::OpenOptions, path: &Path) -> std::io::Result<std::fs::File> {
+        if self.at == "open" {
+            self.wait();
+        }
+
+        options.open(path)
+    }
+
+    fn store(&self, file: &std::fs::File, at: u64, bytes: &[u8]) -> std::io::Result<()> {
+        use std::io::{Seek as _, Write as _};
+
+        // The first store goes through; the second waits.
+        if self.at == "store" && self.stores.fetch_add(1, Ordering::SeqCst) == 1 {
+            self.wait();
+        }
+        let mut handle = file;
+        handle.seek(std::io::SeekFrom::Start(at))?;
+        handle.write_all(bytes)
+    }
+}
+
+fn context_with_effects() -> CallContext {
+    context()
+}
+
+/// A write that is dropped while the file system opens the part may have made it: the effect
+/// says so, with the size it can hold at most.
+#[tokio::test(flavor = "current_thread")]
+async fn a_write_from_dropped_while_it_opens_reports_a_part_it_may_have_made() {
+    let directory = TestDirectory::new();
+    let part = directory.path().join("fresh.x-part");
+    let gate = Gated::new("open");
+    let _let_go = LetGo(gate.clone());
+    let files = SystemFiles::with_part_store(gate.clone());
+    let context = context_with_effects();
+
+    let mut write =
+        Box::pin(files.write_from(&context, part.to_str().unwrap(), 0, chunks_of_sizes(&[10])));
+    assert!(
+        tokio::time::timeout(Duration::from_millis(100), &mut write)
+            .await
+            .is_err()
+    );
+    gate.entered().await;
+    drop(write);
+
+    let effects = context.effects_as_json();
+    assert_eq!(effects.len(), 1);
+    assert_eq!(effects[0]["kind"], "file_written");
+    assert_eq!(effects[0]["path"], part.to_str().unwrap());
+    assert_eq!(effects[0]["bytes"], 0);
+    gate.let_go();
+    tokio::time::sleep(Duration::from_millis(100)).await;
+}
+
+/// A write that is dropped while a chunk is being stored reports the most the part can hold
+/// once the store ends: what it held, and the chunk.
+#[tokio::test(flavor = "current_thread")]
+async fn a_write_from_dropped_with_a_store_in_flight_reports_the_most_the_part_may_hold() {
+    let directory = TestDirectory::new();
+    let part = directory.path().join("busy.x-part");
+    let gate = Gated::new("store");
+    let _let_go = LetGo(gate.clone());
+    let files = SystemFiles::with_part_store(gate.clone());
+    let context = context_with_effects();
+
+    let mut write = Box::pin(files.write_from(
+        &context,
+        part.to_str().unwrap(),
+        0,
+        chunks_of_sizes(&[100, 5000]),
+    ));
+    assert!(
+        tokio::time::timeout(Duration::from_millis(300), &mut write)
+            .await
+            .is_err()
+    );
+    gate.entered().await;
+    drop(write);
+
+    let effects = context.effects_as_json();
+    assert_eq!(effects.len(), 1);
+    assert_eq!(effects[0]["kind"], "file_written");
+    assert_eq!(effects[0]["path"], part.to_str().unwrap());
+    assert_eq!(effects[0]["bytes"], 5100);
+    gate.let_go();
+    tokio::time::sleep(Duration::from_millis(100)).await;
+}
+
+/// A write that follows a dropped one on the same part waits until the store in flight is done,
+/// so a late chunk cannot land after the new write has cut the part; a promotion waits too.
+#[tokio::test(flavor = "current_thread")]
+async fn a_new_write_from_or_a_promote_waits_for_a_store_in_flight() {
+    let directory = TestDirectory::new();
+    let part = directory.path().join("busy.x-part");
+    let target = directory.path().join("busy");
+    let gate = Gated::new("store");
+    let _let_go = LetGo(gate.clone());
+    let files = SystemFiles::with_part_store(gate.clone());
+    let context = context_with_effects();
+
+    let mut dropped = Box::pin(files.write_from(
+        &context,
+        part.to_str().unwrap(),
+        0,
+        chunks_of_sizes(&[100, 5000]),
+    ));
+    assert!(
+        tokio::time::timeout(Duration::from_millis(300), &mut dropped)
+            .await
+            .is_err()
+    );
+    gate.entered().await;
+    drop(dropped);
+
+    let mut promote =
+        Box::pin(files.promote(&context, part.to_str().unwrap(), target.to_str().unwrap()));
+    assert!(
+        tokio::time::timeout(Duration::from_millis(200), &mut promote)
+            .await
+            .is_err(),
+        "a promotion went ahead of the store in flight"
+    );
+    assert!(part.exists() && !target.exists());
+    drop(promote);
+
+    let mut again =
+        Box::pin(files.write_from(&context, part.to_str().unwrap(), 0, chunks_of_sizes(&[3])));
+    assert!(
+        tokio::time::timeout(Duration::from_millis(200), &mut again)
+            .await
+            .is_err(),
+        "a new write went ahead of the store in flight"
+    );
+
+    gate.let_go();
+    again.await.unwrap();
+    // The late chunk is stored before the new write cuts: nothing of it is left.
+    assert_eq!(std::fs::read(&part).unwrap(), vec![7_u8; 3]);
+}
+
+/// A failure after the cut, in the making of the cut durable, still reports the part: it changed.
+#[tokio::test(flavor = "current_thread")]
+async fn a_cut_whose_sync_fails_still_reports_the_part_it_changed() {
+    let directory = TestDirectory::new();
+    let part = directory.path().join("cut.x-part");
+    std::fs::write(&part, [1_u8; 10]).unwrap();
+    let (files, store) = counted();
+    store.fail_sync.store(true, Ordering::SeqCst);
+    let context = context();
+
+    let failure = files
+        .write_from(&context, part.to_str().unwrap(), 4, chunks_of_sizes(&[]))
+        .await
+        .unwrap_err();
+
+    assert_eq!(failure.code, "file_write_failed");
+    assert_eq!(std::fs::metadata(&part).unwrap().len(), 4);
+    let effects = context.effects_as_json();
+    assert_eq!(effects.len(), 1);
+    assert_eq!(effects[0]["kind"], "file_written");
+    assert_eq!(effects[0]["path"], part.to_str().unwrap());
+    assert_eq!(effects[0]["bytes"], 4);
+
+    // A refusal before the opening changes nothing, and reports nothing.
+    let context = self::context();
+    let failure = files
+        .write_from(&context, part.to_str().unwrap(), 5, chunks_of_sizes(&[]))
+        .await
+        .unwrap_err();
+    assert_eq!(failure.code, "file_offset_invalid");
+    assert!(context.effects().is_empty());
+}
+
+/// A target without the owner's write permission is refused before the part is made or a byte
+/// is stored, as a promotion would refuse it after the whole download.
+#[cfg(unix)]
+#[tokio::test(flavor = "current_thread")]
+async fn a_write_from_for_a_read_only_target_is_file_access_denied_before_a_byte() {
+    use std::os::unix::fs::PermissionsExt as _;
+
+    let directory = TestDirectory::new();
+    let target = directory.path().join("locked");
+    let part = directory.path().join("locked.x-part");
+    std::fs::write(&target, b"old").unwrap();
+    std::fs::set_permissions(&target, std::fs::Permissions::from_mode(0o444)).unwrap();
+    let context = context();
+
+    let failure = SystemFiles::new()
+        .write_from(&context, part.to_str().unwrap(), 0, chunks_of_sizes(&[10]))
+        .await
+        .unwrap_err();
+
+    assert_eq!(failure.code, "file_access_denied");
+    assert!(!part.exists());
+    assert!(context.effects().is_empty());
+}
+
+/// A chunk that crosses a multiple of the bound is split there, so what is not durable is never
+/// more than the bound: the first sync comes when exactly 8 MiB are stored.
+#[tokio::test(flavor = "current_thread")]
+async fn a_chunk_that_crosses_the_bound_is_split_so_a_sync_comes_at_exactly_8_mib() {
+    let directory = TestDirectory::new();
+    let part = directory.path().join("crossing.x-part");
+    let mib = 1024 * 1024;
+    let (files, store) = counted();
+    let at_sync: Arc<Mutex<Vec<u64>>> = Arc::default();
+    let (watching, counting) = (at_sync.clone(), store.clone());
+    *store.on_sync.lock().unwrap() = Some(Box::new(move || {
+        watching
+            .lock()
+            .unwrap()
+            .push(counting.stored_bytes.load(Ordering::SeqCst));
+    }));
+
+    let written = write_part(
+        &files,
+        &part,
+        0,
+        chunks_of_sizes(&[5 * mib, 5 * mib, 5 * mib]),
+    )
+    .await
+    .unwrap();
+
+    assert_eq!(written, 15 * mib as u64);
+    assert_eq!(
+        *at_sync.lock().unwrap(),
+        vec![8 * mib as u64, 15 * mib as u64]
+    );
+    assert_eq!(std::fs::metadata(&part).unwrap().len(), 15 * mib as u64);
+}
+
+/// Two spellings of one part are one lock: a store in flight under one holds a write and a
+/// promotion that name the part by the other.
+#[tokio::test(flavor = "current_thread")]
+async fn two_spellings_of_one_part_share_the_lock_of_a_store_in_flight() {
+    let directory = TestDirectory::new();
+    let part = directory.path().join("busy.x-part");
+    let other_way = directory.path().join(".").join("busy.x-part");
+    let other_target = directory.path().join(".").join("busy");
+    let gate = Gated::new("store");
+    let _let_go = LetGo(gate.clone());
+    let files = SystemFiles::with_part_store(gate.clone());
+    let context = context_with_effects();
+
+    let mut dropped = Box::pin(files.write_from(
+        &context,
+        part.to_str().unwrap(),
+        0,
+        chunks_of_sizes(&[100, 5000]),
+    ));
+    assert!(
+        tokio::time::timeout(Duration::from_millis(300), &mut dropped)
+            .await
+            .is_err()
+    );
+    gate.entered().await;
+    drop(dropped);
+
+    let mut promote = Box::pin(files.promote(
+        &context,
+        other_way.to_str().unwrap(),
+        other_target.to_str().unwrap(),
+    ));
+    assert!(
+        tokio::time::timeout(Duration::from_millis(200), &mut promote)
+            .await
+            .is_err(),
+        "a promotion by another spelling went ahead of the store in flight"
+    );
+    drop(promote);
+    let mut again = Box::pin(files.write_from(
+        &context,
+        other_way.to_str().unwrap(),
+        0,
+        chunks_of_sizes(&[3]),
+    ));
+    assert!(
+        tokio::time::timeout(Duration::from_millis(200), &mut again)
+            .await
+            .is_err(),
+        "a write by another spelling went ahead of the store in flight"
+    );
+
+    gate.let_go();
+    again.await.unwrap();
+    assert_eq!(std::fs::read(&part).unwrap(), vec![7_u8; 3]);
+}
+
+/// A directory or a FIFO named as a part is refused by the look at the open handle, though
+/// nothing stands in the way of renaming it onto a target that is not there.
+#[cfg(unix)]
+#[tokio::test(flavor = "current_thread")]
+async fn a_directory_or_a_fifo_as_the_part_is_not_promoted() {
+    let directory = TestDirectory::new();
+    let dir_part = directory.path().join("dir.x-part");
+    std::fs::create_dir(&dir_part).unwrap();
+    let fifo_part = directory.path().join("pipe.x-part");
+    make_fifo(&fifo_part);
+
+    for (part, target) in [(dir_part, "dir"), (fifo_part, "pipe")] {
+        let target = directory.path().join(target);
+        let failure = SystemFiles::new()
+            .promote(&context(), part.to_str().unwrap(), target.to_str().unwrap())
+            .await
+            .unwrap_err();
+
+        assert_eq!(failure.code, "file_not_regular");
+        assert!(part.exists() && !target.exists());
+    }
 }

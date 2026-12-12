@@ -9,14 +9,17 @@ use async_trait::async_trait;
 use futures::{Sink, Stream, StreamExt as _};
 use x_core::{CallContext, CallContextOptions, Cancellation, Failure, KeyLabel};
 use x_ports::clock::Clock;
+use x_ports::clock::UnixTime;
 use x_ports::connection::effects::report_connection_opened;
 use x_ports::connection::{
     Connection, ConnectionChunks, ConnectionRead, ConnectionRequest, ConnectionSender,
     OpenConnection, OpeningAnswer,
 };
 use x_ports::data_keys::{BucketId, DataKeyId, Epoch};
-use x_ports::files::failures::FILE_NOT_FOUND;
-use x_ports::files::{FileChunks, FileWritten, Files, FilesRead};
+use x_ports::files::failures::{FILE_NOT_FOUND, FILE_OFFSET_INVALID};
+use x_ports::files::{
+    FileChunks, FileEntry, FileKind, FileStat, FileWritten, Files, FilesRead, PART_SUFFIX, part_of,
+};
 use x_ports::network::{HttpAnswer, Network};
 use x_ports::randomness::Randomness;
 use x_ports::randomness::failures::RANDOMNESS_FAILED;
@@ -303,6 +306,26 @@ impl FilesUnderTest for SubstituteFilesUnderTest {
 
         Rc::new(move || files.stored())
     }
+
+    fn path_in(&mut self, directory: &str, name: &str) -> String {
+        format!("{directory}/{name}")
+    }
+
+    fn make_directory(&mut self, path: &str) {
+        self.files.make_directory(path);
+    }
+
+    fn make_link(&mut self, path: &str, target: &str) {
+        self.files.make_link(path, target);
+    }
+
+    fn now(&mut self) -> UnixTime {
+        self.files.clock().now()
+    }
+
+    fn pass_time(&mut self) {
+        self.files.clock().advance(Duration::from_secs(1));
+    }
 }
 
 #[scenario]
@@ -341,6 +364,43 @@ enum FilesFault {
     WritesANewTargetInPlace,
     /// A write that puts the old target aside under another name until it is done.
     MovesTheOldTargetAside,
+    /// A read from an offset that cuts the chunks of the whole file, so the first is short and
+    /// the rest are not the chunks from the offset.
+    ReadFromKeepsTheChunksOfTheWholeFile,
+    /// A read from an offset past the end that gives an empty file.
+    ReadFromAcceptsAnOffsetPastTheEnd,
+    /// A list that sorts the names by their letters, not by their bytes.
+    ListsCaselessly,
+    /// A list that goes down into the directories it lists.
+    ListsRecursively,
+    /// A list that gives no sizes.
+    ListsNoSizes,
+    /// A stat that follows a link and tells what it points at.
+    StatFollowsLinks,
+    /// A stat and a list that give no time of change.
+    GivesNoTimeOfChange,
+    /// A write from an offset that appends at the end of the part, cutting nothing.
+    WriteFromCutsNothing,
+    /// A write from an offset that keeps the chunks until it has all of them.
+    WriteFromKeepsTheChunksInMemory,
+    /// A write from an offset past the end that fills the gap with zeros.
+    WriteFromFillsTheGap,
+    /// A write from an offset to any path, the target included.
+    WriteFromTakesAnyPath,
+    /// A write from an offset that does not report its effect.
+    WriteFromForgetsTheEffect,
+    /// A write from an offset that reports an effect also when it changed nothing.
+    WriteFromReportsAChangeOfNothing,
+    /// A write from an offset that does not report a cut.
+    WriteFromIsSilentOnACut,
+    /// A promote of any file onto any target.
+    PromoteTakesAnyPair,
+    /// A promote that copies the part into the target, a piece at a time.
+    PromoteCopiesInPlace,
+    /// A promote that leaves the part file where it was.
+    PromoteLeavesThePart,
+    /// A promote that does not report its effect.
+    PromoteForgetsTheEffect,
 }
 
 struct FaultyFiles {
@@ -393,6 +453,107 @@ impl FilesRead for FaultyFiles {
             }
             _ => Ok(chunks),
         }
+    }
+
+    async fn read_from(&self, path: &str, offset: u64) -> Result<FileChunks, Failure> {
+        match self.fault {
+            FilesFault::ReadFromKeepsTheChunksOfTheWholeFile => {
+                // The refusals are the port's own; the chunks are cut at the file's multiples.
+                let _refusals_only = self.inner.read_from(path, offset).await?;
+                let mut skipped = 0_u64;
+                let mut pieces = Vec::new();
+                let mut whole = self.inner.read(path).await?;
+                while let Some(chunk) = whole.next().await {
+                    let chunk = chunk?;
+                    let cut = offset.saturating_sub(skipped).min(chunk.len() as u64) as usize;
+                    skipped += chunk.len() as u64;
+                    if cut < chunk.len() {
+                        pieces.push(Ok(chunk[cut..].to_vec()));
+                    }
+                }
+
+                Ok(Box::pin(futures::stream::iter(pieces)))
+            }
+            FilesFault::ReadFromAcceptsAnOffsetPastTheEnd => {
+                match self.inner.read_from(path, offset).await {
+                    Err(failure) if failure.code == FILE_OFFSET_INVALID.code => {
+                        Ok(Box::pin(futures::stream::empty()))
+                    }
+                    outcome => outcome,
+                }
+            }
+            _ => self.inner.read_from(path, offset).await,
+        }
+    }
+
+    async fn stat(&self, path: &str) -> Result<FileStat, Failure> {
+        let mut stat = self.inner.stat(path).await?;
+        match self.fault {
+            FilesFault::StatFollowsLinks if stat.kind == FileKind::Other => {
+                let mut size = 0;
+                let mut chunks = self.inner.read(path).await?;
+                while let Some(chunk) = chunks.next().await {
+                    size += chunk?.len() as u64;
+                }
+
+                stat.kind = FileKind::File;
+                stat.size = size;
+            }
+            FilesFault::GivesNoTimeOfChange => {
+                stat.modified = UnixTime {
+                    seconds: 0,
+                    nanoseconds: 0,
+                }
+            }
+            _ => {}
+        }
+
+        Ok(stat)
+    }
+
+    async fn list(&self, directory: &str) -> Result<Vec<FileEntry>, Failure> {
+        let mut entries = self.inner.list(directory).await?;
+        match self.fault {
+            FilesFault::ListsCaselessly => {
+                entries.sort_by_key(|entry| entry.name.to_lowercase());
+            }
+            FilesFault::ListsRecursively => {
+                let mut deeper = Vec::new();
+                for entry in entries
+                    .iter()
+                    .filter(|e| e.stat.kind == FileKind::Directory)
+                {
+                    for inner in self
+                        .inner
+                        .list(&format!("{directory}/{}", entry.name))
+                        .await?
+                    {
+                        deeper.push(FileEntry {
+                            name: format!("{}/{}", entry.name, inner.name),
+                            stat: inner.stat,
+                        });
+                    }
+                }
+                entries.extend(deeper);
+                entries.sort_by(|left, right| left.name.cmp(&right.name));
+            }
+            FilesFault::ListsNoSizes => {
+                for entry in &mut entries {
+                    entry.stat.size = 0;
+                }
+            }
+            FilesFault::GivesNoTimeOfChange => {
+                for entry in &mut entries {
+                    entry.stat.modified = UnixTime {
+                        seconds: 0,
+                        nanoseconds: 0,
+                    };
+                }
+            }
+            _ => {}
+        }
+
+        Ok(entries)
     }
 }
 
@@ -526,6 +687,162 @@ impl Files for FaultyFiles {
             _ => self.inner.write(context, path, chunks).await,
         }
     }
+
+    async fn write_from(
+        &self,
+        context: &CallContext,
+        part: &str,
+        offset: u64,
+        mut chunks: FileChunks,
+    ) -> Result<FileWritten, Failure> {
+        match self.fault {
+            FilesFault::WriteFromCutsNothing => {
+                let length = match self.inner.stat(part).await {
+                    Ok(stat) => stat.size,
+                    Err(_) => 0,
+                };
+
+                self.inner
+                    .write_from(context, part, length.max(offset.min(length)), chunks)
+                    .await
+            }
+            FilesFault::WriteFromKeepsTheChunksInMemory => {
+                let mut held = Vec::new();
+                while let Some(chunk) = chunks.next().await {
+                    held.extend(chunk?);
+                }
+
+                self.inner
+                    .write_from(
+                        context,
+                        part,
+                        offset,
+                        Box::pin(futures::stream::iter([Ok(held)])),
+                    )
+                    .await
+            }
+            FilesFault::WriteFromFillsTheGap => {
+                let length = self.inner.get(part).map_or(0, |held| held.len() as u64);
+                if offset > length && !part.is_empty() && part.ends_with(PART_SUFFIX) {
+                    self.inner.put(part, vec![0; offset as usize]);
+                }
+
+                self.inner.write_from(context, part, offset, chunks).await
+            }
+            FilesFault::WriteFromTakesAnyPath => {
+                if part.ends_with(PART_SUFFIX) && part.len() > PART_SUFFIX.len() {
+                    return self.inner.write_from(context, part, offset, chunks).await;
+                }
+
+                let mut held = Vec::new();
+                while let Some(chunk) = chunks.next().await {
+                    held.extend(chunk?);
+                }
+                let bytes = held.len() as u64;
+                self.inner.put(part, held);
+                x_ports::files::effects::report_file_written(context, part, bytes);
+
+                Ok(FileWritten { bytes })
+            }
+            FilesFault::WriteFromReportsAChangeOfNothing => {
+                let reported = context.effects().len();
+                let written = self.inner.write_from(context, part, offset, chunks).await?;
+                if context.effects().len() == reported {
+                    x_ports::files::effects::report_file_written(context, part, written.bytes);
+                }
+
+                Ok(written)
+            }
+            FilesFault::WriteFromIsSilentOnACut => {
+                let cuts = self
+                    .inner
+                    .get(part)
+                    .is_some_and(|held| held.len() as u64 > offset);
+                let own = context_of(context.cancellation().clone());
+
+                match cuts {
+                    true => self.inner.write_from(&own, part, offset, chunks).await,
+                    false => self.inner.write_from(context, part, offset, chunks).await,
+                }
+            }
+            FilesFault::WriteFromForgetsTheEffect => {
+                let own = context_of(context.cancellation().clone());
+
+                self.inner.write_from(&own, part, offset, chunks).await
+            }
+            _ => self.inner.write_from(context, part, offset, chunks).await,
+        }
+    }
+
+    async fn promote(
+        &self,
+        context: &CallContext,
+        part: &str,
+        target: &str,
+    ) -> Result<FileWritten, Failure> {
+        match self.fault {
+            FilesFault::PromoteTakesAnyPair => {
+                if part == part_of(target) || part.is_empty() || target.is_empty() {
+                    return self.inner.promote(context, part, target).await;
+                }
+                let Some(held) = self.inner.get(part) else {
+                    return self.inner.promote(context, part, target).await;
+                };
+                let bytes = held.len() as u64;
+                self.inner.put(target, held);
+                self.inner.remove(part);
+                x_ports::files::effects::report_file_written(context, target, bytes);
+
+                Ok(FileWritten { bytes })
+            }
+            FilesFault::PromoteCopiesInPlace => {
+                x_ports::files::checked_promotion(part, target)?;
+                let held = self.inner.get(part).ok_or_else(|| {
+                    FILE_NOT_FOUND.failure(format!("no part file lies at {part:?}"))
+                })?;
+                self.inner.put(target, Vec::new());
+                yield_now().await;
+                self.inner.put(target, held[..held.len() / 2].to_vec());
+                yield_now().await;
+                self.inner.put(target, held.clone());
+                self.inner.remove(part);
+                let bytes = held.len() as u64;
+                x_ports::files::effects::report_file_written(context, target, bytes);
+
+                Ok(FileWritten { bytes })
+            }
+            FilesFault::PromoteLeavesThePart => {
+                let held = self.inner.get(part);
+                let written = self.inner.promote(context, part, target).await?;
+                if let Some(held) = held {
+                    self.inner.put(part, held);
+                }
+
+                Ok(written)
+            }
+            FilesFault::PromoteForgetsTheEffect => {
+                let own = context_of(context.cancellation().clone());
+
+                self.inner.promote(&own, part, target).await
+            }
+            _ => self.inner.promote(context, part, target).await,
+        }
+    }
+}
+
+/// Gives the other future of a join its turn once.
+async fn yield_now() {
+    let mut yielded = false;
+    futures::future::poll_fn(|task| {
+        if yielded {
+            return std::task::Poll::Ready(());
+        }
+        yielded = true;
+        task.waker().wake_by_ref();
+
+        std::task::Poll::Pending
+    })
+    .await;
 }
 
 fn context_of(cancellation: Cancellation) -> CallContext {
@@ -560,6 +877,26 @@ impl FilesUnderTest for FaultyFilesUnderTest {
 
         Rc::new(move || files.stored())
     }
+
+    fn path_in(&mut self, directory: &str, name: &str) -> String {
+        format!("{directory}/{name}")
+    }
+
+    fn make_directory(&mut self, path: &str) {
+        self.files.make_directory(path);
+    }
+
+    fn make_link(&mut self, path: &str, target: &str) {
+        self.files.make_link(path, target);
+    }
+
+    fn now(&mut self) -> UnixTime {
+        self.files.clock().now()
+    }
+
+    fn pass_time(&mut self) {
+        self.files.clock().advance(Duration::from_secs(1));
+    }
 }
 
 /// A files port that breaks a promise fails the suite, and names the promises it broke.
@@ -576,6 +913,13 @@ async fn a_files_port_that_breaks_a_promise_fails_the_suite() {
                 "a_write_replaces_the_target_whole",
                 "a_failed_write_leaves_the_target_as_it_was",
                 "a_cancelled_write_leaves_the_target_as_it_was",
+                "a_read_from_an_offset_is_the_tail_of_a_full_read_in_full_chunks",
+                "a_stat_tells_the_kind_the_size_and_the_time_and_follows_no_link",
+                "a_write_from_truncates_to_the_offset_and_appends_the_chunks_as_they_are_pulled",
+                "a_write_from_past_the_end_of_the_part_is_refused",
+                "a_write_from_that_ends_early_keeps_the_chunks_it_stored",
+                "write_from_and_promote_refuse_any_path_that_is_not_a_part_of_its_target",
+                "a_promote_puts_the_part_in_the_place_of_the_target_whole_or_not_at_all",
             ][..],
         ),
         (
@@ -585,11 +929,18 @@ async fn a_files_port_that_breaks_a_promise_fails_the_suite() {
                 "every_chunk_of_a_read_but_the_last_is_a_full_chunk",
                 "a_large_file_is_read_back_exactly_in_chunks",
                 "a_failed_write_leaves_the_target_as_it_was",
+                "a_read_from_an_offset_is_the_tail_of_a_full_read_in_full_chunks",
+                "a_write_from_truncates_to_the_offset_and_appends_the_chunks_as_they_are_pulled",
+                "a_write_from_that_ends_early_keeps_the_chunks_it_stored",
+                "a_promote_puts_the_part_in_the_place_of_the_target_whole_or_not_at_all",
             ][..],
         ),
         (
             FilesFault::ReadsAMissingFileAsEmpty,
-            &["a_missing_file_is_file_not_found"][..],
+            &[
+                "a_missing_file_is_file_not_found",
+                "write_from_and_promote_refuse_any_path_that_is_not_a_part_of_its_target",
+            ][..],
         ),
         (
             FilesFault::HoldsTheWholeWriteInMemory,
@@ -631,7 +982,10 @@ async fn a_files_port_that_breaks_a_promise_fails_the_suite() {
         ),
         (
             FilesFault::GivesShortChunks,
-            &["every_chunk_of_a_read_but_the_last_is_a_full_chunk"][..],
+            &[
+                "every_chunk_of_a_read_but_the_last_is_a_full_chunk",
+                "a_read_from_an_offset_is_the_tail_of_a_full_read_in_full_chunks",
+            ][..],
         ),
         (
             FilesFault::WritesANewTargetInPlace,
@@ -640,6 +994,97 @@ async fn a_files_port_that_breaks_a_promise_fails_the_suite() {
         (
             FilesFault::MovesTheOldTargetAside,
             &["a_write_leaves_the_target_as_it_was_until_it_is_whole"][..],
+        ),
+        (
+            FilesFault::ReadFromKeepsTheChunksOfTheWholeFile,
+            &["a_read_from_an_offset_is_the_tail_of_a_full_read_in_full_chunks"][..],
+        ),
+        (
+            FilesFault::ReadFromAcceptsAnOffsetPastTheEnd,
+            &["an_offset_past_the_end_of_a_read_is_refused"][..],
+        ),
+        (
+            FilesFault::ListsCaselessly,
+            &["a_list_is_sorted_bytewise_and_not_recursive_with_kind_size_and_time"][..],
+        ),
+        (
+            FilesFault::ListsRecursively,
+            &["a_list_is_sorted_bytewise_and_not_recursive_with_kind_size_and_time"][..],
+        ),
+        (
+            FilesFault::ListsNoSizes,
+            &["a_list_is_sorted_bytewise_and_not_recursive_with_kind_size_and_time"][..],
+        ),
+        (
+            FilesFault::StatFollowsLinks,
+            &["a_stat_tells_the_kind_the_size_and_the_time_and_follows_no_link"][..],
+        ),
+        (
+            FilesFault::GivesNoTimeOfChange,
+            &["a_stat_tells_the_kind_the_size_and_the_time_and_follows_no_link"][..],
+        ),
+        (
+            FilesFault::WriteFromCutsNothing,
+            &[
+                "a_write_from_truncates_to_the_offset_and_appends_the_chunks_as_they_are_pulled",
+                "a_write_from_past_the_end_of_the_part_is_refused",
+                "a_write_from_that_ends_early_keeps_the_chunks_it_stored",
+            ][..],
+        ),
+        (
+            FilesFault::WriteFromKeepsTheChunksInMemory,
+            &[
+                "an_invalid_path_is_refused",
+                "a_write_from_truncates_to_the_offset_and_appends_the_chunks_as_they_are_pulled",
+                "a_write_from_past_the_end_of_the_part_is_refused",
+                "a_write_from_that_ends_early_keeps_the_chunks_it_stored",
+                "write_from_and_promote_refuse_any_path_that_is_not_a_part_of_its_target",
+            ][..],
+        ),
+        (
+            FilesFault::WriteFromFillsTheGap,
+            &["a_write_from_past_the_end_of_the_part_is_refused"][..],
+        ),
+        (
+            FilesFault::WriteFromTakesAnyPath,
+            &[
+                "an_invalid_path_is_refused",
+                "write_from_and_promote_refuse_any_path_that_is_not_a_part_of_its_target",
+            ][..],
+        ),
+        (
+            FilesFault::WriteFromForgetsTheEffect,
+            &[
+                "a_write_from_truncates_to_the_offset_and_appends_the_chunks_as_they_are_pulled",
+                "a_write_from_that_ends_early_keeps_the_chunks_it_stored",
+            ][..],
+        ),
+        (
+            FilesFault::WriteFromReportsAChangeOfNothing,
+            &["a_write_from_truncates_to_the_offset_and_appends_the_chunks_as_they_are_pulled"][..],
+        ),
+        (
+            FilesFault::WriteFromIsSilentOnACut,
+            &[
+                "a_write_from_truncates_to_the_offset_and_appends_the_chunks_as_they_are_pulled",
+                "a_write_from_that_ends_early_keeps_the_chunks_it_stored",
+            ][..],
+        ),
+        (
+            FilesFault::PromoteTakesAnyPair,
+            &["write_from_and_promote_refuse_any_path_that_is_not_a_part_of_its_target"][..],
+        ),
+        (
+            FilesFault::PromoteCopiesInPlace,
+            &["a_promote_puts_the_part_in_the_place_of_the_target_whole_or_not_at_all"][..],
+        ),
+        (
+            FilesFault::PromoteLeavesThePart,
+            &["a_promote_puts_the_part_in_the_place_of_the_target_whole_or_not_at_all"][..],
+        ),
+        (
+            FilesFault::PromoteForgetsTheEffect,
+            &["a_promote_puts_the_part_in_the_place_of_the_target_whole_or_not_at_all"][..],
         ),
     ] {
         let broken = check_files(&mut FaultyFilesUnderTest {
