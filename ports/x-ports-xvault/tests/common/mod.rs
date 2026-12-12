@@ -15,10 +15,11 @@ use pbjson_types::Any;
 use prost::Message as _;
 use prost::Name as _;
 use x_core::PublicKey;
-use x_ports::data_keys::{BucketId, DataKey, DataKeyId};
+use x_ports::data_keys::BucketId;
 use x_ports::signer::bucket_keys::{EpochRecord, WrappedKey};
-use x_ports::signer::{BucketOpening, KeyCheck, Signature, Signer};
+use x_ports::signer::{BucketOpening, Signature, Signer};
 use x_ports_conformance::signer::{OpeningCase, SuiteTransaction, approval_of, sign_doc};
+use x_ports_substitute::signer::StubKeyCheck;
 use x_ports_xvault::XvaultSigner;
 use xvault_client::{
     BucketEpoch, BucketKeyRequest, BucketRecipient, BucketRotation, EncryptionHolder, NewKey,
@@ -81,25 +82,6 @@ pub fn eventually<T>(look: impl Fn() -> Option<T>) -> Option<T> {
 /// The bucket of the test vault's opening.
 pub const BUCKET: u64 = 42;
 
-/// The key check of an epoch key as the vault computes it, which stands in for the format of XS3
-/// (xs3-spec XS-54) until `xs3-format` exists.
-pub struct VaultKeyCheck;
-
-impl KeyCheck for VaultKeyCheck {
-    fn confirms(&self, chain_id: &str, id: DataKeyId, key: &DataKey, key_check: &[u8; 32]) -> bool {
-        use xvault_aura::bucket_key::{Domain, EpochKey};
-
-        let Ok(chain) = xvault_aura::chain::ChainId::parse(chain_id) else {
-            return false;
-        };
-        let Ok(domain) = Domain::new(&chain, id.bucket.get(), id.epoch.get()) else {
-            return false;
-        };
-
-        EpochKey::new(xvault_format::Secret32::copy_of(key.as_bytes())).checks(&domain, key_check)
-    }
-}
-
 fn hex_bytes(text: &str) -> Vec<u8> {
     (0..text.len())
         .step_by(2)
@@ -151,7 +133,7 @@ fn sign_rotation(vault: &TestVault, rotation: &BucketRotation) {
 
 /// An opening of a bucket `custody: owner` whose first two epochs the test vault made, each wrapped
 /// for the vault's own encryption key of its identity and signed, as x reads them from the chain:
-/// the vault opens it (decision XV-54), and its keys are confirmed by [`VaultKeyCheck`].
+/// the vault opens it (decision XV-54), and its keys are confirmed by [`StubKeyCheck`].
 pub fn vault_opening(vault: &TestVault) -> OpeningCase {
     let client = vault.client();
     let added = run(client.add_key(
@@ -215,7 +197,7 @@ pub fn vault_opening(vault: &TestVault) -> OpeningCase {
                 })
                 .collect(),
         },
-        check: std::rc::Rc::new(VaultKeyCheck),
+        check: std::rc::Rc::new(StubKeyCheck),
         epochs: vec![2, 1],
     }
 }

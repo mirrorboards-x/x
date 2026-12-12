@@ -18,16 +18,16 @@ use x_core::{Failure, KeyLabel, PublicKey};
 use x_ports::data_keys::BucketId;
 use x_ports::signer::{Approval, Approved, KeyInfo, Signer, SignerRead, open_bucket_keys};
 use x_ports_conformance::signer::{OpeningCase, SignerUnderTest, approval, check_signer};
-use x_ports_substitute::signer::{ScriptedOpening, SubstituteSigner, substitute_public_key};
+use x_ports_substitute::signer::{
+    ScriptedOpening, StubKeyCheck, SubstituteSigner, substitute_public_key,
+};
 use x_ports_xvault::{TwoSources, XvaultSigner};
 use xvault_client::Client;
 use xvault_host_test::{
     Answer, Harness, Seen, Setup, TEST_PASSWORD, TEST_PIN, TestVault, TestWindow,
 };
 
-use common::{
-    ANOTHER_CHAIN, BUCKET, VaultKeyCheck, run, vault_key, vault_opening, verifies, verifies_over,
-};
+use common::{ANOTHER_CHAIN, BUCKET, run, vault_key, vault_opening, verifies, verifies_over};
 
 /// The name of the other source in messages, as the terminal names the localnet keys.
 const OTHER: &str = "the localnet keys";
@@ -387,7 +387,7 @@ fn an_opening_of_a_bucket_s_keys_goes_to_the_vault_alone() {
     );
     let signer = TwoSources::new(XvaultSigner::new(vault.client()), Rc::new(other), OTHER);
 
-    let opened = run(open_bucket_keys(&signer, &case.opening, &VaultKeyCheck)).unwrap();
+    let opened = run(open_bucket_keys(&signer, &case.opening, &StubKeyCheck)).unwrap();
 
     let epochs: Vec<u64> = opened.keys().iter().map(|key| key.epoch.get()).collect();
     assert_eq!(epochs, [2, 1]);
@@ -397,7 +397,7 @@ fn an_opening_of_a_bucket_s_keys_goes_to_the_vault_alone() {
     let refused = run(open_bucket_keys(
         &without_daemon,
         &case.opening,
-        &VaultKeyCheck,
+        &StubKeyCheck,
     ))
     .unwrap_err();
     assert_eq!(refused.code, "daemon_not_running");

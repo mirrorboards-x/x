@@ -558,6 +558,21 @@ dependencies = [
 ]
 
 [[package]]
+name = "crc"
+version = "3.4.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "5eb8a2a1cd12ab0d987a5d5e825195d372001a4094a0376319d5a0ad71c1ba0d"
+dependencies = [
+ "crc-catalog",
+]
+
+[[package]]
+name = "crc-catalog"
+version = "2.5.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "217698eaf96b4a3f0bc4f3662aaa55bdf913cd54d7204591faa790070c6d0853"
+
+[[package]]
 name = "crunchy"
 version = "0.2.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -3474,9 +3489,7 @@ dependencies = [
  "x-ports",
  "x-ports-conformance",
  "x-ports-substitute",
- "xvault-aura",
  "xvault-client",
- "xvault-format",
  "xvault-host-test",
  "zeroize",
 ]
@@ -3634,6 +3647,19 @@ dependencies = [
 ]
 
 [[package]]
+name = "xs3-format"
+version = "0.1.0"
+dependencies = [
+ "chacha20poly1305",
+ "crc",
+ "hkdf 0.13.0",
+ "hmac 0.13.0",
+ "sha2 0.11.3",
+ "subtle",
+ "zeroize",
+]
+
+[[package]]
 name = "xvault-aura"
 version = "0.1.0"
 dependencies = [
@@ -3649,6 +3675,7 @@ dependencies = [
  "prost",
  "ripemd",
  "sha2 0.11.3",
+ "xs3-format",
  "xvault-core",
  "xvault-format",
  "zeroize",
@@ -3662,6 +3689,7 @@ dependencies = [
  "serde",
  "serde_json",
  "tokio",
+ "xs3-format",
  "xvault-aura",
  "xvault-core",
  "xvault-format",
@@ -3868,6 +3896,7 @@ dependencies = [
  "serde_json",
  "sha2 0.10.9",
  "utoipa",
+ "xs3-format",
  "xvault-aura",
  "xvault-core",
  "xvault-format",

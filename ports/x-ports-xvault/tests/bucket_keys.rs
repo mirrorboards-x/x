@@ -9,17 +9,18 @@ mod common;
 use x_core::Failure;
 use x_ports::signer::bucket_keys::OpenedKeys;
 use x_ports::signer::{BucketOpening, open_bucket_keys};
+use x_ports_substitute::signer::StubKeyCheck;
 use x_ports_xvault::XvaultSigner;
 use xvault_client::Client;
 use xvault_host_test::{Answer, TestVault};
 
-use common::{VaultKeyCheck, run, vault_opening};
+use common::{run, vault_opening};
 
 fn opened(vault: &TestVault, opening: &BucketOpening) -> Result<OpenedKeys, Failure> {
     run(open_bucket_keys(
         &XvaultSigner::new(vault.client()),
         opening,
-        &VaultKeyCheck,
+        &StubKeyCheck,
     ))
 }
 
@@ -91,7 +92,7 @@ fn no_daemon_on_the_socket_is_daemon_not_running() {
     let directory = tempfile::tempdir().unwrap();
     let signer = XvaultSigner::new(Client::new(directory.path().join("xvault.sock")));
 
-    let refused = run(open_bucket_keys(&signer, &case.opening, &VaultKeyCheck)).unwrap_err();
+    let refused = run(open_bucket_keys(&signer, &case.opening, &StubKeyCheck)).unwrap_err();
 
     assert_eq!(refused.code, "daemon_not_running");
 }

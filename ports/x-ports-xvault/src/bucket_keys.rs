@@ -1,20 +1,20 @@
 //! x's opening of a bucket's keys ([`x_ports::signer::BucketOpening`]) in the words of the vault's
 //! client, and the client's answer in x's: the one place where the vault's names for the records
-//! of an epoch (`BucketRecord`, `BucketWrappedKey`, `BucketKeys`) appear. When xs3 and xvault
-//! rename `BucketRecord` to `EpochRecord` and `xs3-format` holds the record's shape, only this
-//! module changes.
+//! of an epoch (`EpochRecord`, `BucketWrappedKey`, `BucketKeys`) appear. The record is the client's
+//! re-export of `xs3_format::EpochRecord`, so x takes the record's shape from the client alone and
+//! never depends on `xs3-format` itself (X-5, R-3).
 
 use x_ports::data_keys::{BucketId, DataKey};
 use x_ports::signer::BucketOpening;
 use x_ports::signer::bucket_keys::{AnsweredKey, OpenedAnswer};
-use xvault_client::{BucketKeys, BucketRecord, BucketWrappedKey};
+use xvault_client::{BucketKeys, BucketWrappedKey, EpochRecord};
 
 /// The records of `opening` as the vault's client takes them.
-pub fn records_of(opening: &BucketOpening) -> Vec<BucketRecord> {
+pub fn records_of(opening: &BucketOpening) -> Vec<EpochRecord> {
     opening
         .records
         .iter()
-        .map(|record| BucketRecord {
+        .map(|record| EpochRecord {
             epoch: record.epoch,
             key_check: record.key_check,
             previous_epoch: record.previous_epoch,
@@ -56,7 +56,7 @@ pub fn answer_of(keys: BucketKeys) -> OpenedAnswer {
 
 #[cfg(test)]
 mod tests {
-    use x_ports::signer::bucket_keys::{EpochRecord, PREVIOUS_LENGTH, WrappedKey};
+    use x_ports::signer::bucket_keys::{EpochRecord as OpeningRecord, PREVIOUS_LENGTH, WrappedKey};
     use xvault_client::BucketEpochKey;
     use zeroize::Zeroizing;
 
@@ -67,13 +67,13 @@ mod tests {
             chain_id: "aura-local-1".to_owned(),
             bucket: BucketId::new(42),
             records: vec![
-                EpochRecord {
+                OpeningRecord {
                     epoch: 1,
                     key_check: [1; 32],
                     previous_epoch: 0,
                     previous: Vec::new(),
                 },
-                EpochRecord {
+                OpeningRecord {
                     epoch: 2,
                     key_check: [2; 32],
                     previous_epoch: 1,
@@ -99,13 +99,13 @@ mod tests {
         assert_eq!(
             records,
             [
-                BucketRecord {
+                EpochRecord {
                     epoch: 1,
                     key_check: [1; 32],
                     previous_epoch: 0,
                     previous: Vec::new()
                 },
-                BucketRecord {
+                EpochRecord {
                     epoch: 2,
                     key_check: [2; 32],
                     previous_epoch: 1,

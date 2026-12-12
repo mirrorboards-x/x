@@ -39,3 +39,8 @@ rev = "6493c120766728fcee3d6c45280320c068865cf9"
 git = "git@github.com:mirrorboards-korea/korea-http.git"
 path = "mirrorboards-lib/mirrorboards-korea/korea-http"
 rev = "255dc4610a9b3031588ea241b67586054f664e04"
+
+[[repositories]]
+git = "git@github.com:mirrorboards-xs3/xs3.git"
+path = "mirrorboards/mirrorboards-xs3/xs3"
+rev = "bc9f94869bc59dc9a2a665598ffaa9fa63a67201"

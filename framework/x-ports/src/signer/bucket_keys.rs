@@ -27,9 +27,10 @@
 //! depend on (X-5). So [`KeyCheck`] is a trait of this crate, the caller supplies it, and the
 //! router implements it with the format; no signer and no part of `x-ports` needs the format.
 //!
-//! [`EpochRecord`] is the record of an epoch as the signer reads it. The vault's client names it
-//! `BucketRecord`; `x-ports-xvault` converts between the two in its module `bucket_keys`, the one
-//! place that knows the vault's name, so a rename touches that module only.
+//! [`EpochRecord`] is the record of an epoch as the signer reads it. The vault's client takes the
+//! format's own record, which it re-exports as `xvault_client::EpochRecord`; `x-ports-xvault`
+//! converts between the two in its module `bucket_keys`, the one place that knows the vault's
+//! type, so a change of it touches that module only.
 
 use std::collections::BTreeSet;
 
