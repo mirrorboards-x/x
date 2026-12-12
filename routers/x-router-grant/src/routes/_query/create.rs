@@ -6,13 +6,14 @@ use x_ports::chain::grants::{
     allowance_for_exec, budget_subject_contract, coins_text, expiration_of, generic_grant,
     hosting_exec_grant, hosting_exec_type_url, limit_text, term_text,
 };
+use x_ports::chain::identity::identity_acting_as;
 use x_ports::chain::{ChainRead, Estimate, TxMessage};
 use x_ports::clock::Clock;
 use x_ports::signer::SignerRead;
 
 use crate::grant::{
     Allowance, BudgetSubjectRefusal, address_of, budget_subject_of, expiration_from,
-    identity_acting_as, queued_expiration, spend_limit_of, subject_text,
+    queued_expiration, spend_limit_of, subject_text,
 };
 use crate::ports::GrantPortsRead;
 /// The plan shares the request and the errors of its command.
@@ -86,7 +87,7 @@ pub(crate) async fn planned(
         .into());
     }
     let identity = match identity_acting_as(chain, &granter).await? {
-        Some(identity) => identity,
+        Some(identity) => identity.name,
         None => {
             return Err(Error::NotActiveKey {
                 reason: format!(

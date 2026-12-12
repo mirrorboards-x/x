@@ -9,9 +9,9 @@ use aura_chain_sdk::aura::identity::v1::{
     QueryIdentityResponse,
 };
 
-use x_core::Address;
+use x_core::{Address, Failure};
 
-use super::{QueryMethod, RegisteredError};
+use super::{ChainError, ChainRead, QueryMethod, RegisteredError};
 
 /// The codespace of the identity module.
 pub const CODESPACE: &str = "identity";
@@ -36,6 +36,26 @@ pub const IDENTITY_NOT_FOUND: RegisteredError = RegisteredError {
     code: 2,
     description: "identity not found",
 };
+
+/// The identity whose active key `key` is, or `None` when it is the active key of none.
+pub async fn identity_acting_as(
+    chain: &ChainRead,
+    key: &Address,
+) -> Result<Option<Identity>, Failure> {
+    let query = QueryIdentityByActiveKeyRequest {
+        address: key.to_string(),
+    };
+
+    match chain.query(IDENTITY_BY_ACTIVE_KEY, &query).await {
+        Ok(found) => Ok(found.identity),
+        Err(ChainError::Refused(refusal))
+            if refusal.is_not_found() || refusal.registered_in(&[IDENTITY_NOT_FOUND]).is_some() =>
+        {
+            Ok(None)
+        }
+        Err(error) => Err(error.into()),
+    }
+}
 
 /// The hosting account of the top-level identity `identity_id` (aura-spec ID-73): the plain
 /// account, no module account, that `MsgHostingExec` executes its messages with and no key holds.

@@ -24,22 +24,28 @@ mod engine;
 
 pub use engine::{BuildEngineFlow, BuildEnginePorts, EnginePorts, FlutterEngine};
 
+use std::rc::Rc;
+
 use x_flow::CallFlow;
 use x_router_account::XAccountRouter;
 use x_router_chain::XChainRouter;
 use x_router_grant::XGrantRouter;
 use x_router_identity::XIdentityRouter;
 use x_router_key::XKeyRouter;
+use x_router_s3::XS3Router;
+use x_router_s3::key_check::S3KeyCheck;
 use x_router_service::XServiceRouter;
 
 /// `flow` with the routers of the app, one line each: the terminal's. None of them needs a
 /// signer to be mounted; a command that acts with a key ends with `key_not_found` until the app
 /// has a vault.
 pub fn with_the_apps_routers(flow: CallFlow) -> CallFlow {
-    flow.mount::<XChainRouter>()
+    flow.with_key_check(Rc::new(S3KeyCheck))
+        .mount::<XChainRouter>()
         .mount::<XKeyRouter>()
         .mount::<XAccountRouter>()
         .mount::<XIdentityRouter>()
         .mount::<XServiceRouter>()
         .mount::<XGrantRouter>()
+        .mount::<XS3Router>()
 }

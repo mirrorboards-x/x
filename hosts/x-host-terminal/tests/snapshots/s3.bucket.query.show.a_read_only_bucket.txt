@@ -1,0 +1,17 @@
+summary: id: 3, ref: boldoldoldoldoldoldoldold, address: archive.acme, identity: acme, custody: platform, require_tee: true, state: read_only, stale: false
+epoch: 1
+term: 2
+min_copies: 1
+read_only_since: 2026-12-08T12:00:00.000000000Z
+grace_ends_at: 2027-01-07T12:00:00.000000000Z
+deposit: denom: uakt, amount: 1000000
+retention: noncurrent_versions: 0, noncurrent_days: 0
+
+replicas:
+  - lease: owner: aura1h7466yaq0a7jktaucsh4943wtxgs5ped2y5qv5p4y02lne9dun4su6ed4x, dseq: 13, gseq: 1, oseq: 1, provider: aura16vspmhcncw8gqnm7kl9xxve6fezwkpc30g509m, bseq: 0
+    replica_state: retained
+    mode: sync
+    leads: false
+    voting_since: 1100
+    retained_until: 2027-01-07T12:00:00.000000000Z
+    reserve: denom: uact, amount: 0

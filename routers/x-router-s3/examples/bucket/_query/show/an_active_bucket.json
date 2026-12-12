@@ -1,0 +1,93 @@
+{
+  "request": {
+    "bucket": "docs.acme"
+  },
+  "response": {
+    "append_only_prefixes": [],
+    "deposit": {
+      "amount": "1000000",
+      "denom": "uakt"
+    },
+    "epoch": "1",
+    "expiry": [],
+    "grace_ends_at": null,
+    "leader": {
+      "bseq": 0,
+      "dseq": "11",
+      "gseq": 1,
+      "oseq": 1,
+      "owner": "aura1h7466yaq0a7jktaucsh4943wtxgs5ped2y5qv5p4y02lne9dun4su6ed4x",
+      "provider": "aura16vspmhcncw8gqnm7kl9xxve6fezwkpc30g509m"
+    },
+    "min_copies": 1,
+    "notification_prefixes": [],
+    "primary": {
+      "bseq": 0,
+      "dseq": "11",
+      "gseq": 1,
+      "oseq": 1,
+      "owner": "aura1h7466yaq0a7jktaucsh4943wtxgs5ped2y5qv5p4y02lne9dun4su6ed4x",
+      "provider": "aura16vspmhcncw8gqnm7kl9xxve6fezwkpc30g509m"
+    },
+    "read_only_since": null,
+    "replicas": [
+      {
+        "leads": true,
+        "lease": {
+          "bseq": 0,
+          "dseq": "11",
+          "gseq": 1,
+          "oseq": 1,
+          "owner": "aura1h7466yaq0a7jktaucsh4943wtxgs5ped2y5qv5p4y02lne9dun4su6ed4x",
+          "provider": "aura16vspmhcncw8gqnm7kl9xxve6fezwkpc30g509m"
+        },
+        "mode": "sync",
+        "replaced_by": null,
+        "replaces": null,
+        "replica_state": "voting",
+        "reserve": {
+          "amount": "0",
+          "denom": "uact"
+        },
+        "retained_until": null,
+        "voting_since": "1100"
+      },
+      {
+        "leads": false,
+        "lease": {
+          "bseq": 0,
+          "dseq": "12",
+          "gseq": 1,
+          "oseq": 1,
+          "owner": "aura1h7466yaq0a7jktaucsh4943wtxgs5ped2y5qv5p4y02lne9dun4su6ed4x",
+          "provider": "aura1xaxs2wfap95472x0g7n6ssj00tj8nkh7y2tds3"
+        },
+        "mode": "sync",
+        "replaced_by": null,
+        "replaces": null,
+        "replica_state": "voting",
+        "reserve": {
+          "amount": "0",
+          "denom": "uact"
+        },
+        "retained_until": null,
+        "voting_since": "1100"
+      }
+    ],
+    "retention": {
+      "noncurrent_days": 0,
+      "noncurrent_versions": 0
+    },
+    "summary": {
+      "address": "docs.acme",
+      "custody": "platform",
+      "id": "1",
+      "identity": "acme",
+      "ref": "bdocsdocsdocsdocsdocsdocs",
+      "require_tee": true,
+      "stale": false,
+      "state": "active"
+    },
+    "term": "3"
+  }
+}

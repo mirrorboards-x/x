@@ -1,0 +1,22 @@
+summary: id: 1, ref: bdocsdocsdocsdocsdocsdocs, address: docs.acme, identity: acme, custody: platform, require_tee: true, state: active, stale: false
+epoch: 1
+term: 3
+min_copies: 1
+primary: owner: aura1h7466yaq0a7jktaucsh4943wtxgs5ped2y5qv5p4y02lne9dun4su6ed4x, dseq: 11, gseq: 1, oseq: 1, provider: aura16vspmhcncw8gqnm7kl9xxve6fezwkpc30g509m, bseq: 0
+leader: owner: aura1h7466yaq0a7jktaucsh4943wtxgs5ped2y5qv5p4y02lne9dun4su6ed4x, dseq: 11, gseq: 1, oseq: 1, provider: aura16vspmhcncw8gqnm7kl9xxve6fezwkpc30g509m, bseq: 0
+deposit: denom: uakt, amount: 1000000
+retention: noncurrent_versions: 0, noncurrent_days: 0
+
+replicas:
+  - lease: owner: aura1h7466yaq0a7jktaucsh4943wtxgs5ped2y5qv5p4y02lne9dun4su6ed4x, dseq: 11, gseq: 1, oseq: 1, provider: aura16vspmhcncw8gqnm7kl9xxve6fezwkpc30g509m, bseq: 0
+    replica_state: voting
+    mode: sync
+    leads: true
+    voting_since: 1100
+    reserve: denom: uact, amount: 0
+  - lease: owner: aura1h7466yaq0a7jktaucsh4943wtxgs5ped2y5qv5p4y02lne9dun4su6ed4x, dseq: 12, gseq: 1, oseq: 1, provider: aura1xaxs2wfap95472x0g7n6ssj00tj8nkh7y2tds3, bseq: 0
+    replica_state: voting
+    mode: sync
+    leads: false
+    voting_since: 1100
+    reserve: denom: uact, amount: 0

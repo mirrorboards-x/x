@@ -1,0 +1,58 @@
+{
+  "request": {
+    "bucket": "archive.acme"
+  },
+  "response": {
+    "append_only_prefixes": [],
+    "deposit": {
+      "amount": "1000000",
+      "denom": "uakt"
+    },
+    "epoch": "1",
+    "expiry": [],
+    "grace_ends_at": "2027-01-07T12:00:00.000000000Z",
+    "leader": null,
+    "min_copies": 1,
+    "notification_prefixes": [],
+    "primary": null,
+    "read_only_since": "2026-12-08T12:00:00.000000000Z",
+    "replicas": [
+      {
+        "leads": false,
+        "lease": {
+          "bseq": 0,
+          "dseq": "13",
+          "gseq": 1,
+          "oseq": 1,
+          "owner": "aura1h7466yaq0a7jktaucsh4943wtxgs5ped2y5qv5p4y02lne9dun4su6ed4x",
+          "provider": "aura16vspmhcncw8gqnm7kl9xxve6fezwkpc30g509m"
+        },
+        "mode": "sync",
+        "replaced_by": null,
+        "replaces": null,
+        "replica_state": "retained",
+        "reserve": {
+          "amount": "0",
+          "denom": "uact"
+        },
+        "retained_until": "2027-01-07T12:00:00.000000000Z",
+        "voting_since": "1100"
+      }
+    ],
+    "retention": {
+      "noncurrent_days": 0,
+      "noncurrent_versions": 0
+    },
+    "summary": {
+      "address": "archive.acme",
+      "custody": "platform",
+      "id": "3",
+      "identity": "acme",
+      "ref": "boldoldoldoldoldoldoldold",
+      "require_tee": true,
+      "stale": false,
+      "state": "read_only"
+    },
+    "term": "2"
+  }
+}

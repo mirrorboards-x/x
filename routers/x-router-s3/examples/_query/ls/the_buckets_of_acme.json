@@ -1,0 +1,39 @@
+{
+  "request": {
+    "identity": "acme"
+  },
+  "response": {
+    "buckets": [
+      {
+        "address": "docs.acme",
+        "custody": "platform",
+        "id": "1",
+        "identity": "acme",
+        "ref": "bdocsdocsdocsdocsdocsdocs",
+        "require_tee": true,
+        "stale": false,
+        "state": "active"
+      },
+      {
+        "address": "vault.acme",
+        "custody": "owner",
+        "id": "2",
+        "identity": "acme",
+        "ref": "bvaultvaultvaultvaultvaul",
+        "require_tee": true,
+        "stale": false,
+        "state": "active"
+      },
+      {
+        "address": "archive.acme",
+        "custody": "platform",
+        "id": "3",
+        "identity": "acme",
+        "ref": "boldoldoldoldoldoldoldold",
+        "require_tee": true,
+        "stale": false,
+        "state": "read_only"
+      }
+    ]
+  }
+}

@@ -758,6 +758,14 @@ pub async fn an_opening_that_does_not_check_is_approval_invalid(
             }),
         ),
         (
+            "a previous epoch alone in epoch 1",
+            changing(&|opening| opening.records[0].previous_epoch = 1),
+        ),
+        (
+            "a previous alone in epoch 1",
+            changing(&|opening| opening.records[0].previous = vec![7; PREVIOUS_LENGTH]),
+        ),
+        (
             "a link too short",
             linked(&|record| record.previous.truncate(PREVIOUS_LENGTH - 1)),
         ),

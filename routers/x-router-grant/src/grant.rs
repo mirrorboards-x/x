@@ -4,18 +4,16 @@
 //! again.
 
 use aura_chain_sdk::aura::budget::v1::Subject;
-use aura_chain_sdk::aura::identity::v1::QueryIdentityByActiveKeyRequest;
 use aura_chain_sdk::cosmos::base::v1beta1::Coin as ChainCoin;
 use serde::Serialize;
 use utoipa::ToSchema;
 use x_core::{Address, BudgetSubject, Failure, GrantExpiration};
+use x_ports::chain::ChainRead;
 use x_ports::chain::grants::{
     AllowanceOnChain, GrantOnChain, budget_subject_contract, expiration_of, limit_text,
     subject_kind_text,
 };
-use x_ports::chain::identity::{IDENTITY_BY_ACTIVE_KEY, IDENTITY_NOT_FOUND};
 use x_ports::chain::subject::{SubjectError, organization_of};
-use x_ports::chain::{ChainError, ChainRead};
 use x_ports::clock::UnixTime;
 
 /// An `authz` grant: one type of message a granter lets a grantee send in its name.
@@ -262,26 +260,6 @@ pub fn address_of(text: &str, field: &str) -> Result<Address, String> {
 /// that the chain still shows has its entry in the queue yet.
 pub fn queued_expiration(allowance: &AllowanceOnChain) -> Option<UnixTime> {
     allowance.expiration
-}
-
-/// The identity whose active key `key` is, or `None` when it is the active key of none.
-pub async fn identity_acting_as(
-    chain: &ChainRead,
-    key: &Address,
-) -> Result<Option<String>, Failure> {
-    let query = QueryIdentityByActiveKeyRequest {
-        address: key.to_string(),
-    };
-
-    match chain.query(IDENTITY_BY_ACTIVE_KEY, &query).await {
-        Ok(found) => Ok(found.identity.map(|identity| identity.name)),
-        Err(ChainError::Refused(refusal))
-            if refusal.is_not_found() || refusal.registered_in(&[IDENTITY_NOT_FOUND]).is_some() =>
-        {
-            Ok(None)
-        }
-        Err(error) => Err(error.into()),
-    }
 }
 
 #[cfg(test)]

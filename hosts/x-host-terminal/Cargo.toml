@@ -62,6 +62,7 @@ x-router-chain = { path = "../../routers/x-router-chain" }
 x-router-grant = { path = "../../routers/x-router-grant" }
 x-router-identity = { path = "../../routers/x-router-identity" }
 x-router-key = { path = "../../routers/x-router-key" }
+x-router-s3 = { path = "../../routers/x-router-s3" }
 x-router-service = { path = "../../routers/x-router-service" }
 
 [dev-dependencies]

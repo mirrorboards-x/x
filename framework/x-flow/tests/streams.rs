@@ -29,11 +29,16 @@ use x_flow::{
 use x_ports::files::effects::report_file_written;
 use x_ports::files::{FileChunks, FileEntry, FileStat, FileWritten, Files, FilesRead};
 use x_ports::port_set::SimplePorts;
+use x_ports_substitute::signer::StubKeyCheck;
 use x_ports_substitute::{ExampleWorld, SubstituteFiles};
 use x_scenario::scenario;
 
+/// The flow of the test router with the stand-in key check of the substitute, which a host would
+/// replace with the s3 router's type: the example of `fixture open` opens the vault's keys.
 fn flow_on(world: &ExampleWorld) -> CallFlow {
-    CallFlow::new(world.simple_ports(), world.networks()).mount::<XFixtureRouter>()
+    CallFlow::new(world.simple_ports(), world.networks())
+        .with_key_check(Rc::new(StubKeyCheck))
+        .mount::<XFixtureRouter>()
 }
 
 fn options(operation_id: &str, request: Value, person: PersonAtHost) -> CallOptions {

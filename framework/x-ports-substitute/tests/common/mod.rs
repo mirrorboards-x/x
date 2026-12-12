@@ -1,6 +1,8 @@
 //! What the scenarios of the modules mounted on the substitute node share: the example world
 //! with its test keys, a transaction signed by a test key in its block, a query of the chain
-//! port, and the balances of the accounts.
+//! port, and the balances of the accounts. Every test that uses it runs on the world without its
+//! scripted buckets (`ExampleWorld::without_buckets`), since these tests count and name the first
+//! buckets themselves.
 
 #![allow(dead_code)]
 
@@ -21,11 +23,12 @@ use x_ports_substitute::{ExampleWorld, SubstituteSigner};
 /// The gas a transaction of a scenario is given: more than any of its messages use.
 pub const GAS: u64 = 600_000;
 
-/// The example world and a signer of the test keys `alice` and `bob`: `alice` is the active key of
-/// `acme`, identity 1, whose hosting account holds [`ExampleWorld::HOSTING_FUNDS`] uakt.
+/// The example world without its buckets and a signer of the test keys `alice` and `bob`: `alice`
+/// is the active key of `acme`, identity 1, whose hosting account holds
+/// [`ExampleWorld::HOSTING_FUNDS`] uakt.
 pub fn world() -> (ExampleWorld, Rc<SubstituteSigner>) {
     (
-        ExampleWorld::new(),
+        ExampleWorld::without_buckets(),
         Rc::new(SubstituteSigner::with_keys(&["alice", "bob"])),
     )
 }

@@ -212,6 +212,71 @@
           "name": "name"
         }
       },
+      "FixtureOpenError": {
+        "description": "An error of `fixture.query.open`.",
+        "properties": {
+          "error_type": {
+            "$ref": "#/components/schemas/KoreaErrorKind"
+          },
+          "code": {
+            "description": "A code of the framework or of a port, e.g. `invalid_request` or `unavailable`.",
+            "type": "string"
+          },
+          "message": {
+            "type": "string"
+          },
+          "effects": {
+            "description": "What happened before the operation failed.",
+            "items": {},
+            "type": "array"
+          }
+        },
+        "required": [
+          "error_type",
+          "code",
+          "message",
+          "effects"
+        ],
+        "type": "object"
+      },
+      "FixtureOpenRequest": {
+        "additionalProperties": false,
+        "description": "`fixture open <BUCKET>`.",
+        "properties": {
+          "bucket": {
+            "description": "The number of the bucket on the chain, an owner bucket with a key.",
+            "format": "int32",
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "bucket"
+        ],
+        "type": "object",
+        "x-korea-words": [
+          "bucket"
+        ]
+      },
+      "FixtureOpenResponse": {
+        "description": "The epochs whose keys the opening put in memory.",
+        "properties": {
+          "epochs": {
+            "description": "From the current epoch down, as the vault answered.",
+            "items": {
+              "format": "int32",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "epochs"
+        ],
+        "type": "object",
+        "x-korea-presentation": {}
+      },
       "FixtureRecordError": {
         "description": "An error of `fixture.stream.record`.",
         "properties": {
@@ -617,7 +682,7 @@
     }
   },
   "info": {
-    "description": "Count, tail and record: the streams of x for its tests.",
+    "description": "Count, tail, record and open: the streams of x and the opening of keys, for its tests.",
     "title": "fixture",
     "version": "0.1.0"
   },
@@ -679,6 +744,66 @@
         ],
         "x-korea-audience": "person",
         "x-korea-network": "none"
+      }
+    },
+    "/query/open": {
+      "post": {
+        "description": "Opens the keys of a bucket through the call's ports, with the key check the host installed, and gives the epochs it put. A host without a key check refuses it with `port_unavailable`.",
+        "operationId": "fixture.query.open",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "examples": {
+                "the_keys_of_the_vault": {
+                  "value": {
+                    "bucket": 2
+                  }
+                }
+              },
+              "schema": {
+                "$ref": "#/components/schemas/FixtureOpenRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "examples": {
+                  "the_keys_of_the_vault": {
+                    "value": {
+                      "epochs": [
+                        2,
+                        1
+                      ]
+                    }
+                  }
+                },
+                "schema": {
+                  "$ref": "#/components/schemas/FixtureOpenResponse"
+                }
+              }
+            },
+            "description": "Successful response"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/FixtureOpenError"
+                }
+              }
+            },
+            "description": "Error response"
+          }
+        },
+        "summary": "Open the keys of a bucket",
+        "tags": [
+          "fixture"
+        ],
+        "x-korea-audience": "person"
       }
     },
     "/query/record": {
@@ -1157,7 +1282,7 @@
   },
   "tags": [
     {
-      "description": "Count, tail and record: the streams of x for its tests.",
+      "description": "Count, tail, record and open: the streams of x and the opening of keys, for its tests.",
       "name": "fixture"
     }
   ]

@@ -70,6 +70,10 @@ const EVERY_EXAMPLE_OF_EVERY_ROUTER: &[Place] = &[
         file: "routers/x-router-grant/tests/scenarios.rs",
         name: "every_example_gives_its_response",
     },
+    Place::Scenario {
+        file: "routers/x-router-s3/tests/scenarios.rs",
+        name: "every_example_gives_its_response",
+    },
 ];
 
 pub const TESTS: &[ListedTest] = &[
@@ -114,6 +118,10 @@ pub const TESTS: &[ListedTest] = &[
             },
             Place::Scenario {
                 file: "routers/x-router-grant/tests/scenarios.rs",
+                name: "every_example_gives_its_response",
+            },
+            Place::Scenario {
+                file: "routers/x-router-s3/tests/scenarios.rs",
                 name: "every_example_gives_its_response",
             },
         ],
@@ -1723,7 +1731,8 @@ pub const TESTS: &[ListedTest] = &[
                    widzi `key_check`: jedna funkcja frameworku sprawdza otwarcie, pyta podpis \
                    i sprawdza odpowiedź. Otwarcie, które się nie sprawdza (bez łańcucha, \
                    rekordu albo zawiniętego klucza, z więcej niż 1024 zawiniętymi kluczami, \
-                   epoką 0, dwoma rekordami jednej epoki, łączem w epoce 1 albo w innej epoce \
+                   epoką 0, dwoma rekordami jednej epoki, łączem w epoce 1 (także samą epoką łącza \
+                   albo samym łączem) albo w innej epoce \
                    za krótkim, za długim, brakującym, do epoki nie niższej albo bez rekordu), to \
                    `approval_invalid`, zanim ktokolwiek zostanie zapytany, także u podpisu, \
                    który nic nie otwiera. Odpowiedź ma dokładnie te epoki, do których prowadzą \
@@ -1737,10 +1746,18 @@ pub const TESTS: &[ListedTest] = &[
                    oknie klucz każdej epoki, do której prowadzą łącza, zachowuje swoje kody z \
                    listy otwarcia, a reszta, także kod ze sprawdzenia, które otwarcia nie \
                    dotyczy, to `answer_unreadable`; dwa źródła kluczy terminala (X-27) \
-                   przekazują otwarcie skarbcowi samemu. `x` nie wstawia otwartych kluczy do \
-                   pamięci kluczy danych, dopóki `xs3-format` nie da `key_check`.",
+                   przekazują otwarcie skarbcowi samemu. Otwarte klucze wstawia do pamięci \
+                   kluczy danych tylko to otwarcie, po `key_check` z `xs3-format`, który hosty \
+                   instalują typem routera `s3` (`S3KeyCheck`, `PortSet::with_key_check`): \
+                   otwarcie na hoście, który montuje `s3`, nie kończy się `port_unavailable`, \
+                   a na przepływie bez niego kończy się; typ potwierdza wektory \
+                   `owner-keys-v1` i zgadza się z zastępnikiem zastępczego węzła, a otwarcia \
+                   z `opening_negative` (rekordy z łączem do epoki bez rekordu albo z dwoma \
+                   rekordami jednej epoki, klucz żadnej epoki) odrzuca `BucketOpening::check` \
+                   przed zapytaniem podpisu, który by je otworzył, tak że nic się nie zapisuje; \
+                   klucz, którego rekord powstał dla innego łańcucha, nie jest potwierdzony.",
         level: 2,
-        decisions: &["X-12", "X-26", "X-27"],
+        decisions: &["X-5", "X-6", "X-12", "X-26", "X-27", "X-48"],
         places: &[
             Place::Scenario {
                 file: "framework/x-ports/tests/bucket_keys.rs",
@@ -1870,6 +1887,54 @@ pub const TESTS: &[ListedTest] = &[
                 file: "ports/x-ports-xvault/src/bucket_keys.rs",
                 name: "the_client_s_keys_come_as_data_keys_in_their_order",
             },
+            Place::Scenario {
+                file: "hosts/x-host-browser/tests/format_vectors.rs",
+                name: "the_key_of_every_epoch_of_the_vectors_confirms_against_its_check",
+            },
+            Place::Scenario {
+                file: "hosts/x-host-browser/tests/format_vectors.rs",
+                name: "the_check_of_an_epoch_confirms_no_other_key_chain_bucket_or_epoch",
+            },
+            Place::Scenario {
+                file: "hosts/x-host-browser/tests/format_vectors.rs",
+                name: "a_chain_id_the_format_forbids_confirms_nothing",
+            },
+            Place::Scenario {
+                file: "hosts/x-host-browser/tests/format_vectors.rs",
+                name: "the_stand_in_of_the_substitute_computes_the_check_of_the_vectors",
+            },
+            Place::Test {
+                file: "hosts/x-host-terminal/tests/key_check.rs",
+                name: "the_terminals_routers_install_the_key_check_and_the_opening_works",
+            },
+            Place::Test {
+                file: "hosts/x-host-terminal/tests/key_check.rs",
+                name: "a_host_without_the_terminals_routers_has_no_key_check_and_the_opening_is_port_unavailable",
+            },
+            Place::Scenario {
+                file: "hosts/x-host-browser/tests/engine.rs",
+                name: "the_browsers_routers_install_the_key_check_and_the_opening_works",
+            },
+            Place::Scenario {
+                file: "hosts/x-host-browser/tests/engine.rs",
+                name: "a_flow_without_the_browsers_routers_has_no_key_check_and_the_opening_is_port_unavailable",
+            },
+            Place::Test {
+                file: "hosts/x-host-flutter/tests/engine.rs",
+                name: "the_apps_routers_install_the_key_check_and_the_opening_works",
+            },
+            Place::Scenario {
+                file: "hosts/x-host-browser/tests/format_vectors.rs",
+                name: "an_opening_the_vectors_refuse_is_refused_before_the_signer_is_asked",
+            },
+            Place::Scenario {
+                file: "hosts/x-host-browser/tests/format_vectors.rs",
+                name: "a_chain_with_the_records_of_a_refused_opening_stores_no_key",
+            },
+            Place::Scenario {
+                file: "hosts/x-host-browser/tests/format_vectors.rs",
+                name: "a_key_whose_record_was_made_for_another_chain_is_not_confirmed_by_the_router_s_check",
+            },
         ],
     },
     ListedTest {
@@ -1968,6 +2033,151 @@ pub const TESTS: &[ListedTest] = &[
             Place::Scenario {
                 file: "framework/x-ports-substitute/tests/conformance.rs",
                 name: "the_key_service_suite_names_a_service_that_changes_the_vectors_bytes",
+            },
+        ],
+    },
+    ListedTest {
+        number: 30,
+        sentence: "Router `s3` czyta łańcuch i nic nie podpisuje: `ls` daje buckety tożsamości \
+                   (jej, albo tożsamości klucza działającego) z ich stanami i bez nagrobków, \
+                   `bucket show` stan (`new`, `active`, `read_only`, `deleted`, `destroyed`), \
+                   lidera, repliki i początek stanu tylko do odczytu, a koniec karencji, czyli \
+                   najpóźniejsze `retained_until`, tylko gdy żadna replika nie uczy się ani nie \
+                   głosuje (XS-10); `bucket replicas` repliki, a `bucket keys` rekordy epok, \
+                   znaczniki zawiniętych kluczy i rozjazd epok bucketu `owner` po ponownym \
+                   odczycie, inaczej `bucket_custody_not_owner`. Adres albo ref `<BUCKET>` zły \
+                   albo nieznany to `bucket_address_invalid`, `bucket_address_too_long`, \
+                   `bucket_ref_invalid` (z nazwaną postacią adresu i refu) albo \
+                   `bucket_not_found`, zanim cokolwiek zostanie podpisane. Co żaden łańcuch nie \
+                   daje (nazwa bucketu, która nie jest etykietą, ujemny czas albo wysokość, \
+                   znacznik inny niż 16 bajtów, `key_check` inny niż 32) to \
+                   `node_answer_unreadable`. Każdy przykład daje swoją odpowiedź.",
+        level: 1,
+        decisions: &["X-19", "X-48"],
+        places: &[
+            Place::Scenario {
+                file: "routers/x-router-s3/tests/scenarios.rs",
+                name: "ls_gives_the_buckets_of_the_identity_with_their_states",
+            },
+            Place::Scenario {
+                file: "routers/x-router-s3/tests/scenarios.rs",
+                name: "ls_without_an_identity_lists_those_of_the_acting_keys_identity",
+            },
+            Place::Scenario {
+                file: "routers/x-router-s3/tests/scenarios.rs",
+                name: "ls_of_an_unknown_identity_is_refused_and_of_one_without_buckets_is_empty",
+            },
+            Place::Scenario {
+                file: "routers/x-router-s3/tests/scenarios.rs",
+                name: "ls_leaves_out_a_tombstone",
+            },
+            Place::Scenario {
+                file: "routers/x-router-s3/tests/scenarios.rs",
+                name: "bucket_show_of_a_read_only_bucket_shows_when_it_became_so_and_the_end_of_its_grace",
+            },
+            Place::Scenario {
+                file: "routers/x-router-s3/tests/scenarios.rs",
+                name: "the_end_of_the_grace_is_the_latest_of_the_retained_replicas",
+            },
+            Place::Scenario {
+                file: "routers/x-router-s3/tests/scenarios.rs",
+                name: "bucket_show_of_an_active_bucket_has_a_leader_and_no_end_of_grace",
+            },
+            Place::Scenario {
+                file: "routers/x-router-s3/tests/scenarios.rs",
+                name: "a_bucket_is_shown_by_its_ref_as_by_its_address",
+            },
+            Place::Scenario {
+                file: "routers/x-router-s3/tests/scenarios.rs",
+                name: "an_unknown_or_malformed_bucket_is_refused",
+            },
+            Place::Scenario {
+                file: "routers/x-router-s3/tests/scenarios.rs",
+                name: "bucket_replicas_gives_the_replicas_in_the_order_of_the_chain",
+            },
+            Place::Scenario {
+                file: "routers/x-router-s3/tests/scenarios.rs",
+                name: "bucket_keys_refuses_a_bucket_that_is_not_of_custody_owner",
+            },
+            Place::Scenario {
+                file: "routers/x-router-s3/tests/scenarios.rs",
+                name: "bucket_keys_shows_the_records_and_the_tags_of_an_owner_bucket",
+            },
+            Place::Scenario {
+                file: "routers/x-router-s3/tests/scenarios.rs",
+                name: "bucket_keys_names_the_tags_that_repeat_and_wrapped_keys_of_another_epoch",
+            },
+            Place::Scenario {
+                file: "routers/x-router-s3/tests/scenarios.rs",
+                name: "an_owner_bucket_before_its_first_key_has_no_records_and_no_keys",
+            },
+            Place::Scenario {
+                file: "routers/x-router-s3/tests/scenarios.rs",
+                name: "no_read_of_the_router_changes_anything",
+            },
+            Place::Scenario {
+                file: "routers/x-router-s3/tests/scenarios.rs",
+                name: "an_active_bucket_with_a_retained_replica_shows_no_end_of_grace",
+            },
+            Place::Scenario {
+                file: "routers/x-router-s3/tests/scenarios.rs",
+                name: "a_read_only_bucket_with_a_voting_async_replica_and_a_retained_one_shows_no_end_of_grace",
+            },
+            Place::Scenario {
+                file: "routers/x-router-s3/tests/scenarios.rs",
+                name: "a_deleted_bucket_is_deleted_and_its_grace_ends_with_its_last_replica",
+            },
+            Place::Scenario {
+                file: "routers/x-router-s3/tests/scenarios.rs",
+                name: "a_tombstone_is_destroyed_and_is_shown_by_its_ref",
+            },
+            Place::Scenario {
+                file: "routers/x-router-s3/tests/scenarios.rs",
+                name: "a_chain_bucket_name_that_is_no_label_is_node_answer_unreadable",
+            },
+            Place::Scenario {
+                file: "routers/x-router-s3/tests/scenarios.rs",
+                name: "a_negative_time_or_height_from_the_chain_is_node_answer_unreadable",
+            },
+            Place::Scenario {
+                file: "routers/x-router-s3/tests/scenarios.rs",
+                name: "a_negative_time_of_a_bucket_is_node_answer_unreadable",
+            },
+            Place::Scenario {
+                file: "routers/x-router-s3/tests/scenarios.rs",
+                name: "a_tag_that_is_not_16_bytes_or_a_check_that_is_not_32_is_node_answer_unreadable",
+            },
+            Place::Scenario {
+                file: "routers/x-router-s3/tests/scenarios.rs",
+                name: "a_name_that_is_no_address_and_no_ref_says_both_forms",
+            },
+            Place::Scenario {
+                file: "routers/x-router-s3/tests/scenarios.rs",
+                name: "a_name_over_32_characters_is_refused_before_the_chain_is_asked",
+            },
+            Place::Scenario {
+                file: "routers/x-router-s3/tests/scenarios.rs",
+                name: "wrapped_keys_of_a_rotation_between_the_reads_are_read_again_and_agree",
+            },
+            Place::Scenario {
+                file: "routers/x-router-s3/tests/scenarios.rs",
+                name: "wrapped_keys_that_still_disagree_after_a_second_read_are_reported",
+            },
+            Place::Scenario {
+                file: "routers/x-router-s3/tests/scenarios.rs",
+                name: "a_read_only_bucket_with_a_learning_replica_and_a_retained_one_shows_no_end_of_grace",
+            },
+            Place::Scenario {
+                file: "routers/x-router-s3/tests/scenarios.rs",
+                name: "a_time_of_a_second_or_more_of_nanoseconds_is_node_answer_unreadable",
+            },
+            Place::Scenario {
+                file: "routers/x-router-s3/tests/scenarios.rs",
+                name: "a_rotation_between_the_reads_changes_the_bucket_the_records_and_the_keys_read_again",
+            },
+            Place::Test {
+                file: "framework/x-ports-substitute/src/xs3.rs",
+                name: "a_scripted_bucket_with_a_ref_that_is_none_panics",
             },
         ],
     },

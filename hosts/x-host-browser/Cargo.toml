@@ -34,13 +34,18 @@ x-router-chain = { path = "../../routers/x-router-chain" }
 x-router-grant = { path = "../../routers/x-router-grant" }
 x-router-identity = { path = "../../routers/x-router-identity" }
 x-router-key = { path = "../../routers/x-router-key" }
+x-router-s3 = { path = "../../routers/x-router-s3" }
 x-router-service = { path = "../../routers/x-router-service" }
 
 # The engine of the browser on substitute ports, natively and as WASM:
-# `bin/test-scenarios.sh hosts/x-host-browser engine`.
+# `bin/test-scenarios.sh hosts/x-host-browser engine`, and the key check of the s3 router against
+# the vectors of the format: `bin/test-scenarios.sh hosts/x-host-browser format_vectors`.
 [dev-dependencies]
+async-trait = "0.1"
+aura-chain-sdk = { path = "../../../../mirrorboards-aura/aura-chain-sdk/rs" }
 x-fixture-router = { path = "../../framework/x-fixture-router" }
 futures = { version = "0.3", default-features = false, features = ["std", "executor"] }
+hex = "0.4"
 serde_json = "1"
 x-ports-substitute = { path = "../../framework/x-ports-substitute" }
 x-scenario = { path = "../../framework/x-scenario" }

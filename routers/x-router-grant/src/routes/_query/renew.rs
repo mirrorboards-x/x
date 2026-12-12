@@ -5,13 +5,14 @@ use x_core::{Address, CallContext, Coin, Failure, GrantExpiration, SafeInteger};
 use x_ports::chain::grants::{
     allowance_for_exec, coins_text, delegated_keys_of, exec_type_url, limit_text, term_text,
 };
+use x_ports::chain::identity::identity_acting_as;
 use x_ports::chain::{ChainRead, Estimate, TxMessage};
 use x_ports::clock::Clock;
 use x_ports::signer::SignerRead;
 
 use crate::grant::{
     Allowance, BudgetSubjectRefusal, Grant, address_of, budget_subject_of, expiration_from,
-    identity_acting_as, kept_budget_subject_name, queued_expiration, spend_limit_of, subject_text,
+    kept_budget_subject_name, queued_expiration, spend_limit_of, subject_text,
 };
 use crate::ports::GrantPortsRead;
 /// The plan shares the request and the errors of its command.
@@ -91,7 +92,10 @@ pub(crate) async fn planned(
         .map_err(|reason| Error::SpendLimitInvalid { reason })?;
     let expiration = expiration_from(request.expires.as_deref(), clock.now())
         .map_err(|reason| Error::ExpiresInvalid { reason })?;
-    let Some(identity) = identity_acting_as(chain, &granter).await? else {
+    let Some(identity) = identity_acting_as(chain, &granter)
+        .await?
+        .map(|identity| identity.name)
+    else {
         return Err(Error::NotActiveKey {
             reason: format!(
                 "the acting key `{}` ({granter}) is the active key of no identity: only an \

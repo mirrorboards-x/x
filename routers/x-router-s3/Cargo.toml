@@ -1,0 +1,43 @@
+# The router `s3`: the buckets of XS3 and their objects (x-spec, chapter "Szkielet", decision
+# X-48). The layout is the fixed one of a router. It is the one router that takes `xs3-format`
+# and `xs3-client` (decision X-5); the format gives it the key check of the keys of a bucket.
+[package]
+name = "x-router-s3"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+# A key check and a tag are bytes written as hex.
+hex = "0.4"
+# The chain's protobuf types, only from aura-chain-sdk (decision X-22).
+aura-chain-sdk = { path = "../../../../mirrorboards-aura/aura-chain-sdk/rs" }
+# The neutral form: `#[operation]`, the derives and `neutral_router!`, whose code names
+# `::korea_core`.
+korea-core = { path = "../../../../../mirrorboards-lib/mirrorboards-korea/korea/core" }
+serde = { version = "1", features = ["derive"] }
+utoipa = "5"
+x-core = { path = "../../framework/x-core" }
+x-ports = { path = "../../framework/x-ports" }
+# The format of XS3: the key check of the keys of a bucket (FORMAT.md §5), by path as x takes
+# every repository of its closure (decision R-22).
+xs3-format = { path = "../../../../mirrorboards-xs3/xs3/framework/xs3-format" }
+
+[build-dependencies]
+korea-build = { path = "../../../../../mirrorboards-lib/mirrorboards-korea/korea-build" }
+
+# The scenarios in `tests/scenarios.rs` run natively under `cargo test` and as WASM under
+# `bin/test-scenarios.sh routers/x-router-s3` (decision X-19).
+[dev-dependencies]
+futures = { version = "0.3", default-features = false, features = ["std", "executor"] }
+serde_json = "1"
+x-flow = { path = "../../framework/x-flow" }
+x-ports-substitute = { path = "../../framework/x-ports-substitute" }
+x-scenario = { path = "../../framework/x-scenario" }
+
+[target.'cfg(target_arch = "wasm32")'.dev-dependencies]
+wasm-bindgen-test = "0.3"

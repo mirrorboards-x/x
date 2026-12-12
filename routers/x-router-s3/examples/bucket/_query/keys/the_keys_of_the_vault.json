@@ -1,0 +1,40 @@
+{
+  "request": {
+    "bucket": "vault.acme"
+  },
+  "response": {
+    "epoch": "2",
+    "epochs_disagree": false,
+    "max_recipients": 256,
+    "records": [
+      {
+        "epoch": "1",
+        "key_check": "64aab3284053e43633d9b2336a354c528f79ec478732c5c880952f76ae8b93af",
+        "previous_epoch": "0"
+      },
+      {
+        "epoch": "2",
+        "key_check": "e84237e43d98dbc1db4a3f15a0f29e13ac6a27c971bcc39cc86cb6e935c7e162",
+        "previous_epoch": "1"
+      }
+    ],
+    "repeated_tags": [],
+    "summary": {
+      "address": "vault.acme",
+      "custody": "owner",
+      "id": "2",
+      "identity": "acme",
+      "ref": "bvaultvaultvaultvaultvaul",
+      "require_tee": true,
+      "stale": false,
+      "state": "active"
+    },
+    "wrapped_keys": {
+      "epoch": "2",
+      "tags": [
+        "a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1",
+        "b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2"
+      ]
+    }
+  }
+}

@@ -27,8 +27,8 @@ use x_core::{CallContext, CallContextOptions, Cancellation, KeyLabel, NamedKey, 
 use x_ports::port_set::{
     CallBinding, CallLife, CallPorts, FromCallPorts, FromCallPortsRead, PortSet, SimplePorts,
 };
-use x_ports::signer::KeyInfo;
 use x_ports::signer::failures::KEY_FOR_ANOTHER_CHAIN;
+use x_ports::signer::{KeyCheck, KeyInfo};
 
 use crate::failures::{
     COMMAND_WITHOUT_PLAN, CONSENT_REFUSED, CONSENT_REQUIRED, KEY_NOT_TAKEN, NETWORK_NOT_TAKEN,
@@ -97,6 +97,16 @@ impl CallFlow {
         );
 
         self.routers.push(Box::new(Router::<R>::mount()));
+
+        self
+    }
+
+    /// The same flow whose port set holds the key check of the format of XS3 `key_check`
+    /// ([`PortSet::with_key_check`]), which every opening of a bucket's keys uses. A host that
+    /// mounts the router `s3` gives the router's own type here (decision X-5), where it lists its
+    /// routers; a flow without one refuses every opening with `port_unavailable`.
+    pub fn with_key_check(mut self, key_check: Rc<dyn KeyCheck>) -> Self {
+        self.ports = self.ports.with_key_check(key_check);
 
         self
     }

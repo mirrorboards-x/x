@@ -1,0 +1,1272 @@
+{
+  "components": {
+    "schemas": {
+      "Coin": {
+        "description": "An amount of one denomination.",
+        "properties": {
+          "denom": {
+            "description": "The denomination, e.g. `uakt`.",
+            "type": "string"
+          },
+          "amount": {
+            "$ref": "#/components/schemas/KoreaDecimalString",
+            "description": "The amount in the smallest unit, a decimal integer as text, e.g. `5000000`."
+          }
+        },
+        "required": [
+          "denom",
+          "amount"
+        ],
+        "type": "object"
+      },
+      "KoreaDecimalString": {
+        "description": "A whole number of any size in decimal digits, written as text so every host reads it exactly.",
+        "examples": [
+          "18446744073709551615"
+        ],
+        "format": "decimal_integer",
+        "pattern": "^(0|-?[1-9][0-9]*)$",
+        "type": "string"
+      },
+      "KoreaErrorKind": {
+        "description": "Rodzaj błędu: dziesięć rodzajów standardu Korea i przerwanie, jedyne bez statusu HTTP.",
+        "enum": [
+          "bad_request",
+          "unauthorized",
+          "forbidden",
+          "not_found",
+          "conflict",
+          "gone",
+          "payload_too_large",
+          "internal",
+          "bad_gateway",
+          "unavailable",
+          "cancelled"
+        ],
+        "type": "string"
+      },
+      "S3Bucket": {
+        "description": "A bucket in a list, and the head of a shown one.",
+        "properties": {
+          "id": {
+            "$ref": "#/components/schemas/KoreaDecimalString",
+            "description": "The bucket's number on the chain."
+          },
+          "ref": {
+            "description": "The bucket's permanent identifier (XS-68), the letter `b` and 24 characters.",
+            "type": "string"
+          },
+          "address": {
+            "description": "`<name>.<organization>` (XS-5), the name the bucket carries now.",
+            "type": "string"
+          },
+          "identity": {
+            "description": "The identity the bucket belongs to, e.g. `acme` or `acme/agent`.",
+            "type": "string"
+          },
+          "custody": {
+            "$ref": "#/components/schemas/S3Custody"
+          },
+          "require_tee": {
+            "description": "Whether the replicas must run in a TEE (XS-30).",
+            "type": "boolean"
+          },
+          "state": {
+            "$ref": "#/components/schemas/S3BucketState"
+          },
+          "stale": {
+            "description": "Whether the bucket belongs to the seller of its organization after a takeover (XS-57).",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "id",
+          "ref",
+          "address",
+          "identity",
+          "custody",
+          "require_tee",
+          "state",
+          "stale"
+        ],
+        "type": "object"
+      },
+      "S3BucketKeysError": {
+        "description": "An error of `s3.bucket.query.keys`.",
+        "properties": {
+          "error_type": {
+            "$ref": "#/components/schemas/KoreaErrorKind"
+          },
+          "code": {
+            "anyOf": [
+              {
+                "description": "`bucket_custody_not_owner` (conflict): The bucket's key is not an owner's: it has no wrapped keys to show.",
+                "enum": [
+                  "bucket_custody_not_owner"
+                ],
+                "type": "string"
+              },
+              {
+                "description": "A code of the framework or of a port, e.g. `invalid_request` or `unavailable`.",
+                "type": "string"
+              }
+            ],
+            "description": "The operation's own code, or a code from outside the operation."
+          },
+          "message": {
+            "type": "string"
+          },
+          "effects": {
+            "description": "What happened before the operation failed.",
+            "items": {},
+            "type": "array"
+          }
+        },
+        "required": [
+          "error_type",
+          "code",
+          "message",
+          "effects"
+        ],
+        "type": "object"
+      },
+      "S3BucketKeysRequest": {
+        "additionalProperties": false,
+        "description": "`s3 bucket keys <BUCKET>`.",
+        "properties": {
+          "bucket": {
+            "description": "The address `<name>.<organization>` (XS-5) or the ref (XS-68) of a bucket of custody\n`owner`.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "bucket"
+        ],
+        "type": "object",
+        "x-korea-words": [
+          "bucket"
+        ]
+      },
+      "S3BucketKeysResponse": {
+        "description": "What the chain holds of the keys of an owner bucket.",
+        "properties": {
+          "summary": {
+            "$ref": "#/components/schemas/S3Bucket",
+            "description": "The bucket as `ls` lists it."
+          },
+          "epoch": {
+            "$ref": "#/components/schemas/KoreaDecimalString",
+            "description": "The bucket's current epoch, as the bucket's record says it."
+          },
+          "max_recipients": {
+            "description": "The most recipients a bucket may wrap a key for (the module's `max_recipients`).",
+            "format": "int32",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "records": {
+            "description": "The records of the epochs, in the order of the epochs.",
+            "items": {
+              "$ref": "#/components/schemas/S3EpochRecord"
+            },
+            "type": "array"
+          },
+          "wrapped_keys": {
+            "$ref": "#/components/schemas/S3WrappedKeys"
+          },
+          "repeated_tags": {
+            "description": "The tags that more than one wrapped key of the current epoch carries (XS-31): a recipient\nwrapped twice, or two recipients with one key.",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "epochs_disagree": {
+            "description": "Whether the wrapped keys are still of another epoch than the bucket's after the reads were\nmade once more: a rotation fell between the first reads, and a second call shows the new\nstate.",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "summary",
+          "epoch",
+          "max_recipients",
+          "records",
+          "wrapped_keys",
+          "repeated_tags",
+          "epochs_disagree"
+        ],
+        "type": "object",
+        "x-korea-presentation": {}
+      },
+      "S3BucketReplicasError": {
+        "description": "An error of `s3.bucket.query.replicas`.",
+        "properties": {
+          "error_type": {
+            "$ref": "#/components/schemas/KoreaErrorKind"
+          },
+          "code": {
+            "description": "A code of the framework or of a port, e.g. `invalid_request` or `unavailable`.",
+            "type": "string"
+          },
+          "message": {
+            "type": "string"
+          },
+          "effects": {
+            "description": "What happened before the operation failed.",
+            "items": {},
+            "type": "array"
+          }
+        },
+        "required": [
+          "error_type",
+          "code",
+          "message",
+          "effects"
+        ],
+        "type": "object"
+      },
+      "S3BucketReplicasRequest": {
+        "additionalProperties": false,
+        "description": "`s3 bucket replicas <BUCKET>`.",
+        "properties": {
+          "bucket": {
+            "description": "The bucket's address `<name>.<organization>`, e.g. `docs.acme` (XS-5), or its ref (XS-68).",
+            "type": "string"
+          }
+        },
+        "required": [
+          "bucket"
+        ],
+        "type": "object",
+        "x-korea-words": [
+          "bucket"
+        ]
+      },
+      "S3BucketReplicasResponse": {
+        "description": "The replicas of the bucket.",
+        "properties": {
+          "summary": {
+            "$ref": "#/components/schemas/S3Bucket",
+            "description": "The bucket as `ls` lists it."
+          },
+          "replicas": {
+            "description": "The replicas, in the order of the chain.",
+            "items": {
+              "$ref": "#/components/schemas/S3Replica"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "summary",
+          "replicas"
+        ],
+        "type": "object",
+        "x-korea-presentation": {
+          "list": "replicas"
+        }
+      },
+      "S3BucketShowError": {
+        "description": "An error of `s3.bucket.query.show`.",
+        "properties": {
+          "error_type": {
+            "$ref": "#/components/schemas/KoreaErrorKind"
+          },
+          "code": {
+            "description": "A code of the framework or of a port, e.g. `invalid_request` or `unavailable`.",
+            "type": "string"
+          },
+          "message": {
+            "type": "string"
+          },
+          "effects": {
+            "description": "What happened before the operation failed.",
+            "items": {},
+            "type": "array"
+          }
+        },
+        "required": [
+          "error_type",
+          "code",
+          "message",
+          "effects"
+        ],
+        "type": "object"
+      },
+      "S3BucketShowRequest": {
+        "additionalProperties": false,
+        "description": "`s3 bucket show <BUCKET>`.",
+        "properties": {
+          "bucket": {
+            "description": "The bucket's address `<name>.<organization>`, e.g. `docs.acme` (XS-5), or its ref (XS-68).",
+            "type": "string"
+          }
+        },
+        "required": [
+          "bucket"
+        ],
+        "type": "object",
+        "x-korea-words": [
+          "bucket"
+        ]
+      },
+      "S3BucketShowResponse": {
+        "description": "The bucket and what the chain holds of its state.",
+        "properties": {
+          "summary": {
+            "$ref": "#/components/schemas/S3Bucket",
+            "description": "The bucket as `ls` lists it."
+          },
+          "epoch": {
+            "$ref": "#/components/schemas/KoreaDecimalString",
+            "description": "The current epoch of the bucket's key: from 1 for `platform`, 0 for an `owner` bucket\nbefore its first key (XS-56)."
+          },
+          "term": {
+            "$ref": "#/components/schemas/KoreaDecimalString",
+            "description": "The term of the leader; 0 until the bucket had one."
+          },
+          "min_copies": {
+            "format": "int32",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "primary": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/S3Lease",
+                "description": "The lease of the primary replica, `null` when none is."
+              }
+            ]
+          },
+          "leader": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/S3Lease",
+                "description": "The lease of the leading replica, `null` when none is."
+              }
+            ]
+          },
+          "read_only_since": {
+            "description": "When the bucket lost its last leading replica and took reads only; `null` otherwise.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "grace_ends_at": {
+            "description": "When the last replica that left the bucket deletes its data: the end of the grace (XS-7,\nXS-10); `null` while any replica still learns or votes, and when none is retained.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "deposit": {
+            "$ref": "#/components/schemas/Coin",
+            "description": "The deposit the organization's hosting account paid (XS-59)."
+          },
+          "retention": {
+            "$ref": "#/components/schemas/S3Retention"
+          },
+          "expiry": {
+            "description": "The rules that expire objects under a prefix (XS-79).",
+            "items": {
+              "$ref": "#/components/schemas/S3ExpiryRule"
+            },
+            "type": "array"
+          },
+          "append_only_prefixes": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "notification_prefixes": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "replicas": {
+            "description": "The replicas, in the order of the chain.",
+            "items": {
+              "$ref": "#/components/schemas/S3Replica"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "summary",
+          "epoch",
+          "term",
+          "min_copies",
+          "primary",
+          "leader",
+          "read_only_since",
+          "grace_ends_at",
+          "deposit",
+          "retention",
+          "expiry",
+          "append_only_prefixes",
+          "notification_prefixes",
+          "replicas"
+        ],
+        "type": "object",
+        "x-korea-presentation": {}
+      },
+      "S3BucketState": {
+        "description": "The state of a bucket, as its replicas, term and flags give it (XS-10).",
+        "enum": [
+          "new",
+          "active",
+          "read_only",
+          "deleted",
+          "destroyed"
+        ],
+        "type": "string"
+      },
+      "S3Custody": {
+        "description": "Who holds the key of a bucket's data (XS-54).",
+        "enum": [
+          "platform",
+          "owner"
+        ],
+        "type": "string"
+      },
+      "S3EpochRecord": {
+        "description": "The record the chain keeps of one epoch of the bucket's key (XS-54).",
+        "properties": {
+          "epoch": {
+            "$ref": "#/components/schemas/KoreaDecimalString"
+          },
+          "key_check": {
+            "description": "The key check of the epoch's key, 64 hex digits: what every key opened for the epoch must\nconfirm before a client uses it.",
+            "type": "string"
+          },
+          "previous_epoch": {
+            "$ref": "#/components/schemas/KoreaDecimalString",
+            "description": "The epoch the `previous` of this record leads to; 0 when it has none (the first epoch)."
+          }
+        },
+        "required": [
+          "epoch",
+          "key_check",
+          "previous_epoch"
+        ],
+        "type": "object"
+      },
+      "S3ExpiryRule": {
+        "description": "A rule that expires the objects under a prefix (XS-79).",
+        "properties": {
+          "prefix": {
+            "type": "string"
+          },
+          "days": {
+            "format": "int32",
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "prefix",
+          "days"
+        ],
+        "type": "object"
+      },
+      "S3Lease": {
+        "description": "A lease: the deployment of a replica at a provider, in the form of the market's `LeaseID`.",
+        "properties": {
+          "owner": {
+            "type": "string"
+          },
+          "dseq": {
+            "$ref": "#/components/schemas/KoreaDecimalString"
+          },
+          "gseq": {
+            "format": "int32",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "oseq": {
+            "format": "int32",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "provider": {
+            "type": "string"
+          },
+          "bseq": {
+            "format": "int32",
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "owner",
+          "dseq",
+          "gseq",
+          "oseq",
+          "provider",
+          "bseq"
+        ],
+        "type": "object"
+      },
+      "S3LsError": {
+        "description": "An error of `s3.query.ls`.",
+        "properties": {
+          "error_type": {
+            "$ref": "#/components/schemas/KoreaErrorKind"
+          },
+          "code": {
+            "anyOf": [
+              {
+                "description": "`identity_not_found` (not_found): No identity has the name given.\n`identity_required` (bad_request): The request names no identity and the call has no key whose identity it could be.\n`key_without_identity` (not_found): The acting key is the active key of no identity.",
+                "enum": [
+                  "identity_not_found",
+                  "identity_required",
+                  "key_without_identity"
+                ],
+                "type": "string"
+              },
+              {
+                "description": "A code of the framework or of a port, e.g. `invalid_request` or `unavailable`.",
+                "type": "string"
+              }
+            ],
+            "description": "The operation's own code, or a code from outside the operation."
+          },
+          "message": {
+            "type": "string"
+          },
+          "effects": {
+            "description": "What happened before the operation failed.",
+            "items": {},
+            "type": "array"
+          }
+        },
+        "required": [
+          "error_type",
+          "code",
+          "message",
+          "effects"
+        ],
+        "type": "object"
+      },
+      "S3LsRequest": {
+        "additionalProperties": false,
+        "description": "`s3 ls [--identity <NAME>]`.",
+        "properties": {
+          "identity": {
+            "description": "The identity whose buckets are listed, e.g. `acme` or `acme/agent`. Without it, the\nidentity whose active key is the acting key.",
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "type": "object",
+        "x-korea-words": []
+      },
+      "S3LsResponse": {
+        "description": "The buckets of the identity.",
+        "properties": {
+          "buckets": {
+            "description": "The buckets in the order of their numbers; a destroyed one is a tombstone that holds only\nits name in the chain's history, and is not listed.",
+            "items": {
+              "$ref": "#/components/schemas/S3Bucket"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "buckets"
+        ],
+        "type": "object",
+        "x-korea-presentation": {
+          "list": "buckets",
+          "name": "address"
+        }
+      },
+      "S3Replica": {
+        "description": "A replica of a bucket.",
+        "properties": {
+          "lease": {
+            "$ref": "#/components/schemas/S3Lease"
+          },
+          "replica_state": {
+            "$ref": "#/components/schemas/S3ReplicaState",
+            "description": "The field has its own name: `state` is the bucket's, of another type."
+          },
+          "mode": {
+            "$ref": "#/components/schemas/S3ReplicaMode"
+          },
+          "leads": {
+            "description": "Whether the replica is the one that leads the bucket (XS-11).",
+            "type": "boolean"
+          },
+          "voting_since": {
+            "$ref": "#/components/schemas/KoreaDecimalString",
+            "description": "The block height at which it last moved to `voting` (XS-7); 0 before."
+          },
+          "retained_until": {
+            "description": "When a retained replica deletes its data: the time it left plus the grace period (XS-7).",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "replaces": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/S3Lease",
+                "description": "The lease this replica replaces, when it replaces one."
+              }
+            ]
+          },
+          "replaced_by": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/S3Lease",
+                "description": "The lease that replaced this one, when it was replaced."
+              }
+            ]
+          },
+          "reserve": {
+            "$ref": "#/components/schemas/Coin",
+            "description": "The reserve of the grace period its lease paid (XS-15)."
+          }
+        },
+        "required": [
+          "lease",
+          "replica_state",
+          "mode",
+          "leads",
+          "voting_since",
+          "retained_until",
+          "replaces",
+          "replaced_by",
+          "reserve"
+        ],
+        "type": "object"
+      },
+      "S3ReplicaMode": {
+        "description": "How a replica takes part in the votes (XS-75).",
+        "enum": [
+          "sync",
+          "async"
+        ],
+        "type": "string"
+      },
+      "S3ReplicaState": {
+        "description": "What a replica does (XS-7).",
+        "enum": [
+          "learning",
+          "voting",
+          "retained"
+        ],
+        "type": "string"
+      },
+      "S3Retention": {
+        "description": "How long and how many noncurrent versions the bucket keeps (XS-79's neighbour, XS-32).",
+        "properties": {
+          "noncurrent_versions": {
+            "description": "0 is no limit.",
+            "format": "int32",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "noncurrent_days": {
+            "description": "0 is no limit.",
+            "format": "int32",
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "noncurrent_versions",
+          "noncurrent_days"
+        ],
+        "type": "object"
+      },
+      "S3WrappedKeys": {
+        "description": "The wrapped keys of the bucket's current epoch.",
+        "properties": {
+          "epoch": {
+            "$ref": "#/components/schemas/KoreaDecimalString",
+            "description": "The epoch the keys are of; 0 before the bucket's first key."
+          },
+          "tags": {
+            "description": "The tag of each wrapped key, 32 hex digits, in the order of the chain: the recipient of a\nkey is known by its tag, and the chain does not say whose it is.",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "epoch",
+          "tags"
+        ],
+        "type": "object"
+      }
+    }
+  },
+  "info": {
+    "description": "List the buckets of XS3 and show their state, replicas and keys.",
+    "title": "s3",
+    "version": "0.1.0"
+  },
+  "openapi": "3.1.0",
+  "paths": {
+    "/bucket/query/keys": {
+      "post": {
+        "description": "The key records and the tags of the wrapped keys of a bucket of custody `owner`, as the chain holds them. Whose tag is whose, and whom the policy lacks, come from the policy of the bucket and the vault's keys, which a later step reads (XS-31).",
+        "operationId": "s3.bucket.query.keys",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "examples": {
+                "the_keys_of_the_vault": {
+                  "value": {
+                    "bucket": "vault.acme"
+                  }
+                }
+              },
+              "schema": {
+                "$ref": "#/components/schemas/S3BucketKeysRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "examples": {
+                  "the_keys_of_the_vault": {
+                    "value": {
+                      "epoch": "2",
+                      "epochs_disagree": false,
+                      "max_recipients": 256,
+                      "records": [
+                        {
+                          "epoch": "1",
+                          "key_check": "64aab3284053e43633d9b2336a354c528f79ec478732c5c880952f76ae8b93af",
+                          "previous_epoch": "0"
+                        },
+                        {
+                          "epoch": "2",
+                          "key_check": "e84237e43d98dbc1db4a3f15a0f29e13ac6a27c971bcc39cc86cb6e935c7e162",
+                          "previous_epoch": "1"
+                        }
+                      ],
+                      "repeated_tags": [],
+                      "summary": {
+                        "address": "vault.acme",
+                        "custody": "owner",
+                        "id": "2",
+                        "identity": "acme",
+                        "ref": "bvaultvaultvaultvaultvaul",
+                        "require_tee": true,
+                        "stale": false,
+                        "state": "active"
+                      },
+                      "wrapped_keys": {
+                        "epoch": "2",
+                        "tags": [
+                          "a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1",
+                          "b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2"
+                        ]
+                      }
+                    }
+                  }
+                },
+                "schema": {
+                  "$ref": "#/components/schemas/S3BucketKeysResponse"
+                }
+              }
+            },
+            "description": "Successful response"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/S3BucketKeysError"
+                }
+              }
+            },
+            "description": "Error response"
+          }
+        },
+        "summary": "Show the keys the chain holds of a bucket",
+        "tags": [
+          "bucket"
+        ],
+        "x-korea-audience": "person"
+      }
+    },
+    "/bucket/query/replicas": {
+      "post": {
+        "description": "The replicas of a bucket and their states, as the chain holds them. Their backlog (XS-64) is in the server's answer, which a later step reads through the tunnel.",
+        "operationId": "s3.bucket.query.replicas",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "examples": {
+                "the_replicas_of_docs": {
+                  "value": {
+                    "bucket": "docs.acme"
+                  }
+                }
+              },
+              "schema": {
+                "$ref": "#/components/schemas/S3BucketReplicasRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "examples": {
+                  "the_replicas_of_docs": {
+                    "value": {
+                      "replicas": [
+                        {
+                          "leads": true,
+                          "lease": {
+                            "bseq": 0,
+                            "dseq": "11",
+                            "gseq": 1,
+                            "oseq": 1,
+                            "owner": "aura1h7466yaq0a7jktaucsh4943wtxgs5ped2y5qv5p4y02lne9dun4su6ed4x",
+                            "provider": "aura16vspmhcncw8gqnm7kl9xxve6fezwkpc30g509m"
+                          },
+                          "mode": "sync",
+                          "replaced_by": null,
+                          "replaces": null,
+                          "replica_state": "voting",
+                          "reserve": {
+                            "amount": "0",
+                            "denom": "uact"
+                          },
+                          "retained_until": null,
+                          "voting_since": "1100"
+                        },
+                        {
+                          "leads": false,
+                          "lease": {
+                            "bseq": 0,
+                            "dseq": "12",
+                            "gseq": 1,
+                            "oseq": 1,
+                            "owner": "aura1h7466yaq0a7jktaucsh4943wtxgs5ped2y5qv5p4y02lne9dun4su6ed4x",
+                            "provider": "aura1xaxs2wfap95472x0g7n6ssj00tj8nkh7y2tds3"
+                          },
+                          "mode": "sync",
+                          "replaced_by": null,
+                          "replaces": null,
+                          "replica_state": "voting",
+                          "reserve": {
+                            "amount": "0",
+                            "denom": "uact"
+                          },
+                          "retained_until": null,
+                          "voting_since": "1100"
+                        }
+                      ],
+                      "summary": {
+                        "address": "docs.acme",
+                        "custody": "platform",
+                        "id": "1",
+                        "identity": "acme",
+                        "ref": "bdocsdocsdocsdocsdocsdocs",
+                        "require_tee": true,
+                        "stale": false,
+                        "state": "active"
+                      }
+                    }
+                  }
+                },
+                "schema": {
+                  "$ref": "#/components/schemas/S3BucketReplicasResponse"
+                }
+              }
+            },
+            "description": "Successful response"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/S3BucketReplicasError"
+                }
+              }
+            },
+            "description": "Error response"
+          }
+        },
+        "summary": "List the replicas of a bucket of XS3",
+        "tags": [
+          "bucket"
+        ],
+        "x-korea-audience": "person"
+      }
+    },
+    "/bucket/query/show": {
+      "post": {
+        "description": "The state of a bucket as the chain holds it. The quota and the usage the replicas report (XS-64) are in the server's answer, which a later step reads through the tunnel.",
+        "operationId": "s3.bucket.query.show",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "examples": {
+                "a_read_only_bucket": {
+                  "value": {
+                    "bucket": "archive.acme"
+                  }
+                },
+                "an_active_bucket": {
+                  "value": {
+                    "bucket": "docs.acme"
+                  }
+                }
+              },
+              "schema": {
+                "$ref": "#/components/schemas/S3BucketShowRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "examples": {
+                  "a_read_only_bucket": {
+                    "value": {
+                      "append_only_prefixes": [],
+                      "deposit": {
+                        "amount": "1000000",
+                        "denom": "uakt"
+                      },
+                      "epoch": "1",
+                      "expiry": [],
+                      "grace_ends_at": "2027-01-07T12:00:00.000000000Z",
+                      "leader": null,
+                      "min_copies": 1,
+                      "notification_prefixes": [],
+                      "primary": null,
+                      "read_only_since": "2026-12-08T12:00:00.000000000Z",
+                      "replicas": [
+                        {
+                          "leads": false,
+                          "lease": {
+                            "bseq": 0,
+                            "dseq": "13",
+                            "gseq": 1,
+                            "oseq": 1,
+                            "owner": "aura1h7466yaq0a7jktaucsh4943wtxgs5ped2y5qv5p4y02lne9dun4su6ed4x",
+                            "provider": "aura16vspmhcncw8gqnm7kl9xxve6fezwkpc30g509m"
+                          },
+                          "mode": "sync",
+                          "replaced_by": null,
+                          "replaces": null,
+                          "replica_state": "retained",
+                          "reserve": {
+                            "amount": "0",
+                            "denom": "uact"
+                          },
+                          "retained_until": "2027-01-07T12:00:00.000000000Z",
+                          "voting_since": "1100"
+                        }
+                      ],
+                      "retention": {
+                        "noncurrent_days": 0,
+                        "noncurrent_versions": 0
+                      },
+                      "summary": {
+                        "address": "archive.acme",
+                        "custody": "platform",
+                        "id": "3",
+                        "identity": "acme",
+                        "ref": "boldoldoldoldoldoldoldold",
+                        "require_tee": true,
+                        "stale": false,
+                        "state": "read_only"
+                      },
+                      "term": "2"
+                    }
+                  },
+                  "an_active_bucket": {
+                    "value": {
+                      "append_only_prefixes": [],
+                      "deposit": {
+                        "amount": "1000000",
+                        "denom": "uakt"
+                      },
+                      "epoch": "1",
+                      "expiry": [],
+                      "grace_ends_at": null,
+                      "leader": {
+                        "bseq": 0,
+                        "dseq": "11",
+                        "gseq": 1,
+                        "oseq": 1,
+                        "owner": "aura1h7466yaq0a7jktaucsh4943wtxgs5ped2y5qv5p4y02lne9dun4su6ed4x",
+                        "provider": "aura16vspmhcncw8gqnm7kl9xxve6fezwkpc30g509m"
+                      },
+                      "min_copies": 1,
+                      "notification_prefixes": [],
+                      "primary": {
+                        "bseq": 0,
+                        "dseq": "11",
+                        "gseq": 1,
+                        "oseq": 1,
+                        "owner": "aura1h7466yaq0a7jktaucsh4943wtxgs5ped2y5qv5p4y02lne9dun4su6ed4x",
+                        "provider": "aura16vspmhcncw8gqnm7kl9xxve6fezwkpc30g509m"
+                      },
+                      "read_only_since": null,
+                      "replicas": [
+                        {
+                          "leads": true,
+                          "lease": {
+                            "bseq": 0,
+                            "dseq": "11",
+                            "gseq": 1,
+                            "oseq": 1,
+                            "owner": "aura1h7466yaq0a7jktaucsh4943wtxgs5ped2y5qv5p4y02lne9dun4su6ed4x",
+                            "provider": "aura16vspmhcncw8gqnm7kl9xxve6fezwkpc30g509m"
+                          },
+                          "mode": "sync",
+                          "replaced_by": null,
+                          "replaces": null,
+                          "replica_state": "voting",
+                          "reserve": {
+                            "amount": "0",
+                            "denom": "uact"
+                          },
+                          "retained_until": null,
+                          "voting_since": "1100"
+                        },
+                        {
+                          "leads": false,
+                          "lease": {
+                            "bseq": 0,
+                            "dseq": "12",
+                            "gseq": 1,
+                            "oseq": 1,
+                            "owner": "aura1h7466yaq0a7jktaucsh4943wtxgs5ped2y5qv5p4y02lne9dun4su6ed4x",
+                            "provider": "aura1xaxs2wfap95472x0g7n6ssj00tj8nkh7y2tds3"
+                          },
+                          "mode": "sync",
+                          "replaced_by": null,
+                          "replaces": null,
+                          "replica_state": "voting",
+                          "reserve": {
+                            "amount": "0",
+                            "denom": "uact"
+                          },
+                          "retained_until": null,
+                          "voting_since": "1100"
+                        }
+                      ],
+                      "retention": {
+                        "noncurrent_days": 0,
+                        "noncurrent_versions": 0
+                      },
+                      "summary": {
+                        "address": "docs.acme",
+                        "custody": "platform",
+                        "id": "1",
+                        "identity": "acme",
+                        "ref": "bdocsdocsdocsdocsdocsdocs",
+                        "require_tee": true,
+                        "stale": false,
+                        "state": "active"
+                      },
+                      "term": "3"
+                    }
+                  }
+                },
+                "schema": {
+                  "$ref": "#/components/schemas/S3BucketShowResponse"
+                }
+              }
+            },
+            "description": "Successful response"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/S3BucketShowError"
+                }
+              }
+            },
+            "description": "Error response"
+          }
+        },
+        "summary": "Show a bucket of XS3",
+        "tags": [
+          "bucket"
+        ],
+        "x-korea-audience": "person"
+      }
+    },
+    "/query/ls": {
+      "post": {
+        "description": "The buckets of an identity, every page of them, in the order of the chain.",
+        "operationId": "s3.query.ls",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "examples": {
+                "the_buckets_of_acme": {
+                  "value": {
+                    "identity": "acme"
+                  }
+                },
+                "the_buckets_of_the_acting_key": {
+                  "value": {}
+                }
+              },
+              "schema": {
+                "$ref": "#/components/schemas/S3LsRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "examples": {
+                  "the_buckets_of_acme": {
+                    "value": {
+                      "buckets": [
+                        {
+                          "address": "docs.acme",
+                          "custody": "platform",
+                          "id": "1",
+                          "identity": "acme",
+                          "ref": "bdocsdocsdocsdocsdocsdocs",
+                          "require_tee": true,
+                          "stale": false,
+                          "state": "active"
+                        },
+                        {
+                          "address": "vault.acme",
+                          "custody": "owner",
+                          "id": "2",
+                          "identity": "acme",
+                          "ref": "bvaultvaultvaultvaultvaul",
+                          "require_tee": true,
+                          "stale": false,
+                          "state": "active"
+                        },
+                        {
+                          "address": "archive.acme",
+                          "custody": "platform",
+                          "id": "3",
+                          "identity": "acme",
+                          "ref": "boldoldoldoldoldoldoldold",
+                          "require_tee": true,
+                          "stale": false,
+                          "state": "read_only"
+                        }
+                      ]
+                    }
+                  },
+                  "the_buckets_of_the_acting_key": {
+                    "value": {
+                      "buckets": [
+                        {
+                          "address": "docs.acme",
+                          "custody": "platform",
+                          "id": "1",
+                          "identity": "acme",
+                          "ref": "bdocsdocsdocsdocsdocsdocs",
+                          "require_tee": true,
+                          "stale": false,
+                          "state": "active"
+                        },
+                        {
+                          "address": "vault.acme",
+                          "custody": "owner",
+                          "id": "2",
+                          "identity": "acme",
+                          "ref": "bvaultvaultvaultvaultvaul",
+                          "require_tee": true,
+                          "stale": false,
+                          "state": "active"
+                        },
+                        {
+                          "address": "archive.acme",
+                          "custody": "platform",
+                          "id": "3",
+                          "identity": "acme",
+                          "ref": "boldoldoldoldoldoldoldold",
+                          "require_tee": true,
+                          "stale": false,
+                          "state": "read_only"
+                        }
+                      ]
+                    }
+                  }
+                },
+                "schema": {
+                  "$ref": "#/components/schemas/S3LsResponse"
+                }
+              }
+            },
+            "description": "Successful response"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/S3LsError"
+                }
+              }
+            },
+            "description": "Error response"
+          }
+        },
+        "summary": "List the buckets of an identity",
+        "tags": [
+          "s3"
+        ],
+        "x-korea-audience": "person",
+        "x-korea-identity": "optional"
+      }
+    }
+  },
+  "tags": [
+    {
+      "description": "One bucket of XS3: its state, its replicas and the keys the chain holds of it.",
+      "name": "bucket"
+    },
+    {
+      "description": "List the buckets of XS3 and show their state, replicas and keys.",
+      "name": "s3"
+    }
+  ]
+}

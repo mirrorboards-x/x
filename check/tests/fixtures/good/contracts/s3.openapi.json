@@ -1,0 +1,26 @@
+{
+  "components": {
+    "schemas": {
+      "S3ShowRequest": {
+        "properties": {
+          "name": { "type": "string" }
+        },
+        "type": "object"
+      }
+    }
+  },
+  "paths": {
+    "/query/show": {
+      "post": {
+        "operationId": "s3.query.show",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": { "$ref": "#/components/schemas/S3ShowRequest" }
+            }
+          }
+        }
+      }
+    }
+  }
+}

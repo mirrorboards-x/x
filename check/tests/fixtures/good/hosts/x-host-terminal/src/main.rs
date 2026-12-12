@@ -5,6 +5,7 @@ use x_router_chain::XChainRouter;
 use x_router_grant::XGrantRouter;
 use x_router_identity::XIdentityRouter;
 use x_router_key::XKeyRouter;
+use x_router_s3::XS3Router;
 use x_router_service::XServiceRouter;
 
 fn main() {
@@ -14,6 +15,7 @@ fn main() {
         .mount::<XAccountRouter>()
         .mount::<XIdentityRouter>()
         .mount::<XServiceRouter>()
-        .mount::<XGrantRouter>();
+        .mount::<XGrantRouter>()
+        .mount::<XS3Router>();
     flow.run();
 }

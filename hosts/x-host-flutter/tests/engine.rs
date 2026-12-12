@@ -126,6 +126,39 @@ fn engine_with_streams() -> FlutterEngine {
     .unwrap()
 }
 
+fn open_the_vault(id: i64) -> String {
+    json!({"call": {
+        "id": id,
+        "operation": "fixture.query.open",
+        "network": "localnet",
+        "key": null,
+        "consent": "none",
+        "request": {"bucket": 2}
+    }})
+    .to_string()
+}
+
+/// The app's routers install the key check of the s3 router (decision X-6): the opening of a
+/// bucket's keys is not `port_unavailable` on the app, and a flow without them has none.
+#[test]
+fn the_apps_routers_install_the_key_check_and_the_opening_works() {
+    let engine = engine_with_streams();
+    let without = FlutterEngine::start_on_flow(Box::new(|| {
+        let world = ExampleWorld::new();
+
+        Ok(CallFlow::new(world.simple_ports(), world.networks()).mount::<XFixtureRouter>())
+    }))
+    .unwrap();
+
+    let opened = json_of(&block_on(engine.call(open_the_vault(1), nobody())));
+    let refused = json_of(&block_on(without.call(open_the_vault(2), nobody())));
+    engine.stop();
+    without.stop();
+
+    assert_eq!(opened["result"], json!({"epochs": [2, 1]}), "{opened}");
+    assert_eq!(refused["error"]["code"], "port_unavailable", "{refused}");
+}
+
 #[test]
 fn every_example_gives_its_items_and_its_end_through_the_engine() {
     let operations = {

@@ -176,7 +176,7 @@ pub const RULES: &[Rule] = &[
     Rule {
         number: 10,
         sentence: "Routery pochodzą z zamkniętej listy sprawdzarki (`chain`, `key`, `account`, \
-                   `identity`, `service`, `grant`) i mają nazwy z reguł: kratka \
+                   `identity`, `service`, `grant`, `s3`) i mają nazwy z reguł: kratka \
                    `x-router-<zakres>`, typ `X<Zakres>Router`, porty `<Zakres>PortsRead` \
                    i `<Zakres>Ports`, migawka `contracts/<zakres>.openapi.json`; host montuje \
                    tylko routery z listy, a w swoich testach także router testowy frameworka \

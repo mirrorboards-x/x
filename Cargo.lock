@@ -3227,7 +3227,10 @@ dependencies = [
 name = "x-host-browser"
 version = "0.1.0"
 dependencies = [
+ "async-trait",
+ "aura-chain-sdk",
  "futures",
+ "hex",
  "js-sys",
  "serde_json",
  "wasm-bindgen",
@@ -3245,6 +3248,7 @@ dependencies = [
  "x-router-grant",
  "x-router-identity",
  "x-router-key",
+ "x-router-s3",
  "x-router-service",
  "x-scenario",
 ]
@@ -3270,6 +3274,7 @@ dependencies = [
  "x-router-grant",
  "x-router-identity",
  "x-router-key",
+ "x-router-s3",
  "x-router-service",
 ]
 
@@ -3305,6 +3310,7 @@ dependencies = [
  "x-router-grant",
  "x-router-identity",
  "x-router-key",
+ "x-router-s3",
  "x-router-service",
  "xvault-client",
 ]
@@ -3586,6 +3592,27 @@ dependencies = [
  "x-ports",
  "x-ports-substitute",
  "x-scenario",
+]
+
+[[package]]
+name = "x-router-s3"
+version = "0.1.0"
+dependencies = [
+ "aura-chain-sdk",
+ "futures",
+ "hex",
+ "korea-build",
+ "korea-core",
+ "serde",
+ "serde_json",
+ "utoipa",
+ "wasm-bindgen-test",
+ "x-core",
+ "x-flow",
+ "x-ports",
+ "x-ports-substitute",
+ "x-scenario",
+ "xs3-format",
 ]
 
 [[package]]

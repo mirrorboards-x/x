@@ -38,9 +38,12 @@
 //! Not modelled, and left to later steps of the stage: replicas and everything about them
 //! (`MsgDeclareReplica`, `MsgSetReplicaMode`, `MsgConfirmReplica`, `MsgSuspendReplica`,
 //! `MsgRemoveReplica`, a lease, a leader, a term, the read-only state, the retention queue, the
-//! reserves, the grace period): no bucket has a replica, so `Replicas` and `ReplicasByProvider`
-//! answer none, `BucketByLease` is `replica not found`, a `primary` of `MsgUpdateBucket` is no
-//! replica of the bucket, and a deleted bucket is destroyed on the spot; `MsgUpdateParams`, which
+//! reserves, the grace period): no message makes a replica, so a bucket the messages made has
+//! none, `BucketByLease` is `replica not found`, a `primary` of `MsgUpdateBucket` is no replica
+//! of the bucket, and a deleted bucket is destroyed on the spot. A test can script what the
+//! messages cannot make yet, for the reads of a router ([`SubstituteXs3::script_bucket`],
+//! [`SubstituteXs3::script_keys`], [`SubstituteXs3::script_replicas`]): `Replicas` and
+//! `ReplicasByProvider` answer the scripted replicas; `MsgUpdateParams`, which
 //! the governance module sends (a test sets the params, [`SubstituteXs3::set_params`]); the
 //! events; the identifier limit of 2^64 - 1; the counters 0x0B, 0x0D and 0x0F of the store, which
 //! the substitute reads from the buckets themselves.
@@ -59,7 +62,7 @@ use aura_chain_sdk::aura::xs3::v1::{
     QueryBucketsByIdentityResponse, QueryBucketsByOrganizationResponse, QueryBucketsResponse,
     QueryEpochKeyResponse, QueryEpochKeysResponse, QueryOrganizationFundsResponse,
     QueryParamsResponse, QueryReplicasByProviderResponse, QueryReplicasResponse,
-    QueryWrappedKeysResponse, Retention, WrappedKey, WrappedKeys,
+    QueryWrappedKeysResponse, Replica, Retention, WrappedKey, WrappedKeys,
 };
 use aura_chain_sdk::cosmos::base::v1beta1::Coin as ChainCoin;
 use pbjson_types::Duration;
@@ -67,7 +70,7 @@ use sha2::{Digest, Sha256};
 use x_core::Address;
 use x_ports::chain::identity::{hosting_account, is_label, is_top_level_name};
 use x_ports::chain::xs3 as chain;
-use x_ports::chain::xs3::address::{MAX_ADDRESS_LENGTH, REF_LENGTH};
+use x_ports::chain::xs3::address::{BucketRef, MAX_ADDRESS_LENGTH, REF_LENGTH};
 
 use crate::aura::{DENOM, IDENTITY_DISABLED, IDENTITY_NOT_FOUND, Registry, SubstituteAura};
 use crate::chain_node::{
@@ -185,6 +188,9 @@ struct State {
     refs: BTreeMap<String, u64>,
     epoch_keys: BTreeMap<(u64, u64), EpochKey>,
     wrapped_keys: BTreeMap<u64, WrappedKeys>,
+    /// The replicas a test scripted, by bucket ([`SubstituteXs3::script_replicas`]); no message
+    /// of the module makes one.
+    replicas: BTreeMap<u64, Vec<Replica>>,
     /// The buckets of an identity, tombstones included (`0x10`).
     by_identity: BTreeSet<(u64, u64)>,
     /// The destroyed buckets whose keys the `EndBlocker` has still to remove (`0x0A`).
@@ -201,6 +207,7 @@ impl State {
             refs: BTreeMap::new(),
             epoch_keys: BTreeMap::new(),
             wrapped_keys: BTreeMap::new(),
+            replicas: BTreeMap::new(),
             by_identity: BTreeSet::new(),
             cleanup: BTreeSet::new(),
         }
@@ -271,6 +278,94 @@ impl SubstituteXs3 {
     /// The bucket `id`, a tombstone included.
     pub fn bucket(&self, id: u64) -> Option<Bucket> {
         self.module.state.borrow().buckets.get(&id).cloned()
+    }
+
+    /// Puts `bucket` of the identity `identity` in the state as it is, with the next identifier,
+    /// which it returns: the fields a message of the module would set (`term`, the leader, the
+    /// state) stay as given. The identity's `control_epoch` is the counter of its organization
+    /// now; the deposit is not taken from anywhere. Scripting only: no message of the module
+    /// makes a bucket that has a leader, a term or a replica yet.
+    ///
+    /// # Panics
+    ///
+    /// When the identity does not exist, the name is taken in its organization, or the ref is
+    /// none of XS-68 (the letter `b` and 24 characters `a-z` and `2-7`) or is taken.
+    pub fn script_bucket(&self, identity: &str, mut bucket: Bucket) -> u64 {
+        let registry = self.module.registry.borrow();
+        let owner = registry
+            .identity_by_name(identity)
+            .unwrap_or_else(|| panic!("the identity {identity} does not exist"));
+        let organization = registry
+            .organization_of(owner)
+            .unwrap_or_else(|| panic!("the identity {identity} has no organization"));
+        let mut state = self.module.state.borrow_mut();
+
+        if let Err(failure) = BucketRef::parse(&bucket.r#ref) {
+            panic!(
+                "a scripted bucket needs a ref of XS-68: {}",
+                failure.message
+            );
+        }
+        assert!(
+            !state.refs.contains_key(&bucket.r#ref),
+            "the ref {} is taken",
+            bucket.r#ref
+        );
+        let name = (organization.id, bucket.name.clone());
+        if !bucket.destroyed {
+            assert!(
+                !state.names.contains_key(&name),
+                "the name {} is taken in {}",
+                bucket.name,
+                organization.name
+            );
+        }
+        bucket.id = state.next_id;
+        bucket.identity_id = owner.id;
+        bucket.control_epoch = registry.control_epoch_of(owner);
+        state.next_id += 1;
+        if !bucket.destroyed {
+            state.names.insert(name, bucket.id);
+        }
+        state.refs.insert(bucket.r#ref.clone(), bucket.id);
+        state.by_identity.insert((owner.id, bucket.id));
+        let id = bucket.id;
+        state.buckets.insert(id, bucket);
+
+        id
+    }
+
+    /// Sets the records of the epochs and the wrapped keys of the current epoch of the owner
+    /// bucket `bucket_id`, as its rotations left them. Scripting only.
+    ///
+    /// # Panics
+    ///
+    /// When the bucket does not exist.
+    pub fn script_keys(&self, bucket_id: u64, epoch_keys: Vec<EpochKey>, wrapped: WrappedKeys) {
+        let mut state = self.module.state.borrow_mut();
+        assert!(
+            state.buckets.contains_key(&bucket_id),
+            "no bucket {bucket_id}"
+        );
+        for record in epoch_keys {
+            state.epoch_keys.insert((bucket_id, record.epoch), record);
+        }
+        state.wrapped_keys.insert(bucket_id, wrapped);
+    }
+
+    /// Sets the replicas of the bucket `bucket_id`, in the order the query answers them.
+    /// Scripting only: the messages that declare, confirm and remove replicas are not modelled.
+    ///
+    /// # Panics
+    ///
+    /// When the bucket does not exist.
+    pub fn script_replicas(&self, bucket_id: u64, replicas: Vec<Replica>) {
+        let mut state = self.module.state.borrow_mut();
+        assert!(
+            state.buckets.contains_key(&bucket_id),
+            "no bucket {bucket_id}"
+        );
+        state.replicas.insert(bucket_id, replicas);
     }
 
     fn mount_queries(&self, node: &SubstituteNode) {
@@ -459,24 +554,48 @@ impl SubstituteXs3 {
             })
         });
 
-        // A bucket that exists, a tombstone included, has no replica yet.
+        // A bucket that exists, a tombstone included, has the replicas a test scripted, none
+        // otherwise.
         let module = self.module.clone();
         node.answer_query(chain::REPLICAS, move |request| {
             module.bucket(request.bucket_id)?;
+            let replicas = module
+                .state
+                .borrow()
+                .replicas
+                .get(&request.bucket_id)
+                .cloned()
+                .unwrap_or_default();
 
-            Ok(QueryReplicasResponse::default())
+            Ok(QueryReplicasResponse { replicas })
         });
 
+        let module = self.module.clone();
         node.answer_query(chain::REPLICAS_BY_PROVIDER, move |request| {
             sdk_address(&request.provider).map_err(|reason| {
                 SDK_INVALID_ADDRESS
                     .wrap(format!("provider: {reason}"))
                     .input_error()
             })?;
+            let replicas: Vec<Replica> = module
+                .state
+                .borrow()
+                .replicas
+                .values()
+                .flatten()
+                .filter(|replica| {
+                    replica
+                        .lease
+                        .as_ref()
+                        .is_some_and(|lease| lease.provider == request.provider)
+                })
+                .cloned()
+                .collect();
+            let (replicas, page) = paginate(&replicas, request.pagination.as_ref())?;
 
             Ok(QueryReplicasByProviderResponse {
-                replicas: Vec::new(),
-                pagination: Some(paginate::<()>(&[], request.pagination.as_ref())?.1),
+                replicas,
+                pagination: Some(page),
             })
         });
     }
@@ -1338,6 +1457,43 @@ fn validate_wrapped_keys(keys: &[WrappedKey]) -> Result<(), NodeRefusal> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The module on a node with the identity `acme`, for a scripted bucket.
+    fn module_of_acme() -> SubstituteXs3 {
+        let node = SubstituteNode::new("aura-local-1", 1);
+        let aura = SubstituteAura::mount_on(&node);
+        let key = Address::from_bytes(&[1; 20]);
+        aura.add_identity("acme", &key, &key);
+
+        SubstituteXs3::mount_on(&node, &aura)
+    }
+
+    fn scripted_with_ref(r#ref: &str) {
+        module_of_acme().script_bucket(
+            "acme",
+            Bucket {
+                name: "docs".to_owned(),
+                r#ref: r#ref.to_owned(),
+                ..Bucket::default()
+            },
+        );
+    }
+
+    /// A ref of 26 characters, one of the wrong alphabet and an empty one are none of XS-68, so
+    /// no scripted bucket carries a ref x-ports would not parse.
+    #[test]
+    fn a_scripted_bucket_with_a_ref_that_is_none_panics() {
+        for wrong in [
+            "bnegativenegativenegativen",
+            "b1111111111111111111111111",
+            "",
+        ] {
+            let outcome = std::panic::catch_unwind(|| scripted_with_ref(wrong));
+
+            assert!(outcome.is_err(), "{wrong:?}");
+        }
+        scripted_with_ref("bdocsdocsdocsdocsdocsdocs");
+    }
 
     /// A state with one destroyed bucket, queued for the cleanup, with `epochs` epoch records and
     /// a list of wrapped keys.

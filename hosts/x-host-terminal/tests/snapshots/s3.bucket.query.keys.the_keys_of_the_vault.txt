@@ -1,0 +1,10 @@
+summary: id: 2, ref: bvaultvaultvaultvaultvaul, address: vault.acme, identity: acme, custody: owner, require_tee: true, state: active, stale: false
+epoch: 2
+max_recipients: 256
+wrapped_keys: epoch: 2, tags: a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1, b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2
+epochs_disagree: false
+
+records:
+  EPOCH  KEY_CHECK                                                         PREVIOUS_EPOCH
+  1      64aab3284053e43633d9b2336a354c528f79ec478732c5c880952f76ae8b93af  0
+  2      e84237e43d98dbc1db4a3f15a0f29e13ac6a27c971bcc39cc86cb6e935c7e162  1

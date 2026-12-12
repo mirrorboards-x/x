@@ -3,6 +3,8 @@
 //!
 //! - every example of the browser's routers and of the test router of the streams gives its
 //!   items and its end through the engine, the items as `item` messages before the reply;
+//! - the browser's routers install the key check of the s3 router, so the opening of a bucket's
+//!   keys is not `port_unavailable` on it, and a flow without them has none (decision X-6);
 //! - a command without a key the browser holds ends with `key_not_found`, before signing;
 //! - a running call ends with `cancelled` at its cancel, and its id is taken while it runs.
 
@@ -76,6 +78,39 @@ async fn every_example_gives_its_items_and_its_end_through_the_engine() {
             .and_then(|run| example.check(&run).map_err(|mismatch| mismatch.to_string()))
             .unwrap();
     }
+}
+
+fn open_the_vault(id: u64) -> String {
+    json!({"call": {
+        "id": id,
+        "operation": "fixture.query.open",
+        "network": "localnet",
+        "key": null,
+        "consent": "none",
+        "request": {"bucket": 2}
+    }})
+    .to_string()
+}
+
+#[scenario]
+async fn the_browsers_routers_install_the_key_check_and_the_opening_works() {
+    let engine = engine_with_streams(&ExampleWorld::new());
+
+    let reply = json_of(&engine.engine().call(&open_the_vault(1), |_| {}).await);
+
+    assert_eq!(reply["result"], json!({"epochs": [2, 1]}), "{reply}");
+}
+
+#[scenario]
+async fn a_flow_without_the_browsers_routers_has_no_key_check_and_the_opening_is_port_unavailable()
+{
+    let world = ExampleWorld::new();
+    let flow = CallFlow::new(world.simple_ports(), world.networks()).mount::<XFixtureRouter>();
+    let engine = BrowserEngine::on_flow(flow);
+
+    let reply = json_of(&engine.engine().call(&open_the_vault(1), |_| {}).await);
+
+    assert_eq!(reply["error"]["code"], "port_unavailable", "{reply}");
 }
 
 #[scenario]

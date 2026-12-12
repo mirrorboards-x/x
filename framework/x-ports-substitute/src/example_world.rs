@@ -12,17 +12,26 @@
 //! | hosting account of `acme` | account 9, [`ExampleWorld::HOSTING_FUNDS`] uakt, funded as an organization funds it before it creates services (SV-9, ID-73); `globex` has an empty one |
 //! | `release` | the delegated key of `acme` that may create services (decision X-29): `alice` grants it `MsgCreateService` until revoked and an allowance of 5000000 uakt for its `MsgExec`, without a term; its account, created by the grant, holds nothing |
 //! | `acme` | identity 1, top level |
-//! | `xs3`, `bme` | no bucket, no swap; `uakt` at a dollar, the params of the genesis |
+//! | `bme` | no swap; `uakt` at a dollar |
+//! | `xs3` | the params of the genesis, and three buckets of `acme`, scripted (none in [`ExampleWorld::without_buckets`]): `docs.acme` (1, platform, led by one of its two voting replicas), `vault.acme` (2, owner, at epoch 2 with its two records and two wrapped keys, led by its one voting replica) and `archive.acme` (3, platform, read-only since [`ExampleWorld::ARCHIVE_READ_ONLY_SINCE`], its one replica retained through the grace period) |
+//! | opening | the signer opens `vault.acme`: epoch 2 and 1, whose checks the records hold |
 //! | `acme:public` | service 1, kind `xmcp`, capabilities hash [`ExampleWorld::CAPABILITIES_HASH`] |
 //! | `globex` | identity 2, top level, of keys nobody holds here; offers `alice` its control key |
 
 use std::rc::Rc;
 
-use aura_chain_sdk::aura::identity::v1::TransferMode;
+use aura_chain_sdk::aura::identity::v1::{Custody, TransferMode};
+use aura_chain_sdk::aura::xs3::v1::{
+    Bucket, EpochKey, ExpiryRule, LeaseId, Replica, ReplicaMode, ReplicaState, Retention,
+    WrappedKey, WrappedKeys,
+};
+use aura_chain_sdk::cosmos::base::v1beta1::Coin as ChainCoin;
+use pbjson_types::Timestamp;
 use std::sync::Arc;
 
 use x_core::network::LOCALNET;
 use x_core::{Delegation, Network};
+use x_ports::data_keys::{BucketId, DataKeyId, Epoch};
 use x_ports::port_set::SimplePorts;
 
 use crate::aura::SubstituteAura;
@@ -33,7 +42,7 @@ use crate::connection::SubstituteConnection;
 use crate::files::SubstituteFiles;
 use crate::network::SubstituteNetwork;
 use crate::randomness::SeededRandomness;
-use crate::signer::{SubstituteSigner, substitute_public_key};
+use crate::signer::{ScriptedOpening, StubKeyCheck, SubstituteSigner, substitute_public_key};
 use crate::xs3::SubstituteXs3;
 
 /// The substitute ports and the chain behind them, in the state of the examples.
@@ -82,11 +91,25 @@ impl ExampleWorld {
     /// The spend limit of the allowance `alice` gives the delegated key, in uakt.
     pub const DELEGATED_SPEND_LIMIT: u128 = 5_000_000;
 
+    /// When `archive.acme` became read-only, in seconds since the Unix epoch: 2026-12-08T12:00:00Z.
+    pub const ARCHIVE_READ_ONLY_SINCE: i64 = 1_796_731_200;
+
     /// The capabilities hash of `acme:public`, hex.
     pub const CAPABILITIES_HASH: &'static str =
         "9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08";
 
+    /// The world of the examples, with the three buckets of `acme` its table lists.
     pub fn new() -> Self {
+        Self::built(true)
+    }
+
+    /// The world of the examples without a bucket, for the scenarios of the `xs3` module that
+    /// create the first ones themselves, and count them.
+    pub fn without_buckets() -> Self {
+        Self::built(false)
+    }
+
+    fn built(with_buckets: bool) -> Self {
         let localnet = Network::built_in(LOCALNET).expect("the localnet is built in");
         let clock = SteeredClock::new();
 
@@ -106,6 +129,9 @@ impl ExampleWorld {
         let bme = SubstituteBme::mount_on(&node, &aura);
         let xs3 = SubstituteXs3::mount_on(&node, &aura);
         aura.add_identity("acme", &alice, &alice);
+        if with_buckets {
+            script_buckets(&xs3, &localnet.chain_id);
+        }
         node.set_account(
             &x_ports::chain::identity::hosting_account(1),
             NodeAccount::base(9, 0, vec![("uakt".to_owned(), Self::HOSTING_FUNDS)]),
@@ -145,6 +171,13 @@ impl ExampleWorld {
             randomness: Arc::new(SeededRandomness::new(Self::RANDOMNESS_SEED)),
             signer: Rc::new(
                 SubstituteSigner::with_keys(&["alice", "bob"])
+                    .opening(
+                        BucketId::new(VAULT_BUCKET),
+                        ScriptedOpening {
+                            chain_id: localnet.chain_id.clone(),
+                            keys: vec![(2, vault_key(2)), (1, vault_key(1))],
+                        },
+                    )
                     .delegating(
                         Self::DELEGATED_KEY,
                         Delegation {
@@ -189,4 +222,188 @@ impl Default for ExampleWorld {
     fn default() -> Self {
         Self::new()
     }
+}
+
+// The three buckets of `acme` in the world of the examples, which the reads of the router `s3`
+// show. The chain has no message yet that makes a bucket with a leader, a term or replicas, so
+// they are scripted ([`SubstituteXs3::script_bucket`]).
+
+/// The seconds of the grace period of the genesis, 30 days.
+const GRACE_SECONDS: i64 = 30 * 24 * 60 * 60;
+
+fn lease(dseq: u64, provider: &str) -> LeaseId {
+    LeaseId {
+        owner: x_ports::chain::identity::hosting_account(1).to_string(),
+        dseq,
+        gseq: 1,
+        oseq: 1,
+        provider: substitute_public_key(provider).address().to_string(),
+        bseq: 0,
+    }
+}
+
+fn replica(bucket_id: u64, lease: LeaseId, state: ReplicaState, mode: ReplicaMode) -> Replica {
+    Replica {
+        bucket_id,
+        lease: Some(lease),
+        state: state as i32,
+        mode: mode as i32,
+        replaces: Some(LeaseId::default()),
+        voting_since: 1100,
+        retained_until: None,
+        replaced_by: Some(LeaseId::default()),
+        reserve: Some(ChainCoin {
+            denom: "uact".to_owned(),
+            amount: "0".to_owned(),
+        }),
+    }
+}
+
+fn bucket(name: &str, r#ref: &str, custody: Custody) -> Bucket {
+    Bucket {
+        name: name.to_owned(),
+        r#ref: r#ref.to_owned(),
+        custody: custody as i32,
+        require_tee: true,
+        min_copies: 1,
+        retention: Some(Retention::default()),
+        primary: Some(LeaseId::default()),
+        leader: Some(LeaseId::default()),
+        deposit: Some(ChainCoin {
+            denom: "uakt".to_owned(),
+            amount: "1000000".to_owned(),
+        }),
+        ..Bucket::default()
+    }
+}
+
+fn wrapped_key(fill: u8) -> WrappedKey {
+    WrappedKey {
+        enc: vec![fill; 32].into(),
+        ciphertext: vec![fill; 48].into(),
+        tag: vec![fill; 16].into(),
+    }
+}
+
+/// The key of epoch `epoch` of `vault.acme`, which the signer of the world opens: 32 bytes of the epoch's number.
+fn vault_key(epoch: u8) -> [u8; 32] {
+    [epoch; 32]
+}
+
+/// The bucket number of `vault.acme`.
+const VAULT_BUCKET: u64 = 2;
+
+fn vault_check(chain_id: &str, epoch: u8) -> Vec<u8> {
+    let id = DataKeyId::new(
+        BucketId::new(VAULT_BUCKET),
+        Epoch::new(u64::from(epoch)).expect("an epoch of the vault is from 1"),
+    );
+
+    StubKeyCheck::of(chain_id, id, &vault_key(epoch))
+        .expect("the chain id of the localnet is one of the format")
+        .to_vec()
+}
+
+fn script_buckets(xs3: &SubstituteXs3, chain_id: &str) {
+    let docs = xs3.script_bucket(
+        "acme",
+        Bucket {
+            epoch: 1,
+            term: 3,
+            primary: Some(lease(11, "provider-a")),
+            leader: Some(lease(11, "provider-a")),
+            ..bucket("docs", "bdocsdocsdocsdocsdocsdocs", Custody::Platform)
+        },
+    );
+    xs3.script_replicas(
+        docs,
+        vec![
+            replica(
+                docs,
+                lease(11, "provider-a"),
+                ReplicaState::Voting,
+                ReplicaMode::Sync,
+            ),
+            replica(
+                docs,
+                lease(12, "provider-b"),
+                ReplicaState::Voting,
+                ReplicaMode::Sync,
+            ),
+        ],
+    );
+
+    let vault = xs3.script_bucket(
+        "acme",
+        Bucket {
+            epoch: 2,
+            term: 1,
+            primary: Some(lease(14, "provider-a")),
+            leader: Some(lease(14, "provider-a")),
+            expiry: vec![ExpiryRule {
+                prefix: "runs/".to_owned(),
+                days: 8,
+            }],
+            ..bucket("vault", "bvaultvaultvaultvaultvaul", Custody::Owner)
+        },
+    );
+    assert_eq!(vault, VAULT_BUCKET, "the vault is the second bucket");
+    xs3.script_replicas(
+        vault,
+        vec![replica(
+            vault,
+            lease(14, "provider-a"),
+            ReplicaState::Voting,
+            ReplicaMode::Sync,
+        )],
+    );
+    xs3.script_keys(
+        vault,
+        vec![
+            EpochKey {
+                epoch: 1,
+                key_check: vault_check(chain_id, 1).into(),
+                previous: Vec::new().into(),
+                previous_epoch: 0,
+            },
+            EpochKey {
+                epoch: 2,
+                key_check: vault_check(chain_id, 2).into(),
+                previous: vec![2; 72].into(),
+                previous_epoch: 1,
+            },
+        ],
+        WrappedKeys {
+            epoch: 2,
+            wrapped_keys: vec![wrapped_key(0xa1), wrapped_key(0xb2)],
+        },
+    );
+
+    let archive = xs3.script_bucket(
+        "acme",
+        Bucket {
+            epoch: 1,
+            term: 2,
+            read_only_since: Some(Timestamp {
+                seconds: ExampleWorld::ARCHIVE_READ_ONLY_SINCE,
+                nanos: 0,
+            }),
+            ..bucket("archive", "boldoldoldoldoldoldoldold", Custody::Platform)
+        },
+    );
+    xs3.script_replicas(
+        archive,
+        vec![Replica {
+            retained_until: Some(Timestamp {
+                seconds: ExampleWorld::ARCHIVE_READ_ONLY_SINCE + GRACE_SECONDS,
+                nanos: 0,
+            }),
+            ..replica(
+                archive,
+                lease(13, "provider-a"),
+                ReplicaState::Retained,
+                ReplicaMode::Sync,
+            )
+        }],
+    );
 }
