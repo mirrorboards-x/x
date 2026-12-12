@@ -1,0 +1,17 @@
+{
+  "request": {
+    "path": "notes.txt",
+    "count": 2
+  },
+  "response": {
+    "plan": {
+      "steps": [
+        "`notes.txt` does not exist yet",
+        "write `notes.txt` with 1",
+        "write `notes.txt` with 2"
+      ],
+      "consent": "required",
+      "digest": "6271e92fd38323b0087860d8ec1410a2c1d61f3daee5a35133ceb29ad7378b19"
+    }
+  }
+}

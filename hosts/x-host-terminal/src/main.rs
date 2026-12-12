@@ -71,6 +71,7 @@ fn main() -> ExitCode {
         files: Rc::new(SystemFiles::new()),
         connection: Rc::new(connection),
         randomness: Arc::new(SystemRandomness::new()),
+        routers: x_host_terminal::with_the_terminals_routers,
         configure: Box::new(configuration),
     };
 

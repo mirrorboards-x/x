@@ -17,7 +17,9 @@ const MIRROR: &str = "mirror";
 const X_IN_MIRROR: &str = "mirrorboards/mirrorboards-x/x";
 
 /// The rules a fixture tree can keep: every rule the tool checks but its lists' own.
-const TREE_RULES: &[u16] = &[2, 3, 4, 7, 9, 10, 11, 12, 13, 14, 17, 18, 19, 20, 21, 22];
+const TREE_RULES: &[u16] = &[
+    2, 3, 4, 7, 9, 10, 11, 12, 13, 14, 17, 18, 19, 20, 21, 22, 23,
+];
 
 struct Run {
     findings: Vec<String>,
@@ -150,7 +152,12 @@ fn r3_refuses_a_router_taking_crates_off_its_list() {
     refuses(
         "r3-router-takes-surroundings",
         3,
-        &["takes `tokio` as a normal", "takes `reqwest` as a dev"],
+        &[
+            "takes `tokio` as a normal",
+            "takes `reqwest` as a dev",
+            "the router `x-fixture-router` takes `tokio` as a normal",
+            "the router `x-fixture-router` takes `reqwest` as a dev",
+        ],
         |_| {},
     );
 }
@@ -186,6 +193,33 @@ fn r7_refuses_an_operation_without_an_example_and_an_example_of_no_operation() {
 }
 
 #[test]
+fn r23_refuses_a_stream_file_without_its_types_and_with_the_wrong_ports() {
+    refuses(
+        "r23-stream-files",
+        23,
+        &[
+            "no_item.rs: the stream's file has no `Item`",
+            "unplanned_ports.rs:6: the stream's handler takes `ServicePorts` and the stream needs \
+             reading ports, because it has no plan (`ServicePortsRead`)",
+            "wrong_ports.rs:6: the stream's handler takes `ServicePortsRead` and the stream \
+             needs command ports, because a query of the same name is its plan (`ServicePorts`)",
+        ],
+        |_| {},
+    );
+
+    let assembled = assemble(Some("r23-stream-files"));
+    let run = run_on(&assembled.tree);
+    let _ = fs::remove_dir_all(&assembled.mirror);
+    for kept in ["fine.rs", "planned.rs"] {
+        assert!(
+            run.findings.iter().all(|finding| !finding.contains(kept)),
+            "{kept} is right: {}",
+            run.output
+        );
+    }
+}
+
+#[test]
 fn r9_refuses_a_field_named_like_a_flag() {
     refuses(
         "r9-field-named-like-a-flag",
@@ -208,6 +242,29 @@ fn r10_refuses_routers_outside_the_list_and_misnamed() {
             "mounts `XChatRouter`",
         ],
         |_| {},
+    );
+}
+
+/// The test router of the framework is no router of the list: a host mounts it only in its
+/// tests, where no rule refuses it.
+#[test]
+fn r10_lets_a_host_test_mount_the_test_router_and_refuses_the_rest() {
+    refuses(
+        "r10-the-test-router",
+        10,
+        &["hosts/x-host-terminal/src/lib.rs:6: the host mounts `XFixtureRouter`"],
+        |_| {},
+    );
+
+    let assembled = assemble(Some("r10-the-test-router"));
+    let run = run_on(&assembled.tree);
+    let _ = fs::remove_dir_all(&assembled.mirror);
+    assert!(
+        run.findings
+            .iter()
+            .all(|finding| !finding.contains("tests/streams.rs")),
+        "a test of a host mounts the test router: {}",
+        run.output
     );
 }
 
@@ -265,6 +322,7 @@ fn r14_refuses_a_release_with_test_crates_and_the_localnet_keys() {
         14,
         &[
             "contains the test crate `x-ports-substitute`",
+            "contains the test crate `x-fixture-router`",
             "turn `localnet-keys` on",
             "the release builds with `--all-features`",
         ],

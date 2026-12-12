@@ -1,0 +1,1164 @@
+{
+  "components": {
+    "schemas": {
+      "FixtureCountError": {
+        "description": "An error of `fixture.stream.count`.",
+        "properties": {
+          "error_type": {
+            "$ref": "#/components/schemas/KoreaErrorKind"
+          },
+          "code": {
+            "anyOf": [
+              {
+                "description": "`count_too_long` (bad_request): The stream is asked to count further than it does.\n`count_stopped` (conflict): The stream failed at the number it was told to fail at.",
+                "enum": [
+                  "count_too_long",
+                  "count_stopped"
+                ],
+                "type": "string"
+              },
+              {
+                "description": "A code of the framework or of a port, e.g. `invalid_request` or `unavailable`.",
+                "type": "string"
+              }
+            ],
+            "description": "The operation's own code, or a code from outside the operation."
+          },
+          "message": {
+            "type": "string"
+          },
+          "effects": {
+            "description": "What happened before the operation failed.",
+            "items": {},
+            "type": "array"
+          }
+        },
+        "required": [
+          "error_type",
+          "code",
+          "message",
+          "effects"
+        ],
+        "type": "object"
+      },
+      "FixtureCountItem": {
+        "description": "One number.",
+        "properties": {
+          "number": {
+            "description": "The number, from 1.",
+            "format": "int32",
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "number"
+        ],
+        "type": "object"
+      },
+      "FixtureCountRequest": {
+        "additionalProperties": false,
+        "description": "`fixture stream count <TO>`.",
+        "properties": {
+          "to": {
+            "description": "The number to count to, from 1.",
+            "format": "int32",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "fail_at": {
+            "description": "The number at which the stream fails instead of giving it.",
+            "format": "int32",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "to"
+        ],
+        "type": "object",
+        "x-korea-words": [
+          "to"
+        ]
+      },
+      "FixtureCountResponse": {
+        "description": "What the stream answers when it counted to the end.",
+        "properties": {
+          "count": {
+            "description": "How many numbers the stream gave.",
+            "format": "int32",
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "count"
+        ],
+        "type": "object",
+        "x-korea-presentation": {}
+      },
+      "FixtureLabelsError": {
+        "description": "An error of `fixture.stream.labels`.",
+        "properties": {
+          "error_type": {
+            "$ref": "#/components/schemas/KoreaErrorKind"
+          },
+          "code": {
+            "anyOf": [
+              {
+                "description": "`labels_too_long` (bad_request): The stream is asked to count further than it does.",
+                "enum": [
+                  "labels_too_long"
+                ],
+                "type": "string"
+              },
+              {
+                "description": "A code of the framework or of a port, e.g. `invalid_request` or `unavailable`.",
+                "type": "string"
+              }
+            ],
+            "description": "The operation's own code, or a code from outside the operation."
+          },
+          "message": {
+            "type": "string"
+          },
+          "effects": {
+            "description": "What happened before the operation failed.",
+            "items": {},
+            "type": "array"
+          }
+        },
+        "required": [
+          "error_type",
+          "code",
+          "message",
+          "effects"
+        ],
+        "type": "object"
+      },
+      "FixtureLabelsItem": {
+        "description": "One number.",
+        "properties": {
+          "number": {
+            "description": "The number, from 1.",
+            "format": "int32",
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "number"
+        ],
+        "type": "object"
+      },
+      "FixtureLabelsLabel": {
+        "description": "A number with its label.",
+        "properties": {
+          "number": {
+            "description": "The number, from 1.",
+            "format": "int32",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "name": {
+            "description": "The label of the number, `n` and the number.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "number",
+          "name"
+        ],
+        "type": "object"
+      },
+      "FixtureLabelsRequest": {
+        "additionalProperties": false,
+        "description": "`fixture stream labels <TO>`.",
+        "properties": {
+          "to": {
+            "description": "The number to count to, from 1, at most 100.",
+            "format": "int32",
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "to"
+        ],
+        "type": "object",
+        "x-korea-words": [
+          "to"
+        ]
+      },
+      "FixtureLabelsResponse": {
+        "description": "What the stream answers: the labels of the numbers it gave, a main list for `-o name` and\n`-o csv`.",
+        "properties": {
+          "labels": {
+            "items": {
+              "$ref": "#/components/schemas/FixtureLabelsLabel"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "labels"
+        ],
+        "type": "object",
+        "x-korea-presentation": {
+          "list": "labels",
+          "name": "name"
+        }
+      },
+      "FixtureRecordError": {
+        "description": "An error of `fixture.stream.record`.",
+        "properties": {
+          "error_type": {
+            "$ref": "#/components/schemas/KoreaErrorKind"
+          },
+          "code": {
+            "anyOf": [
+              {
+                "description": "`record_stopped` (conflict): The stream failed at the number it was told to fail at; the writes before it stay.",
+                "enum": [
+                  "record_stopped"
+                ],
+                "type": "string"
+              },
+              {
+                "description": "A code of the framework or of a port, e.g. `invalid_request` or `unavailable`.",
+                "type": "string"
+              }
+            ],
+            "description": "The operation's own code, or a code from outside the operation."
+          },
+          "message": {
+            "type": "string"
+          },
+          "effects": {
+            "description": "What happened before the operation failed.",
+            "items": {},
+            "type": "array"
+          }
+        },
+        "required": [
+          "error_type",
+          "code",
+          "message",
+          "effects"
+        ],
+        "type": "object"
+      },
+      "FixtureRecordItem": {
+        "description": "A number whose write is done.",
+        "properties": {
+          "number": {
+            "description": "The number, from 1; the file now holds it.",
+            "format": "int32",
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "number"
+        ],
+        "type": "object"
+      },
+      "FixtureRecordPlan": {
+        "properties": {
+          "plan": {
+            "$ref": "#/components/schemas/KoreaPlanWithConsent",
+            "description": "What recording does, in order; writing a file asks the person first."
+          }
+        },
+        "required": [
+          "plan"
+        ],
+        "type": "object",
+        "x-korea-presentation": {}
+      },
+      "FixtureRecordPlanError": {
+        "description": "An error of `fixture.query.record`.",
+        "properties": {
+          "error_type": {
+            "$ref": "#/components/schemas/KoreaErrorKind"
+          },
+          "code": {
+            "anyOf": [
+              {
+                "description": "`record_stopped` (conflict): The stream failed at the number it was told to fail at; the writes before it stay.",
+                "enum": [
+                  "record_stopped"
+                ],
+                "type": "string"
+              },
+              {
+                "description": "A code of the framework or of a port, e.g. `invalid_request` or `unavailable`.",
+                "type": "string"
+              }
+            ],
+            "description": "The operation's own code, or a code from outside the operation."
+          },
+          "message": {
+            "type": "string"
+          },
+          "effects": {
+            "description": "What happened before the operation failed.",
+            "items": {},
+            "type": "array"
+          }
+        },
+        "required": [
+          "error_type",
+          "code",
+          "message",
+          "effects"
+        ],
+        "type": "object"
+      },
+      "FixtureRecordRequest": {
+        "additionalProperties": false,
+        "description": "The request of the stream and of its plan, `_query/record.rs`.",
+        "properties": {
+          "path": {
+            "description": "The file to write.",
+            "type": "string"
+          },
+          "count": {
+            "description": "How many times to write it, once for each number from 1.",
+            "format": "int32",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "fail_at": {
+            "description": "The number at which the stream fails instead of writing.",
+            "format": "int32",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "plan_digest": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/KoreaPlanDigest",
+                "description": "The digest of the plan the person consented to; the host fills it."
+              }
+            ]
+          }
+        },
+        "required": [
+          "path",
+          "count"
+        ],
+        "type": "object",
+        "x-korea-words": [
+          "path"
+        ]
+      },
+      "FixtureRecordResponse": {
+        "description": "What the stream answers when it wrote to the end.",
+        "properties": {
+          "written": {
+            "description": "How many writes are done.",
+            "format": "int32",
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "written"
+        ],
+        "type": "object",
+        "x-korea-presentation": {}
+      },
+      "FixtureStampError": {
+        "description": "An error of `fixture.command.stamp`.",
+        "properties": {
+          "error_type": {
+            "$ref": "#/components/schemas/KoreaErrorKind"
+          },
+          "code": {
+            "description": "A code of the framework or of a port, e.g. `invalid_request` or `unavailable`.",
+            "type": "string"
+          },
+          "message": {
+            "type": "string"
+          },
+          "effects": {
+            "description": "What happened before the operation failed.",
+            "items": {},
+            "type": "array"
+          }
+        },
+        "required": [
+          "error_type",
+          "code",
+          "message",
+          "effects"
+        ],
+        "type": "object"
+      },
+      "FixtureStampPlan": {
+        "properties": {
+          "plan": {
+            "$ref": "#/components/schemas/KoreaPlanWithConsent",
+            "description": "What stamping does; writing a file asks the person first."
+          }
+        },
+        "required": [
+          "plan"
+        ],
+        "type": "object",
+        "x-korea-presentation": {}
+      },
+      "FixtureStampPlanError": {
+        "description": "An error of `fixture.query.stamp`.",
+        "properties": {
+          "error_type": {
+            "$ref": "#/components/schemas/KoreaErrorKind"
+          },
+          "code": {
+            "description": "A code of the framework or of a port, e.g. `invalid_request` or `unavailable`.",
+            "type": "string"
+          },
+          "message": {
+            "type": "string"
+          },
+          "effects": {
+            "description": "What happened before the operation failed.",
+            "items": {},
+            "type": "array"
+          }
+        },
+        "required": [
+          "error_type",
+          "code",
+          "message",
+          "effects"
+        ],
+        "type": "object"
+      },
+      "FixtureStampRequest": {
+        "additionalProperties": false,
+        "description": "The request of the command and of its plan, `_query/stamp.rs`.",
+        "properties": {
+          "path": {
+            "description": "The file to stamp.",
+            "type": "string"
+          },
+          "plan_digest": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/KoreaPlanDigest",
+                "description": "The digest of the plan the person consented to; the host fills it."
+              }
+            ]
+          }
+        },
+        "required": [
+          "path"
+        ],
+        "type": "object",
+        "x-korea-words": [
+          "path"
+        ]
+      },
+      "FixtureStampResponse": {
+        "properties": {
+          "path": {
+            "description": "The file that was stamped.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "path"
+        ],
+        "type": "object",
+        "x-korea-presentation": {}
+      },
+      "FixtureTailError": {
+        "description": "An error of `fixture.stream.tail`.",
+        "properties": {
+          "error_type": {
+            "$ref": "#/components/schemas/KoreaErrorKind"
+          },
+          "code": {
+            "anyOf": [
+              {
+                "description": "`tail_starts_too_late` (bad_request): The tail is asked to start further than it does.",
+                "enum": [
+                  "tail_starts_too_late"
+                ],
+                "type": "string"
+              },
+              {
+                "description": "A code of the framework or of a port, e.g. `invalid_request` or `unavailable`.",
+                "type": "string"
+              }
+            ],
+            "description": "The operation's own code, or a code from outside the operation."
+          },
+          "message": {
+            "type": "string"
+          },
+          "effects": {
+            "description": "What happened before the operation failed.",
+            "items": {},
+            "type": "array"
+          }
+        },
+        "required": [
+          "error_type",
+          "code",
+          "message",
+          "effects"
+        ],
+        "type": "object"
+      },
+      "FixtureTailItem": {
+        "description": "One number.",
+        "properties": {
+          "number": {
+            "description": "The number, from the request's `from`.",
+            "format": "int32",
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "number"
+        ],
+        "type": "object"
+      },
+      "FixtureTailRequest": {
+        "additionalProperties": false,
+        "description": "`fixture stream tail <FROM>`.",
+        "properties": {
+          "from": {
+            "description": "The number to start from.",
+            "format": "int32",
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "from"
+        ],
+        "type": "object",
+        "x-korea-words": [
+          "from"
+        ]
+      },
+      "FixtureTailResponse": {
+        "description": "Never sent: this stream ends by cancellation or by an error.",
+        "type": "object",
+        "x-korea-presentation": {}
+      },
+      "KoreaErrorKind": {
+        "description": "Rodzaj błędu: dziesięć rodzajów standardu Korea i przerwanie, jedyne bez statusu HTTP.",
+        "enum": [
+          "bad_request",
+          "unauthorized",
+          "forbidden",
+          "not_found",
+          "conflict",
+          "gone",
+          "payload_too_large",
+          "internal",
+          "bad_gateway",
+          "unavailable",
+          "cancelled"
+        ],
+        "type": "string"
+      },
+      "KoreaPlanDigest": {
+        "description": "The digest of a plan: 64 lowercase hex digits. The host fills it after the person consented to the plan; a person never types it.",
+        "format": "plan_digest",
+        "type": "string"
+      },
+      "KoreaPlanWithConsent": {
+        "description": "The fixed part of a plan: its steps, whether running it needs a person's consent, and its digest, which the command takes back as `plan_digest`.",
+        "properties": {
+          "steps": {
+            "description": "What the command changes, in order: one English sentence per step.",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "consent": {
+            "description": "`required`: the host shows the plan and asks the person before the command runs.",
+            "enum": [
+              "required"
+            ],
+            "type": "string"
+          },
+          "digest": {
+            "$ref": "#/components/schemas/KoreaPlanDigest"
+          }
+        },
+        "required": [
+          "steps",
+          "consent",
+          "digest"
+        ],
+        "type": "object"
+      }
+    }
+  },
+  "info": {
+    "description": "Count, tail and record: the streams of x for its tests.",
+    "title": "fixture",
+    "version": "0.1.0"
+  },
+  "openapi": "3.1.0",
+  "paths": {
+    "/command/stamp": {
+      "post": {
+        "description": "Writes `stamp` to the file. A command, so a stream is not its kind and `call_stream` refuses it.",
+        "operationId": "fixture.command.stamp",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "examples": {
+                "a_notes_file": {
+                  "value": {
+                    "path": "notes.txt"
+                  }
+                }
+              },
+              "schema": {
+                "$ref": "#/components/schemas/FixtureStampRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "examples": {
+                  "a_notes_file": {
+                    "value": {
+                      "path": "notes.txt"
+                    }
+                  }
+                },
+                "schema": {
+                  "$ref": "#/components/schemas/FixtureStampResponse"
+                }
+              }
+            },
+            "description": "Successful response"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/FixtureStampError"
+                }
+              }
+            },
+            "description": "Error response"
+          }
+        },
+        "summary": "Stamp a file",
+        "tags": [
+          "fixture"
+        ],
+        "x-korea-audience": "person",
+        "x-korea-network": "none"
+      }
+    },
+    "/query/record": {
+      "post": {
+        "description": "Shows what `fixture stream record` would write, and writes nothing. It says what the file holds now, so a plan seen before the file changed is another plan.",
+        "operationId": "fixture.query.record",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "examples": {
+                "two_writes": {
+                  "value": {
+                    "path": "notes.txt",
+                    "count": 2
+                  }
+                }
+              },
+              "schema": {
+                "$ref": "#/components/schemas/FixtureRecordRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "examples": {
+                  "two_writes": {
+                    "value": {
+                      "plan": {
+                        "steps": [
+                          "`notes.txt` does not exist yet",
+                          "write `notes.txt` with 1",
+                          "write `notes.txt` with 2"
+                        ],
+                        "consent": "required",
+                        "digest": "6271e92fd38323b0087860d8ec1410a2c1d61f3daee5a35133ceb29ad7378b19"
+                      }
+                    }
+                  }
+                },
+                "schema": {
+                  "$ref": "#/components/schemas/FixtureRecordPlan"
+                }
+              }
+            },
+            "description": "Successful response"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/FixtureRecordPlanError"
+                }
+              }
+            },
+            "description": "Error response"
+          }
+        },
+        "summary": "Plan the recording of a file",
+        "tags": [
+          "fixture"
+        ],
+        "x-korea-audience": "person",
+        "x-korea-network": "none"
+      }
+    },
+    "/query/stamp": {
+      "post": {
+        "description": "Shows what `fixture stamp` would write, and writes nothing.",
+        "operationId": "fixture.query.stamp",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "examples": {
+                "a_notes_file": {
+                  "value": {
+                    "path": "notes.txt"
+                  }
+                }
+              },
+              "schema": {
+                "$ref": "#/components/schemas/FixtureStampRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "examples": {
+                  "a_notes_file": {
+                    "value": {
+                      "plan": {
+                        "steps": [
+                          "write `stamp` to `notes.txt`"
+                        ],
+                        "consent": "required",
+                        "digest": "6f4236996ac98a875e612925675cd831b0a6e821dbbddb8021f1e4564b48fc8c"
+                      }
+                    }
+                  }
+                },
+                "schema": {
+                  "$ref": "#/components/schemas/FixtureStampPlan"
+                }
+              }
+            },
+            "description": "Successful response"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/FixtureStampPlanError"
+                }
+              }
+            },
+            "description": "Error response"
+          }
+        },
+        "summary": "Plan the stamping of a file",
+        "tags": [
+          "fixture"
+        ],
+        "x-korea-audience": "person",
+        "x-korea-network": "none"
+      }
+    },
+    "/stream/count": {
+      "post": {
+        "description": "Gives the numbers from 1 to `to`, one item each, and answers with how many it gave. It waits for nothing, so a cancel never ends it: it ends with its answer, or with its error.",
+        "operationId": "fixture.stream.count",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "examples": {
+                "stops_at_three": {
+                  "value": {
+                    "to": 5,
+                    "fail_at": 3
+                  }
+                },
+                "to_three": {
+                  "value": {
+                    "to": 3
+                  }
+                }
+              },
+              "schema": {
+                "$ref": "#/components/schemas/FixtureCountRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "text/event-stream": {
+                "examples": {
+                  "stops_at_three": {
+                    "summary": "The items in order, then the answer",
+                    "value": {
+                      "items": [
+                        {
+                          "number": 1
+                        },
+                        {
+                          "number": 2
+                        }
+                      ],
+                      "error": {
+                        "error_type": "conflict",
+                        "code": "count_stopped",
+                        "message": "the count stopped at 3",
+                        "effects": []
+                      }
+                    }
+                  },
+                  "to_three": {
+                    "summary": "The items in order, then the answer",
+                    "value": {
+                      "items": [
+                        {
+                          "number": 1
+                        },
+                        {
+                          "number": 2
+                        },
+                        {
+                          "number": 3
+                        }
+                      ],
+                      "response": {
+                        "count": 3
+                      }
+                    }
+                  }
+                },
+                "schema": {
+                  "anyOf": [
+                    {
+                      "$ref": "#/components/schemas/FixtureCountItem"
+                    },
+                    {
+                      "$ref": "#/components/schemas/FixtureCountResponse"
+                    }
+                  ]
+                }
+              }
+            },
+            "description": "Successful response"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/FixtureCountError"
+                }
+              }
+            },
+            "description": "Error response"
+          }
+        },
+        "summary": "Count to a number",
+        "tags": [
+          "fixture"
+        ],
+        "x-korea-audience": "person",
+        "x-korea-network": "none"
+      }
+    },
+    "/stream/labels": {
+      "post": {
+        "description": "Gives the numbers from 1 to `to`, one item each, and answers with their labels, a list the terminal can show as names or as CSV.",
+        "operationId": "fixture.stream.labels",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "examples": {
+                "to_two": {
+                  "value": {
+                    "to": 2
+                  }
+                }
+              },
+              "schema": {
+                "$ref": "#/components/schemas/FixtureLabelsRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "text/event-stream": {
+                "examples": {
+                  "to_two": {
+                    "summary": "The items in order, then the answer",
+                    "value": {
+                      "items": [
+                        {
+                          "number": 1
+                        },
+                        {
+                          "number": 2
+                        }
+                      ],
+                      "response": {
+                        "labels": [
+                          {
+                            "number": 1,
+                            "name": "n1"
+                          },
+                          {
+                            "number": 2,
+                            "name": "n2"
+                          }
+                        ]
+                      }
+                    }
+                  }
+                },
+                "schema": {
+                  "anyOf": [
+                    {
+                      "$ref": "#/components/schemas/FixtureLabelsItem"
+                    },
+                    {
+                      "$ref": "#/components/schemas/FixtureLabelsResponse"
+                    }
+                  ]
+                }
+              }
+            },
+            "description": "Successful response"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/FixtureLabelsError"
+                }
+              }
+            },
+            "description": "Error response"
+          }
+        },
+        "summary": "Count to a number and label it",
+        "tags": [
+          "fixture"
+        ],
+        "x-korea-audience": "person",
+        "x-korea-network": "none"
+      }
+    },
+    "/stream/record": {
+      "post": {
+        "description": "Writes the file once for each number and gives an item after each write. It changes nothing before it opens: every write is inside the stream, after the digest of the plan was checked. Its plan is the query of the same name.",
+        "operationId": "fixture.stream.record",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "examples": {
+                "two_writes": {
+                  "value": {
+                    "path": "notes.txt",
+                    "count": 2
+                  }
+                }
+              },
+              "schema": {
+                "$ref": "#/components/schemas/FixtureRecordRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "text/event-stream": {
+                "examples": {
+                  "two_writes": {
+                    "summary": "The items in order, then the answer",
+                    "value": {
+                      "items": [
+                        {
+                          "number": 1
+                        },
+                        {
+                          "number": 2
+                        }
+                      ],
+                      "response": {
+                        "written": 2
+                      }
+                    }
+                  }
+                },
+                "schema": {
+                  "anyOf": [
+                    {
+                      "$ref": "#/components/schemas/FixtureRecordItem"
+                    },
+                    {
+                      "$ref": "#/components/schemas/FixtureRecordResponse"
+                    }
+                  ]
+                }
+              }
+            },
+            "description": "Successful response"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/FixtureRecordError"
+                }
+              }
+            },
+            "description": "Error response"
+          }
+        },
+        "summary": "Write a file number by number",
+        "tags": [
+          "fixture"
+        ],
+        "x-korea-audience": "person",
+        "x-korea-network": "none"
+      }
+    },
+    "/stream/tail": {
+      "post": {
+        "description": "Gives the numbers from `from` on, without an end. Each wait is the call's own wait on its cancellation, which every port of the call reacts to as well (decision X-14): a cancelled call ends with `cancelled`.",
+        "operationId": "fixture.stream.tail",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "examples": {
+                "from_five": {
+                  "value": {
+                    "from": 5
+                  }
+                }
+              },
+              "schema": {
+                "$ref": "#/components/schemas/FixtureTailRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "text/event-stream": {
+                "examples": {
+                  "from_five": {
+                    "summary": "The items in order; the stream goes on",
+                    "value": {
+                      "items": [
+                        {
+                          "number": 5
+                        },
+                        {
+                          "number": 6
+                        },
+                        {
+                          "number": 7
+                        }
+                      ]
+                    }
+                  }
+                },
+                "schema": {
+                  "anyOf": [
+                    {
+                      "$ref": "#/components/schemas/FixtureTailItem"
+                    },
+                    {
+                      "$ref": "#/components/schemas/FixtureTailResponse"
+                    }
+                  ]
+                }
+              }
+            },
+            "description": "Successful response"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/FixtureTailError"
+                }
+              }
+            },
+            "description": "Error response"
+          }
+        },
+        "summary": "Count without an end",
+        "tags": [
+          "fixture"
+        ],
+        "x-korea-audience": "person",
+        "x-korea-network": "none"
+      }
+    }
+  },
+  "tags": [
+    {
+      "description": "Count, tail and record: the streams of x for its tests.",
+      "name": "fixture"
+    }
+  ]
+}

@@ -1,0 +1,4 @@
+plan:
+  1. `notes.txt` does not exist yet
+  2. write `notes.txt` with 1
+  3. write `notes.txt` with 2

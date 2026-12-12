@@ -12,13 +12,14 @@ use std::future::Future;
 use std::rc::Rc;
 
 use korea_core::neutral::CallError;
+use korea_core::routing::Transport;
 use serde_json::Value;
 use x_core::failures::KEY_LABEL_INVALID;
 use x_core::{Cancellation, KeyLabel, SafeInteger};
 use x_flow::{CallFlow, CallOptions, Consent, PersonAtHost};
 
 use crate::failures::CALL_ID_IN_USE;
-use crate::protocol::{Call, CallMessage, CancelMessage, ConsentInCall, Outcome, Reply};
+use crate::protocol::{Call, CallMessage, CancelMessage, ConsentInCall, ItemReply, Outcome, Reply};
 
 /// The calls running now, by their ids.
 type RunningCalls = Rc<RefCell<BTreeMap<SafeInteger, Cancellation>>>;
@@ -31,9 +32,13 @@ pub struct Engine {
 
 impl Engine {
     /// The engine on `flow`: the host's ports, the networks of its page or app and its routers.
+    ///
+    /// # Panics
+    ///
+    /// When the routers of the flow do not hold together ([`CallFlow::check_mounts`]).
     pub fn new(flow: CallFlow) -> Self {
         Self {
-            flow: Rc::new(flow),
+            flow: Rc::new(flow.with_checked_mounts()),
             running: Rc::default(),
         }
     }
@@ -46,7 +51,17 @@ impl Engine {
     /// Takes the `call` message `message` now and gives the future of its reply, which runs the
     /// call; the future owns what it needs, so a host may hand it to any task of the engine's
     /// thread.
-    pub fn call(&self, message: &str) -> impl Future<Output = String> + 'static {
+    ///
+    /// A call of a stream hands each item to `on_item` as the text of an
+    /// [`ItemReply`] message, in the order the stream gives them and before the future gives its
+    /// reply, `result` or `error`; a call of anything else never calls it. The host's mechanism
+    /// of a stream is what `on_item` does: the browser calls a function of the page, Flutter
+    /// sends on a channel.
+    pub fn call(
+        &self,
+        message: &str,
+        on_item: impl FnMut(String) + 'static,
+    ) -> impl Future<Output = String> + 'static {
         let started = CallMessage::read(message).and_then(|call| {
             let running = self.start(call.id).map_err(|refusal| Reply {
                 id: Some(call.id),
@@ -61,7 +76,8 @@ impl Engine {
             let reply = match started {
                 Ok((call, running)) => {
                     let id = call.id;
-                    let outcome = call_flow(&flow, call, running.cancellation.clone()).await;
+                    let outcome =
+                        call_flow(&flow, call, running.cancellation.clone(), on_item).await;
                     drop(running);
 
                     Reply {
@@ -124,11 +140,14 @@ impl Engine {
     }
 }
 
-/// The call through the flow, with the consent it brings and nobody to show who acts.
+/// The call through the flow, with the consent it brings and nobody to show who acts: a stream
+/// by `call_stream`, with each item as an [`ItemReply`] for `on_item`, any other operation by
+/// `call`.
 async fn call_flow(
     flow: &CallFlow,
     call: Call,
     cancellation: Cancellation,
+    mut on_item: impl FnMut(String),
 ) -> Result<Value, CallError> {
     let key = call
         .key
@@ -141,6 +160,10 @@ async fn call_flow(
         ConsentInCall::None => Consent::NobodyToAsk,
     };
 
+    let id = call.id;
+    let is_a_stream = flow
+        .operation(&call.operation)
+        .is_some_and(|operation| operation.kind == Transport::Stream);
     let options = CallOptions {
         operation_id: call.operation,
         request: call.request,
@@ -153,7 +176,14 @@ async fn call_flow(
         },
     };
 
-    flow.call(options).await
+    if is_a_stream {
+        flow.call_stream(options, &mut |item| {
+            on_item(ItemReply { id, item }.to_json());
+        })
+        .await
+    } else {
+        flow.call(options).await
+    }
 }
 
 /// A call in the engine's list of running calls, taken off the list when it ends or its future

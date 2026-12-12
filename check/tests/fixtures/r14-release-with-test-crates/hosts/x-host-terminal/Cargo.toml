@@ -22,6 +22,7 @@ x-flow = { path = "../../framework/x-flow" }
 x-ports = { path = "../../framework/x-ports" }
 x-ports-system = { path = "../../ports/x-ports-system" }
 x-ports-substitute = { path = "../../framework/x-ports-substitute" }
+x-fixture-router = { path = "../../framework/x-fixture-router" }
 x-router-account = { path = "../../routers/x-router-account" }
 x-router-chain = { path = "../../routers/x-router-chain" }
 x-router-grant = { path = "../../routers/x-router-grant" }

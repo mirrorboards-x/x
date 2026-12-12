@@ -1,0 +1,5 @@
+number: 1
+number: 2
+error: the count stopped at 3
+code: count_stopped
+kind: conflict

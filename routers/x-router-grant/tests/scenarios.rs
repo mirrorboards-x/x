@@ -44,7 +44,7 @@ use x_core::network::LOCALNET;
 use x_core::{
     CallContext, CallContextOptions, Cancellation, Delegation, Failure, KeyLabel, NamedKey, Network,
 };
-use x_flow::{CallFlow, CallOptions, Consent, PersonAtHost, example_calls};
+use x_flow::{CallFlow, CallOptions, Consent, PersonAtHost, example_calls, run_example};
 use x_ports::chain::TxMessage;
 use x_ports::chain::grants::exec_type_url;
 use x_ports::clock::{Clock as _, UnixTime};
@@ -221,14 +221,9 @@ async fn every_example_gives_its_response() {
         let world = ExampleWorld::new();
         let flow = CallFlow::new(world.simple_ports(), world.networks()).mount::<XGrantRouter>();
 
-        let options = example.options(ExampleWorld::NETWORK, ExampleWorld::KEY);
-        let response = flow.call(options).await.unwrap();
-
-        assert_eq!(
-            response, example.response,
-            "{} {}",
-            example.operation_id, example.name
-        );
+        run_example(&flow, &example, ExampleWorld::NETWORK, ExampleWorld::KEY)
+            .await
+            .unwrap();
     }
 }
 

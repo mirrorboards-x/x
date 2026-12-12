@@ -1,0 +1,15 @@
+{
+  "request": {
+    "to": 2
+  },
+  "items": [
+    { "number": 1 },
+    { "number": 2 }
+  ],
+  "response": {
+    "labels": [
+      { "number": 1, "name": "n1" },
+      { "number": 2, "name": "n2" }
+    ]
+  }
+}

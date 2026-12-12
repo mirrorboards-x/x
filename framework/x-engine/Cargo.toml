@@ -24,6 +24,7 @@ x-flow = { path = "../x-flow" }
 # The protocol on substitute ports, natively and as WASM:
 # `bin/test-scenarios.sh framework/x-engine protocol`.
 [dev-dependencies]
+x-fixture-router = { path = "../x-fixture-router" }
 futures = { version = "0.3", default-features = false, features = ["std", "executor"] }
 x-ports-substitute = { path = "../x-ports-substitute" }
 x-scenario = { path = "../x-scenario" }

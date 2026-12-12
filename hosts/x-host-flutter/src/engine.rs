@@ -3,6 +3,9 @@
 //! current-thread runtime, so a `cancel` reaches a call that waits. The reply comes back over a
 //! one-shot channel.
 //!
+//! The items of a stream's call go to the channel the app gives with the call, one text each, in
+//! order and before the call's reply.
+//!
 //! A message is on its way the moment [`FlutterEngine::call`] or [`FlutterEngine::cancel`]
 //! returns, before its future is first polled, and the channel keeps the order: a `cancel` made
 //! right after a `call` always reaches the call. [`FlutterEngine::stop`] takes `&self`, so an app
@@ -13,7 +16,7 @@ use std::rc::Rc;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use futures::channel::oneshot;
+use futures::channel::{mpsc as items_channel, oneshot};
 use tokio::sync::mpsc;
 use x_core::Network;
 use x_engine::failures::ENGINE_STOPPED;
@@ -38,6 +41,10 @@ pub struct EnginePorts {
 /// Builds the engine's ports on the engine's thread, where they live: they are not `Send`.
 pub type BuildEnginePorts = Box<dyn FnOnce() -> Result<EnginePorts, String> + Send>;
 
+/// Builds the engine's call flow, routers included, on the engine's thread, where it lives: it
+/// is not `Send`.
+pub type BuildEngineFlow = Box<dyn FnOnce() -> Result<CallFlow, String> + Send>;
+
 /// How long a stopping engine gives its cancelled calls to end before it drops them.
 const CLOSING_TIME: Duration = Duration::from_secs(5);
 
@@ -53,6 +60,7 @@ pub struct FlutterEngine {
 enum ToEngine {
     Call {
         message: String,
+        items: items_channel::UnboundedSender<String>,
         reply: oneshot::Sender<String>,
     },
     Cancel {
@@ -94,12 +102,23 @@ impl FlutterEngine {
     /// what [`FlutterEngine::start`] does with the system's ports, and a test with substitute
     /// ones. Returns once the engine is ready.
     pub fn start_on(build_ports: BuildEnginePorts) -> Result<Self, String> {
+        Self::start_on_flow(Box::new(move || {
+            let EnginePorts { simple, networks } = build_ports()?;
+
+            Ok(with_the_apps_routers(CallFlow::new(simple, networks)))
+        }))
+    }
+
+    /// The engine of the call flow `build_flow` makes on the engine's thread: what
+    /// [`FlutterEngine::start_on`] does with the app's routers, and a test with more routers
+    /// mounted, e.g. the test router of the streams. Returns once the engine is ready.
+    pub fn start_on_flow(build_flow: BuildEngineFlow) -> Result<Self, String> {
         let (to_engine, inbox) = mpsc::unbounded_channel();
         let (ready, is_ready) = std::sync::mpsc::channel();
 
         let thread = std::thread::Builder::new()
             .name("x-engine".to_owned())
-            .spawn(move || run_engine_thread(build_ports, inbox, ready))
+            .spawn(move || run_engine_thread(build_flow, inbox, ready))
             .map_err(|error| format!("the engine's thread did not start: {error}"))?;
 
         match is_ready.recv() {
@@ -120,12 +139,20 @@ impl FlutterEngine {
 
     /// Sends the `call` message `message` to the engine now and gives the future of its reply,
     /// which comes once the call ends; a call the engine never ran is `engine_stopped`.
-    pub fn call(&self, message: String) -> impl Future<Output = String> + Send + 'static {
+    ///
+    /// A call of a stream sends the text of each `item` message on `items`, in order, before the
+    /// reply comes; a receiver that was dropped loses the items and nothing else.
+    pub fn call(
+        &self,
+        message: String,
+        items: items_channel::UnboundedSender<String>,
+    ) -> impl Future<Output = String> + Send + 'static {
         let (reply, replied) = oneshot::channel();
         let sent = self
             .to_engine
             .send(ToEngine::Call {
                 message: message.clone(),
+                items,
                 reply,
             })
             .is_ok();
@@ -179,7 +206,7 @@ impl FlutterEngine {
 }
 
 fn run_engine_thread(
-    build_ports: BuildEnginePorts,
+    build_flow: BuildEngineFlow,
     mut inbox: mpsc::UnboundedReceiver<ToEngine>,
     ready: std::sync::mpsc::Sender<Result<(), String>>,
 ) {
@@ -194,12 +221,11 @@ fn run_engine_thread(
         }
     };
 
-    // The ports are built inside the runtime: the system's network needs it.
-    let ports = runtime.block_on(async { build_ports() });
-    let engine = match ports {
-        Ok(EnginePorts { simple, networks }) => {
-            Engine::new(with_the_apps_routers(CallFlow::new(simple, networks)))
-        }
+    // The flow's ports are built inside the runtime: the system's network needs it.
+    let flow = runtime.block_on(async { build_flow() });
+    // Routers that do not hold together are a refusal to start, in the words of the problems.
+    let engine = match flow.and_then(CallFlow::checked_mounts) {
+        Ok(flow) => Engine::new(flow),
         Err(refusal) => {
             let _ = ready.send(Err(refusal));
             return;
@@ -214,10 +240,16 @@ fn run_engine_thread(
         // The loop ends at `stop`, or when the engine is dropped and no sender is left.
         while let Some(message) = inbox.recv().await {
             match message {
-                ToEngine::Call { message, reply } => {
+                ToEngine::Call {
+                    message,
+                    items,
+                    reply,
+                } => {
                     // The call is running from here on, before its task first runs, so the
                     // `cancel` of the next message reaches it.
-                    let replying = engine.call(&message);
+                    let replying = engine.call(&message, move |item| {
+                        let _ = items.unbounded_send(item);
+                    });
                     tokio::task::spawn_local(async move {
                         let _ = reply.send(replying.await);
                     });

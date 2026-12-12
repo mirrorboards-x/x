@@ -1,14 +1,16 @@
 //! A mounted router: a neutral router with its two ports types, filled from the ports of each
-//! call, behind one interface that knows no router type. A query gets the reading ports and a
-//! command the full ones (decision X-7).
+//! call, behind one interface that knows no router type. A query and a stream that reads get the
+//! reading ports and a command and a stream that changes the full ones (decision X-7).
 
 use std::collections::BTreeSet;
 use std::marker::PhantomData;
 
+use futures::StreamExt;
 use korea_core::neutral::contract::{self, ContractError};
 use korea_core::neutral::{
     CallError, CallFuture, Example, NeutralRouter, OperationDescription, PlanConsent,
-    RouterOperation, Value, plan_consent, plan_of,
+    RouterOperation, STREAM_ENDED_WITHOUT_ANSWER, StreamPart, Value, ValueStream, plan_consent,
+    plan_of,
 };
 use korea_core::routing::Transport;
 use x_core::{CallContext, KeyLabel};
@@ -25,16 +27,29 @@ pub struct MountedOperation {
     pub examples: &'static [Example],
     /// Checks a request as the call will, without running the operation.
     pub validate_request: fn(Value) -> Result<(), CallError>,
-    /// For a command: its plan and whether running it needs consent, as the plan's type says.
-    pub plan: Option<CommandPlan>,
+    /// For a command and a stream that changes: its plan and whether running it needs consent,
+    /// as the plan's type says. A stream without a plan only reads.
+    pub plan: Option<ChangePlan>,
     /// The fields of the request that name a key of the signer: its top-level fields of the
     /// type `KeyLabel` or `Option<KeyLabel>`, as the request's schema says (decision X-11).
     pub key_fields: Vec<String>,
 }
 
-/// The plan of a command: the query of the same name.
+impl MountedOperation {
+    /// Whether the operation changes something: a command, and a stream that has a plan. It
+    /// runs on the full ports, after the plan and the person's consent.
+    pub fn changes(&self) -> bool {
+        match self.kind {
+            Transport::Command => true,
+            Transport::Stream => self.plan.is_some(),
+            Transport::Query => false,
+        }
+    }
+}
+
+/// The plan of a command or of a stream that changes: the query of the same name.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct CommandPlan {
+pub struct ChangePlan {
     /// The id in the contract, e.g. `identity.query.create`.
     pub operation_id: String,
     pub consent: PlanConsent,
@@ -76,6 +91,29 @@ pub(crate) trait MountedRouter {
         context: &'a CallContext,
         ports: &'a CallPorts,
         request: Value,
+    ) -> CallFuture<'a>;
+
+    /// A stream that reads through Korea's registry, on the router's reading ports, filled from
+    /// the call's: opens it and drives it to its end, handing each item to `on_item`, and gives
+    /// the answer that ends it or its error. The stream is never dropped before its end.
+    fn subscribe<'a>(
+        &'a self,
+        operation_id: &'a str,
+        context: &'a CallContext,
+        ports: &'a CallPorts,
+        request: Value,
+        on_item: &'a mut dyn FnMut(Value),
+    ) -> CallFuture<'a>;
+
+    /// A stream that changes, on the router's full ports; Korea computes its plan again on the
+    /// reading ports when the request carries the plan's digest, before it opens the stream.
+    fn subscribe_command<'a>(
+        &'a self,
+        operation_id: &'a str,
+        context: &'a CallContext,
+        ports: &'a CallPorts,
+        request: Value,
+        on_item: &'a mut dyn FnMut(Value),
     ) -> CallFuture<'a>;
 }
 
@@ -157,11 +195,87 @@ where
             .await
         })
     }
+
+    fn subscribe<'a>(
+        &'a self,
+        operation_id: &'a str,
+        context: &'a CallContext,
+        ports: &'a CallPorts,
+        request: Value,
+        on_item: &'a mut dyn FnMut(Value),
+    ) -> CallFuture<'a> {
+        Box::pin(async move {
+            let ports = R::Ports::from_call_ports_read(&ports.read());
+            let stream =
+                korea_core::neutral::subscribe::<R>(operation_id, context, &ports, request).await?;
+
+            drive(stream, context, on_item).await
+        })
+    }
+
+    fn subscribe_command<'a>(
+        &'a self,
+        operation_id: &'a str,
+        context: &'a CallContext,
+        ports: &'a CallPorts,
+        request: Value,
+        on_item: &'a mut dyn FnMut(Value),
+    ) -> CallFuture<'a> {
+        Box::pin(async move {
+            let command_ports = R::CommandPorts::from_call_ports(ports);
+            let ports = R::Ports::from_call_ports_read(&ports.read());
+            let stream = korea_core::neutral::subscribe_command::<R>(
+                operation_id,
+                context,
+                &ports,
+                &command_ports,
+                request,
+            )
+            .await?;
+
+            drive(stream, context, on_item).await
+        })
+    }
 }
 
-/// The operations of the router `R`, each with a command's plan and its consent, and the fields
-/// of its request that name keys, found in the schemas of the router's contract. A router whose
-/// contract cannot be written is a mistake of its build, so mounting it panics.
+/// Reads `stream` to its end and hands each item to `on_item`, as long as the call is not
+/// cancelled: the stream is never dropped while it waits. Its ports end it with `cancelled` at
+/// their next wait, after they recorded what they did, so a cancel stops the items going to the
+/// host and nothing else (decision X-33). The answer or the error that ends it is the result.
+async fn drive(
+    mut stream: ValueStream<'_>,
+    context: &CallContext,
+    on_item: &mut dyn FnMut(Value),
+) -> Result<Value, CallError> {
+    while let Some(part) = stream.next().await {
+        match part? {
+            StreamPart::Item(item) => {
+                if !context.cancellation().is_cancelled() {
+                    on_item(item);
+                }
+                // A stream is a producer and a consumer in one task, which pass items to each
+                // other without waiting. Each item gives the executor its turn, so the other
+                // tasks of a native host (a `cancel` message of the engine among them) run
+                // between two items. On WASM that is a microtask: no event of the page runs
+                // between two items, so a stream that waits at no port still holds the page, and
+                // a cancel from a page's event cannot reach it before it ends.
+                give_the_executor_its_turn().await;
+            }
+            StreamPart::Response(response) => return Ok(response),
+        }
+    }
+
+    Err(CallError::new(
+        STREAM_ENDED_WITHOUT_ANSWER.kind,
+        STREAM_ENDED_WITHOUT_ANSWER.code,
+        "the stream ended with neither its response nor an error",
+    ))
+}
+
+/// The operations of the router `R`, each with the plan and consent of a command or of a stream
+/// that changes, and the fields of its request that name keys, found in the schemas of the
+/// router's contract. A router whose contract cannot be written is a mistake of its build, so
+/// mounting it panics.
 fn mounted_operations<R: NeutralRouter>() -> Vec<MountedOperation> {
     let operations = R::operations();
     let document = contract::document::<R>()
@@ -176,8 +290,10 @@ fn mounted_operations<R: NeutralRouter>() -> Vec<MountedOperation> {
         .iter()
         .map(|operation| {
             let plan = match operation.kind {
-                Transport::Command => command_plan::<R>(operation, &operations),
-                Transport::Query | Transport::Stream => None,
+                Transport::Command | Transport::Stream => {
+                    plan_of_a_change::<R>(operation, &operations)
+                }
+                Transport::Query => None,
             };
 
             let operation_id = operation.operation_id(R::NAMESPACE);
@@ -374,17 +490,37 @@ impl<'a> LabelScan<'a> {
     }
 }
 
-fn command_plan<R: NeutralRouter>(
-    command: &RouterOperation<R>,
+/// The plan of a command, or of a stream that has one: the query of the same name, with the
+/// consent its type says.
+fn plan_of_a_change<R: NeutralRouter>(
+    change: &RouterOperation<R>,
     operations: &[RouterOperation<R>],
-) -> Option<CommandPlan> {
-    let plan = plan_of(command, operations)?;
+) -> Option<ChangePlan> {
+    let plan = plan_of(change, operations)?;
     let consent = plan_consent(&plan.output)?;
 
-    Some(CommandPlan {
+    Some(ChangePlan {
         operation_id: plan.operation_id(R::NAMESPACE),
         consent,
     })
+}
+
+/// Pending once, with the waker woken at once: the task goes to the back of the executor's
+/// queue and every task already there runs first. It needs no runtime. Natively that lets other
+/// tasks run; on WASM the wake is a microtask, which runs before any event of the page.
+async fn give_the_executor_its_turn() {
+    let mut given = false;
+
+    std::future::poll_fn(|task| {
+        if given {
+            return std::task::Poll::Ready(());
+        }
+        given = true;
+        task.waker().wake_by_ref();
+
+        std::task::Poll::Pending
+    })
+    .await;
 }
 
 #[cfg(test)]

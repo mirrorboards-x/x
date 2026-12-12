@@ -75,6 +75,7 @@ use x_core::network::LOCALNET;
 use x_core::{Cancellation, Delegation, ErrorKind, Failure, KeyLabel, Network, PublicKey};
 use x_flow::{
     CallFlow, CallOptions, Consent, ConsentAnswer, ConsentQuestion, PersonAtHost, example_calls,
+    run_example,
 };
 use x_ports::network::HttpAnswer;
 use x_ports::port_set::SimplePorts;
@@ -135,14 +136,9 @@ async fn every_example_gives_its_response() {
         let world = ExampleWorld::new();
         let flow = flow_on(&world);
 
-        let options = example.options(ExampleWorld::NETWORK, ExampleWorld::KEY);
-        let response = flow.call(options).await.unwrap();
-
-        assert_eq!(
-            response, example.response,
-            "{} {}",
-            example.operation_id, example.name
-        );
+        run_example(&flow, &example, ExampleWorld::NETWORK, ExampleWorld::KEY)
+            .await
+            .unwrap();
     }
 }
 

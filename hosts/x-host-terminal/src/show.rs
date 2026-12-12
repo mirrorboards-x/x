@@ -15,6 +15,12 @@
 //! - a plan is shown steps first, numbered.
 //!
 //! `-o name` writes the names of the main list's elements, `-o csv` the main list as CSV.
+//!
+//! A stream (decision X-33) is the one exception to "exactly one thing": standard output gets a
+//! line for each item as it comes, [`write_item`], and then the answer or the error as the last
+//! thing. In `-o json` each item is one compact object on its line and so are the answer and the
+//! error (`{"error": {…}}`), so that every line is one JSON value; `text` writes an item as one
+//! line of its fields, and `-o name` and `-o csv` apply to the answer only: no item is written.
 
 use std::io::{self, Write};
 use std::process::ExitCode;
@@ -105,6 +111,57 @@ impl ExitStatus {
 impl From<ExitStatus> for ExitCode {
     fn from(status: ExitStatus) -> Self {
         ExitCode::from(status.code())
+    }
+}
+
+/// Writes one item of a stream as one line: in `-o json` a compact object, in `text` its fields
+/// on one line (`number: 1`), a backslash written as `\\` and a line break inside a field as
+/// `\n`, so the item stays on its line and the two can be told apart. In `-o name` and `-o csv`,
+/// which apply to the answer only, an item is not written.
+pub fn write_item(out: &mut dyn Write, item: &Value, format: OutputFormat) -> io::Result<()> {
+    let line = match format {
+        OutputFormat::Json => item.to_string(),
+        OutputFormat::Text => line_of(item)
+            .replace('\\', "\\\\")
+            .replace('\n', "\\n")
+            .replace('\r', "\\r"),
+        OutputFormat::Name | OutputFormat::Csv => return Ok(()),
+    };
+
+    out.write_all(line.as_bytes())?;
+    out.write_all(b"\n")?;
+
+    out.flush()
+}
+
+/// Writes the last thing of a stream's run, the answer, in `format`: in `-o json` as one compact
+/// object on its line, as every line of a stream is, otherwise as [`write_response`] writes it.
+pub fn write_stream_answer(
+    out: &mut dyn Write,
+    response: &Value,
+    shape: &ResponseShape,
+    format: OutputFormat,
+) -> io::Result<()> {
+    match format {
+        OutputFormat::Json => write_item(out, response, format),
+        _ => write_response(out, response, shape, format),
+    }
+}
+
+/// Writes the last thing of a stream's run, its error: in `-o json` as one compact
+/// `{"error": {…}}` on its line, otherwise as [`write_error`] writes it.
+pub fn write_stream_error(
+    out: &mut dyn Write,
+    error: &CallError,
+    format: OutputFormat,
+) -> io::Result<()> {
+    match format {
+        OutputFormat::Json => {
+            let error = serde_json::to_value(error).expect("an error serializes");
+
+            write_item(out, &serde_json::json!({"error": error}), format)
+        }
+        _ => write_error(out, error, format),
     }
 }
 
@@ -425,4 +482,56 @@ fn csv_of_main_list(object: &Map<String, Value>, shape: &ResponseShape) -> io::R
         .map_err(|error| io::Error::other(error.to_string()))?;
 
     String::from_utf8(bytes).map_err(io::Error::other)
+}
+
+#[cfg(test)]
+mod tests {
+    use serde_json::json;
+
+    use super::*;
+
+    fn written(item: &Value, format: OutputFormat) -> String {
+        let mut out = Vec::new();
+        write_item(&mut out, item, format).unwrap();
+
+        String::from_utf8(out).unwrap()
+    }
+
+    #[test]
+    fn an_item_is_one_line_in_text_and_one_compact_object_in_json() {
+        let item = json!({"number": 1, "name": "one"});
+
+        assert_eq!(written(&item, OutputFormat::Text), "number: 1, name: one\n");
+        assert_eq!(
+            written(&item, OutputFormat::Json),
+            "{\"number\":1,\"name\":\"one\"}\n"
+        );
+    }
+
+    #[test]
+    fn a_line_break_inside_a_text_field_stays_on_the_items_line() {
+        let item = json!({"note": "first\nsecond\r\nthird"});
+
+        let line = written(&item, OutputFormat::Text);
+
+        assert_eq!(line, "note: first\\nsecond\\r\\nthird\n");
+        assert_eq!(line.lines().count(), 1);
+    }
+
+    #[test]
+    fn a_literal_backslash_n_and_a_real_line_break_print_differently() {
+        let literal = json!({"note": "a\\nb"});
+        let real = json!({"note": "a\nb"});
+
+        assert_eq!(written(&literal, OutputFormat::Text), "note: a\\\\nb\n");
+        assert_eq!(written(&real, OutputFormat::Text), "note: a\\nb\n");
+    }
+
+    #[test]
+    fn no_item_is_written_in_name_or_csv() {
+        let item = json!({"number": 1});
+
+        assert_eq!(written(&item, OutputFormat::Name), "");
+        assert_eq!(written(&item, OutputFormat::Csv), "");
+    }
 }

@@ -32,6 +32,7 @@ x-router-key = { path = "../../routers/x-router-key" }
 x-router-service = { path = "../../routers/x-router-service" }
 
 [dev-dependencies]
+x-fixture-router = { path = "../../framework/x-fixture-router" }
 # tests/engine.rs: a signer port that never answers.
 async-trait = "0.1"
 futures = { version = "0.3", default-features = false, features = ["std", "executor"] }

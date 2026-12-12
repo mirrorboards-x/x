@@ -4,13 +4,19 @@
 //! which the ports of the call are bound, and every wait of a port reacts to it. The flow's own
 //! wait, the person's answer on a plan, ends at the signal itself.
 //!
-//! A call ends when [`CallFlow::call`] returns: the flow holds the call's life
-//! ([`CallLife`](x_ports::port_set::CallLife)) for the whole call and drops it on every way out,
-//! an early return and a panic included, so the ports of the call refuse every operation from
-//! then on (`call_ended`).
+//! A call ends when [`CallFlow::call`] or [`CallFlow::call_stream`] returns: the flow holds the
+//! call's life ([`CallLife`](x_ports::port_set::CallLife)) for the whole call and drops it on
+//! every way out, an early return and a panic included, so the ports of the call refuse every
+//! operation from then on (`call_ended`).
+//!
+//! A stream is read to its end: the flow never drops it while it waits, because a port that is
+//! in the middle of a changing call must finish it and record its effect (decision X-16). A
+//! cancel ends the stream at the next wait of a port, with `cancelled` and the effects so far,
+//! and from the cancel on the flow hands no item to the host.
 
 use std::rc::Rc;
 
+use korea_core::neutral::follows::{self, FollowProblem, MountedStream};
 use korea_core::neutral::{
     CallError, Identity, NetworkNeed, NeutralRouter, PLAN_DIGEST_FIELD, PLAN_FIELD, PlanConsent,
     Value,
@@ -19,7 +25,7 @@ use korea_core::routing::Transport;
 use x_core::failures::{KEY_LABEL_INVALID, KEY_REQUIRED, NETWORK_REQUIRED};
 use x_core::{CallContext, CallContextOptions, Cancellation, KeyLabel, NamedKey, Network};
 use x_ports::port_set::{
-    CallBinding, CallPorts, FromCallPorts, FromCallPortsRead, PortSet, SimplePorts,
+    CallBinding, CallLife, CallPorts, FromCallPorts, FromCallPortsRead, PortSet, SimplePorts,
 };
 use x_ports::signer::KeyInfo;
 use x_ports::signer::failures::KEY_FOR_ANOTHER_CHAIN;
@@ -28,7 +34,7 @@ use crate::failures::{
     COMMAND_WITHOUT_PLAN, CONSENT_REFUSED, CONSENT_REQUIRED, KEY_NOT_TAKEN, NETWORK_NOT_TAKEN,
     NETWORK_UNKNOWN,
 };
-use crate::mounted::{CommandPlan, MountedOperation, MountedRouter, Router, RouterContract};
+use crate::mounted::{ChangePlan, MountedOperation, MountedRouter, Router, RouterContract};
 use crate::person::{Consent, ConsentAnswer, ConsentQuestion, PersonAtHost};
 use crate::who_acts::WhoActs;
 
@@ -115,6 +121,13 @@ impl CallFlow {
             .collect()
     }
 
+    /// The mounted operation with the id `operation_id`, if a mounted router has it.
+    pub fn operation(&self, operation_id: &str) -> Option<&MountedOperation> {
+        self.find_operation(operation_id)
+            .ok()
+            .map(|(_, operation)| operation)
+    }
+
     /// Every mounted router's contract, in the order they were mounted.
     pub fn contracts(
         &self,
@@ -125,8 +138,166 @@ impl CallFlow {
             .collect()
     }
 
-    /// Runs one query or command through the seven steps.
+    /// Checks that the mounted routers hold together, once, after the last `mount`: every stream
+    /// of another router that an operation declares it follows (`follows`) is mounted, and
+    /// none of them changes, because a followed stream only reads. Gives one error for each
+    /// declaration that fails, with the code `followed_stream_not_mounted` or
+    /// `followed_stream_changes`.
+    pub fn check_mounts(&self) -> Result<(), Vec<CallError>> {
+        let operations = self.operations();
+        let declared: Vec<_> = operations
+            .iter()
+            .filter(|operation| !operation.description.follows.is_empty())
+            .map(|operation| {
+                (
+                    operation.operation_id.clone(),
+                    operation.description.follows,
+                )
+            })
+            .collect();
+        let streams: Vec<_> = operations
+            .iter()
+            .filter(|operation| operation.kind == Transport::Stream)
+            .map(|operation| MountedStream {
+                id: operation.operation_id.clone(),
+                changes: operation.changes(),
+            })
+            .collect();
+
+        let problems = problems_of_follows(&declared, &streams);
+
+        if problems.is_empty() {
+            Ok(())
+        } else {
+            Err(problems)
+        }
+    }
+
+    /// The flow itself once [`CallFlow::check_mounts`] found nothing, or the problems in one
+    /// text: what a host that can refuse to start (the app's engine) calls after its last
+    /// `mount`.
+    pub fn checked_mounts(self) -> Result<Self, String> {
+        match self.check_mounts() {
+            Ok(()) => Ok(self),
+            Err(problems) => {
+                let problems: Vec<String> = problems
+                    .iter()
+                    .map(|problem| format!("{} ({})", problem.message, problem.code))
+                    .collect();
+
+                Err(format!(
+                    "the mounted routers do not hold together: {}",
+                    problems.join("; ")
+                ))
+            }
+        }
+    }
+
+    /// [`CallFlow::checked_mounts`] for a host that has no way to refuse: what it calls after
+    /// its last `mount`, so a router set that does not hold together stops it at the start, as a
+    /// namespace mounted twice does, and never in the middle of a call.
+    ///
+    /// # Panics
+    ///
+    /// With the problems, when the mounted routers do not hold together.
+    pub fn with_checked_mounts(self) -> Self {
+        self.checked_mounts()
+            .unwrap_or_else(|problems| panic!("{problems}"))
+    }
+
+    /// Runs one query or command through the seven steps. A stream is no query: it ends with
+    /// Korea's `wrong_kind`; [`CallFlow::call_stream`] runs it.
     pub async fn call(&self, options: CallOptions) -> Result<Value, CallError> {
+        let Prepared {
+            router,
+            operation,
+            context,
+            ports,
+            _life,
+            request,
+            consent,
+        } = self.prepare(options).await?;
+        let call = Call {
+            router,
+            context: &context,
+            ports: &ports,
+        };
+
+        // 5. and 6. The plan and consent of a command, then the operation.
+        let answer = match (&operation.kind, &operation.plan) {
+            (Transport::Command, Some(plan)) => {
+                run_command(&call, operation, plan, request, consent).await
+            }
+            (Transport::Command, None) => Err(CallError::from(COMMAND_WITHOUT_PLAN.failure(
+                format!("the command {} has no plan", operation.operation_id),
+            ))),
+            (Transport::Query | Transport::Stream, _) => {
+                call.invoke(&operation.operation_id, Transport::Query, request)
+                    .await
+            }
+        };
+
+        // 7. The result: the response, or the error with the effects the ports reported.
+        answer.map_err(|error| error.with_effects(context.effects_as_json()))
+    }
+
+    /// Runs one stream through the seven steps: the items go to `on_item` in the order the
+    /// stream gives them, the answer that ends the stream is the result, and so is the error
+    /// that ends it, with the effects the ports reported; `on_item` is the host's mechanism of
+    /// a stream (a line on a terminal, a message of the engine).
+    ///
+    /// A stream that changes (it has a plan) goes through step 5 like a command: its plan, the
+    /// person's consent and the plan's digest, which Korea checks before it opens the stream.
+    /// One that reads asks nobody. A query or a command is no stream: Korea's `wrong_kind`.
+    ///
+    /// The stream is never dropped while it waits, a cancel included: the ports of the call end
+    /// it with `cancelled` at their next wait, after they recorded their effects, and from the
+    /// cancel on `on_item` gets no item. A producer that waits at no port after the cancel runs
+    /// to its end, and its answer is the result.
+    pub async fn call_stream(
+        &self,
+        options: CallOptions,
+        on_item: &mut dyn FnMut(Value),
+    ) -> Result<Value, CallError> {
+        let Prepared {
+            router,
+            operation,
+            context,
+            ports,
+            _life,
+            request,
+            consent,
+        } = self.prepare(options).await?;
+        let call = Call {
+            router,
+            context: &context,
+            ports: &ports,
+        };
+
+        // 5. and 6. The plan and consent of a stream that changes, then the stream.
+        let answer = match (&operation.kind, &operation.plan) {
+            (Transport::Stream, Some(plan)) => {
+                match consented_request(&call, operation, plan, request, consent).await {
+                    Ok(request) => {
+                        call.open(&operation.operation_id, true, request, on_item)
+                            .await
+                    }
+                    Err(error) => Err(error),
+                }
+            }
+            _ => {
+                call.open(&operation.operation_id, false, request, on_item)
+                    .await
+            }
+        };
+
+        // 7. The result: the answer that ends the stream, or the error with the effects.
+        answer.map_err(|error| error.with_effects(context.effects_as_json()))
+    }
+
+    /// Steps 1 to 4 of a call, whatever it calls: the operation, the network, the keys, the
+    /// context and the ports of the call.
+    async fn prepare(&self, options: CallOptions) -> Result<Prepared<'_>, CallError> {
         // 1. The operation, found among the mounted routers, and its request checked: its key
         // labels first, so a wrong one is `key_label_invalid` wherever it is given.
         let (router, operation) = self.find_operation(&options.operation_id)?;
@@ -161,8 +332,8 @@ impl CallFlow {
         let named_keys = resolved;
 
         // 4. The context, the ports of the call, bound to its network and its context, and who
-        // acts shown once. The call lives while `_life` does: on every way out of this function
-        // it is dropped, and the call's ports refuse every operation from then on.
+        // acts shown once. The call lives while the life does: on every way out it is dropped,
+        // and the call's ports refuse every operation from then on.
         let PersonAtHost {
             show_who_acts,
             consent,
@@ -180,32 +351,20 @@ impl CallFlow {
             named_keys,
             cancellation: options.cancellation,
         }));
-        let (ports, _life) = self.ports.for_call(CallBinding {
+        let (ports, life) = self.ports.for_call(CallBinding {
             network,
             context: context.clone(),
         });
-        let call = Call {
+
+        Ok(Prepared {
             router,
-            context: &context,
-            ports: &ports,
-        };
-
-        // 5. and 6. The plan and consent of a command, then the operation.
-        let answer = match (&operation.kind, &operation.plan) {
-            (Transport::Command, Some(plan)) => {
-                run_command(&call, operation, plan, options.request, consent).await
-            }
-            (Transport::Command, None) => Err(CallError::from(COMMAND_WITHOUT_PLAN.failure(
-                format!("the command {} has no plan", operation.operation_id),
-            ))),
-            (Transport::Query | Transport::Stream, _) => {
-                call.invoke(&operation.operation_id, Transport::Query, options.request)
-                    .await
-            }
-        };
-
-        // 7. The result: the response, or the error with the effects the ports reported.
-        answer.map_err(|error| error.with_effects(context.effects_as_json()))
+            operation,
+            context,
+            ports,
+            _life: life,
+            request: options.request,
+            consent,
+        })
     }
 
     fn find_operation(
@@ -404,6 +563,18 @@ impl DelegatedKeys<'_> {
     }
 }
 
+/// What steps 1 to 4 give: the operation and the call that runs it.
+struct Prepared<'flow> {
+    router: &'flow dyn MountedRouter,
+    operation: &'flow MountedOperation,
+    context: Rc<CallContext>,
+    ports: CallPorts,
+    /// The call's life, which ends with the call.
+    _life: CallLife,
+    request: Value,
+    consent: Consent,
+}
+
 /// One call's router, context and ports: what step 6 runs an operation with.
 struct Call<'call> {
     router: &'call dyn MountedRouter,
@@ -437,28 +608,99 @@ impl Call<'_> {
             }
         }
     }
+
+    /// Step 6 for a stream: opens it and reads it to its end, `changes` for one that has a plan.
+    /// A call cancelled before the stream opens ends here.
+    async fn open(
+        &self,
+        operation_id: &str,
+        changes: bool,
+        request: Value,
+        on_item: &mut dyn FnMut(Value),
+    ) -> Result<Value, CallError> {
+        if self.context.cancellation().is_cancelled() {
+            return Err(x_core::Failure::cancelled().into());
+        }
+
+        if changes {
+            self.router
+                .subscribe_command(operation_id, self.context, self.ports, request, on_item)
+                .await
+        } else {
+            self.router
+                .subscribe(operation_id, self.context, self.ports, request, on_item)
+                .await
+        }
+    }
 }
 
-/// Steps 5 and 6 for a command. A command whose plan needs no consent and one consented to in
-/// advance run at once; for the others the flow calls the plan, asks the person and calls the
-/// command with the plan's digest, which Korea checks against the plan computed again.
+/// The declarations of `declared` (an operation and the streams of other routers it follows) that
+/// `streams`, the streams of every mounted router, do not satisfy: one error for each problem
+/// Korea finds, a stream that is not mounted and one that changes.
+fn problems_of_follows(
+    declared: &[(String, &'static [&'static str])],
+    streams: &[MountedStream],
+) -> Vec<CallError> {
+    follows::problems(declared, streams)
+        .into_iter()
+        .map(|problem| {
+            let code = problem.code();
+            let what = match problem {
+                FollowProblem::Unmounted { .. } => {
+                    "which no mounted router has; mount its router too"
+                }
+                FollowProblem::Changing { .. } => {
+                    "which changes something; a followed stream only reads"
+                }
+            };
+
+            CallError::new(
+                code.kind,
+                code.code,
+                format!(
+                    "{} follows the stream {}, {what}",
+                    problem.operation_id(),
+                    problem.stream_id()
+                ),
+            )
+        })
+        .collect()
+}
+
+/// Steps 5 and 6 for a command: the request of step 5, then the command.
 async fn run_command(
     call: &Call<'_>,
     operation: &MountedOperation,
-    plan: &CommandPlan,
+    plan: &ChangePlan,
+    request: Value,
+    consent: Consent,
+) -> Result<Value, CallError> {
+    let request = consented_request(call, operation, plan, request, consent).await?;
+
+    call.invoke(&operation.operation_id, Transport::Command, request)
+        .await
+}
+
+/// Step 5 for a command and for a stream that changes, whose plan is the query of the same name:
+/// the request to run it with. One whose plan needs no consent and one consented to in advance
+/// run as the request stands; for the others the flow calls the plan, asks the person and gives
+/// the request the plan's digest, which Korea checks against the plan computed again before
+/// anything runs.
+async fn consented_request(
+    call: &Call<'_>,
+    operation: &MountedOperation,
+    plan: &ChangePlan,
     mut request: Value,
     consent: Consent,
 ) -> Result<Value, CallError> {
     let command_id = &operation.operation_id;
 
     if plan.consent == PlanConsent::NotRequired {
-        return call.invoke(command_id, Transport::Command, request).await;
+        return Ok(request);
     }
 
     let ask = match consent {
-        Consent::GivenInAdvance => {
-            return call.invoke(command_id, Transport::Command, request).await;
-        }
+        Consent::GivenInAdvance => return Ok(request),
         Consent::NobodyToAsk => return Err(nobody_to_ask(command_id)),
         Consent::Ask(ask) => ask,
     };
@@ -494,7 +736,7 @@ async fn run_command(
         fields.insert(PLAN_DIGEST_FIELD.to_owned(), digest);
     }
 
-    call.invoke(command_id, Transport::Command, request).await
+    Ok(request)
 }
 
 fn nobody_to_ask(command_id: &str) -> CallError {
@@ -504,4 +746,241 @@ fn nobody_to_ask(command_id: &str) -> CallError {
              nothing was changed"
         ))
         .into()
+}
+
+#[cfg(test)]
+mod tests {
+    use korea_core::neutral::contract::ContractError;
+    use korea_core::neutral::{
+        CallFuture, Identity, OperationDescription, OperationError, OperationRequest,
+    };
+    use serde::Deserialize;
+    use utoipa::ToSchema;
+    use x_ports_substitute::ExampleWorld;
+
+    use super::*;
+    use crate::mounted::{ChangePlan, RouterContract};
+
+    #[derive(Deserialize, ToSchema, OperationRequest)]
+    #[schema(as = TestFollowRequest)]
+    #[serde(deny_unknown_fields)]
+    struct Request {}
+
+    #[derive(Debug, OperationError)]
+    enum NoErrors {}
+
+    /// A mounted router that only lists operations: the rest of it is never called.
+    struct Listed {
+        namespace: &'static str,
+        operations: Vec<MountedOperation>,
+    }
+
+    impl MountedRouter for Listed {
+        fn namespace(&self) -> &'static str {
+            self.namespace
+        }
+
+        fn operations(&self) -> &[MountedOperation] {
+            &self.operations
+        }
+
+        fn contract(&self) -> Result<RouterContract, ContractError> {
+            unreachable!("check_mounts reads the operations only")
+        }
+
+        fn query<'a>(
+            &'a self,
+            _: &'a str,
+            _: &'a CallContext,
+            _: &'a CallPorts,
+            _: Value,
+        ) -> CallFuture<'a> {
+            unreachable!("check_mounts calls nothing")
+        }
+
+        fn command<'a>(
+            &'a self,
+            _: &'a str,
+            _: &'a CallContext,
+            _: &'a CallPorts,
+            _: Value,
+        ) -> CallFuture<'a> {
+            unreachable!("check_mounts calls nothing")
+        }
+
+        fn subscribe<'a>(
+            &'a self,
+            _: &'a str,
+            _: &'a CallContext,
+            _: &'a CallPorts,
+            _: Value,
+            _: &'a mut dyn FnMut(Value),
+        ) -> CallFuture<'a> {
+            unreachable!("check_mounts calls nothing")
+        }
+
+        fn subscribe_command<'a>(
+            &'a self,
+            _: &'a str,
+            _: &'a CallContext,
+            _: &'a CallPorts,
+            _: Value,
+            _: &'a mut dyn FnMut(Value),
+        ) -> CallFuture<'a> {
+            unreachable!("check_mounts calls nothing")
+        }
+    }
+
+    /// An operation `id` of the kind `kind`, with the plan of a stream that changes when
+    /// `changes`, that follows `follows`.
+    fn operation(
+        id: &str,
+        kind: Transport,
+        changes: bool,
+        follows: &'static [&'static str],
+    ) -> MountedOperation {
+        let mut description =
+            OperationDescription::new::<Request, NoErrors>("An operation.", Identity::None);
+        description.follows = follows;
+
+        MountedOperation {
+            operation_id: id.to_owned(),
+            kind,
+            description,
+            examples: &[],
+            validate_request: |_| Ok(()),
+            plan: changes.then(|| ChangePlan {
+                operation_id: format!("{id}-plan"),
+                consent: PlanConsent::Required,
+            }),
+            key_fields: Vec::new(),
+        }
+    }
+
+    /// A flow with the routers `routers`, each a namespace and its operations.
+    fn flow_of(routers: Vec<(&'static str, Vec<MountedOperation>)>) -> CallFlow {
+        let world = ExampleWorld::new();
+        let mut flow = CallFlow::new(world.simple_ports(), world.networks());
+        for (namespace, operations) in routers {
+            flow.routers.push(Box::new(Listed {
+                namespace,
+                operations,
+            }));
+        }
+
+        flow
+    }
+
+    const SHOW: &[&str] = &["proposal.stream.show"];
+
+    fn company(follows: &'static [&'static str]) -> (&'static str, Vec<MountedOperation>) {
+        (
+            "company",
+            vec![operation(
+                "company.command.update",
+                Transport::Command,
+                false,
+                follows,
+            )],
+        )
+    }
+
+    #[test]
+    fn a_followed_stream_that_is_mounted_and_reads_is_no_problem() {
+        let flow = flow_of(vec![
+            company(SHOW),
+            (
+                "proposal",
+                vec![operation(
+                    "proposal.stream.show",
+                    Transport::Stream,
+                    false,
+                    &[],
+                )],
+            ),
+        ]);
+
+        assert_eq!(flow.check_mounts(), Ok(()));
+    }
+
+    #[test]
+    fn a_router_that_follows_nothing_is_no_problem() {
+        assert_eq!(flow_of(vec![company(&[])]).check_mounts(), Ok(()));
+    }
+
+    #[test]
+    fn a_followed_stream_that_is_not_mounted_is_reported_with_its_code() {
+        let flow = flow_of(vec![company(SHOW)]);
+
+        let problems = flow.check_mounts().unwrap_err();
+
+        assert_eq!(problems.len(), 1);
+        assert_eq!(problems[0].code, "followed_stream_not_mounted");
+        assert!(problems[0].message.contains("company.command.update"));
+        assert!(problems[0].message.contains("proposal.stream.show"));
+    }
+
+    #[test]
+    fn a_followed_stream_that_changes_is_reported_with_its_code() {
+        let flow = flow_of(vec![
+            company(SHOW),
+            (
+                "proposal",
+                vec![operation(
+                    "proposal.stream.show",
+                    Transport::Stream,
+                    true,
+                    &[],
+                )],
+            ),
+        ]);
+
+        let problems = flow.check_mounts().unwrap_err();
+
+        assert_eq!(problems.len(), 1);
+        assert_eq!(problems[0].code, "followed_stream_changes");
+        assert!(problems[0].message.contains("proposal.stream.show"));
+    }
+
+    #[test]
+    fn a_followed_name_that_is_no_stream_is_not_mounted() {
+        let flow = flow_of(vec![
+            company(SHOW),
+            (
+                "proposal",
+                vec![operation(
+                    "proposal.stream.show",
+                    Transport::Query,
+                    false,
+                    &[],
+                )],
+            ),
+        ]);
+
+        let problems = flow.check_mounts().unwrap_err();
+
+        assert_eq!(problems[0].code, "followed_stream_not_mounted");
+    }
+
+    #[test]
+    #[should_panic(expected = "followed_stream_not_mounted")]
+    fn a_host_that_checks_its_mounts_stops_at_the_start() {
+        let _ = flow_of(vec![company(SHOW)]).with_checked_mounts();
+    }
+
+    #[test]
+    fn a_host_that_checks_its_mounts_keeps_its_flow_when_they_hold() {
+        let flow = flow_of(vec![company(&[])]).with_checked_mounts();
+
+        assert_eq!(flow.operations().len(), 1);
+    }
+
+    #[test]
+    fn checked_mounts_gives_the_problems_in_one_text() {
+        let refused = flow_of(vec![company(SHOW)]).checked_mounts().err().unwrap();
+
+        assert!(refused.contains("do not hold together"), "{refused}");
+        assert!(refused.contains("followed_stream_not_mounted"), "{refused}");
+        assert!(flow_of(vec![company(&[])]).checked_mounts().is_ok());
+    }
 }

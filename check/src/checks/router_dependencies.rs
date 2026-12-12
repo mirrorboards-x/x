@@ -1,12 +1,14 @@
 //! R-3: a router depends only on the framework's x-core and x-ports, Korea, aura-chain-sdk and
 //! the short list of crates without surroundings; its tests also on the call flow, the
-//! substitute ports and the scenarios (decisions X-5 and X-8).
+//! substitute ports and the scenarios (decisions X-5 and X-8). The test router of the framework
+//! depends as a router does.
 
 use crate::cargo_graph::DependencyKind;
 use crate::checks::dependency_finding;
 use crate::context::Context;
 use crate::lists::{
-    Layer, ROUTER_BUILD_DEPENDENCIES, ROUTER_DEPENDENCIES, ROUTER_TEST_DEPENDENCIES,
+    FIXTURE_ROUTER_CRATE, Layer, ROUTER_BUILD_DEPENDENCIES, ROUTER_DEPENDENCIES,
+    ROUTER_TEST_DEPENDENCIES,
 };
 use crate::report::{Finding, ToolError};
 
@@ -15,7 +17,13 @@ const RULE: u16 = 3;
 pub fn check(context: &Context) -> Result<Vec<Finding>, ToolError> {
     let mut findings = Vec::new();
 
-    for package in context.members_of(Layer::Routers) {
+    let routers = context.members_of(Layer::Routers);
+    let test_router = context
+        .members_of(Layer::Framework)
+        .into_iter()
+        .filter(|package| package.name == FIXTURE_ROUTER_CRATE);
+
+    for package in routers.into_iter().chain(test_router) {
         for dependency in &package.dependencies {
             let name = dependency.name.as_str();
             let is_allowed = match dependency.kind {

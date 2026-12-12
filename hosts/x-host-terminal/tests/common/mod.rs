@@ -12,6 +12,7 @@ use x_core::Cancellation;
 use x_host_terminal::program::{Configuration, TerminalHost, run_program};
 use x_host_terminal::show::ExitStatus;
 use x_host_terminal::terminal::{Answer, Person, Terminal};
+use x_host_terminal::with_the_terminals_routers;
 use x_ports_substitute::ExampleWorld;
 
 /// What one run printed and how it ended.
@@ -104,7 +105,21 @@ pub fn host_configured_by(
         files: ports.files,
         connection: ports.connection,
         randomness: ports.randomness,
+        routers: with_the_terminals_routers,
         configure,
+    }
+}
+
+/// The routers of the test router of the streams mounted beside the terminal's.
+pub fn with_the_test_router(flow: x_flow::CallFlow) -> x_flow::CallFlow {
+    with_the_terminals_routers(flow).mount::<x_fixture_router::XFixtureRouter>()
+}
+
+/// The host on `world` with the test router of the streams mounted beside the terminal's routers.
+pub fn host_with_streams(world: &ExampleWorld) -> TerminalHost {
+    TerminalHost {
+        routers: with_the_test_router,
+        ..host_on(world)
     }
 }
 
@@ -145,4 +160,62 @@ pub fn run_host(
 /// `x <arguments>` on a fresh world, with nobody at the terminal.
 pub fn run(arguments: &[&str]) -> Run {
     run_on(&ExampleWorld::new(), arguments, None)
+}
+
+/// Standard output that presses Ctrl-C when the given number of lines was written: the
+/// cancellation comes as the terminal's own thread sets it, in the middle of a stream.
+struct CancelsAfterLines {
+    written: Rc<RefCell<Vec<u8>>>,
+    lines: usize,
+    cancellation: Cancellation,
+}
+
+impl std::io::Write for CancelsAfterLines {
+    fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+        self.written.borrow_mut().extend_from_slice(bytes);
+        let seen = self
+            .written
+            .borrow()
+            .iter()
+            .filter(|byte| **byte == b'\n')
+            .count();
+        if seen >= self.lines {
+            self.cancellation.cancel();
+        }
+
+        Ok(bytes.len())
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
+/// `x <arguments>` on `host` with nobody at the terminal, cancelled when `lines` lines were
+/// written to standard output; how it ended and everything it wrote.
+pub fn run_cancelled_after_lines(
+    host: &TerminalHost,
+    arguments: &[&str],
+    lines: usize,
+) -> (ExitStatus, String) {
+    let written = Rc::new(RefCell::new(Vec::new()));
+    let cancellation = Cancellation::new();
+    let terminal = Terminal {
+        standard_output: Rc::new(RefCell::new(CancelsAfterLines {
+            written: written.clone(),
+            lines,
+            cancellation: cancellation.clone(),
+        })),
+        standard_error: Rc::new(RefCell::new(Vec::<u8>::new())),
+        person: None,
+    };
+    let arguments: Vec<OsString> = std::iter::once("x")
+        .chain(arguments.iter().copied())
+        .map(OsString::from)
+        .collect();
+
+    let status = block_on(run_program(host, arguments, &terminal, cancellation));
+    let written = String::from_utf8(written.borrow().clone()).unwrap();
+
+    (status, written)
 }

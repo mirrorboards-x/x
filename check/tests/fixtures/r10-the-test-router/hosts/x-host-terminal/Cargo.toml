@@ -1,0 +1,33 @@
+[package]
+name = "x-host-terminal"
+version.workspace = true
+edition.workspace = true
+
+[lints]
+workspace = true
+
+[[bin]]
+name = "x"
+path = "src/main.rs"
+
+[features]
+default = []
+localnet-keys = []
+
+[dependencies]
+clap = "4"
+korea-core = { path = "../../../../../lib/korea/core" }
+x-core = { path = "../../framework/x-core" }
+x-flow = { path = "../../framework/x-flow" }
+x-ports = { path = "../../framework/x-ports" }
+x-ports-system = { path = "../../ports/x-ports-system" }
+x-router-account = { path = "../../routers/x-router-account" }
+x-router-chain = { path = "../../routers/x-router-chain" }
+x-router-grant = { path = "../../routers/x-router-grant" }
+x-router-identity = { path = "../../routers/x-router-identity" }
+x-router-key = { path = "../../routers/x-router-key" }
+x-router-service = { path = "../../routers/x-router-service" }
+
+[dev-dependencies]
+x-fixture-router = { path = "../../framework/x-fixture-router" }
+x-ports-substitute = { path = "../../framework/x-ports-substitute" }

@@ -220,13 +220,14 @@ pub const TESTS: &[ListedTest] = &[
     ListedTest {
         number: 5,
         sentence: "Każdy przykład kontraktu wypisuje przez terminal swoją odpowiedź w `json` \
-                   i swój tekst w `text`, a błąd w `-o json` jest jednym obiektem.",
+                   i swój tekst w `text`, a przykład strumienia swoje elementy, po jednym w \
+                   wierszu, i swój koniec, a błąd w `-o json` jest jednym obiektem.",
         level: 5,
         decisions: &["X-15", "X-16"],
         places: &[
             Place::Test {
                 file: "hosts/x-host-terminal/tests/examples.rs",
-                name: "every_example_prints_its_response_in_json",
+                name: "every_example_prints_its_response_or_its_items_and_end_in_json",
             },
             Place::Test {
                 file: "hosts/x-host-terminal/tests/examples.rs",
@@ -1282,6 +1283,170 @@ pub const TESTS: &[ListedTest] = &[
             Place::Test {
                 file: "ports/x-ports-system/tests/connection.rs",
                 name: "a_close_waits_three_seconds_in_all_even_for_a_window_that_stays_shut",
+            },
+        ],
+    },
+    ListedTest {
+        number: 26,
+        sentence: "Strumienie (X-33), na routerze testowym frameworka: strumień daje elementy po \
+                   kolei, a potem jedną odpowiedź albo jeden błąd, który po elementach zostawia \
+                   je i niesie skutki portów do tej chwili; przerwanie w środku nie porzuca \
+                   producenta w czekaniu, więc port kończy go kodem `cancelled`, skutki \
+                   zostają, a przepływ od przerwania nie oddaje hostowi elementów; strumień bez \
+                   końca kończy się tylko przerwaniem albo błędem; strumień ze zmianą ma plan, \
+                   zgodę i skrót planu, a bez zgody nic nie zapisuje, strumień do odczytu nikogo \
+                   nie pyta; `call` na strumieniu i `call_stream` na zapytaniu to `wrong_kind`; \
+                   przykład strumienia daje swoje elementy i swój koniec (odpowiedź, błąd bez \
+                   skutków albo brak końca: wtedy przerwanie po ostatnim elemencie), w każdym \
+                   z sześciu routerów, w silniku przeglądarki i Fluttera (wiadomości `item` przed \
+                   `result` albo `error`, w obu hostach te same, natywnie i jako WASM), \
+                   w terminalu (element w wierszu na standardowym wyjściu, `-o json` jeden obiekt \
+                   w wierszu, odpowiedź albo błąd jako ostatni wiersz, `-o name` i `-o csv` tylko \
+                   dla odpowiedzi) i w sprawdzarce, która odrzuca plik strumienia bez `Request`, \
+                   `Item`, `Response` albo `Error` i strumień z planem na portach do odczytu, \
+                   a bez planu na portach poleceń.",
+        level: 1,
+        decisions: &["X-33", "X-7", "X-14", "X-23", "X-5"],
+        places: &[
+            Place::Scenario {
+                file: "framework/x-flow/tests/streams.rs",
+                name: "a_stream_gives_its_items_in_order_and_then_its_answer",
+            },
+            Place::Scenario {
+                file: "framework/x-flow/tests/streams.rs",
+                name: "an_error_after_items_keeps_the_items",
+            },
+            Place::Scenario {
+                file: "framework/x-flow/tests/streams.rs",
+                name: "the_error_that_ends_a_stream_carries_the_effects_so_far",
+            },
+            Place::Scenario {
+                file: "framework/x-flow/tests/streams.rs",
+                name: "a_cancel_in_the_middle_ends_with_cancelled_and_keeps_the_items_and_the_effects",
+            },
+            Place::Scenario {
+                file: "framework/x-flow/tests/streams.rs",
+                name: "after_a_cancel_the_flow_hands_over_no_more_items",
+            },
+            Place::Scenario {
+                file: "framework/x-flow/tests/streams.rs",
+                name: "a_stream_without_an_end_ends_by_cancellation",
+            },
+            Place::Scenario {
+                file: "framework/x-flow/tests/streams.rs",
+                name: "a_stream_that_changes_shows_its_plan_and_runs_once_the_person_consents",
+            },
+            Place::Scenario {
+                file: "framework/x-flow/tests/streams.rs",
+                name: "a_stream_that_changes_writes_nothing_without_consent",
+            },
+            Place::Scenario {
+                file: "framework/x-flow/tests/streams.rs",
+                name: "a_stream_that_reads_asks_nobody",
+            },
+            Place::Scenario {
+                file: "framework/x-flow/tests/streams.rs",
+                name: "a_stream_is_not_a_query_or_a_command_and_the_reverse",
+            },
+            Place::Scenario {
+                file: "framework/x-flow/tests/streams.rs",
+                name: "every_example_of_the_test_router_gives_its_items_and_its_end",
+            },
+            Place::Scenario {
+                file: "framework/x-engine/tests/protocol.rs",
+                name: "the_items_of_a_stream_come_as_item_replies_before_its_result",
+            },
+            Place::Scenario {
+                file: "framework/x-engine/tests/protocol.rs",
+                name: "an_item_reply_is_strict_and_its_id_is_a_safe_integer",
+            },
+            Place::Scenario {
+                file: "hosts/x-host-browser/tests/engine.rs",
+                name: "every_example_gives_its_items_and_its_end_through_the_engine",
+            },
+            Place::Test {
+                file: "hosts/x-host-flutter/tests/engine.rs",
+                name: "every_example_gives_its_items_and_its_end_through_the_engine",
+            },
+            Place::Test {
+                file: "hosts/x-host-flutter/tests/shapes.rs",
+                name: "both_hosts_give_the_same_item_messages_of_a_stream_before_its_reply",
+            },
+            Place::Test {
+                file: "hosts/x-host-terminal/tests/streams.rs",
+                name: "each_item_is_a_line_and_the_answer_is_the_last_one",
+            },
+            Place::Test {
+                file: "hosts/x-host-terminal/tests/streams.rs",
+                name: "in_json_each_line_is_one_compact_object",
+            },
+            Place::Test {
+                file: "hosts/x-host-terminal/tests/streams.rs",
+                name: "an_error_after_items_is_the_last_line_and_the_items_stay",
+            },
+            Place::Test {
+                file: "hosts/x-host-terminal/tests/streams.rs",
+                name: "ctrl_c_in_the_middle_of_a_stream_ends_it_with_cancelled_and_keeps_the_lines",
+            },
+            Place::Scenario {
+                file: "framework/x-flow/tests/streams.rs",
+                name: "a_cancel_while_the_producer_waits_in_a_port_does_not_drop_it",
+            },
+            Place::Scenario {
+                file: "framework/x-flow/tests/streams.rs",
+                name: "a_plan_that_changed_after_the_person_saw_it_opens_no_stream_and_writes_nothing",
+            },
+            Place::Scenario {
+                file: "framework/x-flow/tests/streams.rs",
+                name: "a_command_is_no_stream",
+            },
+            Place::Test {
+                file: "framework/x-flow/src/flow.rs",
+                name: "a_followed_stream_that_is_not_mounted_is_reported_with_its_code",
+            },
+            Place::Test {
+                file: "framework/x-flow/src/flow.rs",
+                name: "a_followed_stream_that_changes_is_reported_with_its_code",
+            },
+            Place::Test {
+                file: "framework/x-flow/src/flow.rs",
+                name: "a_host_that_checks_its_mounts_stops_at_the_start",
+            },
+            Place::Test {
+                file: "framework/x-flow/src/examples.rs",
+                name: "missing_extra_and_reordered_items_differ",
+            },
+            Place::Test {
+                file: "framework/x-flow/src/examples.rs",
+                name: "an_error_that_differs_only_in_its_effects_passes_and_in_anything_else_differs",
+            },
+            Place::Test {
+                file: "framework/x-flow/src/examples.rs",
+                name: "a_stream_without_an_end_must_give_its_items_and_end_cancelled",
+            },
+            Place::Scenario {
+                file: "framework/x-engine/tests/protocol.rs",
+                name: "a_cancel_inside_the_first_item_of_a_stream_that_waits_at_no_port_stops_the_items",
+            },
+            Place::Test {
+                file: "hosts/x-host-browser/tests/js_callback.rs",
+                name: "the_function_gets_the_items_in_order_before_the_promise_resolves",
+            },
+            Place::Test {
+                file: "hosts/x-host-terminal/tests/streams.rs",
+                name: "name_and_csv_apply_to_the_answer_only_and_no_item_is_printed",
+            },
+            Place::Test {
+                file: "hosts/x-host-terminal/src/show.rs",
+                name: "a_line_break_inside_a_text_field_stays_on_the_items_line",
+            },
+            Place::Test {
+                file: "check/tests/rules.rs",
+                name: "r14_refuses_a_release_with_test_crates_and_the_localnet_keys",
+            },
+            Place::Test {
+                file: "check/tests/rules.rs",
+                name: "r23_refuses_a_stream_file_without_its_types_and_with_the_wrong_ports",
             },
         ],
     },

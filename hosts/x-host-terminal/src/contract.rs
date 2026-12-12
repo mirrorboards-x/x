@@ -10,6 +10,7 @@
 use std::fmt;
 
 use serde_json::{Map, Value};
+use x_flow::ExampleEnd;
 
 /// The extension that says whether the operation takes a key: `required` or `optional`, and no
 /// key without it.
@@ -54,6 +55,9 @@ pub struct RouterDescription {
 pub enum OperationKind {
     Query,
     Command,
+    /// A stream: items, then one answer or one error (decision X-33). One with a plan, the query
+    /// of the same name, changes something, as a command does.
+    Stream,
 }
 
 /// Whether the operation takes a key (`identity` of `#[operation]`).
@@ -106,12 +110,15 @@ pub struct ResponseShape {
     pub main_list_fields: Vec<String>,
 }
 
-/// A named example: a request and its response.
+/// A named example: a request and what it gives: the response, or for a stream its items and
+/// then its end.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Example {
     pub name: String,
     pub request: Map<String, Value>,
-    pub response: Value,
+    /// The items of a stream in order; empty for any other operation.
+    pub items: Vec<Value>,
+    pub end: ExampleEnd,
 }
 
 /// One operation as the contract describes it.
@@ -129,13 +136,15 @@ pub struct Operation {
     pub reaches_a_network: bool,
     /// The fields a person gives, words first in their order, then flags in field order.
     pub fields: Vec<RequestField>,
+    /// The shape of the response: for a stream, of the answer that ends it.
     pub response: ResponseShape,
-    /// For a command: its plan's operation and whether it needs consent.
+    /// For a command and a stream that changes: its plan's operation and whether it needs
+    /// consent.
     pub plan: Option<Plan>,
     pub examples: Vec<Example>,
 }
 
-/// The plan of a command: the query of the same name.
+/// The plan of a command or a stream that changes: the query of the same name.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Plan {
     pub operation_id: String,
@@ -287,6 +296,7 @@ fn read_operation(
     let kind = match *kind {
         "query" => OperationKind::Query,
         "command" => OperationKind::Command,
+        "stream" => OperationKind::Stream,
         other => return refuse(&id, format!("the kind `{other}` has no command")),
     };
 
@@ -321,37 +331,32 @@ fn read_operation(
         schemas,
     )
     .ok_or_else(|| ContractError(format!("operation `{id}`: it has no request schema")))?;
-    let response_schema = schema_at(
-        post,
-        "/responses/200/content/application~1json/schema",
-        schemas,
-    )
-    .ok_or_else(|| ContractError(format!("operation `{id}`: it has no response schema")))?;
+    // The items of a stream are shown as their fields on a line, so only the answer has a shape.
+    let response_schema = if kind == OperationKind::Stream {
+        let (_, response) = stream_schemas(post, schemas).ok_or_else(|| {
+            ContractError(format!(
+                "operation `{id}`: its 200 is no `anyOf` of an item and a response, in that order"
+            ))
+        })?;
+
+        response
+    } else {
+        schema_at(
+            post,
+            "/responses/200/content/application~1json/schema",
+            schemas,
+        )
+        .ok_or_else(|| ContractError(format!("operation `{id}`: it has no response schema")))?
+    };
 
     let fields = read_fields(&id, request_schema, schemas)?;
-    let presentation = response_schema.get("x-korea-presentation");
-    let main_list = presentation
-        .and_then(|hints| hints.get("list"))
-        .and_then(Value::as_str)
-        .map(str::to_owned);
-    let main_list_fields = match &main_list {
-        Some(list) => element_fields(&id, response_schema, list, schemas)?,
-        None => Vec::new(),
-    };
-    let response = ResponseShape {
-        main_list,
-        name_field: presentation
-            .and_then(|hints| hints.get("name"))
-            .and_then(Value::as_str)
-            .map(str::to_owned),
-        main_list_fields,
-    };
+    let response = shape_of(&id, response_schema, schemas)?;
     let needs_consent = response_schema
         .pointer("/properties/plan/$ref")
         .and_then(Value::as_str)
         .is_some_and(|reference| reference.ends_with("/KoreaPlanWithConsent"));
 
-    let examples = read_examples(post);
+    let examples = read_examples(post, kind);
 
     Ok(Operation {
         id,
@@ -373,6 +378,53 @@ fn read_operation(
         }),
         examples,
     })
+}
+
+/// What the terminal knows of the shape of a response schema, from its presentation hints.
+fn shape_of(
+    id: &str,
+    schema: &Value,
+    schemas: &Map<String, Value>,
+) -> Result<ResponseShape, ContractError> {
+    let presentation = schema.get("x-korea-presentation");
+    let main_list = presentation
+        .and_then(|hints| hints.get("list"))
+        .and_then(Value::as_str)
+        .map(str::to_owned);
+    let main_list_fields = match &main_list {
+        Some(list) => element_fields(id, schema, list, schemas)?,
+        None => Vec::new(),
+    };
+
+    Ok(ResponseShape {
+        main_list,
+        name_field: presentation
+            .and_then(|hints| hints.get("name"))
+            .and_then(Value::as_str)
+            .map(str::to_owned),
+        main_list_fields,
+    })
+}
+
+/// The item schema and the response schema of a stream, by their position in the 200's `anyOf`:
+/// the item first, the answer second, which is the contract's rule.
+fn stream_schemas<'a>(
+    post: &'a Value,
+    schemas: &'a Map<String, Value>,
+) -> Option<(&'a Value, &'a Value)> {
+    let alternatives = post
+        .pointer("/responses/200/content/text~1event-stream/schema/anyOf")?
+        .as_array()?;
+    let [item, response] = alternatives.as_slice() else {
+        return None;
+    };
+    let resolve = |alternative: &'a Value| {
+        let name = alternative.get("$ref")?.as_str()?.rsplit('/').next()?;
+
+        schemas.get(name)
+    };
+
+    Some((resolve(item)?, resolve(response)?))
 }
 
 /// The fields of an element of the list `list` of a response, in the order of its schema.
@@ -524,32 +576,54 @@ fn value_of_types(property: &Value) -> Option<FieldValue> {
     }
 }
 
-fn read_examples(post: &Value) -> Vec<Example> {
+fn read_examples(post: &Value, kind: OperationKind) -> Vec<Example> {
     let empty = Map::new();
     let requests = post
         .pointer("/requestBody/content/application~1json/examples")
         .and_then(Value::as_object)
         .unwrap_or(&empty);
+    let content = if kind == OperationKind::Stream {
+        "text~1event-stream"
+    } else {
+        "application~1json"
+    };
     let responses = post
-        .pointer("/responses/200/content/application~1json/examples")
+        .pointer(&format!("/responses/200/content/{content}/examples"))
         .and_then(Value::as_object)
         .unwrap_or(&empty);
 
     requests
         .iter()
-        .map(|(name, request)| Example {
-            name: name.clone(),
-            request: request["value"].as_object().cloned().unwrap_or_default(),
-            response: responses
+        .map(|(name, request)| {
+            let given = responses
                 .get(name)
                 .map(|response| response["value"].clone())
-                .unwrap_or(Value::Null),
+                .unwrap_or(Value::Null);
+            let (items, end) = if kind == OperationKind::Stream {
+                let items = given["items"].as_array().cloned().unwrap_or_default();
+                let end = match (given.get("response"), given.get("error")) {
+                    (Some(response), _) => ExampleEnd::Response(response.clone()),
+                    (None, Some(error)) => ExampleEnd::Error(error.clone()),
+                    (None, None) => ExampleEnd::Continues,
+                };
+
+                (items, end)
+            } else {
+                (Vec::new(), ExampleEnd::Response(given))
+            };
+
+            Example {
+                name: name.clone(),
+                request: request["value"].as_object().cloned().unwrap_or_default(),
+                items,
+                end,
+            }
         })
         .collect()
 }
 
-/// Gives every command its plan, the query of the same groups and name, and takes the plan
-/// flag off the queries.
+/// Gives every command and every stream its plan, the query of the same groups and name, if it
+/// has one, and takes the plan flag off the queries.
 fn attach_plans(operations: &mut [Operation]) {
     let plans: Vec<(String, Vec<String>, String, bool)> = operations
         .iter()
@@ -567,7 +641,7 @@ fn attach_plans(operations: &mut [Operation]) {
     for operation in operations.iter_mut() {
         match operation.kind {
             OperationKind::Query => operation.plan = None,
-            OperationKind::Command => {
+            OperationKind::Command | OperationKind::Stream => {
                 let plan = plans.iter().find(|(namespace, groups, name, _)| {
                     *namespace == operation.namespace
                         && *groups == operation.groups

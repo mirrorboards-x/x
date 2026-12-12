@@ -1,0 +1,16 @@
+{
+  "request": {
+    "to": 5,
+    "fail_at": 3
+  },
+  "items": [
+    { "number": 1 },
+    { "number": 2 }
+  ],
+  "error": {
+    "error_type": "conflict",
+    "code": "count_stopped",
+    "message": "the count stopped at 3",
+    "effects": []
+  }
+}

@@ -3170,21 +3170,41 @@ dependencies = [
  "serde_json",
  "wasm-bindgen-test",
  "x-core",
+ "x-fixture-router",
  "x-flow",
  "x-ports-substitute",
  "x-scenario",
 ]
 
 [[package]]
+name = "x-fixture-router"
+version = "0.1.0"
+dependencies = [
+ "futures",
+ "korea-build",
+ "korea-core",
+ "serde",
+ "utoipa",
+ "x-core",
+ "x-ports",
+]
+
+[[package]]
 name = "x-flow"
 version = "0.1.0"
 dependencies = [
+ "async-trait",
+ "futures",
  "korea-core",
  "serde",
  "serde_json",
+ "utoipa",
+ "wasm-bindgen-test",
  "x-core",
+ "x-fixture-router",
  "x-ports",
  "x-ports-substitute",
+ "x-scenario",
 ]
 
 [[package]]
@@ -3199,6 +3219,7 @@ dependencies = [
  "wasm-bindgen-test",
  "x-core",
  "x-engine",
+ "x-fixture-router",
  "x-flow",
  "x-ports",
  "x-ports-browser",
@@ -3222,6 +3243,7 @@ dependencies = [
  "tokio",
  "x-core",
  "x-engine",
+ "x-fixture-router",
  "x-flow",
  "x-host-browser",
  "x-ports",
@@ -3254,6 +3276,7 @@ dependencies = [
  "tokio",
  "toml",
  "x-core",
+ "x-fixture-router",
  "x-flow",
  "x-ports",
  "x-ports-delegated-key",

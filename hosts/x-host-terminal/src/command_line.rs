@@ -341,7 +341,7 @@ fn operation_command(command: Command, operation: &Operation, required: Required
         );
     }
     command = command.arg(output_flag(&OutputFormat::of_shape(&operation.response)));
-    if operation.kind == OperationKind::Command {
+    if operation.plan.is_some() {
         command = command.arg(
             Arg::new(PREVIEW_FLAG)
                 .long(PREVIEW_FLAG)

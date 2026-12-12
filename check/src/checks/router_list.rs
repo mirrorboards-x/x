@@ -12,7 +12,10 @@ use syn::visit::{self, Visit};
 
 use crate::checks::dependency_finding;
 use crate::context::Context;
-use crate::lists::{Layer, ROUTER_CRATE_PREFIX, ROUTERS, router_crate, router_type, scope_in_type};
+use crate::lists::{
+    FIXTURE_ROUTER_TYPE, Layer, ROUTER_CRATE_PREFIX, ROUTERS, router_crate, router_type,
+    scope_in_type,
+};
 use crate::report::{Finding, ToolError};
 use crate::repository::{crate_rust_files, file_name, sorted_entries};
 use crate::rust_source::{line_of, parse_rust_file, type_name};
@@ -164,6 +167,24 @@ fn check_names(
     Ok(())
 }
 
+/// The names of a router's reading ports and command ports as its declaration gives them
+/// (`ports:` and `command_ports:`): the last name of each path.
+pub fn router_ports(router: &Path) -> Result<(Option<String>, Option<String>), ToolError> {
+    let library = router.join("src/lib.rs");
+    if !library.is_file() {
+        return Ok((None, None));
+    }
+    let file = parse_rust_file(&library)?;
+    let fields = router_declaration(&file.syntax)
+        .map(|(fields, _)| fields)
+        .unwrap_or_default();
+
+    Ok((
+        fields.get("ports").cloned(),
+        fields.get("command_ports").cloned(),
+    ))
+}
+
 /// The fields of `neutral_router! { name: value, … }`, each value as the last name of a path or
 /// a literal, and the macro's line.
 fn router_declaration(file: &syn::File) -> Option<(BTreeMap<String, String>, usize)> {
@@ -267,7 +288,10 @@ fn check_snapshots(context: &Context, findings: &mut Vec<Finding>) -> Result<(),
     Ok(())
 }
 
-/// A host takes only routers of the list and mounts only their types.
+/// A host takes only routers of the list and mounts only their types. The test router of the
+/// framework (decision X-5, test T-26) is no router of the list: a host mounts it in its tests
+/// only, and takes it as a development dependency only, which R-14 sees, the crate being a test
+/// crate.
 fn check_hosts(context: &Context, findings: &mut Vec<Finding>) -> Result<(), ToolError> {
     let listed_crates: Vec<String> = ROUTERS.iter().map(|scope| router_crate(scope)).collect();
     let listed_types: Vec<String> = ROUTERS.iter().map(|scope| router_type(scope)).collect();
@@ -297,8 +321,13 @@ fn check_hosts(context: &Context, findings: &mut Vec<Finding>) -> Result<(), Too
             let mut mounts = Mounts::default();
             mounts.visit_file(&file.syntax);
 
+            let in_a_test = path
+                .strip_prefix(&host)
+                .is_ok_and(|inside| inside.starts_with("tests"));
+
             for (mounted, line) in mounts.found {
-                if !listed_types.contains(&mounted) {
+                let is_the_test_router = mounted == FIXTURE_ROUTER_TYPE && in_a_test;
+                if !listed_types.contains(&mounted) && !is_the_test_router {
                     findings.push(Finding::new(
                         RULE,
                         context.display(&path),

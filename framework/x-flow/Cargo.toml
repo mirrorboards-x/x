@@ -13,11 +13,23 @@ workspace = true
 [dependencies]
 # The registry of a neutral router, its in-process call and its contract.
 korea-core = { path = "../../../../../mirrorboards-lib/mirrorboards-korea/korea/core" }
+# A stream of Korea, read item by item.
+futures = { version = "0.3", default-features = false, features = ["std"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 x-core = { path = "../x-core" }
 x-ports = { path = "../x-ports" }
 
+# The call flow's tests run on the substitute ports and the steered clock, and the streams' on the
+# test router, natively and as WASM: `bin/test-scenarios.sh framework/x-flow streams`.
 [dev-dependencies]
-# The call flow's tests run on the substitute ports and the steered clock.
+async-trait = "0.1"
+utoipa = "5"
+futures = { version = "0.3", default-features = false, features = ["std", "executor"] }
+serde_json = "1"
+x-fixture-router = { path = "../x-fixture-router" }
 x-ports-substitute = { path = "../x-ports-substitute" }
+x-scenario = { path = "../x-scenario" }
+
+[target.'cfg(target_arch = "wasm32")'.dev-dependencies]
+wasm-bindgen-test = "0.3"

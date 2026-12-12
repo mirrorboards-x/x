@@ -1,0 +1,12 @@
+[package]
+name = "x-fixture-router"
+version.workspace = true
+edition.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+korea-core = { path = "../../../../../lib/korea/core" }
+x-core = { path = "../x-core" }
+x-ports = { path = "../x-ports" }

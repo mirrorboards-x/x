@@ -3,10 +3,14 @@
 //!
 //! ```ignore
 //! let engine = FlutterEngine::start(&networks_json)?;
-//! let reply = engine.call(call_message).await;
+//! let reply = engine.call(call_message, items).await;
 //! engine.cancel(cancel_message).await;
 //! engine.stop();
 //! ```
+//!
+//! `items` is the sending end of a channel (`futures::channel::mpsc::unbounded()`): a call of a
+//! stream sends the text of each `item` message on it, in order, before its future gives the
+//! reply.
 //!
 //! [`FlutterEngine`] runs the engine on a thread of its own with a current-thread runtime,
 //! because an operation is not `Send`, and hands it each message over a channel; its futures
@@ -18,7 +22,7 @@
 
 mod engine;
 
-pub use engine::{BuildEnginePorts, EnginePorts, FlutterEngine};
+pub use engine::{BuildEngineFlow, BuildEnginePorts, EnginePorts, FlutterEngine};
 
 use x_flow::CallFlow;
 use x_router_account::XAccountRouter;

@@ -1,18 +1,21 @@
 //! The engine of the browser on the substitute ports of the world of the examples, natively and
 //! as WASM from this one source: `bin/test-scenarios.sh hosts/x-host-browser engine`.
 //!
-//! - every example of the browser's routers gives its response through the engine;
+//! - every example of the browser's routers and of the test router of the streams gives its
+//!   items and its end through the engine, the items as `item` messages before the reply;
 //! - a command without a key the browser holds ends with `key_not_found`, before signing;
 //! - a running call ends with `cancelled` at its cancel, and its id is taken while it runs.
 
+use std::cell::RefCell;
 use std::rc::Rc;
 
 use futures::future::join;
 use serde_json::{Value, json};
 use x_core::{Network, SafeInteger};
-use x_engine::protocol::{Call, CallMessage};
-use x_flow::example_calls;
-use x_host_browser::BrowserEngine;
+use x_engine::protocol::{Call, CallMessage, example_run_of};
+use x_fixture_router::XFixtureRouter;
+use x_flow::{CallFlow, example_calls};
+use x_host_browser::{BrowserEngine, with_the_browsers_routers};
 use x_ports::port_set::SimplePorts;
 use x_ports::signer::NoSigner;
 use x_ports_substitute::ExampleWorld;
@@ -27,21 +30,51 @@ fn json_of(text: &str) -> Value {
     serde_json::from_str(text).unwrap()
 }
 
-#[scenario]
-async fn every_example_gives_its_response_through_the_engine() {
-    let operations = engine_on(&ExampleWorld::new()).engine().flow().operations();
+/// The browser's engine with the test router of the streams mounted beside its routers.
+fn engine_with_streams(world: &ExampleWorld) -> Rc<BrowserEngine> {
+    let flow = with_the_browsers_routers(CallFlow::new(world.simple_ports(), world.networks()))
+        .mount::<XFixtureRouter>();
 
-    for (number, example) in example_calls(&operations).iter().enumerate() {
+    Rc::new(BrowserEngine::on_flow(flow))
+}
+
+#[scenario]
+async fn every_example_gives_its_items_and_its_end_through_the_engine() {
+    let operations = engine_with_streams(&ExampleWorld::new())
+        .engine()
+        .flow()
+        .operations();
+    let examples = example_calls(&operations);
+    assert!(examples.iter().any(|example| !example.items.is_empty()));
+
+    for (number, example) in examples.iter().enumerate() {
         let world = ExampleWorld::new();
-        let engine = engine_on(&world);
+        let engine = engine_with_streams(&world);
         let id = SafeInteger::try_from(number as u64).unwrap();
         let call = Call::of_example(example, id, ExampleWorld::NETWORK, ExampleWorld::KEY);
 
-        let reply = json_of(&engine.engine().call(&CallMessage { call }.to_json()).await);
+        let items = Rc::new(RefCell::new(Vec::new()));
+        let (collected, running) = (items.clone(), engine.clone());
+        let cancels_after = example.cancels_after();
+        let reply = engine
+            .engine()
+            .call(&CallMessage { call }.to_json(), move |item| {
+                collected.borrow_mut().push(item);
+                if Some(collected.borrow().len()) == cancels_after {
+                    running
+                        .engine()
+                        .cancel(&json!({"cancel": {"id": number}}).to_string());
+                }
+            })
+            .await;
 
-        let name = format!("{} {}", example.operation_id, example.name);
-        assert_eq!(reply["id"], json!(number), "{name}");
-        assert_eq!(reply["result"], example.response, "{name}: {reply}");
+        let items = items.borrow();
+        for item in items.iter() {
+            assert_eq!(json_of(item)["id"], json!(number), "{item}");
+        }
+        example_run_of(&items, &reply)
+            .and_then(|run| example.check(&run).map_err(|mismatch| mismatch.to_string()))
+            .unwrap();
     }
 }
 
@@ -62,7 +95,7 @@ async fn a_command_with_a_key_the_browser_does_not_hold_ends_before_signing() {
         "request": {"name": "team"}
     }});
 
-    let reply = json_of(&engine.engine().call(&message.to_string()).await);
+    let reply = json_of(&engine.engine().call(&message.to_string(), |_| {}).await);
 
     assert_eq!(reply["error"]["code"], "key_not_found", "{reply}");
     assert_eq!(reply["error"]["effects"], json!([]));
@@ -96,7 +129,7 @@ async fn a_running_call_ends_with_cancelled_at_its_cancel() {
     let engine = engine_of_a_silent_node();
     let engine = engine.engine();
 
-    let (reply, cancel_reply) = join(engine.call(&status_call(3)), async {
+    let (reply, cancel_reply) = join(engine.call(&status_call(3), |_| {}), async {
         engine.cancel("{\"cancel\": {\"id\": 3}}")
     })
     .await;
@@ -113,8 +146,8 @@ async fn the_id_of_a_running_call_is_taken() {
     let engine = engine_of_a_silent_node();
     let engine = engine.engine();
 
-    let (first, second) = join(engine.call(&status_call(4)), async {
-        let second = engine.call(&status_call(4)).await;
+    let (first, second) = join(engine.call(&status_call(4), |_| {}), async {
+        let second = engine.call(&status_call(4), |_| {}).await;
         engine.cancel("{\"cancel\": {\"id\": 4}}");
         second
     })
@@ -126,7 +159,7 @@ async fn the_id_of_a_running_call_is_taken() {
     assert_eq!(first["error"]["code"], "cancelled", "{first}");
 
     // Once the call ended, its id is free again.
-    let (again, _) = join(engine.call(&status_call(4)), async {
+    let (again, _) = join(engine.call(&status_call(4), |_| {}), async {
         engine.cancel("{\"cancel\": {\"id\": 4}}")
     })
     .await;

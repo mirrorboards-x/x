@@ -14,7 +14,7 @@
 use crate::checks::{
     call_flow, chain_types, clippy_lists, conformance, examples, layers, layout, port_interfaces,
     release, release_pins, request_fields, router_dependencies, router_list, router_state,
-    system_randomness, terminal_commands,
+    stream_files, system_randomness, terminal_commands,
 };
 use crate::context::Context;
 use crate::report::{Finding, ToolError};
@@ -174,7 +174,9 @@ pub const RULES: &[Rule] = &[
         sentence: "Routery pochodzą z zamkniętej listy sprawdzarki (`chain`, `key`, `account`, \
                    `identity`, `service`, `grant`) i mają nazwy z reguł: kratka \
                    `x-router-<zakres>`, typ `X<Zakres>Router`, porty `<Zakres>PortsRead` \
-                   i `<Zakres>Ports`, migawka `contracts/<zakres>.openapi.json`; host montuje tylko routery z listy.",
+                   i `<Zakres>Ports`, migawka `contracts/<zakres>.openapi.json`; host montuje \
+                   tylko routery z listy, a w swoich testach także router testowy frameworka \
+                   (`XFixtureRouter`).",
         decisions: &["X-1"],
         fix: "name the router as the rules say, or add its scope to ROUTERS in check/src/lists.rs \
               with a decision of x-spec (X-1)",
@@ -301,6 +303,17 @@ pub const RULES: &[Rule] = &[
               with `mctl add --config release/mirror.toml --rev <commit>`, then all with \
               bin/pin-release.sh (X-25)",
         check: Check::Tool(release_pins::check),
+    },
+    Rule {
+        number: 23,
+        sentence: "Plik strumienia routera (`_stream`) ma `Request`, `Item`, `Response` \
+                   i `Error`, a jego handler bierze porty poleceń routera, gdy strumień ma plan, \
+                   czyli zapytanie o tych samych grupach i tej samej nazwie, a porty do odczytu, \
+                   gdy planu nie ma.",
+        decisions: &["X-33", "X-7"],
+        fix: "give the stream's file its four types and take the router's command ports for a \
+              stream with a plan, its reading ports for one without (X-33, X-7)",
+        check: Check::Tool(stream_files::check),
     },
 ];
 

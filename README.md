@@ -57,6 +57,7 @@ framework/
                         the chain port over CometBFT RPC
   x-hpke/               HPKE (RFC 9180) with the one suite of XS-28 and SE-6
   x-flow/               the one call flow
+  x-fixture-router/     the framework's test router: the streams (T-26)
   x-engine/             the engine of the browser and Flutter: the flow behind JSON messages
   x-ports-substitute/   substitute ports and the world of the examples, for tests
   x-ports-conformance/  conformance suites of the simple ports, the network's test server
@@ -180,6 +181,7 @@ no network is built in. Every call is one message, and gets one reply:
             "key": null, "consent": "given", "request": {"name": "acme"}}}
 ← {"id": 7, "result": {…}}
 ← {"id": 7, "error": {"error_type": "not_found", "code": "identity_not_found", …}}
+← {"id": 7, "item": {…}}   (a stream's call: each item, before its result or error)
 → {"cancel": {"id": 7}}
 ```
 
@@ -187,9 +189,12 @@ Every field is required, `null` included. `consent` is `given` or `none`: the en
 person, and a page shows a plan by calling it as a query. A cancel gets no reply; a message the
 engine cannot read gets an error `message_invalid`, with `id` `null` when its id cannot be read.
 
-- Browser: `const engine = new Engine(networks)`, `await engine.call(message)` (a promise of the
-  reply's text) and `engine.cancel(message)`, on `fetch` and the browser's clock.
-- Flutter: `FlutterEngine::start(networks)`, `engine.call(message).await`,
+- Browser: `const engine = new Engine(networks)`, `await engine.call(message, onItem)` (a promise
+  of the reply's text; `onItem` is a function that gets the text of each `item` message of a
+  stream before the promise resolves, or `undefined`) and `engine.cancel(message)`, on `fetch` and
+  the browser's clock.
+- Flutter: `FlutterEngine::start(networks)`, `engine.call(message, items).await` (`items` is the
+  sending end of a `futures` channel that gets the text of each `item` message of a stream),
   `engine.cancel(message).await` and `engine.stop()`, on the system's ports, the engine on a
   thread of its own. `call` and `cancel` send their message at once, so a cancel right after a
   call reaches it; `stop` takes `&self`, so any thread stops the engine while others await their

@@ -1,0 +1,2 @@
+plan:
+  1. write `stamp` to `notes.txt`

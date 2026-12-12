@@ -59,6 +59,14 @@ pub const ROUTERS: &[&str] = &["chain", "key", "account", "identity", "service",
 
 pub const ROUTER_CRATE_PREFIX: &str = "x-router-";
 
+/// The test router of the framework (decision X-5, test T-26): `framework/x-fixture-router`, the
+/// streams of x. It depends as a router does, no host mounts it outside its tests, and the
+/// checker counts it among no router of the list.
+pub const FIXTURE_ROUTER_CRATE: &str = "x-fixture-router";
+
+/// The type of the test router, which a host's tests mount.
+pub const FIXTURE_ROUTER_TYPE: &str = "XFixtureRouter";
+
 /// The crate of a router's scope, `x-router-identity`.
 pub fn router_crate(scope: &str) -> String {
     format!("{ROUTER_CRATE_PREFIX}{scope}")
@@ -170,6 +178,7 @@ pub const LOCALNET_KEYS_FEATURE: &str = "localnet-keys";
 /// The crates of tests that a release never contains (decisions X-13, X-24 and X-26): x's own,
 /// and the vault's test vault, which only the tests of the vault's signer take.
 pub const TEST_CRATES: &[&str] = &[
+    "x-fixture-router",
     "x-ports-substitute",
     "x-ports-conformance",
     "x-scenario",
@@ -201,6 +210,10 @@ pub const KOREA_REGISTRY: &[&str] = &[
     "korea_core::neutral::query",
     "korea_core::neutral::command",
     "korea_core::neutral::subscribe",
+    "korea_core::neutral::subscribe_command",
+    "korea_core::neutral::ItemStream",
+    "korea_core::neutral::StreamPart",
+    "korea_core::neutral::encode_items",
     "korea_core::neutral::plan_of",
     "korea_core::neutral::decode_request",
     "korea_core::neutral::encode_response",

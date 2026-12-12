@@ -1,0 +1,14 @@
+{
+  "request": {
+    "path": "notes.txt"
+  },
+  "response": {
+    "plan": {
+      "steps": [
+        "write `stamp` to `notes.txt`"
+      ],
+      "consent": "required",
+      "digest": "6f4236996ac98a875e612925675cd831b0a6e821dbbddb8021f1e4564b48fc8c"
+    }
+  }
+}

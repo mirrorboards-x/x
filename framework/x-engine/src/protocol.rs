@@ -11,7 +11,7 @@ use serde::de::Error as _;
 use serde::{Deserialize, Deserializer, Serialize};
 use serde_json::Value;
 use x_core::{Failure, SafeInteger};
-use x_flow::ExampleCall;
+use x_flow::{ExampleCall, ExampleRun};
 
 use crate::failures::MESSAGE_INVALID;
 
@@ -67,7 +67,8 @@ pub struct Cancel {
     pub id: SafeInteger,
 }
 
-/// The reply to one call: `{"id": 7, "result": {…}}` or `{"id": 7, "error": {…}}`.
+/// The reply to one call: `{"id": 7, "result": {…}}` or `{"id": 7, "error": {…}}`. A stream's
+/// call gets [`ItemReply`] messages before it.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Reply {
@@ -93,10 +94,30 @@ impl Reply {
     }
 }
 
+/// One item of the stream a call runs: `{"id": 7, "item": {…}}`. The items of a call come in
+/// the order the stream gives them, before the one reply of the call, `result` or `error`, which
+/// ends it; a call of a query or a command gets none. Strict like every message: both fields
+/// are required, no other is taken, and the id is a whole number within ±(2^53 − 1).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ItemReply {
+    /// The id of the call whose stream gave the item.
+    #[serde(deserialize_with = "message_id")]
+    pub id: SafeInteger,
+    pub item: Value,
+}
+
+impl ItemReply {
+    pub fn to_json(&self) -> String {
+        serde_json::to_string(self).expect("an item reply is JSON")
+    }
+}
+
 impl Call {
     /// The call of `example` with the id `id`, on the network `network` and with the key `key`
-    /// where the operation takes them, consent given (decision X-19): how a host's tests run
-    /// every example through the engine.
+    /// where the operation takes them, consent given (decisions X-19 and X-33): how a host's
+    /// tests run every example through the engine; the replies of a stream's call are its
+    /// [`ItemReply`] messages and then its `result` or `error`.
     pub fn of_example(example: &ExampleCall, id: SafeInteger, network: &str, key: &str) -> Self {
         Self {
             id,
@@ -107,6 +128,29 @@ impl Call {
             request: example.request.clone(),
         }
     }
+}
+
+/// What a host's example run saw on the wire as the [`ExampleRun`] the example is compared with:
+/// the `item` messages `items` and the one reply `reply`, which must be the call's `result` or
+/// `error`. Everything it reads is strict, so a message of another shape is a difference too.
+pub fn example_run_of(items: &[String], reply: &str) -> Result<ExampleRun, String> {
+    let items = items
+        .iter()
+        .map(|item| {
+            serde_json::from_str::<ItemReply>(item)
+                .map(|item| item.item)
+                .map_err(|error| format!("`{item}` is no item reply: {error}"))
+        })
+        .collect::<Result<Vec<_>, _>>()?;
+    let reply = serde_json::from_str::<Reply>(reply)
+        .map_err(|error| format!("`{reply}` is no reply: {error}"))?;
+
+    let end = match reply.outcome {
+        Outcome::Result(response) => Ok(response),
+        Outcome::Error(error) => Err(error),
+    };
+
+    Ok(ExampleRun::new(items, end))
 }
 
 impl CallMessage {

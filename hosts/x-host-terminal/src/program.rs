@@ -25,12 +25,14 @@ use x_ports::randomness::Randomness;
 use x_ports::signer::{NoSigner, Signer};
 
 use crate::command_line::{Call, CommandLine, Parsed, UsageError, value_of_text};
-use crate::contract::{HostContract, Operation, ResponseShape};
+use crate::contract::{HostContract, Operation, OperationKind, ResponseShape};
 use crate::failures::FIELD_MISSING;
 use crate::program_commands::{completion_script, network_list, version_text};
-use crate::show::{ExitStatus, OutputFormat, write_error, write_response};
+use crate::show::{
+    ExitStatus, OutputFormat, write_error, write_item, write_response, write_stream_answer,
+    write_stream_error,
+};
 use crate::terminal::{Person, Terminal};
-use crate::with_the_terminals_routers;
 
 /// The host of a run: the ports that read no configuration, and the configuration, read only
 /// when a command needs it.
@@ -40,6 +42,9 @@ pub struct TerminalHost {
     pub files: Rc<dyn Files>,
     pub connection: Rc<dyn Connection>,
     pub randomness: Arc<dyn Randomness>,
+    /// Mounts the host's routers on a flow: [`crate::with_the_terminals_routers`] for the
+    /// program, and for a test that mounts more, e.g. the test router of the streams.
+    pub routers: fn(CallFlow) -> CallFlow,
     /// Reads the configuration and the data of the host: the networks it knows and the signer.
     pub configure: Box<dyn Fn() -> Result<Configuration, String>>,
 }
@@ -63,7 +68,7 @@ impl TerminalHost {
             signer: Rc::new(NoSigner),
         };
 
-        with_the_terminals_routers(CallFlow::new(ports, Vec::new()))
+        (self.routers)(CallFlow::new(ports, Vec::new())).with_checked_mounts()
     }
 
     /// The routers on the host's ports and its configuration, for a command that needs it.
@@ -78,7 +83,7 @@ impl TerminalHost {
             signer,
         };
 
-        Ok(with_the_terminals_routers(CallFlow::new(ports, networks)))
+        Ok((self.routers)(CallFlow::new(ports, networks)).with_checked_mounts())
     }
 }
 
@@ -144,16 +149,34 @@ pub async fn run_program(
             };
             let contract = command_line.contract();
             let output = call.output;
+            let is_a_stream = runs_a_stream(contract, &call);
 
             match run_call(&flow, contract, call, terminal, cancellation).await {
+                Ok((response, shape)) if is_a_stream => {
+                    show_stream_answer(terminal, &response, &shape, output)
+                }
                 Ok((response, shape)) => show_response(terminal, &response, &shape, output),
                 Err(error) => {
                     let message = contract.with_commands_for_ids(&error.message);
-                    show_error(terminal, &CallError { message, ..error }, output)
+                    let error = CallError { message, ..error };
+                    if is_a_stream {
+                        show_stream_error(terminal, &error, output)
+                    } else {
+                        show_error(terminal, &error, output)
+                    }
                 }
             }
         }
     }
+}
+
+/// Whether the call runs a stream and not its plan: a stream's items go to standard output as
+/// they come, one line each.
+fn runs_a_stream(contract: &HostContract, call: &Call) -> bool {
+    contract
+        .operation(&call.operation_id)
+        .is_some_and(|operation| operation.kind == OperationKind::Stream)
+        && !call.preview
 }
 
 /// The flow on the host's configuration, or `None` after the problem with it was told.
@@ -201,6 +224,8 @@ async fn run_call(
         _ => (operation.id.clone(), operation.response.clone()),
     };
 
+    let is_a_stream = runs_a_stream(contract, &call);
+    let output = call.output;
     let consent = match (&terminal.person, call.yes) {
         (_, true) => Consent::GivenInAdvance,
         (Some(person), false) => ask_the_person(terminal, person.clone(), contract, operation),
@@ -221,7 +246,21 @@ async fn run_call(
         },
     };
 
-    let response = flow.call(options).await?;
+    let response = if is_a_stream {
+        // The exception to X-15's one thing on standard output (decision X-33): each item is
+        // written, and flushed, as it comes. A line that cannot be written ends the call: nobody
+        // reads the stream any more.
+        let cancellation = options.cancellation.clone();
+        flow.call_stream(options, &mut |item| {
+            let mut standard_output = terminal.standard_output.borrow_mut();
+            if write_item(&mut *standard_output, &item, output).is_err() {
+                cancellation.cancel();
+            }
+        })
+        .await?
+    } else {
+        flow.call(options).await?
+    };
 
     Ok((response, shape))
 }
@@ -328,6 +367,35 @@ fn show_response(
             ExitStatus::Error
         }
     }
+}
+
+/// The answer that ends a stream, the last thing on standard output.
+fn show_stream_answer(
+    terminal: &Terminal,
+    response: &Value,
+    shape: &ResponseShape,
+    format: OutputFormat,
+) -> ExitStatus {
+    let mut output = terminal.standard_output.borrow_mut();
+    let written =
+        write_stream_answer(&mut *output, response, shape, format).and_then(|()| output.flush());
+
+    match written {
+        Ok(()) => ExitStatus::of_response(response),
+        Err(error) => {
+            drop(output);
+            terminal.tell(&format!("x: the response cannot be written: {error}\n"));
+            ExitStatus::Error
+        }
+    }
+}
+
+/// The error that ends a stream, the last thing on standard output.
+fn show_stream_error(terminal: &Terminal, error: &CallError, format: OutputFormat) -> ExitStatus {
+    let mut output = terminal.standard_output.borrow_mut();
+    let _ = write_stream_error(&mut *output, error, format).and_then(|()| output.flush());
+
+    ExitStatus::Error
 }
 
 fn show_error(terminal: &Terminal, error: &CallError, format: OutputFormat) -> ExitStatus {

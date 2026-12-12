@@ -15,6 +15,15 @@
 //! → {"cancel": {"id": 7}}
 //! ```
 //!
+//! A call of a stream (decision X-33) gets one more kind of message, before its one reply: an
+//! item for each item the stream gives, in order.
+//!
+//! ```json
+//! ← {"id": 7, "item": {…}}
+//! ← {"id": 7, "item": {…}}
+//! ← {"id": 7, "result": {…}}
+//! ```
+//!
 //! | Message | Field | Meaning |
 //! |---------|-------|---------|
 //! | `call` | `id` | the caller's number of the call, within ±(2^53 − 1); one running call per id |
@@ -27,7 +36,10 @@
 //!
 //! Every field is required; `null` is written, never left out. A `call` gets exactly one reply:
 //! `result` with the response, or `error` with Korea's error and the effects that happened
-//! ([`CallError`](korea_core::neutral::CallError), decision X-16). A `cancel` gets none. A
+//! ([`CallError`](korea_core::neutral::CallError), decision X-16); the response of a stream is
+//! the answer that ends it, and its error ends it with the effects so far. The `item` messages
+//! of a stream's call ([`protocol::ItemReply`]) are not replies: [`Engine::call`] hands each to
+//! the function its host gives, and the future gives the one reply. A `cancel` gets none. A
 //! message the engine cannot read gets an `error` reply with `message_invalid`, and with `id`
 //! `null` when even the id cannot be read.
 //!

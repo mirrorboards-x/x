@@ -1,0 +1,13 @@
+{
+  "request": {
+    "path": "notes.txt",
+    "count": 2
+  },
+  "items": [
+    { "number": 1 },
+    { "number": 2 }
+  ],
+  "response": {
+    "written": 2
+  }
+}

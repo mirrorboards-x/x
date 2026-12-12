@@ -2,17 +2,21 @@
 //! on the system's ports where a call reaches no network; a cancel right after its call, and a
 //! stop while other threads await their calls.
 
+mod common;
+
 use std::rc::Rc;
 use std::sync::mpsc;
 use std::time::{Duration, Instant};
 
 use async_trait::async_trait;
+use futures::channel::mpsc::{UnboundedSender, unbounded};
 use futures::executor::block_on;
 use futures::future::join;
 use serde_json::{Value, json};
 use x_core::{Failure, KeyLabel, Network, SafeInteger};
-use x_engine::protocol::{Call, CallMessage};
-use x_flow::example_calls;
+use x_engine::protocol::{Call, CallMessage, example_run_of};
+use x_fixture_router::XFixtureRouter;
+use x_flow::{CallFlow, example_calls};
 use x_host_flutter::{EnginePorts, FlutterEngine};
 use x_ports::port_set::SimplePorts;
 use x_ports::signer::{Approval, Approved, KeyInfo, Signer, SignerRead};
@@ -90,33 +94,60 @@ fn the_engines_futures_go_to_any_thread() {
     fn is_send<T: Send>(_: &T) {}
     let engine = engine_on_the_world(true);
 
-    is_send(&engine.call(String::new()));
+    is_send(&engine.call(String::new(), nobody()));
     is_send(&engine.cancel(String::new()));
     engine.stop();
 }
 
-#[test]
-fn every_example_gives_its_response_through_the_engine() {
-    let operations = {
+/// A channel nobody reads: a call of anything but a stream sends nothing on it.
+fn nobody() -> UnboundedSender<String> {
+    unbounded().0
+}
+
+/// The app's engine with the test router of the streams mounted beside its routers.
+fn engine_with_streams() -> FlutterEngine {
+    FlutterEngine::start_on_flow(Box::new(|| {
         let world = ExampleWorld::new();
-        x_host_flutter::with_the_apps_routers(x_flow::CallFlow::new(
+        let flow = x_host_flutter::with_the_apps_routers(CallFlow::new(
             world.simple_ports(),
             world.networks(),
-        ))
-        .operations()
-    };
+        ));
 
-    for (number, example) in example_calls(&operations).iter().enumerate() {
-        let engine = engine_on_the_world(true);
+        Ok(flow.mount::<XFixtureRouter>())
+    }))
+    .unwrap()
+}
+
+#[test]
+fn every_example_gives_its_items_and_its_end_through_the_engine() {
+    let operations = {
+        let world = ExampleWorld::new();
+        x_host_flutter::with_the_apps_routers(CallFlow::new(world.simple_ports(), world.networks()))
+            .mount::<XFixtureRouter>()
+            .operations()
+    };
+    let examples = example_calls(&operations);
+    assert!(examples.iter().any(|example| !example.items.is_empty()));
+
+    for (number, example) in examples.iter().enumerate() {
+        let engine = engine_with_streams();
         let id = SafeInteger::try_from(number as u64).unwrap();
         let call = Call::of_example(example, id, ExampleWorld::NETWORK, ExampleWorld::KEY);
-
-        let reply = json_of(&block_on(engine.call(CallMessage { call }.to_json())));
+        // For a stream without an end the example's last item is the moment to cancel.
+        let (items, reply) = common::through(
+            &engine,
+            &CallMessage { call }.to_json(),
+            number as i64,
+            example.cancels_after(),
+        );
         engine.stop();
 
-        let name = format!("{} {}", example.operation_id, example.name);
-        assert_eq!(reply["id"], json!(number), "{name}");
-        assert_eq!(reply["result"], example.response, "{name}: {reply}");
+        for item in &items {
+            assert_eq!(json_of(item)["id"], json!(number), "{item}");
+        }
+        example_run_of(&items, &reply)
+            .and_then(|run| example.check(&run).map_err(|mismatch| mismatch.to_string()))
+            .unwrap();
     }
 }
 
@@ -133,7 +164,7 @@ fn a_running_call_ends_with_cancelled_at_its_cancel() {
     }});
 
     let (reply, cancel_reply) = block_on(join(
-        engine.call(call.to_string()),
+        engine.call(call.to_string(), nobody()),
         engine.cancel("{\"cancel\": {\"id\": 5}}".to_owned()),
     ));
     engine.stop();
@@ -149,7 +180,7 @@ fn a_cancel_right_after_a_call_reaches_it_before_the_call_is_awaited() {
     let engine = engine_on_the_world(false);
 
     // The call is made first and not polled; the cancel is sent and answered after it.
-    let call = engine.call(status_call(1));
+    let call = engine.call(status_call(1), nobody());
     let cancel_reply = block_on(engine.cancel("{\"cancel\": {\"id\": 1}}".to_owned()));
     let (replied, reply) = mpsc::channel();
     std::thread::spawn(move || {
@@ -170,7 +201,10 @@ fn a_cancel_right_after_a_call_reaches_it_before_the_call_is_awaited() {
 #[test]
 fn a_stop_while_other_threads_await_their_calls_ends_them_with_cancelled() {
     let engine = engine_on_the_world(false);
-    let calls = [engine.call(status_call(1)), engine.call(status_call(2))];
+    let calls = [
+        engine.call(status_call(1), nobody()),
+        engine.call(status_call(2), nobody()),
+    ];
 
     let started = Instant::now();
     let replies = std::thread::scope(|scope| {
@@ -221,7 +255,7 @@ fn a_call_that_outlives_the_closing_time_ends_with_engine_stopped() {
         "consent": "none",
         "request": {}
     }});
-    let waits = engine.call(call.to_string());
+    let waits = engine.call(call.to_string(), nobody());
 
     let started = Instant::now();
     let (reply, ()) = std::thread::scope(|scope| {
@@ -250,7 +284,7 @@ fn a_call_after_a_stop_is_engine_stopped_and_a_second_stop_returns() {
     let engine = engine_on_the_world(true);
     engine.stop();
 
-    let reply = json_of(&block_on(engine.call(status_call(4))));
+    let reply = json_of(&block_on(engine.call(status_call(4), nobody())));
     engine.stop();
 
     assert_eq!(reply["id"], 4);
@@ -281,8 +315,8 @@ fn the_engine_on_the_systems_ports_answers_what_reaches_no_network() {
         "request": {}
     }});
 
-    let keys = json_of(&block_on(engine.call(keys.to_string())));
-    let elsewhere = json_of(&block_on(engine.call(elsewhere.to_string())));
+    let keys = json_of(&block_on(engine.call(keys.to_string(), nobody())));
+    let elsewhere = json_of(&block_on(engine.call(elsewhere.to_string(), nobody())));
     engine.stop();
 
     assert_eq!(keys, json!({"id": 1, "result": {"keys": []}}));

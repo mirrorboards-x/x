@@ -39,6 +39,7 @@ x-router-service = { path = "../../routers/x-router-service" }
 # The engine of the browser on substitute ports, natively and as WASM:
 # `bin/test-scenarios.sh hosts/x-host-browser engine`.
 [dev-dependencies]
+x-fixture-router = { path = "../../framework/x-fixture-router" }
 futures = { version = "0.3", default-features = false, features = ["std", "executor"] }
 serde_json = "1"
 x-ports-substitute = { path = "../../framework/x-ports-substitute" }

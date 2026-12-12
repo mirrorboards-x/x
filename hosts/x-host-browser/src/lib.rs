@@ -5,6 +5,9 @@
 //! const engine = new Engine(JSON.stringify(networks));
 //! const reply = JSON.parse(await engine.call(JSON.stringify({call: {id: 1, …}})));
 //! engine.cancel(JSON.stringify({cancel: {id: 1}}));
+//! // A call of a stream: the function gets the text of each `item` message as it comes, and the
+//! // promise still resolves with the reply's text, `result` or `error`, once the stream ends.
+//! const ended = await engine.call(JSON.stringify({call: {id: 2, …}}), (item) => show(item));
 //! ```
 //!
 //! [`BrowserEngine`] (`Engine` in JavaScript) builds the browser's network, clock and
@@ -57,8 +60,13 @@ impl BrowserEngine {
     /// The engine of the browser's routers on `simple` ports and `networks`: what the page's
     /// constructor builds on the browser's ports, and a test on substitute ones.
     pub fn on_ports(simple: SimplePorts, networks: Vec<Network>) -> Self {
-        let flow = with_the_browsers_routers(CallFlow::new(simple, networks));
+        Self::on_flow(with_the_browsers_routers(CallFlow::new(simple, networks)))
+    }
 
+    /// The engine of the call flow `flow`, which holds the routers: what a test mounts more
+    /// routers with, e.g. the test router of the streams; the page's constructor builds on
+    /// [`BrowserEngine::on_ports`].
+    pub fn on_flow(flow: CallFlow) -> Self {
         Self {
             engine: Engine::new(flow),
         }
@@ -93,8 +101,18 @@ impl BrowserEngine {
     /// Runs the `call` message `message`; the promise resolves with the reply's text when the
     /// call ends, and never rejects. The call is running once this returns, so a `cancel` right
     /// after it reaches it.
-    pub fn call(&self, message: &str) -> js_sys::Promise {
-        let reply = self.engine.call(message);
+    ///
+    /// `on_item` is a function or `undefined`. A call of a stream calls the function with the
+    /// text of each `item` message, in order, before the promise resolves; without a function
+    /// the items are dropped. What a function that throws does to the call is its own: the
+    /// exception is not the call's, and the call goes on.
+    pub fn call(&self, message: &str, on_item: Option<js_sys::Function>) -> js_sys::Promise {
+        let reply = self.engine.call(message, move |item: String| {
+            if let Some(on_item) = &on_item {
+                // A function of the page that throws is the page's problem, not the stream's.
+                let _ = on_item.call1(&JsValue::NULL, &JsValue::from_str(&item));
+            }
+        });
 
         wasm_bindgen_futures::future_to_promise(async move { Ok(JsValue::from_str(&reply.await)) })
     }
