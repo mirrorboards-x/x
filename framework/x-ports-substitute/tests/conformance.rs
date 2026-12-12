@@ -1122,7 +1122,8 @@ fn scripted_case(chain_id: &str) -> OpeningCase {
             chain_id,
             DataKeyId::new(bucket, Epoch::new(epoch).unwrap()),
             &key,
-        ),
+        )
+        .expect("a valid chain id"),
         previous_epoch: epoch - 1,
         previous: if epoch == 1 {
             Vec::new()

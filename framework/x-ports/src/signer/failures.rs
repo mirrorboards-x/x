@@ -23,11 +23,14 @@ pub const KEY_UNREADABLE: ErrorCode = ErrorCode {
 
 /// The approval does not check: x's own checks of its list of signers
 /// ([`crate::signer::Approval::bytes_to_sign`]), and the vault's, which reads the transaction
-/// before it shows it (xvault-spec XV-19, XV-63).
+/// before it shows it (xvault-spec XV-19, XV-63). The opening of a bucket's keys has the same
+/// code for an opening that does not check ([`crate::signer::BucketOpening::check`]: no chain, no
+/// record or wrapped key, a record or link off its shape) and for a key of the current epoch that
+/// its record's `key_check` does not confirm, which the signer finds before it answers.
 pub const APPROVAL_INVALID: ErrorCode = ErrorCode {
     code: "approval_invalid",
     kind: ErrorKind::BadRequest,
-    description: "The approval does not check, and nothing was signed: it names no signer or one key twice, its SignDocs differ in anything but the account number, or a key is not one of the auth info's signers in SIGN_MODE_DIRECT; or, as the vault reads it, the bytes of a SignDoc, its body or its auth info are not their canonical protobuf, a signer info is no secp256k1 key in SIGN_MODE_DIRECT or names a key twice, the fee's amount or granter does not read, or an address is not canonical lower-case bech32 of Aura.",
+    description: "The approval does not check, and nothing was signed: it names no signer or one key twice, its SignDocs differ in anything but the account number, or a key is not one of the auth info's signers in SIGN_MODE_DIRECT; or, as the vault reads it, the bytes of a SignDoc, its body or its auth info are not their canonical protobuf, a signer info is no secp256k1 key in SIGN_MODE_DIRECT or names a key twice, the fee's amount or granter does not read, or an address is not canonical lower-case bech32 of Aura; or, in the opening of a bucket's keys, the opening has no chain, no record or no wrapped key, a record or a link off its shape, or the key of the current epoch is not the one its record's key check confirms.",
 };
 
 /// The key signs only for another chain than the approval's `SignDoc` names: a localnet key

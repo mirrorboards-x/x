@@ -19,7 +19,9 @@
 //! each key must be the one its record's `key_check` confirms, as the caller's [`KeyCheck`] says
 //! (`answer_unreadable` too: the signer should have found it). A signer refuses a key of the
 //! current epoch that its record does not confirm itself, `approval_invalid`, as the vault does.
-//! The keys stay in memory (decision X-6); this call does not put them in the data keys.
+//! The keys stay in memory (decision X-6): this function puts none, and
+//! [`CallDataKeys::open_bucket_keys`](crate::data_keys::CallDataKeys::open_bucket_keys), which
+//! calls it with the port set's signer and key check, puts the keys it gives.
 //!
 //! `key_check` is computed by the format of XS3 (`xs3-format`), which only the s3 router may
 //! depend on (X-5). So [`KeyCheck`] is a trait of this crate, the caller supplies it, and the

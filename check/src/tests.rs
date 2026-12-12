@@ -870,6 +870,20 @@ pub const TESTS: &[ListedTest] = &[
                    (`network_required`); router tylko czyta, wstawia wyłącznie framework, a klucz \
                    nie ma `Clone`, serde ani bajtów w `Debug`, a pożyczka bajtów nie wychodzi z domknięcia, \
                    bo wiąże ją jego czas życia; \
+                   framework wstawia klucze bucketu `custody: owner` jedną drogą, otwarciem \
+                   `CallDataKeys::open_bucket_keys`, które bierze tylko bucket: rekordy i klucze \
+                   zawinięte czyta z łańcucha sieci wywołania, pyta podpis zbioru portów i \
+                   sprawdza `key_check` każdego klucza sprawdzeniem zainstalowanym przez hosta, a \
+                   wstawia dopiero po sprawdzeniu całej odpowiedzi, więc klucz bez zgodnego \
+                   `key_check` (`answer_unreadable`, a bieżącej epoki `approval_invalid`) nie \
+                   zostawia nic w pamięci; router nie poda własnego podpisu ani sprawdzenia, \
+                   host bez sprawdzenia daje `port_unavailable`, a bucket bez klucza, nie \
+                   `owner` albo nieznany `bucket_has_no_key`, `bucket_custody_not_owner` i \
+                   `bucket_not_found` przed pytaniem podpisu; obrót między dwoma odczytami \
+                   łańcucha to ponowny odczyt pary, a para, która nadal się różni, albo rekord \
+                   poza kształtem to `node_answer_unreadable`; wywołanie sieci innego łańcucha \
+                   niż węzeł nie czyta i nie wstawia nic (`chain_id_mismatch`), a klucz z innej \
+                   sieci nigdy nie jest czytelny; \
                    po końcu wywołania i po porzuceniu zbioru portów każdy odczyt to `call_ended`, \
                    a porzucenie zbioru zeruje klucze, także gdy port wywołania żyje; sieć o innej \
                    nazwie i tym samym `chain_id` dzieli klucz. `CallFlow::sweep_data_keys` \
@@ -997,6 +1011,50 @@ pub const TESTS: &[ListedTest] = &[
             Place::Test {
                 file: "framework/x-flow/tests/data_keys.rs",
                 name: "the_flow_sweeps_the_data_keys_of_its_port_set",
+            },
+            Place::Scenario {
+                file: "framework/x-ports-substitute/tests/data_keys_open.rs",
+                name: "a_call_opens_a_bucket_and_the_keys_are_held_for_queries_too",
+            },
+            Place::Scenario {
+                file: "framework/x-ports-substitute/tests/data_keys_open.rs",
+                name: "a_key_without_a_matching_key_check_stores_nothing",
+            },
+            Place::Scenario {
+                file: "framework/x-ports-substitute/tests/data_keys_open.rs",
+                name: "a_host_that_installed_no_key_check_opens_nothing",
+            },
+            Place::Scenario {
+                file: "framework/x-ports-substitute/tests/data_keys_open.rs",
+                name: "a_call_without_a_network_or_after_its_end_opens_nothing",
+            },
+            Place::Scenario {
+                file: "framework/x-ports-substitute/tests/data_keys_open.rs",
+                name: "a_bucket_that_cannot_be_opened_is_refused_with_the_code_that_says_why",
+            },
+            Place::Scenario {
+                file: "framework/x-ports-substitute/tests/data_keys_open.rs",
+                name: "a_rotation_between_the_two_reads_is_read_again",
+            },
+            Place::Scenario {
+                file: "framework/x-ports-substitute/tests/data_keys_open.rs",
+                name: "a_pair_that_still_disagrees_puts_nothing",
+            },
+            Place::Scenario {
+                file: "framework/x-ports-substitute/tests/data_keys_open.rs",
+                name: "an_opening_on_a_call_of_another_chain_reads_nothing_and_puts_nothing",
+            },
+            Place::Test {
+                file: "framework/x-ports/src/data_keys/opening.rs",
+                name: "records_off_their_shape_are_a_node_answer_unreadable",
+            },
+            Place::Script {
+                file: "framework/x-ports/src/data_keys.rs",
+                text: "compile_fail,E0616",
+            },
+            Place::Script {
+                file: "framework/x-ports/src/data_keys.rs",
+                text: "compile_fail,E0061",
             },
             Place::Script {
                 file: "framework/x-ports/src/data_keys.rs",

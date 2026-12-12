@@ -10,14 +10,20 @@
 //! host and its keys are wiped when the port set is dropped, also while a port of a call still
 //! exists. A call reaches the store through [`CallDataKeys`] in its ports, in a query's and in a
 //! command's alike, and a router can only read: [`CallDataKeys::with_key`]. Only the framework
-//! puts a key, by three paths, none of which puts yet: the key-service port (X-39) after it
-//! checked the signature of the response, the opening of the signer's answer (XV-54), which
-//! [`open_bucket_keys`](crate::signer::open_bucket_keys) gives checked, and the keys of earlier
-//! epochs opened from `previous` (XS-27, XS-54, XS-46), each after the `key_check` of its epoch.
-//! `key_check` is computed by `xs3-format`, which only the s3 router may depend on (X-5), so
-//! `x-ports` takes it as a trait, [`KeyCheck`](crate::signer::KeyCheck), that the s3 router
-//! implements with the format and supplies to the opening; only code in this crate puts. A router
-//! that tries does not compile (the error is E0624, a private method):
+//! puts a key, and by one path today: the opening of an owner bucket's keys,
+//! [`CallDataKeys::open_bucket_keys`], which takes nothing but the bucket (XV-54). The framework
+//! reads the bucket's records and wrapped keys from the chain of the call's network, asks the
+//! port set's signer, and puts every key only after the host's key check confirmed the whole
+//! answer against the records' `key_check`s (module `opening`). The signer and the key check are
+//! the port set's, not the call's: a router's ports have the signer to read only, and the key
+//! check is installed once by the host ([`PortSet::with_key_check`](crate::port_set::PortSet)),
+//! with the s3 router's type, since `key_check` is computed by `xs3-format`, which only the s3
+//! router may depend on (X-5). An opening is a read, so queries open too. The second path, in step
+//! 20, is the key-service port (X-39): the epoch key of a `custody: platform` bucket, which has
+//! no `key_check`, put after the signature of the service's answer, bound to the request's chain,
+//! bucket and epoch. There is no third path: the vault walks the links of `previous` and answers
+//! every epoch (XV-54), and x confirms each key. A router that tries to put does not compile (the
+//! error is E0624, a private method), and one that opens can name no signer and no check (E0061):
 //!
 //! ```compile_fail,E0624
 //! use x_ports::data_keys::{DataKey, DataKeyId, KEY_LENGTH};
@@ -38,6 +44,42 @@
 //! fn router_reads(ports: &CallPorts, id: DataKeyId) {
 //!     let _ = ports.data_keys.with_key(id, |key| key.as_bytes().len());
 //!     let _ = DataKey::from_bytes([0; KEY_LENGTH]);
+//! }
+//! ```
+//!
+//! A router opens with the bucket alone; its own signer or key check is no argument:
+//!
+//! ```compile_fail,E0061
+//! use x_ports::data_keys::BucketId;
+//! use x_ports::port_set::CallPorts;
+//! use x_ports::signer::{KeyCheck, Signer};
+//!
+//! async fn router_opens_with_its_own(
+//!     ports: &CallPorts,
+//!     signer: &dyn Signer,
+//!     check: &dyn KeyCheck,
+//!     bucket: BucketId,
+//! ) {
+//!     let _ = ports.data_keys.open_bucket_keys(signer, check, bucket).await;
+//! }
+//! ```
+//!
+//! Nor can it reach what opens, the signer or the key check, from the call's data keys:
+//!
+//! ```compile_fail,E0616
+//! use x_ports::port_set::CallPorts;
+//!
+//! fn router_takes_the_signer(ports: &CallPorts) {
+//!     let _ = &ports.data_keys.opener;
+//! }
+//! ```
+//!
+//! ```
+//! use x_ports::data_keys::BucketId;
+//! use x_ports::port_set::CallPorts;
+//!
+//! async fn router_opens(ports: &CallPorts, bucket: BucketId) {
+//!     let _ = ports.data_keys.open_bucket_keys(bucket).await;
 //! }
 //! ```
 //!
@@ -63,7 +105,7 @@
 //! method [`PortSet::sweep_data_keys`](crate::port_set::PortSet::sweep_data_keys) and its
 //! passthrough `CallFlow::sweep_data_keys` of `x-flow`, which a host can call; the timers of the
 //! Flutter and browser engines (X-23) and of the S3 host (X-42), and the key-service port that
-//! first puts a key (X-39), are future work. The terminal's process lives for one call and
+//! will put a key (X-39), are future work. The terminal's process lives for one call and
 //! exits.
 //!
 //! # What keeps a key from leaking, and what does not
@@ -138,6 +180,7 @@
 //! pass it lies in the caller's frame, out of the reach of this crate and not wiped by it.
 
 pub mod failures;
+mod opening;
 
 use std::cell::RefCell;
 use std::collections::BTreeMap;
@@ -150,6 +193,7 @@ use x_core::Failure;
 use zeroize::Zeroize;
 
 use self::failures::DATA_KEY_EPOCH_INVALID;
+pub(crate) use self::opening::Opener;
 use crate::clock::{Clock, UnixTime};
 use crate::port_set::BoundCall;
 use crate::port_set::failures::CALL_ENDED;
@@ -351,10 +395,6 @@ impl DataKeys {
 
     /// Holds `key` under `id` on the chain `chain_id` from now on. A key held under them is
     /// replaced and wiped, and the new one starts its 24 hours.
-    #[cfg_attr(
-        not(test),
-        expect(dead_code, reason = "the key-service port (X-39) is the first to put")
-    )]
     pub(crate) fn put(&self, chain_id: &str, id: DataKeyId, key: DataKey) {
         let (wall, monotonic) = (self.clock.now(), self.clock.monotonic());
         let mut held = self.held.borrow_mut();
@@ -414,11 +454,14 @@ impl DataKeys {
 pub struct CallDataKeys {
     keys: Weak<DataKeys>,
     call: Rc<BoundCall>,
+    /// What opens a bucket's keys: the call's chain reads, the port set's signer and the key
+    /// check of the host. No router has any of them, and none is an argument of an opening.
+    opener: Opener,
 }
 
 impl CallDataKeys {
-    pub(crate) fn bound(keys: Weak<DataKeys>, call: Rc<BoundCall>) -> Self {
-        Self { keys, call }
+    pub(crate) fn bound(keys: Weak<DataKeys>, call: Rc<BoundCall>, opener: Opener) -> Self {
+        Self { keys, call, opener }
     }
 
     /// The store and the chain of the call's network, or why the call has none: `call_ended`
@@ -449,11 +492,8 @@ impl CallDataKeys {
         Ok(keys.with_key(&chain_id, id, use_key))
     }
 
-    /// Puts `key` under `id` on the chain of the call's network. Only the framework calls it.
-    #[cfg_attr(
-        not(test),
-        expect(dead_code, reason = "the key-service port (X-39) is the first to put")
-    )]
+    /// Puts `key` under `id` on the chain of the call's network. Only the framework calls it:
+    /// [`CallDataKeys::open_bucket_keys`], after the key check confirmed the key.
     pub(crate) fn put(&self, id: DataKeyId, key: DataKey) -> Result<(), Failure> {
         let (keys, chain_id) = self.store_and_chain()?;
         keys.put(&chain_id, id, key);

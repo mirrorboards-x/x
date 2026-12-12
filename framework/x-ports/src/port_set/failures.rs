@@ -14,12 +14,14 @@ pub const CALL_ENDED: ErrorCode = ErrorCode {
 
 /// A host has no implementation of a port, and a call needs it (decision X-6): the host puts a
 /// refusal in the port's place, and every call of it ends with this code, naming the port and
-/// the host, before anything is read, written or sent.
+/// the host, before anything is read, written or sent. The same code says that a host installed
+/// no key check (`PortSet::with_key_check`), which opening a bucket's keys needs.
 pub const PORT_UNAVAILABLE: ErrorCode = ErrorCode {
     code: "port_unavailable",
     kind: ErrorKind::BadRequest,
-    description: "The host has no implementation of a port this call needs; nothing was read, \
-                  written or sent. Use a host that has it.",
+    description: "The host has no implementation of a port this call needs, or installed no key \
+                  check for opening a bucket's keys; nothing was read, written or sent. Use a \
+                  host that has it.",
 };
 
 /// The refusal of the port `port` on the host `host`, in one wording for every port.

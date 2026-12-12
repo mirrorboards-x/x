@@ -37,8 +37,9 @@
 //!
 //! The set also owns the data keys of XS3, in memory (decision X-6; module [`crate::data_keys`]),
 //! which are not a port. A call reaches them through [`CallDataKeys`], the same in
-//! [`CallPortsRead`] and in [`CallPorts`], and a router can only read: only the framework puts a
-//! key. The call's ports hold the store weakly, so dropping the set wipes the keys, and their
+//! [`CallPortsRead`] and in [`CallPorts`], and a router can only read and open: only the framework
+//! puts a key. [`CallDataKeys`] also holds the set's full signer, to open a bucket's keys
+//! ([`CallDataKeys::open_bucket_keys`], a read according to XV-54), and signs nothing with it. The call's ports hold the store weakly, so dropping the set wipes the keys, and their
 //! reads are `call_ended` as the chain and network ports' are once the call ended.
 
 pub mod failures;
@@ -59,12 +60,12 @@ use crate::connection::{
     CallConnection, CallConnectionRead, Connection, ConnectionRead, OpeningAnswer,
     ending_with_the_call,
 };
-use crate::data_keys::{CallDataKeys, DataKeys};
+use crate::data_keys::{CallDataKeys, DataKeys, Opener};
 use crate::files::{CallFiles, CallFilesRead, Files, FilesRead};
 use crate::key_service::{KeyService, KeyServiceRead};
 use crate::network::{CallNetwork, CallNetworkRead, Network, NetworkRead};
 use crate::randomness::Randomness;
-use crate::signer::{Signer, SignerRead};
+use crate::signer::{KeyCheck, Signer, SignerRead};
 
 /// What a host implements, in the full versions; the reading ones are the same values.
 pub struct SimplePorts {
@@ -85,6 +86,9 @@ pub struct PortSet {
     connection: Rc<dyn Connection>,
     randomness: Arc<dyn Randomness>,
     signer: Rc<dyn Signer>,
+    /// The key check of the format of XS3 the host installed, which opens a bucket's keys need
+    /// (decision X-5: the s3 router's type, which only the host puts here).
+    key_check: Option<Rc<dyn KeyCheck>>,
     /// The data keys of XS3, in memory, apart from the signer: held for the host's life, gone
     /// with the set (decision X-6).
     data_keys: Rc<DataKeys>,
@@ -198,8 +202,9 @@ pub struct CallPorts {
     pub data_keys: Rc<CallDataKeys>,
 }
 
-/// The ports of one call in the reading versions: the ports of queries. No value here has a call
-/// that changes anything.
+/// The ports of one call in the reading versions: the ports of queries. Nothing here changes
+/// anything but the opening of a bucket's keys ([`CallDataKeys::open_bucket_keys`]), which
+/// xvault-spec XV-54 counts as a read, since it signs nothing and only puts keys in memory.
 #[derive(Clone)]
 pub struct CallPortsRead {
     pub network: Rc<CallNetworkRead>,
@@ -229,9 +234,20 @@ impl PortSet {
             connection: simple.connection,
             randomness: simple.randomness,
             signer: simple.signer,
+            key_check: None,
             limits,
             node_chain_ids: Rc::new(RefCell::new(BTreeMap::new())),
         }
+    }
+
+    /// The same set with the key check of the format of XS3 `key_check`, which every opening of a
+    /// bucket's keys uses to confirm each key against its record (decision X-6, X-12). The host
+    /// takes the s3 router's type, since only the s3 router depends on `xs3-format` (X-5); a set
+    /// without one refuses every opening with `port_unavailable`.
+    pub fn with_key_check(mut self, key_check: Rc<dyn KeyCheck>) -> Self {
+        self.key_check = Some(key_check);
+
+        self
     }
 
     /// The signer, to read: the call flow resolves the keys a call names through it.
@@ -260,14 +276,18 @@ impl PortSet {
         });
 
         let network_read: Rc<dyn NetworkRead> = self.network.clone();
-        let chain_read = Rc::new(ChainRead::bound(
+        let chain_read: Rc<ChainRead> = Rc::new(ChainRead::bound(
             network_read.clone(),
             self.clock.clone(),
             self.limits,
             self.node_chain_ids.clone(),
             call.clone(),
         ));
-        let chain = Chain::bound(chain_read, self.network.clone(), self.signer.clone());
+        let chain = Chain::bound(
+            chain_read.clone(),
+            self.network.clone(),
+            self.signer.clone(),
+        );
         let network = Rc::new(CallNetwork::bound(
             Rc::new(CallNetworkRead::bound(network_read, call.clone())),
             self.network.clone(),
@@ -291,7 +311,15 @@ impl PortSet {
 
         // Expired keys go at every call, though a host that lives long also sweeps on a timer.
         self.data_keys.sweep();
-        let data_keys = CallDataKeys::bound(Rc::downgrade(&self.data_keys), call.clone());
+        let data_keys = CallDataKeys::bound(
+            Rc::downgrade(&self.data_keys),
+            call.clone(),
+            Opener {
+                chain: chain_read,
+                signer: self.signer.clone(),
+                key_check: self.key_check.clone(),
+            },
+        );
 
         let ports = CallPorts {
             network,

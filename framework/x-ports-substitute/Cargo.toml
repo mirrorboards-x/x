@@ -21,6 +21,9 @@ base64 = "0.22"
 # The substitute files port streams: its reads are streams, its writes pull from one.
 futures = { version = "0.3", default-features = false, features = ["std"] }
 hex = "0.4"
+# The stand-in of the XS3 format computes `key_check` (FORMAT.md §5), not by `xs3-format`: only
+# the s3 router may depend on it (X-5).
+hkdf = { version = "0.12", default-features = false }
 # The test keys sign as the real signer does: secp256k1, RFC 6979, low s; the node checks it.
 k256 = { version = "0.14", default-features = false, features = ["ecdsa", "sha256"] }
 pbjson-types = "0.7"

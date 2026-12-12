@@ -8,12 +8,13 @@
 //! The opening of an owner bucket's epoch keys is scripted ([`SubstituteSigner::opening`]): the
 //! test says which keys the signer answers for a bucket, and from which chain, and x checks the
 //! answer as it checks every signer's ([`x_ports::signer::open_bucket_keys`]). [`StubKeyCheck`]
-//! is the key check of the substitute, a SHA-256 over the key's name and bytes, until
-//! `xs3-format` computes the real one (xs3-spec XS-54).
+//! stands in for the format of XS3 (`xs3-format`, which only the s3 router may depend on, X-5): it
+//! computes `key_check` as FORMAT.md §5 says (xs3-spec XS-54).
 
 use std::collections::BTreeMap;
 
 use async_trait::async_trait;
+use hkdf::Hkdf;
 use k256::ecdsa::signature::Signer as _;
 use k256::ecdsa::{Signature as EcdsaSignature, SigningKey};
 use sha2::{Digest, Sha256};
@@ -68,29 +69,43 @@ pub struct SubstituteSigner {
     openings: BTreeMap<BucketId, ScriptedOpening>,
 }
 
-/// The key check of the substitute: the SHA-256 of `x substitute key check`, the chain, the
-/// bucket, the epoch and the key, so a key is confirmed for its own place only. It stands in for
-/// the format of XS3, which computes `key_check` (XS-54).
+/// The key check of the substitute, as the format of XS3 computes it (FORMAT.md §3, §5):
+/// `HKDF-SHA256(K_e, "xs3/key-check/v1" ‖ D)` with an empty salt and 32 bytes out, where the
+/// domain `D` is `len(chain_id) ‖ chain_id ‖ u64(bucket_id) ‖ u64(epoch)`.
 #[derive(Debug, Clone, Copy, Default)]
 pub struct StubKeyCheck;
 
-impl StubKeyCheck {
-    /// The `key_check` of `key` at `id` on the chain `chain_id`.
-    pub fn of(chain_id: &str, id: DataKeyId, key: &[u8; 32]) -> [u8; 32] {
-        let mut hash = Sha256::new();
-        hash.update(b"x substitute key check");
-        hash.update(chain_id.as_bytes());
-        hash.update(id.bucket.get().to_be_bytes());
-        hash.update(id.epoch.get().to_be_bytes());
-        hash.update(key);
+/// The label of a key check (FORMAT.md §2).
+const KEY_CHECK_LABEL: &[u8] = b"xs3/key-check/v1";
 
-        hash.finalize().into()
+impl StubKeyCheck {
+    /// The `key_check` of `key` at `id` on the chain `chain_id`; `None` for a chain id that
+    /// FORMAT.md §3 forbids: 1 to 50 bytes, each from 0x21 to 0x7E.
+    pub fn of(chain_id: &str, id: DataKeyId, key: &[u8; 32]) -> Option<[u8; 32]> {
+        let bytes = chain_id.as_bytes();
+        if !(1..=50).contains(&bytes.len())
+            || !bytes.iter().all(|byte| (0x21..=0x7E).contains(byte))
+        {
+            return None;
+        }
+        let mut info = KEY_CHECK_LABEL.to_vec();
+        // A chain id is at most 50 bytes, so its length is one byte.
+        info.push(u8::try_from(bytes.len()).ok()?);
+        info.extend_from_slice(bytes);
+        info.extend_from_slice(&id.bucket.get().to_be_bytes());
+        info.extend_from_slice(&id.epoch.get().to_be_bytes());
+        let mut check = [0; 32];
+        Hkdf::<Sha256>::new(None, key)
+            .expand(&info, &mut check)
+            .ok()?;
+
+        Some(check)
     }
 }
 
 impl KeyCheck for StubKeyCheck {
     fn confirms(&self, chain_id: &str, id: DataKeyId, key: &DataKey, key_check: &[u8; 32]) -> bool {
-        Self::of(chain_id, id, key.as_bytes()) == *key_check
+        Self::of(chain_id, id, key.as_bytes()) == Some(*key_check)
     }
 }
 
@@ -258,7 +273,7 @@ impl Signer for SubstituteSigner {
         if let Some((record, id, key)) = current {
             // The chain of the key that opens, as the vault takes it (XV-54).
             let chain_id = &script.chain_id;
-            if StubKeyCheck::of(chain_id, id, key) != record.key_check {
+            if StubKeyCheck::of(chain_id, id, key) != Some(record.key_check) {
                 return Err(APPROVAL_INVALID.failure(format!(
                     "the key of epoch {} of the bucket {} is not the one its key check confirms",
                     id.epoch, opening.bucket

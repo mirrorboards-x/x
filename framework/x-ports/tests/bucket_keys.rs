@@ -31,7 +31,7 @@ fn linked(epoch: u64, previous_epoch: u64, key: [u8; 32]) -> EpochRecord {
 
     EpochRecord {
         epoch,
-        key_check: StubKeyCheck::of(CHAIN, id, &key),
+        key_check: StubKeyCheck::of(CHAIN, id, &key).expect("a valid chain id"),
         previous_epoch,
         previous: if previous_epoch == 0 {
             Vec::new()

@@ -3424,6 +3424,7 @@ dependencies = [
  "base64 0.22.1",
  "futures",
  "hex",
+ "hkdf 0.12.4",
  "k256",
  "pbjson-types",
  "prost",
