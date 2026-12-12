@@ -12,6 +12,7 @@
 //! | hosting account of `acme` | account 9, [`ExampleWorld::HOSTING_FUNDS`] uakt, funded as an organization funds it before it creates services (SV-9, ID-73); `globex` has an empty one |
 //! | `release` | the delegated key of `acme` that may create services (decision X-29): `alice` grants it `MsgCreateService` until revoked and an allowance of 5000000 uakt for its `MsgExec`, without a term; its account, created by the grant, holds nothing |
 //! | `acme` | identity 1, top level |
+//! | `xs3`, `bme` | no bucket, no swap; `uakt` at a dollar, the params of the genesis |
 //! | `acme:public` | service 1, kind `xmcp`, capabilities hash [`ExampleWorld::CAPABILITIES_HASH`] |
 //! | `globex` | identity 2, top level, of keys nobody holds here; offers `alice` its control key |
 
@@ -25,6 +26,7 @@ use x_core::{Delegation, Network};
 use x_ports::port_set::SimplePorts;
 
 use crate::aura::SubstituteAura;
+use crate::bme::SubstituteBme;
 use crate::chain_node::{NodeAccount, SubstituteNode};
 use crate::clock::SteeredClock;
 use crate::connection::SubstituteConnection;
@@ -32,12 +34,15 @@ use crate::files::SubstituteFiles;
 use crate::network::SubstituteNetwork;
 use crate::randomness::SeededRandomness;
 use crate::signer::{SubstituteSigner, substitute_public_key};
+use crate::xs3::SubstituteXs3;
 
 /// The substitute ports and the chain behind them, in the state of the examples.
 pub struct ExampleWorld {
     pub network: Rc<SubstituteNetwork>,
     pub node: Rc<SubstituteNode>,
     pub aura: SubstituteAura,
+    pub bme: SubstituteBme,
+    pub xs3: SubstituteXs3,
     pub clock: SteeredClock,
     pub files: SubstituteFiles,
     pub connection: SubstituteConnection,
@@ -98,6 +103,8 @@ impl ExampleWorld {
         );
 
         let aura = SubstituteAura::mount_on(&node);
+        let bme = SubstituteBme::mount_on(&node, &aura);
+        let xs3 = SubstituteXs3::mount_on(&node, &aura);
         aura.add_identity("acme", &alice, &alice);
         node.set_account(
             &x_ports::chain::identity::hosting_account(1),
@@ -130,6 +137,8 @@ impl ExampleWorld {
             network,
             node,
             aura,
+            bme,
+            xs3,
             clock,
             files,
             connection: SubstituteConnection::new(),

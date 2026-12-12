@@ -1,0 +1,1413 @@
+//! The `xs3` module of Aura on the substitute node, in memory, as stage Ł4a has it (xs3-spec,
+//! "Wiadomości" and "Zapytania", XS-5, XS-6, XS-54 to XS-59; `aura-node-modules/xs3`, the
+//! keeper on `main` after C7): the buckets of the identities of an organization, their keys and
+//! their deposits, with the keeper's checks in the keeper's order and with its codes. The messages
+//! are `MsgCreateBucket`, `MsgUpdateBucket`, `MsgDeleteBucket`, `MsgRotateBucketKey` and
+//! `MsgAddWrappedKeys`, and the queries `Bucket`, `BucketByAddress`, `BucketByRef`,
+//! `BucketByLease`, `Buckets`, `BucketsByIdentity`, `BucketsByOrganization`, `OrganizationFunds`,
+//! `Replicas`, `ReplicasByProvider`, `EpochKey`, `EpochKeys`, `WrappedKeys` and `Params`.
+//!
+//! What the module does that `x` sees:
+//!
+//! - a bucket is created by the hosting account of the organization of its identity (XS-59): the
+//!   message is `MsgHostingExec`'s, and the node runs it there ([`crate::hosting::Hosted`]) with
+//!   the hosting account as the signer. The deposit of the params leaves that account; the name
+//!   is unique in the organization, whichever identity of it asks; a platform bucket starts at
+//!   epoch 1, an owner bucket at epoch 0 with no key (XS-56); the `ref` is that of XS-68, from the
+//!   chain id, the bytes of the transaction and the identifier, so the same message in another
+//!   transaction makes another ref;
+//! - the manager is the identity of the bucket, found by its active key; the organization's key is
+//!   the active key of its top-level identity (XS-55): an owner rotation and the wrapped keys are
+//!   signed by it, and ID-67 keeps them out of `x/authz` (the ante handler of the node, which
+//!   reads the message's `owner_key`, `is_outside_authz`);
+//! - a bucket is stale when its `control_epoch` is not the counter of its organization now
+//!   (XS-57); the node refuses the `IDENTITY` takeover that raises the counter, so a test
+//!   raises it ([`SubstituteAura::set_control_epoch`]);
+//! - a bucket with no replica is destroyed at once by `MsgDeleteBucket` (XS-10): its deposit goes
+//!   back to the hosting account, its name is free, and it is queued for the cleanup; the end of
+//!   the block removes its epoch records and its wrapped keys, at most 100 records a block in the
+//!   order of the queue (`cleanUp`), so a bucket with more keys than that keeps the rest for the
+//!   blocks after; the tombstone stays for the queries by identifier, ref and identity;
+//! - an identity holds what a bucket that is not a tombstone is (ID-35): `MsgDeleteIdentity`
+//!   refuses it with `ErrIdentityHoldsObjects`.
+//!
+//! The substitute answers the module's non-nullable fields as the chain writes them: present and
+//! empty (`retention`, `primary`, `leader`, `deposit`, the key records, the wrapped keys of an
+//! owner bucket before its first key, `{epoch: 0, wrapped_keys: []}`).
+//!
+//! Not modelled, and left to later steps of the stage: replicas and everything about them
+//! (`MsgDeclareReplica`, `MsgSetReplicaMode`, `MsgConfirmReplica`, `MsgSuspendReplica`,
+//! `MsgRemoveReplica`, a lease, a leader, a term, the read-only state, the retention queue, the
+//! reserves, the grace period): no bucket has a replica, so `Replicas` and `ReplicasByProvider`
+//! answer none, `BucketByLease` is `replica not found`, a `primary` of `MsgUpdateBucket` is no
+//! replica of the bucket, and a deleted bucket is destroyed on the spot; `MsgUpdateParams`, which
+//! the governance module sends (a test sets the params, [`SubstituteXs3::set_params`]); the
+//! events; the identifier limit of 2^64 - 1; the counters 0x0B, 0x0D and 0x0F of the store, which
+//! the substitute reads from the buckets themselves.
+
+use std::cell::RefCell;
+use std::collections::{BTreeMap, BTreeSet};
+use std::rc::Rc;
+
+use aura_chain_sdk::aura::identity::v1::{Custody, IdentityStatus};
+use aura_chain_sdk::aura::xs3::v1::{
+    Bucket, BucketEntry, BucketFunds, EpochKey, ExpiryRule, LeaseId, MsgAddWrappedKeys,
+    MsgAddWrappedKeysResponse, MsgCreateBucket, MsgCreateBucketResponse, MsgDeleteBucket,
+    MsgDeleteBucketResponse, MsgRotateBucketKey, MsgRotateBucketKeyResponse, MsgUpdateBucket,
+    MsgUpdateBucketResponse, OwnerEpochKey, Params, QueryBucketByAddressResponse,
+    QueryBucketByLeaseResponse, QueryBucketByRefResponse, QueryBucketResponse,
+    QueryBucketsByIdentityResponse, QueryBucketsByOrganizationResponse, QueryBucketsResponse,
+    QueryEpochKeyResponse, QueryEpochKeysResponse, QueryOrganizationFundsResponse,
+    QueryParamsResponse, QueryReplicasByProviderResponse, QueryReplicasResponse,
+    QueryWrappedKeysResponse, Retention, WrappedKey, WrappedKeys,
+};
+use aura_chain_sdk::cosmos::base::v1beta1::Coin as ChainCoin;
+use pbjson_types::Duration;
+use sha2::{Digest, Sha256};
+use x_core::Address;
+use x_ports::chain::identity::{hosting_account, is_label, is_top_level_name};
+use x_ports::chain::xs3 as chain;
+use x_ports::chain::xs3::address::{MAX_ADDRESS_LENGTH, REF_LENGTH};
+
+use crate::aura::{DENOM, IDENTITY_DISABLED, IDENTITY_NOT_FOUND, Registry, SubstituteAura};
+use crate::chain_node::{
+    Bank, GrpcCode, NodeError, NodeRefusal, PLAIN_ERROR, RestoreState, SDK_INVALID_ADDRESS,
+    SDK_INVALID_REQUEST, SubstituteNode, page_of,
+};
+use crate::hosting::mount_message;
+
+/// An error of the `xs3` module, with the gRPC code `errors.go` registers it with.
+const fn error(registered: x_ports::chain::RegisteredError, grpc: GrpcCode) -> NodeError {
+    NodeError { registered, grpc }
+}
+
+pub const BUCKET_NOT_FOUND: NodeError = error(chain::BUCKET_NOT_FOUND, GrpcCode::NotFound);
+pub const BUCKET_NAME_TAKEN: NodeError = error(chain::BUCKET_NAME_TAKEN, GrpcCode::AlreadyExists);
+pub const INVALID_BUCKET: NodeError = error(chain::INVALID_BUCKET, GrpcCode::InvalidArgument);
+pub const ADDRESS_TOO_LONG: NodeError = error(chain::ADDRESS_TOO_LONG, GrpcCode::InvalidArgument);
+pub const BUCKET_DESTROYED: NodeError =
+    error(chain::BUCKET_DESTROYED, GrpcCode::FailedPrecondition);
+pub const REPLICA_NOT_FOUND: NodeError = error(chain::REPLICA_NOT_FOUND, GrpcCode::NotFound);
+pub const EPOCH_MISMATCH: NodeError = error(chain::EPOCH_MISMATCH, GrpcCode::FailedPrecondition);
+pub const NOT_ALLOWED: NodeError = error(chain::NOT_ALLOWED, GrpcCode::PermissionDenied);
+pub const INVALID_OWNER_KEY: NodeError = error(chain::INVALID_OWNER_KEY, GrpcCode::InvalidArgument);
+pub const TOO_MANY_RECIPIENTS: NodeError =
+    error(chain::TOO_MANY_RECIPIENTS, GrpcCode::ResourceExhausted);
+pub const CUSTODY_MISMATCH: NodeError =
+    error(chain::CUSTODY_MISMATCH, GrpcCode::FailedPrecondition);
+pub const BUCKET_STALE: NodeError = error(chain::BUCKET_STALE, GrpcCode::FailedPrecondition);
+pub const BUCKET_REF_TAKEN: NodeError = error(chain::BUCKET_REF_TAKEN, GrpcCode::AlreadyExists);
+pub const EPOCH_KEY_NOT_FOUND: NodeError = error(chain::EPOCH_KEY_NOT_FOUND, GrpcCode::NotFound);
+
+/// The limits of `buckets.go` and `ownerkeys.go` of the SDK.
+const MAX_NONCURRENT_VERSIONS: u32 = 10_000;
+const MAX_NONCURRENT_DAYS: u32 = 3650;
+const MAX_PREFIXES: usize = 16;
+const MAX_PREFIX_LENGTH: usize = 1024;
+const MIN_EXPIRY_DAYS: u32 = 1;
+const MAX_EXPIRY_DAYS: u32 = 3650;
+const MIN_COPIES: u32 = 1;
+const MAX_COPIES: u32 = 2;
+const KEY_CHECK_SIZE: usize = 32;
+const PREVIOUS_SIZE: usize = 72;
+const WRAPPED_KEY_ENC_SIZE: usize = 32;
+const WRAPPED_KEY_CIPHERTEXT_SIZE: usize = 48;
+const WRAPPED_KEY_TAG_SIZE: usize = 16;
+/// `MaxMaxRecipients`: the most `max_recipients` may be, and the most wrapped keys one message
+/// carries.
+const MAX_MAX_RECIPIENTS: usize = 1024;
+
+/// The prefix of a ref: the letter `b`.
+const REF_PREFIX: char = 'b';
+/// The domain of the hash a ref comes from (`refDomain`).
+const REF_DOMAIN: &[u8] = b"aura/xs3/bucket-ref/v1";
+
+/// The params of the genesis the localnet starts with, `DefaultParams` of the SDK: a deposit of
+/// 1 AKT, a grace period of 30 days, 432000 blocks of grace reserve, 256 recipients.
+pub fn default_params() -> Params {
+    Params {
+        bucket_deposit: Some(ChainCoin {
+            denom: DENOM.to_owned(),
+            amount: "1000000".to_owned(),
+        }),
+        grace_period: Some(Duration {
+            seconds: 30 * 24 * 60 * 60,
+            nanos: 0,
+        }),
+        grace_reserve_blocks: 432_000,
+        max_recipients: 256,
+    }
+}
+
+/// The ref of the bucket `bucket_id` created by the transaction `tx_bytes` on `chain_id`
+/// (`BucketRef` of the SDK, XS-68): the letter `b` and the first 24 characters of the lowercase
+/// base32 of a SHA-256 over the domain, the length and the text of the chain id, the SHA-256 of
+/// the transaction and the identifier.
+pub fn bucket_ref(chain_id: &str, tx_bytes: &[u8], bucket_id: u64) -> String {
+    const ALPHABET: &[u8; 32] = b"abcdefghijklmnopqrstuvwxyz234567";
+    assert!(
+        chain_id.len() <= 255,
+        "a chain id of {} bytes",
+        chain_id.len()
+    );
+
+    let mut hash = Sha256::new();
+    hash.update(REF_DOMAIN);
+    hash.update([(chain_id.len() & 0xff) as u8]);
+    hash.update(chain_id.as_bytes());
+    hash.update(Sha256::digest(tx_bytes));
+    hash.update(bucket_id.to_be_bytes());
+    let digest = hash.finalize();
+
+    let mut encoded = String::new();
+    let (mut buffer, mut bits) = (0u32, 0u32);
+    for byte in digest {
+        buffer = (buffer << 8) | u32::from(byte);
+        bits += 8;
+        while bits >= 5 {
+            bits -= 5;
+            encoded.push(char::from(ALPHABET[((buffer >> bits) & 31) as usize]));
+        }
+    }
+
+    format!("{REF_PREFIX}{}", &encoded[..REF_LENGTH - 1])
+}
+
+/// The state of the module.
+#[derive(Clone)]
+struct State {
+    params: Params,
+    /// The identifier the next bucket gets.
+    next_id: u64,
+    buckets: BTreeMap<u64, Bucket>,
+    /// The names of the buckets that are not tombstones, by organization (`0x03`).
+    names: BTreeMap<(u64, String), u64>,
+    refs: BTreeMap<String, u64>,
+    epoch_keys: BTreeMap<(u64, u64), EpochKey>,
+    wrapped_keys: BTreeMap<u64, WrappedKeys>,
+    /// The buckets of an identity, tombstones included (`0x10`).
+    by_identity: BTreeSet<(u64, u64)>,
+    /// The destroyed buckets whose keys the `EndBlocker` has still to remove (`0x0A`).
+    cleanup: BTreeSet<u64>,
+}
+
+impl State {
+    fn new() -> Self {
+        Self {
+            params: default_params(),
+            next_id: 1,
+            buckets: BTreeMap::new(),
+            names: BTreeMap::new(),
+            refs: BTreeMap::new(),
+            epoch_keys: BTreeMap::new(),
+            wrapped_keys: BTreeMap::new(),
+            by_identity: BTreeSet::new(),
+            cleanup: BTreeSet::new(),
+        }
+    }
+}
+
+/// The module with what it reads of the identities.
+#[derive(Clone)]
+struct Module {
+    state: Rc<RefCell<State>>,
+    registry: Rc<RefCell<Registry>>,
+}
+
+/// The `xs3` module, mounted on one node.
+#[derive(Clone)]
+pub struct SubstituteXs3 {
+    module: Module,
+}
+
+impl SubstituteXs3 {
+    /// The module with no bucket, answering on `node`, reading the identities of `aura`. Its
+    /// `MsgCreateBucket` runs inside a `MsgHostingExec` as well, and an identity with a bucket is
+    /// not deleted.
+    pub fn mount_on(node: &SubstituteNode, aura: &SubstituteAura) -> Self {
+        let xs3 = Self {
+            module: Module {
+                state: Rc::new(RefCell::new(State::new())),
+                registry: aura.registry(),
+            },
+        };
+
+        let state = xs3.module.state.clone();
+        node.keep_module_state(move || -> RestoreState {
+            let saved = state.borrow().clone();
+            let state = state.clone();
+
+            Box::new(move || *state.borrow_mut() = saved)
+        });
+        let state = xs3.module.state.clone();
+        node.on_end_block(move |_height, _bank| clean_up(&mut state.borrow_mut(), 100));
+        xs3.mount_queries(node);
+        xs3.mount_messages(node, aura);
+
+        let state = xs3.module.state.clone();
+        aura.add_holder(move |identity_id, control_epoch| {
+            state.borrow().buckets.values().any(|bucket| {
+                bucket.identity_id == identity_id
+                    && !bucket.destroyed
+                    && bucket.control_epoch == control_epoch
+            })
+        });
+
+        xs3
+    }
+
+    /// Sets the params, as a governance proposal's `MsgUpdateParams` does.
+    ///
+    /// # Panics
+    ///
+    /// When the params are none of the module's (`Params.Validate`).
+    pub fn set_params(&self, params: Params) {
+        if let Err(refusal) = validate_params(&params) {
+            panic!("params that the module refuses: {}", refusal.text());
+        }
+        self.module.state.borrow_mut().params = params;
+    }
+
+    /// The bucket `id`, a tombstone included.
+    pub fn bucket(&self, id: u64) -> Option<Bucket> {
+        self.module.state.borrow().buckets.get(&id).cloned()
+    }
+
+    fn mount_queries(&self, node: &SubstituteNode) {
+        let module = self.module.clone();
+        node.answer_query(chain::PARAMS, move |_request| {
+            Ok(QueryParamsResponse {
+                params: Some(module.state.borrow().params.clone()),
+            })
+        });
+
+        let module = self.module.clone();
+        node.answer_query(chain::BUCKET, move |request| {
+            let bucket = module.bucket(request.bucket_id)?;
+            let stale = module.is_stale(&bucket);
+
+            Ok(QueryBucketResponse {
+                bucket: Some(bucket),
+                stale,
+            })
+        });
+
+        // The address resolves the name of the organization through the identity module. A name
+        // of no organization and a name of no bucket are the same `bucket not found`.
+        let module = self.module.clone();
+        node.answer_query(chain::BUCKET_BY_ADDRESS, move |request| {
+            let (name, organization_name) = split_address(&request.address)?;
+            let not_found = || BUCKET_NOT_FOUND.wrap(format!("address {}", request.address));
+            let organization_id = module
+                .registry
+                .borrow()
+                .identity_by_name(organization_name)
+                .map(|organization| organization.id)
+                .ok_or_else(not_found)?;
+            let id = module
+                .state
+                .borrow()
+                .names
+                .get(&(organization_id, name.to_owned()))
+                .copied()
+                .ok_or_else(not_found)?;
+            let bucket = module.bucket(id)?;
+            let stale = module.is_stale(&bucket);
+
+            Ok(QueryBucketByAddressResponse {
+                bucket: Some(bucket),
+                stale,
+            })
+        });
+
+        let module = self.module.clone();
+        node.answer_query(chain::BUCKET_BY_REF, move |request| {
+            validate_ref(&request.r#ref)?;
+            let id = module
+                .state
+                .borrow()
+                .refs
+                .get(&request.r#ref)
+                .copied()
+                .ok_or_else(|| BUCKET_NOT_FOUND.wrap(format!("ref {}", request.r#ref)))?;
+            let bucket = module.bucket(id)?;
+            let stale = module.is_stale(&bucket);
+
+            Ok(QueryBucketByRefResponse {
+                bucket: Some(bucket),
+                stale,
+            })
+        });
+
+        // No bucket has a replica yet, so no lease is one.
+        node.answer_query(chain::BUCKET_BY_LEASE, move |request| {
+            let lease = request.lease.unwrap_or_default();
+            validate_lease(&lease)?;
+
+            Err::<QueryBucketByLeaseResponse, _>(
+                REPLICA_NOT_FOUND.wrap(format!("lease {}", lease_path(&lease))),
+            )
+        });
+
+        let module = self.module.clone();
+        node.answer_query(chain::BUCKETS, move |request| {
+            let entries = module.entries(|_| true);
+            let (entries, page) = page_of(&entries, request.pagination.as_ref())?;
+
+            Ok(QueryBucketsResponse {
+                entries,
+                pagination: Some(page),
+            })
+        });
+
+        let module = self.module.clone();
+        node.answer_query(chain::BUCKETS_BY_IDENTITY, move |request| {
+            let entries = module.entries(|bucket| bucket.identity_id == request.identity_id);
+            let (entries, page) = page_of(&entries, request.pagination.as_ref())?;
+
+            Ok(QueryBucketsByIdentityResponse {
+                entries,
+                pagination: Some(page),
+            })
+        });
+
+        // The index of the names holds exactly the buckets that are not tombstones, and walks
+        // them by name.
+        let module = self.module.clone();
+        node.answer_query(chain::BUCKETS_BY_ORGANIZATION, move |request| {
+            let state = module.state.borrow();
+            let ids: Vec<u64> = state
+                .names
+                .range((request.organization_id, String::new())..)
+                .take_while(|((organization_id, _), _)| *organization_id == request.organization_id)
+                .map(|(_, id)| *id)
+                .collect();
+            drop(state);
+            let entries: Vec<BucketEntry> = ids
+                .into_iter()
+                .filter_map(|id| module.state.borrow().buckets.get(&id).cloned())
+                .map(|bucket| module.entry(bucket))
+                .collect();
+            let (entries, page) = page_of(&entries, request.pagination.as_ref())?;
+
+            Ok(QueryBucketsByOrganizationResponse {
+                entries,
+                pagination: Some(page),
+            })
+        });
+
+        let module = self.module.clone();
+        node.answer_query(chain::ORGANIZATION_FUNDS, move |request| {
+            let funds = module.funds(request.organization_id)?;
+
+            Ok(QueryOrganizationFundsResponse { funds: Some(funds) })
+        });
+
+        let module = self.module.clone();
+        node.answer_query(chain::EPOCH_KEY, move |request| {
+            module.owner_bucket(request.bucket_id)?;
+            let record = module
+                .state
+                .borrow()
+                .epoch_keys
+                .get(&(request.bucket_id, request.epoch))
+                .cloned()
+                .ok_or_else(|| {
+                    EPOCH_KEY_NOT_FOUND.wrap(format!(
+                        "epoch {} of bucket {}",
+                        request.epoch, request.bucket_id
+                    ))
+                })?;
+
+            Ok(QueryEpochKeyResponse {
+                epoch_key: Some(record),
+            })
+        });
+
+        let module = self.module.clone();
+        node.answer_query(chain::EPOCH_KEYS, move |request| {
+            module.owner_bucket(request.bucket_id)?;
+            let records: Vec<EpochKey> = module
+                .state
+                .borrow()
+                .epoch_keys
+                .range((request.bucket_id, 0)..=(request.bucket_id, u64::MAX))
+                .map(|(_, record)| record.clone())
+                .collect();
+            let (epoch_keys, page) = page_of(&records, request.pagination.as_ref())?;
+
+            Ok(QueryEpochKeysResponse {
+                epoch_keys,
+                pagination: Some(page),
+            })
+        });
+
+        // Before the first key the answer is `{epoch: 0, wrapped_keys: []}`, never null.
+        let module = self.module.clone();
+        node.answer_query(chain::WRAPPED_KEYS, move |request| {
+            module.owner_bucket(request.bucket_id)?;
+            let keys = module
+                .state
+                .borrow()
+                .wrapped_keys
+                .get(&request.bucket_id)
+                .cloned()
+                .unwrap_or_default();
+
+            Ok(QueryWrappedKeysResponse {
+                wrapped_keys: Some(keys),
+            })
+        });
+
+        // A bucket that exists, a tombstone included, has no replica yet.
+        let module = self.module.clone();
+        node.answer_query(chain::REPLICAS, move |request| {
+            module.bucket(request.bucket_id)?;
+
+            Ok(QueryReplicasResponse::default())
+        });
+
+        node.answer_query(chain::REPLICAS_BY_PROVIDER, move |request| {
+            Address::parse(&request.provider)
+                .map_err(|reason| PLAIN_ERROR.wrap(format!("provider: {reason}")))?;
+
+            Ok(QueryReplicasByProviderResponse {
+                replicas: Vec::new(),
+                pagination: Some(page_of::<()>(&[], None)?.1),
+            })
+        });
+    }
+
+    fn mount_messages(&self, node: &SubstituteNode, aura: &SubstituteAura) {
+        let module = &self.module;
+        // The message of the hosting account, `MsgCreateBucket` here, and `MsgDeclareReplica` with
+        // the replicas (XS-59, ID-74): the account signs nothing itself, so only
+        // `MsgHostingExec` reaches it.
+        mount_message(
+            node,
+            Some(aura.hosted()),
+            module,
+            |message: &MsgCreateBucket| message.signer.clone(),
+            validate_create_bucket,
+            Module::create_bucket,
+        );
+        mount_message(
+            node,
+            None,
+            module,
+            |message: &MsgUpdateBucket| message.signer.clone(),
+            validate_update_bucket,
+            Module::update_bucket,
+        );
+        mount_message(
+            node,
+            None,
+            module,
+            |message: &MsgDeleteBucket| message.signer.clone(),
+            |message| validate_signer(&message.signer),
+            Module::delete_bucket,
+        );
+        mount_message(
+            node,
+            None,
+            module,
+            |message: &MsgRotateBucketKey| message.signer.clone(),
+            validate_rotate_bucket_key,
+            Module::rotate_bucket_key,
+        );
+        mount_message(
+            node,
+            None,
+            module,
+            |message: &MsgAddWrappedKeys| message.signer.clone(),
+            validate_add_wrapped_keys,
+            Module::add_wrapped_keys,
+        );
+    }
+}
+
+impl Module {
+    /// The bucket `id`, a tombstone included, or `ErrBucketNotFound` (`Bucket`).
+    fn bucket(&self, id: u64) -> Result<Bucket, NodeRefusal> {
+        self.state
+            .borrow()
+            .buckets
+            .get(&id)
+            .cloned()
+            .ok_or_else(|| BUCKET_NOT_FOUND.wrap(format!("bucket {id}")))
+    }
+
+    /// Whether `bucket` belongs to the seller of its organization after a takeover in the
+    /// `IDENTITY` mode: its `control_epoch` is not the counter of the organization now (XS-57).
+    fn is_stale(&self, bucket: &Bucket) -> bool {
+        let registry = self.registry.borrow();
+
+        registry
+            .identity_by_id(bucket.identity_id)
+            .is_none_or(|identity| registry.control_epoch_of(identity) != bucket.control_epoch)
+    }
+
+    fn entry(&self, bucket: Bucket) -> BucketEntry {
+        let stale = self.is_stale(&bucket);
+
+        BucketEntry {
+            bucket: Some(bucket),
+            stale,
+        }
+    }
+
+    /// The entries of the buckets `wanted` says, in the order of the identifiers.
+    fn entries(&self, wanted: impl Fn(&Bucket) -> bool) -> Vec<BucketEntry> {
+        let buckets: Vec<Bucket> = self
+            .state
+            .borrow()
+            .buckets
+            .values()
+            .filter(|bucket| wanted(bucket))
+            .cloned()
+            .collect();
+
+        buckets
+            .into_iter()
+            .map(|bucket| self.entry(bucket))
+            .collect()
+    }
+
+    /// The deposits of the buckets of the organization `organization_id` that are not tombstones,
+    /// under its counter now (`OrganizationFunds`): `ErrIdentityNotFound` for an identity that
+    /// does not exist. The reserves of replicas are none.
+    fn funds(&self, organization_id: u64) -> Result<BucketFunds, NodeRefusal> {
+        let registry = self.registry.borrow();
+        let identity = registry
+            .identity_by_id(organization_id)
+            .ok_or_else(|| IDENTITY_NOT_FOUND.wrap(format!("identity {organization_id}")))?;
+        let epoch = registry.control_epoch_of(identity);
+
+        let mut deposits: BTreeMap<String, u128> = BTreeMap::new();
+        for bucket in self.state.borrow().buckets.values() {
+            let in_organization = registry
+                .identity_by_id(bucket.identity_id)
+                .and_then(|owner| registry.organization_of(owner))
+                .is_some_and(|organization| organization.id == organization_id);
+            if !in_organization || bucket.destroyed || bucket.control_epoch != epoch {
+                continue;
+            }
+            if let Some(deposit) = &bucket.deposit {
+                let amount = deposit.amount.parse::<u128>().unwrap_or(0);
+                if amount > 0 {
+                    *deposits.entry(deposit.denom.clone()).or_default() += amount;
+                }
+            }
+        }
+
+        Ok(BucketFunds {
+            deposits: deposits
+                .into_iter()
+                .map(|(denom, amount)| ChainCoin {
+                    denom,
+                    amount: amount.to_string(),
+                })
+                .collect(),
+            reserves: Vec::new(),
+        })
+    }
+
+    /// The bucket `id` for a query of keys: it exists, a tombstone included, and has custody
+    /// `owner`, otherwise `ErrCustodyMismatch` (`checkOwnerBucket`, XS-54).
+    fn owner_bucket(&self, id: u64) -> Result<Bucket, NodeRefusal> {
+        let bucket = self.bucket(id)?;
+        if bucket.custody != Custody::Owner as i32 {
+            return Err(CUSTODY_MISMATCH.wrap(format!(
+                "bucket {id} has custody {}",
+                custody_name(bucket.custody)
+            )));
+        }
+
+        Ok(bucket)
+    }
+
+    /// The condition "bucket exists" of the spec (XS-57, `existingBucket`): the record is there,
+    /// it is not a tombstone and its `control_epoch` is the counter of its organization.
+    fn existing_bucket(&self, id: u64) -> Result<Bucket, NodeRefusal> {
+        let bucket = self.bucket(id)?;
+        if bucket.destroyed {
+            return Err(BUCKET_DESTROYED.wrap(format!("bucket {id}")));
+        }
+        if self.is_stale(&bucket) {
+            return Err(BUCKET_STALE.wrap(format!("bucket {id}")));
+        }
+
+        Ok(bucket)
+    }
+
+    /// The condition "the signer is the manager": the signer is the active key of an enabled
+    /// identity (the identity module's errors, unwrapped) and it is the bucket's (`ErrNotAllowed`).
+    fn check_manager(&self, bucket: &Bucket, signer: &Address) -> Result<(), NodeRefusal> {
+        let registry = self.registry.borrow();
+        let identity = registry.identity_by_active_key(signer.as_str())?;
+        if identity.id != bucket.identity_id {
+            return Err(NOT_ALLOWED.wrap(format!("{signer} does not manage bucket {}", bucket.id)));
+        }
+
+        Ok(())
+    }
+
+    /// The condition "the signer is the key of the organization": the active key of the top-level
+    /// identity of the bucket's namespace (`ErrNotAllowed`, XS-55).
+    fn check_organization_key(&self, bucket: &Bucket, signer: &Address) -> Result<(), NodeRefusal> {
+        let registry = self.registry.borrow();
+        let organization = registry
+            .identity_by_id(bucket.identity_id)
+            .and_then(|identity| registry.organization_of(identity))
+            .ok_or_else(|| IDENTITY_NOT_FOUND.wrap(format!("identity {}", bucket.identity_id)))?;
+        if organization.active_key.is_empty() || organization.active_key != signer.as_str() {
+            return Err(NOT_ALLOWED.wrap(format!(
+                "{signer} is not the active key of the organization of bucket {}",
+                bucket.id
+            )));
+        }
+
+        Ok(())
+    }
+
+    /// `CreateBucket`: a bucket of an identity of the organization of the hosting account that
+    /// signs, which pays the deposit (XS-5, XS-6, XS-30, XS-56, XS-59).
+    fn create_bucket(
+        &self,
+        signer: &Address,
+        bank: &Bank<'_>,
+        message: MsgCreateBucket,
+    ) -> Result<MsgCreateBucketResponse, NodeRefusal> {
+        let registry = self.registry.borrow();
+        let identity = registry
+            .identity_by_id(message.identity_id)
+            .ok_or_else(|| IDENTITY_NOT_FOUND.wrap(format!("identity {}", message.identity_id)))?;
+        match identity.status {
+            status if status == IdentityStatus::Deleted as i32 => {
+                return Err(
+                    IDENTITY_NOT_FOUND.wrap(format!("identity {} is a tombstone", identity.id))
+                );
+            }
+            status if status == IdentityStatus::Disabled as i32 => {
+                return Err(IDENTITY_DISABLED.wrap(format!("identity {}", identity.id)));
+            }
+            _ => {}
+        }
+
+        let organization = registry
+            .organization_of(identity)
+            .ok_or_else(|| IDENTITY_NOT_FOUND.wrap(format!("identity {}", identity.owner_id)))?;
+        let hosting = hosting_account(organization.id);
+        if signer != &hosting {
+            return Err(NOT_ALLOWED.wrap(format!(
+                "{signer} is not the hosting account of organization {}",
+                organization.id
+            )));
+        }
+
+        let address = format!("{}.{}", message.name, organization.name);
+        if address.len() > MAX_ADDRESS_LENGTH {
+            return Err(ADDRESS_TOO_LONG.wrap(format!(
+                "{address} has {} characters; S3 allows {MAX_ADDRESS_LENGTH}",
+                address.len()
+            )));
+        }
+
+        let mut state = self.state.borrow_mut();
+        if state
+            .names
+            .contains_key(&(organization.id, message.name.clone()))
+        {
+            return Err(BUCKET_NAME_TAKEN.wrap(format!(
+                "{} in organization {}",
+                message.name, organization.id
+            )));
+        }
+
+        let id = state.next_id;
+        if id == u64::MAX {
+            return Err(SDK_INVALID_REQUEST.wrap(format!("identifiers are exhausted at {id}")));
+        }
+
+        let deposit = state.params.bucket_deposit.clone().unwrap_or_default();
+        let amount = deposit.amount.parse::<u128>().unwrap_or(0);
+        if amount > 0 {
+            bank.take(&hosting, &deposit.denom, amount)?;
+        }
+
+        // The ref comes after the deposit, as in the spec: a message that cannot pay reports the
+        // bank's error first.
+        let control_epoch = registry.control_epoch_of(identity);
+        let r#ref = bucket_ref(&bank.chain_id(), &bank.tx_bytes(), id);
+        if state.refs.contains_key(&r#ref) {
+            return Err(BUCKET_REF_TAKEN.wrap(r#ref));
+        }
+
+        let custody = message.custody;
+        let bucket = Bucket {
+            id,
+            r#ref: r#ref.clone(),
+            identity_id: identity.id,
+            name: message.name.clone(),
+            custody,
+            require_tee: message.require_tee.unwrap_or_default(),
+            control_epoch,
+            retention: Some(message.retention.unwrap_or_default()),
+            min_copies: message.min_copies,
+            append_only_prefixes: message.append_only_prefixes,
+            expiry: message.expiry,
+            notification_prefixes: message.notification_prefixes,
+            // A platform bucket starts at epoch 1; an owner bucket has no key until its first
+            // rotation (XS-56).
+            epoch: u64::from(custody == Custody::Platform as i32),
+            primary: Some(LeaseId::default()),
+            leader: Some(LeaseId::default()),
+            deposit: Some(deposit),
+            ..Default::default()
+        };
+
+        state.next_id = id + 1;
+        state
+            .names
+            .insert((organization.id, bucket.name.clone()), id);
+        state.refs.insert(r#ref, id);
+        state.by_identity.insert((bucket.identity_id, id));
+        state.buckets.insert(id, bucket);
+
+        Ok(MsgCreateBucketResponse { bucket_id: id })
+    }
+
+    /// `UpdateBucket`: the settings the manager may replace (XS-6, XS-36, XS-75, XS-79, XS-81,
+    /// XS-84). A `primary` names a replica of the bucket, and the substitute has none.
+    fn update_bucket(
+        &self,
+        signer: &Address,
+        _bank: &Bank<'_>,
+        message: MsgUpdateBucket,
+    ) -> Result<MsgUpdateBucketResponse, NodeRefusal> {
+        let mut bucket = self.existing_bucket(message.bucket_id)?;
+        self.check_manager(&bucket, signer)?;
+
+        let primary = message.primary.unwrap_or_default();
+        if primary != LeaseId::default() {
+            return Err(REPLICA_NOT_FOUND.wrap(format!(
+                "primary {} is no replica of bucket {}",
+                lease_path(&primary),
+                bucket.id
+            )));
+        }
+
+        // `min_copies` changes freely while the bucket has no leader (term 0, not read-only).
+        bucket.primary = Some(LeaseId::default());
+        bucket.retention = Some(message.retention.unwrap_or_default());
+        bucket.min_copies = message.min_copies;
+        bucket.append_only_prefixes = message.append_only_prefixes;
+        bucket.expiry = message.expiry;
+        bucket.notification_prefixes = message.notification_prefixes;
+        self.state.borrow_mut().buckets.insert(bucket.id, bucket);
+
+        Ok(MsgUpdateBucketResponse {})
+    }
+
+    /// `DeleteBucket` (XS-10, XS-57): a bucket with no replica with data is destroyed at once, so
+    /// its deposit goes back to the hosting account of its organization, its name is free and its
+    /// keys are cleaned up (`destroyBucket`, and the `EndBlocker`'s step 4, which the same block
+    /// runs).
+    fn delete_bucket(
+        &self,
+        signer: &Address,
+        bank: &Bank<'_>,
+        message: MsgDeleteBucket,
+    ) -> Result<MsgDeleteBucketResponse, NodeRefusal> {
+        let mut bucket = self.existing_bucket(message.bucket_id)?;
+        self.check_manager(&bucket, signer)?;
+
+        let registry = self.registry.borrow();
+        let organization = registry
+            .identity_by_id(bucket.identity_id)
+            .and_then(|identity| registry.organization_of(identity))
+            .ok_or_else(|| IDENTITY_NOT_FOUND.wrap(format!("identity {}", bucket.identity_id)))?;
+        // The bucket is not stale, so the refund goes to the hosting account, not to the refund
+        // address of a seller.
+        let refund = hosting_account(organization.id);
+        let organization_id = organization.id;
+        drop(registry);
+
+        if let Some(deposit) = &bucket.deposit {
+            let amount = deposit.amount.parse::<u128>().unwrap_or(0);
+            if amount > 0 {
+                bank.pay(refund.as_str(), &deposit.denom, amount);
+            }
+        }
+
+        bucket.destroyed = true;
+        bucket.deleted = true;
+        bucket.leader = Some(LeaseId::default());
+        bucket.primary = Some(LeaseId::default());
+        let mut state = self.state.borrow_mut();
+        state.names.remove(&(organization_id, bucket.name.clone()));
+        state.cleanup.insert(bucket.id);
+        state.buckets.insert(bucket.id, bucket);
+
+        Ok(MsgDeleteBucketResponse {})
+    }
+
+    /// `RotateBucketKey` (XS-31, XS-54, XS-55, XS-56): with custody `platform` the manager rotates
+    /// and nothing else changes; with custody `owner` the key of the organization rotates, the
+    /// record of the new epoch is stored and the wrapped keys of the old epoch are replaced.
+    fn rotate_bucket_key(
+        &self,
+        signer: &Address,
+        _bank: &Bank<'_>,
+        message: MsgRotateBucketKey,
+    ) -> Result<MsgRotateBucketKeyResponse, NodeRefusal> {
+        let max_recipients = self.state.borrow().params.max_recipients as usize;
+        if let Some(key) = &message.owner_key
+            && key.wrapped_keys.len() > max_recipients
+        {
+            return Err(INVALID_OWNER_KEY.wrap(format!(
+                "{} wrapped keys, max_recipients is {max_recipients}",
+                key.wrapped_keys.len()
+            )));
+        }
+
+        let mut bucket = self.existing_bucket(message.bucket_id)?;
+        let owner = bucket.custody == Custody::Owner as i32;
+        if owner != message.owner_key.is_some() {
+            return Err(CUSTODY_MISMATCH.wrap(format!(
+                "bucket {} has custody {} and the message {} an owner_key",
+                bucket.id,
+                custody_name(bucket.custody),
+                if message.owner_key.is_some() {
+                    "has"
+                } else {
+                    "lacks"
+                }
+            )));
+        }
+
+        if let (true, Some(key)) = (owner, &message.owner_key) {
+            check_previous(&bucket, key)?;
+            self.check_organization_key(&bucket, signer)?;
+        } else {
+            self.check_manager(&bucket, signer)?;
+        }
+
+        if message.expected_epoch != bucket.epoch || bucket.epoch == u64::MAX {
+            return Err(EPOCH_MISMATCH.wrap(format!(
+                "bucket {} has epoch {}, the message expects {}",
+                bucket.id, bucket.epoch, message.expected_epoch
+            )));
+        }
+
+        bucket.epoch += 1;
+        let mut state = self.state.borrow_mut();
+        if let Some(key) = message.owner_key {
+            state.epoch_keys.insert(
+                (bucket.id, bucket.epoch),
+                EpochKey {
+                    epoch: bucket.epoch,
+                    key_check: key.key_check,
+                    previous: key.previous,
+                    previous_epoch: key.previous_epoch,
+                },
+            );
+            state.wrapped_keys.insert(
+                bucket.id,
+                WrappedKeys {
+                    epoch: bucket.epoch,
+                    wrapped_keys: key.wrapped_keys,
+                },
+            );
+        }
+        let epoch = bucket.epoch;
+        state.buckets.insert(bucket.id, bucket);
+
+        Ok(MsgRotateBucketKeyResponse { epoch })
+    }
+
+    /// `AddWrappedKeys` (XS-54, XS-55): wrapped keys appended to the list of the current epoch of
+    /// a bucket with custody `owner`, which the key of the organization signs.
+    fn add_wrapped_keys(
+        &self,
+        signer: &Address,
+        _bank: &Bank<'_>,
+        message: MsgAddWrappedKeys,
+    ) -> Result<MsgAddWrappedKeysResponse, NodeRefusal> {
+        let max_recipients = self.state.borrow().params.max_recipients as usize;
+        if message.wrapped_keys.len() > max_recipients {
+            return Err(INVALID_OWNER_KEY.wrap(format!(
+                "{} wrapped keys, max_recipients is {max_recipients}",
+                message.wrapped_keys.len()
+            )));
+        }
+
+        let bucket = self.existing_bucket(message.bucket_id)?;
+        if bucket.custody != Custody::Owner as i32 {
+            return Err(CUSTODY_MISMATCH.wrap(format!(
+                "bucket {} has custody {}",
+                bucket.id,
+                custody_name(bucket.custody)
+            )));
+        }
+        self.check_organization_key(&bucket, signer)?;
+
+        if message.epoch != bucket.epoch || bucket.epoch < 1 {
+            return Err(EPOCH_MISMATCH.wrap(format!(
+                "bucket {} has epoch {}, the message names {}",
+                bucket.id, bucket.epoch, message.epoch
+            )));
+        }
+
+        let mut state = self.state.borrow_mut();
+        let list = state.wrapped_keys.entry(bucket.id).or_default();
+        if list.wrapped_keys.len() + message.wrapped_keys.len() > max_recipients {
+            return Err(TOO_MANY_RECIPIENTS.wrap(format!(
+                "bucket {} has {} wrapped keys, max_recipients is {max_recipients}",
+                bucket.id,
+                list.wrapped_keys.len()
+            )));
+        }
+        list.wrapped_keys.extend(message.wrapped_keys);
+
+        Ok(MsgAddWrappedKeysResponse {})
+    }
+}
+
+/// Step 4 of the `EndBlocker` (`cleanUp`): removes, in the order of the queue and in at most
+/// `limit` operations, the epoch records and the wrapped keys of the destroyed buckets, and takes
+/// a bucket off the queue when nothing of it is left. An operation is the removal of one record:
+/// an epoch record, the list of wrapped keys or the queue entry.
+fn clean_up(state: &mut State, limit: usize) {
+    let mut budget = limit;
+    for id in state.cleanup.iter().copied().collect::<Vec<_>>() {
+        let epochs: Vec<(u64, u64)> = state
+            .epoch_keys
+            .range((id, 0)..=(id, u64::MAX))
+            .map(|(key, _)| *key)
+            .collect();
+        for key in epochs.iter().take(budget) {
+            state.epoch_keys.remove(key);
+        }
+        if epochs.len() >= budget {
+            return;
+        }
+        budget -= epochs.len();
+
+        if state.wrapped_keys.contains_key(&id) {
+            if budget == 0 {
+                return;
+            }
+            state.wrapped_keys.remove(&id);
+            budget -= 1;
+        }
+        if budget == 0 {
+            return;
+        }
+        state.cleanup.remove(&id);
+        budget -= 1;
+    }
+}
+
+/// The check of the `previous` of a rotation of an owner bucket: empty exactly when the bucket has
+/// no key yet (epoch 0), otherwise pointing at an epoch not above the current one (XS-54).
+fn check_previous(bucket: &Bucket, key: &OwnerEpochKey) -> Result<(), NodeRefusal> {
+    if key.previous.is_empty() != (bucket.epoch == 0) {
+        return Err(INVALID_OWNER_KEY.wrap(format!(
+            "bucket {} has epoch {} and the key has previous of {} bytes",
+            bucket.id,
+            bucket.epoch,
+            key.previous.len()
+        )));
+    }
+    if !key.previous.is_empty() && key.previous_epoch > bucket.epoch {
+        return Err(INVALID_OWNER_KEY.wrap(format!(
+            "previous_epoch {} is above the epoch {} of bucket {}",
+            key.previous_epoch, bucket.epoch, bucket.id
+        )));
+    }
+
+    Ok(())
+}
+
+fn custody_name(custody: i32) -> &'static str {
+    Custody::try_from(custody).map_or("CUSTODY_UNSPECIFIED", |custody| custody.as_str_name())
+}
+
+/// The path of a lease (`LeaseID.Path`).
+fn lease_path(lease: &LeaseId) -> String {
+    format!(
+        "{}/{}/{}/{}/{}/{}",
+        lease.owner, lease.dseq, lease.gseq, lease.oseq, lease.provider, lease.bseq
+    )
+}
+
+/// `LeaseID.Validate`: two addresses that are not one, and a sequence of each kind above 0.
+fn validate_lease(lease: &LeaseId) -> Result<(), NodeRefusal> {
+    let owner = Address::parse(&lease.owner)
+        .map_err(|reason| SDK_INVALID_ADDRESS.wrap(format!("lease.owner: {reason}")))?;
+    let provider = Address::parse(&lease.provider)
+        .map_err(|reason| SDK_INVALID_ADDRESS.wrap(format!("lease.provider: {reason}")))?;
+    if owner == provider {
+        return Err(SDK_INVALID_REQUEST.wrap(format!("lease owner and provider are both {owner}")));
+    }
+    if lease.dseq == 0 || lease.gseq == 0 || lease.oseq == 0 {
+        return Err(SDK_INVALID_REQUEST.wrap(format!(
+            "lease dseq {}, gseq {} and oseq {} must be above 0",
+            lease.dseq, lease.gseq, lease.oseq
+        )));
+    }
+
+    Ok(())
+}
+
+/// `SplitAddress`: everything before the first dot is the name, a label; the rest a top-level name.
+fn split_address(address: &str) -> Result<(&str, &str), NodeRefusal> {
+    match address.split_once('.') {
+        Some((name, organization)) if is_label(name) && is_top_level_name(organization) => {
+            Ok((name, organization))
+        }
+        _ => Err(INVALID_BUCKET.wrap(format!("{address:?} is not a bucket address"))),
+    }
+}
+
+/// `ValidateRef`: the letter `b` and 24 characters `a-z` and `2-7`.
+fn validate_ref(text: &str) -> Result<(), NodeRefusal> {
+    let bytes = text.as_bytes();
+    let base32 = |byte: &u8| byte.is_ascii_lowercase() || (b'2'..=b'7').contains(byte);
+    if bytes.len() != REF_LENGTH || bytes[0] != b'b' {
+        return Err(INVALID_BUCKET.wrap(format!(
+            "ref {text:?} is not the letter b and 24 characters of base32"
+        )));
+    }
+    if let Some(bad) = bytes[1..].iter().find(|byte| !base32(byte)) {
+        return Err(INVALID_BUCKET.wrap(format!(
+            "ref {text:?} has the character {:?} outside a-z and 2-7",
+            char::from(*bad)
+        )));
+    }
+
+    Ok(())
+}
+
+/// `identityv1.ValidateAddress`: the signer is an address of the chain.
+fn validate_signer(signer: &str) -> Result<(), NodeRefusal> {
+    Address::parse(signer)
+        .map(|_| ())
+        .map_err(|reason| SDK_INVALID_ADDRESS.wrap(format!("signer: {reason}")))
+}
+
+/// `ValidateBasic` of `MsgCreateBucket`: the signer, the identity, the name of ID-25, a known
+/// custody, a given `require_tee` and the settings, in that order.
+fn validate_create_bucket(message: &MsgCreateBucket) -> Result<(), NodeRefusal> {
+    validate_signer(&message.signer)?;
+    if message.identity_id == 0 {
+        return Err(INVALID_BUCKET.wrap("identity_id 0"));
+    }
+    if !is_label(&message.name) {
+        return Err(INVALID_BUCKET.wrap(format!("name {:?} is not a label", message.name)));
+    }
+    if message.custody != Custody::Platform as i32 && message.custody != Custody::Owner as i32 {
+        return Err(INVALID_BUCKET.wrap(format!(
+            "custody {} is unknown",
+            custody_name(message.custody)
+        )));
+    }
+    if message.require_tee.is_none() {
+        return Err(INVALID_BUCKET.wrap("require_tee is not given"));
+    }
+
+    validate_settings(
+        message.retention.as_ref(),
+        message.min_copies,
+        &message.append_only_prefixes,
+        &message.expiry,
+        &message.notification_prefixes,
+    )
+}
+
+/// `ValidateBasic` of `MsgUpdateBucket`: the signer, a `primary` that is empty or a lease, the
+/// settings.
+fn validate_update_bucket(message: &MsgUpdateBucket) -> Result<(), NodeRefusal> {
+    validate_signer(&message.signer)?;
+    if let Some(primary) = &message.primary
+        && *primary != LeaseId::default()
+    {
+        validate_lease(primary)
+            .map_err(|refusal| INVALID_BUCKET.wrap(format!("primary: {}", refusal.text())))?;
+    }
+
+    validate_settings(
+        message.retention.as_ref(),
+        message.min_copies,
+        &message.append_only_prefixes,
+        &message.expiry,
+        &message.notification_prefixes,
+    )
+}
+
+/// `ValidateBasic` of `MsgRotateBucketKey`: the signer, and an `owner_key` that is none or has
+/// the shape of XS-54.
+fn validate_rotate_bucket_key(message: &MsgRotateBucketKey) -> Result<(), NodeRefusal> {
+    validate_signer(&message.signer)?;
+
+    message
+        .owner_key
+        .as_ref()
+        .map_or(Ok(()), validate_owner_key)
+}
+
+/// `ValidateBasic` of `MsgAddWrappedKeys`: the signer and from 1 to 1024 wrapped keys of the shape
+/// of XS-28.
+fn validate_add_wrapped_keys(message: &MsgAddWrappedKeys) -> Result<(), NodeRefusal> {
+    validate_signer(&message.signer)?;
+
+    validate_wrapped_keys(&message.wrapped_keys)
+}
+
+/// `Params.Validate`.
+fn validate_params(params: &Params) -> Result<(), NodeRefusal> {
+    const INVALID_PARAMS: NodeError = error(chain::INVALID_PARAMS, GrpcCode::InvalidArgument);
+    let refuse = |message: String| Err(INVALID_PARAMS.wrap(message));
+
+    let deposit = params.bucket_deposit.clone().unwrap_or_default();
+    if deposit.denom.is_empty() || deposit.amount.parse::<u128>().is_err() {
+        return refuse(format!("bucket_deposit: {deposit:?}"));
+    }
+    let grace = params.grace_period.unwrap_or_default();
+    if !(60..=90 * 24 * 60 * 60).contains(&grace.seconds) {
+        return refuse(format!(
+            "grace_period {}s is outside [1m, 90d]",
+            grace.seconds
+        ));
+    }
+    if !(1..=1_296_000).contains(&params.grace_reserve_blocks) {
+        return refuse(format!(
+            "grace_reserve_blocks {} is outside [1, 1296000]",
+            params.grace_reserve_blocks
+        ));
+    }
+    if !(1..=MAX_MAX_RECIPIENTS as u32).contains(&params.max_recipients) {
+        return refuse(format!(
+            "max_recipients {} is outside [1, {MAX_MAX_RECIPIENTS}]",
+            params.max_recipients
+        ));
+    }
+
+    Ok(())
+}
+
+/// `ValidateSettings`: the retention, `min_copies` of 1 or 2, the prefixes that end with a slash,
+/// the expiry rules that overlap no append-only prefix, in the SDK's order.
+fn validate_settings(
+    retention: Option<&Retention>,
+    min_copies: u32,
+    append_only: &[String],
+    expiry: &[ExpiryRule],
+    notification: &[String],
+) -> Result<(), NodeRefusal> {
+    let retention = retention.cloned().unwrap_or_default();
+    if retention.noncurrent_versions > MAX_NONCURRENT_VERSIONS {
+        return Err(INVALID_BUCKET.wrap(format!(
+            "noncurrent_versions {} is above {MAX_NONCURRENT_VERSIONS}",
+            retention.noncurrent_versions
+        )));
+    }
+    if retention.noncurrent_days > MAX_NONCURRENT_DAYS {
+        return Err(INVALID_BUCKET.wrap(format!(
+            "noncurrent_days {} is above {MAX_NONCURRENT_DAYS}",
+            retention.noncurrent_days
+        )));
+    }
+    if !(MIN_COPIES..=MAX_COPIES).contains(&min_copies) {
+        return Err(INVALID_BUCKET.wrap(format!(
+            "min_copies {min_copies} is not {MIN_COPIES} or {MAX_COPIES}"
+        )));
+    }
+
+    validate_prefixes("append_only_prefixes", append_only)?;
+    if expiry.len() > MAX_PREFIXES {
+        return Err(INVALID_BUCKET.wrap(format!(
+            "{} expiry rules, at most {MAX_PREFIXES}",
+            expiry.len()
+        )));
+    }
+    for rule in expiry {
+        validate_prefix("expiry prefix", &rule.prefix)?;
+        if !(MIN_EXPIRY_DAYS..=MAX_EXPIRY_DAYS).contains(&rule.days) {
+            return Err(INVALID_BUCKET.wrap(format!(
+                "expiry days {} is outside [{MIN_EXPIRY_DAYS}, {MAX_EXPIRY_DAYS}]",
+                rule.days
+            )));
+        }
+        for prefix in append_only {
+            if rule.prefix.starts_with(prefix.as_str()) || prefix.starts_with(rule.prefix.as_str())
+            {
+                return Err(INVALID_BUCKET.wrap(format!(
+                    "expiry prefix {:?} overlaps the append-only prefix {prefix:?}",
+                    rule.prefix
+                )));
+            }
+        }
+    }
+
+    validate_prefixes("notification_prefixes", notification)
+}
+
+fn validate_prefixes(field: &str, prefixes: &[String]) -> Result<(), NodeRefusal> {
+    if prefixes.len() > MAX_PREFIXES {
+        return Err(INVALID_BUCKET.wrap(format!(
+            "{} {field}, at most {MAX_PREFIXES}",
+            prefixes.len()
+        )));
+    }
+
+    prefixes
+        .iter()
+        .try_for_each(|prefix| validate_prefix(field, prefix))
+}
+
+fn validate_prefix(field: &str, prefix: &str) -> Result<(), NodeRefusal> {
+    if !prefix.ends_with('/') || prefix.len() > MAX_PREFIX_LENGTH {
+        return Err(INVALID_BUCKET.wrap(format!(
+            "{field} {prefix:?} must end with / and have at most {MAX_PREFIX_LENGTH} bytes"
+        )));
+    }
+
+    Ok(())
+}
+
+/// `OwnerEpochKey.Validate`: a check of 32 bytes, a `previous` and its epoch that agree, and the
+/// wrapped keys.
+fn validate_owner_key(key: &OwnerEpochKey) -> Result<(), NodeRefusal> {
+    if key.key_check.len() != KEY_CHECK_SIZE {
+        return Err(INVALID_OWNER_KEY.wrap(format!(
+            "key_check has {} bytes, want {KEY_CHECK_SIZE}",
+            key.key_check.len()
+        )));
+    }
+    match (key.previous.len(), key.previous_epoch) {
+        (0, 0) => {}
+        (0, epoch) => {
+            return Err(
+                INVALID_OWNER_KEY.wrap(format!("previous_epoch {epoch} with an empty previous"))
+            );
+        }
+        (PREVIOUS_SIZE, 0) => {
+            return Err(INVALID_OWNER_KEY.wrap("previous_epoch 0 with a previous"));
+        }
+        (PREVIOUS_SIZE, _) => {}
+        (length, _) => {
+            return Err(INVALID_OWNER_KEY
+                .wrap(format!("previous has {length} bytes, want {PREVIOUS_SIZE}")));
+        }
+    }
+
+    validate_wrapped_keys(&key.wrapped_keys)
+}
+
+/// `ValidateWrappedKeys`: from 1 to 1024, each of the sizes of XS-28.
+fn validate_wrapped_keys(keys: &[WrappedKey]) -> Result<(), NodeRefusal> {
+    if keys.is_empty() || keys.len() > MAX_MAX_RECIPIENTS {
+        return Err(INVALID_OWNER_KEY.wrap(format!(
+            "{} wrapped keys, want from 1 to {MAX_MAX_RECIPIENTS}",
+            keys.len()
+        )));
+    }
+    for (index, key) in keys.iter().enumerate() {
+        if key.enc.len() != WRAPPED_KEY_ENC_SIZE
+            || key.ciphertext.len() != WRAPPED_KEY_CIPHERTEXT_SIZE
+            || key.tag.len() != WRAPPED_KEY_TAG_SIZE
+        {
+            return Err(INVALID_OWNER_KEY.wrap(format!(
+                "wrapped key {index} has enc, ciphertext and tag of {}, {} and {} bytes, want \
+                 {WRAPPED_KEY_ENC_SIZE}, {WRAPPED_KEY_CIPHERTEXT_SIZE} and {WRAPPED_KEY_TAG_SIZE}",
+                key.enc.len(),
+                key.ciphertext.len(),
+                key.tag.len()
+            )));
+        }
+    }
+
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A state with one destroyed bucket, queued for the cleanup, with `epochs` epoch records and
+    /// a list of wrapped keys.
+    fn destroyed_with(epochs: u64) -> State {
+        let mut state = State::new();
+        for epoch in 1..=epochs {
+            state.epoch_keys.insert((7, epoch), EpochKey::default());
+        }
+        state.wrapped_keys.insert(7, WrappedKeys::default());
+        state.cleanup.insert(7);
+
+        state
+    }
+
+    /// 98 epoch records, the list of wrapped keys and the queue entry are 100 operations: the
+    /// block of 100 does all of them.
+    #[test]
+    fn a_bucket_of_98_epochs_is_cleaned_in_one_block() {
+        let mut state = destroyed_with(98);
+
+        clean_up(&mut state, 100);
+
+        assert!(state.epoch_keys.is_empty());
+        assert!(state.wrapped_keys.is_empty());
+        assert!(state.cleanup.is_empty());
+    }
+
+    /// 99 epoch records and the list are 100 operations: the queue entry is the 101st and stays
+    /// for the next block, which removes it.
+    #[test]
+    fn a_bucket_of_99_epochs_keeps_its_queue_entry_for_the_next_block() {
+        let mut state = destroyed_with(99);
+
+        clean_up(&mut state, 100);
+
+        assert!(state.epoch_keys.is_empty());
+        assert!(state.wrapped_keys.is_empty());
+        assert_eq!(state.cleanup.len(), 1);
+        clean_up(&mut state, 100);
+        assert!(state.cleanup.is_empty());
+    }
+
+    /// The operations a block has left after one bucket go on to the next in the queue, and none
+    /// are left after a bucket that used all of them: with 98 epochs, the list and the queue entry
+    /// the first bucket takes the 100 operations and the second stays whole.
+    #[test]
+    fn the_next_bucket_in_the_queue_gets_only_what_is_left() {
+        let mut state = destroyed_with(98);
+        for epoch in 1..=5 {
+            state.epoch_keys.insert((9, epoch), EpochKey::default());
+        }
+        state.cleanup.insert(9);
+
+        clean_up(&mut state, 100);
+
+        assert_eq!(state.cleanup.iter().copied().collect::<Vec<_>>(), [9]);
+        assert_eq!(state.epoch_keys.len(), 5, "the second bucket is untouched");
+    }
+
+    /// More epoch records than a block does stay for the blocks after, and the wrapped keys with
+    /// them, in the order of the epochs.
+    #[test]
+    fn a_bucket_of_more_epochs_than_a_block_is_cleaned_over_blocks() {
+        let mut state = destroyed_with(250);
+
+        clean_up(&mut state, 100);
+        assert_eq!(state.epoch_keys.len(), 150);
+        assert_eq!(state.epoch_keys.keys().next(), Some(&(7, 101)));
+        assert!(!state.wrapped_keys.is_empty());
+        clean_up(&mut state, 100);
+        assert_eq!(state.epoch_keys.len(), 50);
+        clean_up(&mut state, 100);
+        assert!(state.epoch_keys.is_empty() && state.wrapped_keys.is_empty());
+        assert!(state.cleanup.is_empty());
+    }
+}

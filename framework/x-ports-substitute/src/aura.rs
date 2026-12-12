@@ -14,9 +14,16 @@
 //! the two denominations count for the balance that blocks the deletion and the takeover. The
 //! node keeps the modules' state, so a transaction a message of fails changes none of it.
 //!
+//! The buckets of `xs3` and the swaps in progress of `bme` hold an identity, as the modules mounted
+//! on the same node say ([`SubstituteAura::add_holder`], ID-35): they block its deletion. The
+//! counter `control_epoch` of a top-level identity starts at 1, as the chain makes it, and nothing
+//! raises it, since the `IDENTITY` acceptance is refused (a test sets it,
+//! [`SubstituteAura::set_control_epoch`]); an owned identity has the counter of its owner at its
+//! creation in `owner_control_epoch`.
+//!
 //! Not modelled: the deletion of a service and so the refund of its deposit to the hosting
-//! account (SV-9); deployments and swaps of `bme` of the hosting account, which would block the
-//! deletion and the takeover too; the `OriginalVesting` of a vesting account at the hosting
+//! account (SV-9); deployments of the hosting account, which would block the deletion and the
+//! takeover too; the `OriginalVesting` of a vesting account at the hosting
 //! address (ID-35), so every coin of the two denominations there counts; the payouts of module
 //! accounts to a hosting account (ID-73: they always arrive, a tombstone's account included),
 //! because the substitute has none (see `mount_send_restriction`); the sends of IBC transfer.
@@ -46,10 +53,10 @@ use crate::chain_node::{
     Bank, GrpcCode, NodeError, NodeRefusal, RestoreState, SDK_INVALID_ADDRESS, SDK_INVALID_REQUEST,
     SubstituteNode, page_of,
 };
-use crate::hosting;
+use crate::hosting::{self, Hosted};
 
 /// An error of a module of Aura, as its `types/errors.go` registers it.
-const fn module_error(
+pub(crate) const fn module_error(
     codespace: &'static str,
     code: u32,
     description: &'static str,
@@ -273,7 +280,7 @@ pub fn name_price(name: &str) -> u128 {
 }
 
 #[derive(Clone, Default)]
-struct Registry {
+pub(crate) struct Registry {
     identities: Vec<identity::Identity>,
     services: Vec<service::Service>,
 }
@@ -312,6 +319,48 @@ impl Registry {
         accept_denominations(to, denoms)
     }
 
+    /// The identity `id`, a tombstone included (`Identity`).
+    pub(crate) fn identity_by_id(&self, id: u64) -> Option<&identity::Identity> {
+        self.identities.iter().find(|identity| identity.id == id)
+    }
+
+    /// The top-level identity of the namespace of `identity`: itself when it is one, its owner
+    /// otherwise (`organization`).
+    pub(crate) fn organization_of<'a>(
+        &'a self,
+        identity: &'a identity::Identity,
+    ) -> Option<&'a identity::Identity> {
+        match identity.owner_id {
+            0 => Some(identity),
+            owner_id => self.identity_by_id(owner_id),
+        }
+    }
+
+    /// The control counter of the organization of `identity` (`ControlEpoch`).
+    pub(crate) fn control_epoch_of(&self, identity: &identity::Identity) -> u64 {
+        self.organization_of(identity)
+            .map_or(0, |organization| organization.control_epoch)
+    }
+
+    /// The identity whose active key is `address`, enabled (`IdentityByActiveKey`): none is
+    /// `ErrIdentityNotFound`, a disabled one `ErrIdentityDisabled`.
+    pub(crate) fn identity_by_active_key(
+        &self,
+        address: &str,
+    ) -> Result<&identity::Identity, NodeRefusal> {
+        let found = self.identity_acting_as(address)?;
+        if found.status == identity::IdentityStatus::Disabled as i32 {
+            return Err(IDENTITY_DISABLED.wrap(format!("identity {}", found.id)));
+        }
+
+        Ok(found)
+    }
+
+    /// The identity called `name`, a tombstone included (`IdentityByName`).
+    pub(crate) fn identity_by_name(&self, name: &str) -> Option<&identity::Identity> {
+        self.identity_named(name)
+    }
+
     fn identity_named(&self, name: &str) -> Option<&identity::Identity> {
         self.identities
             .iter()
@@ -345,7 +394,18 @@ impl Registry {
 #[derive(Clone, Default)]
 pub struct SubstituteAura {
     registry: Rc<RefCell<Registry>>,
+    hosted: Hosted,
+    holders: Holders,
 }
+
+/// Whether a module holds something of an identity (`Holder`, ID-35): the identity's number and
+/// the control counter of its organization, which a module that keeps its records by counter
+/// reads.
+type Holder = Rc<dyn Fn(u64, u64) -> bool>;
+
+/// The modules whose holdings block the deletion of an identity.
+#[derive(Clone, Default)]
+struct Holders(Rc<RefCell<Vec<Holder>>>);
 
 impl SubstituteAura {
     /// The modules with no identity and no service, answering on `node`.
@@ -387,6 +447,22 @@ impl SubstituteAura {
         });
     }
 
+    /// The identities, for a module mounted on the same node.
+    pub(crate) fn registry(&self) -> Rc<RefCell<Registry>> {
+        self.registry.clone()
+    }
+
+    /// The messages a module runs for `MsgHostingExec`, for a module mounted on the same node.
+    pub(crate) fn hosted(&self) -> &Hosted {
+        &self.hosted
+    }
+
+    /// Makes `holds` a holder of ID-35 (`AddHolder`): an identity that it says holds something
+    /// is not deleted (`ErrIdentityHoldsObjects`).
+    pub(crate) fn add_holder(&self, holds: impl Fn(u64, u64) -> bool + 'static) {
+        self.holders.0.borrow_mut().push(Rc::new(holds));
+    }
+
     /// Adds an identity, as if it had been created: enabled, its active key accepted.
     pub fn add_identity(&self, name: &str, control_key: &Address, active_key: &Address) -> u64 {
         let mut registry = self.registry.borrow_mut();
@@ -399,6 +475,7 @@ impl SubstituteAura {
             active_key: active_key.as_str().to_owned(),
             status: identity::IdentityStatus::Enabled as i32,
             deposit: Some(coin(TOP_LEVEL_DEPOSIT)),
+            control_epoch: 1,
             ..Default::default()
         });
 
@@ -409,9 +486,9 @@ impl SubstituteAura {
     /// created it: enabled, with no control key, its active key accepted.
     pub fn add_owned_identity(&self, name: &str, owner: &str, active_key: &Address) -> u64 {
         let mut registry = self.registry.borrow_mut();
-        let owner_id = registry
+        let (owner_id, owner_control_epoch) = registry
             .identity_named(owner)
-            .map(|owner| owner.id)
+            .map(|owner| (owner.id, owner.control_epoch))
             .expect("an owned identity's owner exists");
         let id = registry.identities.len() as u64 + 1;
 
@@ -419,6 +496,7 @@ impl SubstituteAura {
             id,
             name: name.to_owned(),
             owner_id,
+            owner_control_epoch,
             active_key: active_key.as_str().to_owned(),
             status: identity::IdentityStatus::Enabled as i32,
             deposit: Some(coin(0)),
@@ -495,6 +573,20 @@ impl SubstituteAura {
             .expect("an identity that exists is deleted");
 
         *found = tombstone_of(found);
+    }
+
+    /// Sets the `control_epoch` of the top-level identity `name`, as the `IDENTITY` takeover of
+    /// its control key raises it (ID-69), which the node does not simulate: a test sets the state
+    /// after one with it.
+    pub fn set_control_epoch(&self, name: &str, control_epoch: u64) {
+        let mut registry = self.registry.borrow_mut();
+        let found = registry
+            .identities
+            .iter_mut()
+            .find(|identity| identity.name == name && identity.owner_id == 0)
+            .expect("a top-level identity that exists gets a counter");
+
+        found.control_epoch = control_epoch;
     }
 
     /// Disables the identity `name`, as its owner does: it keeps its keys and cannot sign.
@@ -647,6 +739,7 @@ impl SubstituteAura {
                     pending_active_issuer,
                     status: identity::IdentityStatus::Enabled as i32,
                     deposit: Some(coin(TOP_LEVEL_DEPOSIT)),
+                    control_epoch: 1,
                     ..Default::default()
                 });
 
@@ -661,11 +754,14 @@ impl SubstituteAura {
         // (`ErrNotAllowed`), a top-level identity (`ErrNotTopLevel`). Then it executes the
         // messages in order with the hosting account as their signer, and an error of any
         // reverts the whole message. The substitute executes `MsgSend` through the bank
-        // (`hosting::execute`, which makes the bank's checks of the message too) and refuses every
-        // other type of the list as `invalid request`, as it does the `IDENTITY` acceptance: it
-        // has no deployments, leases, swaps, escrows or buckets.
+        // (`hosting::execute`, which makes the bank's checks of the message too) and the messages
+        // the modules mounted on the node host (`hosting::Hosted`: `MsgCreateBucket` of `xs3`, the
+        // swaps of `bme`), and refuses every other type of the list as `invalid request`, as it
+        // does the `IDENTITY` acceptance: it has no deployments, leases or escrows. The response
+        // holds the response of each message, in order.
         // What its `authz` checks is the grant (ID-80, module `chain_node::authz`).
         let registry = self.registry.clone();
+        let hosted = self.hosted.clone();
         node.answer_message(
             |message: &identity::MsgHostingExec| message.signer.clone(),
             |message: &identity::MsgHostingExec| {
@@ -704,17 +800,21 @@ impl SubstituteAura {
                 if identity.owner_id != 0 {
                     return Err(IDENTITY_NOT_TOP_LEVEL.wrap(format!("identity {}", identity.id)));
                 }
+                let mut results = Vec::new();
                 for (index, inner) in message.msgs.iter().enumerate() {
-                    hosting::execute(inner, &account, bank).map_err(|mut refusal| {
-                        refusal.message = format!(
-                            "message {index} of the hosting account: {}",
-                            refusal.message
-                        );
-                        refusal
-                    })?;
+                    let result = hosting::execute(inner, &account, bank, &hosted).map_err(
+                        |mut refusal| {
+                            refusal.message = format!(
+                                "message {index} of the hosting account: {}",
+                                refusal.message
+                            );
+                            refusal
+                        },
+                    )?;
+                    results.push(result);
                 }
 
-                Ok(identity::MsgHostingExecResponse::default())
+                Ok(identity::MsgHostingExecResponse { results })
             },
         );
 
@@ -722,8 +822,10 @@ impl SubstituteAura {
         // nothing, `ErrIdentityHoldsObjects` otherwise, and the deposit goes back to the signer
         // (ID-28). Of what holds an identity (ID-35) the substitute knows the identities in its
         // space, its services and the balance of the hosting account of a top-level identity;
-        // attestations, verifiers, buckets and deployments do not exist on it.
+        // attestations, verifiers and deployments do not exist on it, and the buckets of `xs3`
+        // are what the modules mounted as holders say.
         let registry = self.registry.clone();
+        let holders = self.holders.clone();
         node.answer_message(
             |message: &identity::MsgDeleteIdentity| message.signer.clone(),
             |message: &identity::MsgDeleteIdentity| {
@@ -760,7 +862,13 @@ impl SubstituteAura {
                 // identifier belongs to nobody (ID-73).
                 let hosting_holds = found.owner_id == 0
                     && bank.holds_any_of(&organization_hosting_account(&found), &HOSTING_DENOMS);
-                if lives_in_its_space || has_services || hosting_holds {
+                let control_epoch = registry.control_epoch_of(&found);
+                let held_by_a_module = holders
+                    .0
+                    .borrow()
+                    .iter()
+                    .any(|holds| holds(found.id, control_epoch));
+                if lives_in_its_space || has_services || hosting_holds || held_by_a_module {
                     return Err(IDENTITY_HOLDS_OBJECTS.wrap(format!("identity {}", found.id)));
                 }
 
@@ -1142,13 +1250,15 @@ impl SubstituteAura {
     }
 }
 
-/// The tombstone `identity` leaves when it is deleted: its name and number, its owner and the
-/// status, with no keys, no offers and no deposit.
+/// The tombstone `identity` leaves when it is deleted: its name and number, its owner, its
+/// control counters and the status, with no keys, no offers and no deposit.
 fn tombstone_of(identity: &identity::Identity) -> identity::Identity {
     identity::Identity {
         id: identity.id,
         name: identity.name.clone(),
         owner_id: identity.owner_id,
+        control_epoch: identity.control_epoch,
+        owner_control_epoch: identity.owner_control_epoch,
         status: identity::IdentityStatus::Deleted as i32,
         deposit: Some(coin(0)),
         ..Default::default()

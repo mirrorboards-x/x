@@ -570,7 +570,9 @@ async fn the_decorator_of_id_67_reads_the_kind_and_descends_into_a_hosting_exec(
             msgs: inner,
         })
     };
-    let disabled = |log: &str| log.contains("found disabled msg type");
+    let disabled = |log: &str| {
+        log.contains("must be signed by its key, not sent inside another message (ID-67)")
+    };
 
     for kind in [DelegationKind::Service, DelegationKind::Ci] {
         let (codespace, code, log) =
@@ -953,7 +955,7 @@ async fn an_identity_acceptance_is_refused_as_not_simulated() {
     assert_ne!(answered, 0);
     let held = world.aura.identity("delta-team").unwrap();
     assert_eq!(held.control_key, control.to_string());
-    assert_eq!(held.control_epoch, 0, "no counter was raised");
+    assert_eq!(held.control_epoch, 1, "no counter was raised");
 }
 
 /// ID-68: the ROTATE offer has no refund address, so an acceptance that names one is refused at
@@ -1664,8 +1666,8 @@ async fn a_revoked_allowance_s_expiration_removes_the_allowance_granted_after_it
 }
 
 /// A message `authz` never executes (aura-spec ID-67) inside a `MsgExec`, at any depth, is
-/// refused by the ante handler: in a simulation and at `check_tx`, with the SDK's
-/// `unauthorized`.
+/// refused by the ante handler: in a simulation and at `check_tx`, with the identity module's
+/// `not allowed` (6).
 #[scenario]
 async fn a_message_of_id_67_inside_msg_exec_is_refused_by_the_ante_handler() {
     let (world, signer) = grant_world();
@@ -1690,7 +1692,8 @@ async fn a_message_of_id_67_inside_msg_exec_is_refused_by_the_ante_handler() {
     assert_eq!((codespace.as_str(), code), ("sdk", 6));
     assert!(
         log.contains(
-            "found disabled msg type: /aura.identity.v1.MsgSetEncryptionKey: unauthorized"
+            "/aura.identity.v1.MsgSetEncryptionKey must be signed by its key, not sent inside \
+             another message (ID-67): not allowed"
         ),
         "{log}"
     );
@@ -1708,7 +1711,42 @@ async fn a_message_of_id_67_inside_msg_exec_is_refused_by_the_ante_handler() {
     let Err(ChainError::Refused(refused)) = checked else {
         panic!("check_tx took it: {checked:?}");
     };
-    assert_eq!((refused.codespace.as_str(), refused.code), ("sdk", 4));
+    assert_eq!((refused.codespace.as_str(), refused.code), ("identity", 6));
+}
+
+/// The decorator of ID-67 runs after the fee, the signatures and the sequence (`aura-node`'s
+/// `MessageTreeDecorator`): a transaction whose payer cannot pay is refused for the fee, and one
+/// at a wrong sequence for the sequence, whatever it carries.
+#[scenario]
+async fn the_decorator_of_id_67_runs_after_the_fee_and_the_sequence() {
+    let world = ExampleWorld::new();
+    let nested = any_of(&MsgExec {
+        grantee: address("bob"),
+        msgs: vec![Any {
+            type_url: OUTSIDE_AUTHZ[0].to_owned(),
+            value: Default::default(),
+        }],
+    });
+    let exec = any_of(&MsgExec {
+        grantee: address("bob"),
+        msgs: vec![nested],
+    });
+
+    let poor = broadcast(
+        &world,
+        &tx_bytes(&bobs("999999999999", 150_000), vec![exec.clone()], true).await,
+    );
+    assert_eq!(
+        (poor["codespace"].clone(), poor["code"].clone()),
+        (json!("sdk"), json!(5))
+    );
+    let mut late = bobs("3750", 150_000);
+    late.sequence = 9;
+    let late = broadcast(&world, &tx_bytes(&late, vec![exec], true).await);
+    assert_eq!(
+        (late["codespace"].clone(), late["code"].clone()),
+        (json!("sdk"), json!(32))
+    );
 }
 
 /// The log and the code of the block's refusal of `message` signed by `key`: the substitute's
@@ -2762,4 +2800,36 @@ async fn the_expected_balance_is_in_the_two_denominations_of_the_hosting_account
             "{case}: where it is refused"
         );
     }
+}
+
+/// D3: a top-level `MsgHostingExec` that carries a `MsgExec` is refused by the ante handler, at
+/// `check_tx`, with `ErrInvalidHostingMsg` (identity 26): a container is not on the closed list
+/// of the hosting account, and the walk of the decorator does not unpack it.
+#[scenario]
+async fn a_hosting_exec_with_a_msg_exec_inside_is_refused_at_check_tx() {
+    let world = ExampleWorld::new();
+    let inner = any_of(&MsgExec {
+        grantee: address("bob"),
+        msgs: vec![send_one("alice", "bob")],
+    });
+    let hosting = any_of(&MsgHostingExec {
+        signer: address("alice"),
+        identity_id: 1,
+        msgs: vec![inner],
+    });
+    let alice = TxOf {
+        signer: "alice",
+        account_number: 7,
+        sequence: 3,
+        fee: "3750",
+        gas_limit: 300_000,
+    };
+
+    let checked = broadcast(&world, &tx_bytes(&alice, vec![hosting], true).await);
+
+    assert_eq!(
+        (checked["codespace"].clone(), checked["code"].clone()),
+        (json!("identity"), json!(26)),
+        "{checked}"
+    );
 }

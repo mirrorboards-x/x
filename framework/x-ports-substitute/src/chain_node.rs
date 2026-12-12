@@ -12,13 +12,14 @@
 //!
 //! The ante handler runs in the SDK's order (`x/auth/ante/ante.go`): one signature for each
 //! signer of the messages, in their order, each once (`MsgSend`'s is its sender, a module
-//! message's is what its handler names, `MsgExec`'s its grantee); Aura's refusal of a message of
-//! ID-67 inside a `MsgExec` ([`is_outside_authz`]); the fee taken from the first signer, the fee
+//! message's is what its handler names, `MsgExec`'s its grantee); the fee taken from the first signer, the fee
 //! payer, unless it is zero, or with `fee.granter` from the granter, through the allowance it
 //! gave the first signer (module `feegrant`); the signer infos, one per signer, and for every
 //! signer first its public key and its account (`SetPubKeyDecorator`), then for every signer its
 //! sequence and its signature (`SigVerificationDecorator`); its gas within the transaction's limit; then the
-//! sequences move on. A failure of any step writes nothing. A transaction is atomic, as on the
+//! sequences move on; last, Aura's `MessageTreeDecorator` refuses a message of ID-67
+//! ([`is_outside_authz`]) inside another message, in a `MsgExec` or a `MsgHostingExec` at any
+//! depth, with the identity module's `ErrNotAllowed` (6). A failure of any step writes nothing. A transaction is atomic, as on the
 //! chain: a refusal of one message puts back the state of every message before it, the node's
 //! accounts and every module's state ([`SubstituteNode::keep_module_state`]); only what the ante
 //! handler wrote, the sequence and the fee, stays.
@@ -111,8 +112,10 @@ use x_ports::network::HttpAnswer;
 
 use self::authz::StoredGrant;
 use self::feegrant::FeegrantStore;
+use crate::aura::{IDENTITY_INVALID_HOSTING_MSG, IDENTITY_NOT_ALLOWED};
 use crate::clock::START_SECONDS;
 use crate::network::{ReceivedCall, ServerAnswer, SubstituteServer};
+use aura_chain_sdk::aura::identity::v1::MsgHostingExec;
 
 /// The gas a transaction uses, in a simulation and in its block: a base, which holds the gas of
 /// taking its fee, and a part per message.
@@ -154,6 +157,7 @@ pub enum GrpcCode {
     AlreadyExists,
     PermissionDenied,
     FailedPrecondition,
+    ResourceExhausted,
     Unauthenticated,
     Internal,
     Unknown,
@@ -168,6 +172,7 @@ impl GrpcCode {
             Self::AlreadyExists => "AlreadyExists",
             Self::PermissionDenied => "PermissionDenied",
             Self::FailedPrecondition => "FailedPrecondition",
+            Self::ResourceExhausted => "ResourceExhausted",
             Self::Unauthenticated => "Unauthenticated",
             Self::Internal => "Internal",
             Self::Unknown => "Unknown",
@@ -180,9 +185,11 @@ impl GrpcCode {
             Self::NotFound => SDK_KEY_NOT_FOUND,
             Self::InvalidArgument | Self::FailedPrecondition => SDK_INVALID_REQUEST,
             Self::Unauthenticated => SDK_UNAUTHORIZED,
-            Self::AlreadyExists | Self::PermissionDenied | Self::Internal | Self::Unknown => {
-                SDK_UNKNOWN_REQUEST
-            }
+            Self::AlreadyExists
+            | Self::PermissionDenied
+            | Self::ResourceExhausted
+            | Self::Internal
+            | Self::Unknown => SDK_UNKNOWN_REQUEST,
         }
     }
 
@@ -240,13 +247,16 @@ pub const SDK_UNAUTHORIZED: NodeError =
 pub const SDK_INSUFFICIENT_FUNDS: NodeError =
     NodeError::sdk(5, "insufficient funds", GrpcCode::Unknown);
 pub const SDK_UNKNOWN_REQUEST: NodeError = NodeError::sdk(6, "unknown request", GrpcCode::Unknown);
-pub const SDK_INVALID_ADDRESS: NodeError =
-    NodeError::sdk(7, "invalid address", GrpcCode::InvalidArgument);
+pub const SDK_INVALID_ADDRESS: NodeError = NodeError::sdk(7, "invalid address", GrpcCode::Unknown);
 pub const SDK_INVALID_PUBKEY: NodeError = NodeError::sdk(8, "invalid pubkey", GrpcCode::Unknown);
 pub const SDK_UNKNOWN_ADDRESS: NodeError = NodeError::sdk(9, "unknown address", GrpcCode::Unknown);
 pub const SDK_OUT_OF_GAS: NodeError = NodeError::sdk(11, "out of gas", GrpcCode::Unknown);
-pub const SDK_INVALID_REQUEST: NodeError =
-    NodeError::sdk(18, "invalid request", GrpcCode::InvalidArgument);
+pub const SDK_INVALID_REQUEST: NodeError = NodeError::sdk(18, "invalid request", GrpcCode::Unknown);
+/// A plain Go error a query fails with (a request that does not decode, a page key that is none,
+/// an address that does not parse): its gRPC code is `InvalidArgument`, so the query answers
+/// `invalid request` (`sdk` 18). The SDK's registered `ErrInvalidRequest` and `ErrInvalidAddress`
+/// have the code `Unknown`, so a query that fails with them answers `unknown request` (`sdk` 6).
+pub const PLAIN_ERROR: NodeError = NodeError::sdk(18, "invalid request", GrpcCode::InvalidArgument);
 pub const SDK_INVALID_COINS: NodeError =
     NodeError::sdk(10, "invalid coins", GrpcCode::InvalidArgument);
 pub const SDK_KEY_NOT_FOUND: NodeError = NodeError::sdk(22, "key not found", GrpcCode::NotFound);
@@ -373,6 +383,8 @@ type SaveState = Rc<dyn Fn() -> RestoreState>;
 /// A bank send restriction: the sender, the recipient and the denominations of the coins of one
 /// send.
 type SendRestriction = Rc<dyn Fn(&str, &str, &[&str]) -> Result<(), NodeRefusal>>;
+/// What a module does at the end of a block: it gets the block's height and the bank.
+type EndBlockHook = Rc<dyn Fn(u64, &Bank<'_>)>;
 
 /// A message type's signer, its `ValidateBasic` and its handler.
 #[derive(Clone)]
@@ -416,6 +428,13 @@ struct NodeState {
     module_states: Vec<SaveState>,
     /// The send restriction of the application, if a module mounted one.
     send_restriction: Option<SendRestriction>,
+    /// What the modules mounted on the node do at the end of every block, in the order they
+    /// were mounted.
+    end_block_hooks: Vec<EndBlockHook>,
+    /// The bytes of the transaction whose messages run now, which `ctx.TxBytes()` is.
+    current_tx: Vec<u8>,
+    /// The transaction the last `Simulate` ran.
+    simulated_tx: Vec<u8>,
 }
 
 /// The bank as a message's handler sees it: what the message costs leaves an account here.
@@ -424,6 +443,22 @@ pub struct Bank<'node> {
 }
 
 impl Bank<'_> {
+    /// The id of the chain the node serves, as `ctx.ChainID()` is.
+    pub fn chain_id(&self) -> String {
+        self.state.borrow().chain_id.clone()
+    }
+
+    /// The height of the block that runs, as `ctx.BlockHeight()` is.
+    pub fn height(&self) -> u64 {
+        self.state.borrow().height
+    }
+
+    /// The bytes of the transaction whose messages run, a `TxRaw`, as `ctx.TxBytes()` is: those
+    /// of the block's transaction, and in a simulation those the request carried.
+    pub fn tx_bytes(&self) -> Vec<u8> {
+        self.state.borrow().current_tx.clone()
+    }
+
     /// Takes `amount` of `denom` from the account `address`, as the module's
     /// `SendCoinsFromAccountToModule` does: the SDK's `insufficient funds` when its balance is
     /// smaller. Nothing is taken for 0. It runs no send restriction, which is harmless: the
@@ -514,7 +549,7 @@ pub fn page_of<T: Clone>(
         [] => 0,
         key => {
             let bytes: [u8; 8] = key.try_into().map_err(|_| {
-                SDK_INVALID_REQUEST.wrap(format!(
+                PLAIN_ERROR.wrap(format!(
                     "the page key {} is no key of this list",
                     hex::encode(key)
                 ))
@@ -569,8 +604,31 @@ impl SubstituteNode {
                 delivered_fees: Vec::new(),
                 module_states: Vec::new(),
                 send_restriction: None,
+                end_block_hooks: Vec::new(),
+                current_tx: Vec::new(),
+                simulated_tx: Vec::new(),
             }),
         }
+    }
+
+    /// The bytes of the transaction the last simulation ran, which has no signature.
+    pub fn last_simulated_tx_bytes(&self) -> Vec<u8> {
+        self.state.borrow().simulated_tx.clone()
+    }
+
+    /// The bytes of the transaction a block at `height` took, the `TxRaw` as it came.
+    ///
+    /// # Panics
+    ///
+    /// When the node took none at that height.
+    pub fn included_tx_bytes(&self, height: u64) -> Vec<u8> {
+        self.state
+            .borrow()
+            .txs
+            .values()
+            .find(|included| included.height == height)
+            .map(|included| included.tx.clone())
+            .expect("a transaction was included at that height")
     }
 
     pub fn height(&self) -> u64 {
@@ -630,9 +688,16 @@ impl SubstituteNode {
         height
     }
 
-    /// The end of a block: `x/feegrant`'s `EndBlocker`.
+    /// The end of a block: `x/feegrant`'s `EndBlocker`, then the hooks of the modules mounted
+    /// on the node ([`SubstituteNode::on_end_block`]).
     fn end_block(&self) {
         self.drop_expired_allowances();
+
+        let hooks = self.state.borrow().end_block_hooks.clone();
+        let height = self.state.borrow().height;
+        for hook in hooks {
+            hook(height, &Bank { state: &self.state });
+        }
     }
 
     /// Creates the account of `address` with the next account number when it has none, as
@@ -691,7 +756,7 @@ impl SubstituteNode {
         let path = method.path().to_owned();
         let untyped: QueryHandler = Rc::new(move |bytes: &[u8]| {
             let request = Request::decode(bytes).map_err(|error| {
-                SDK_INVALID_REQUEST.wrap(format!("the request is no protobuf of its type: {error}"))
+                PLAIN_ERROR.wrap(format!("the request is no protobuf of its type: {error}"))
             })?;
 
             handler(request).map(|response| response.encode_to_vec())
@@ -706,6 +771,14 @@ impl SubstituteNode {
     /// its state as in a block, always.
     pub fn keep_module_state(&self, save: impl Fn() -> RestoreState + 'static) {
         self.state.borrow_mut().module_states.push(Rc::new(save));
+    }
+
+    /// Runs `hook` at the end of every block that follows, after the end of `x/feegrant`'s and
+    /// of the hooks mounted before it: it gets the height of the block and the bank, and what it
+    /// pays stays, as a module's `EndBlocker` writes its state. A simulation, which is no block,
+    /// runs none.
+    pub fn on_end_block(&self, hook: impl Fn(u64, &Bank<'_>) + 'static) {
+        self.state.borrow_mut().end_block_hooks.push(Rc::new(hook));
     }
 
     /// Mounts the send restriction of the application, which `x/bank` runs on every send of a
@@ -884,8 +957,9 @@ impl SubstituteNode {
 
     fn simulate(&self, data: &[u8]) -> Result<Vec<u8>, ChainRefusal> {
         let request = SimulateRequest::decode(data)
-            .map_err(|error| SDK_INVALID_REQUEST.wrap(error.to_string()).of_query())?;
+            .map_err(|error| PLAIN_ERROR.wrap(error.to_string()).of_query())?;
 
+        self.state.borrow_mut().simulated_tx = request.tx_bytes.to_vec();
         let checked = self
             .ante(&request.tx_bytes, Execution::Simulation)
             .map_err(|failure| failure.of_simulation(GAS_BASE))?;
@@ -949,10 +1023,6 @@ impl SubstituteNode {
                 ),
             ));
         }
-
-        // Aura's decorator of ID-67: no message of the list inside a `MsgExec`, at any depth.
-        refuse_what_authz_never_executes(&body.messages)
-            .map_err(|refusal| TxFailure::of(&refusal))?;
 
         // DeductFeeDecorator: the first signer pays the fee, unless it is zero, or the fee
         // granter does through the allowance it gave the first signer.
@@ -1127,7 +1197,13 @@ impl SubstituteNode {
             }
         }
 
+        // Aura's `MessageTreeDecorator` of ID-67, after the fee, the signatures and the sequence:
+        // no message of the list inside another message, at any depth.
+        refuse_what_must_be_signed_directly(&body.messages)
+            .map_err(|refusal| TxFailure::of(&refusal))?;
+
         Ok(CheckedTx {
+            tx_bytes: tx_bytes.to_vec(),
             messages: body.messages,
             fee,
             accounts,
@@ -1220,6 +1296,7 @@ impl SubstituteNode {
     /// the state before and puts it back after a refusal.
     fn run_messages(&self, checked: &CheckedTx) -> Result<Vec<Any>, TxFailure> {
         let mut responses = Vec::new();
+        self.state.borrow_mut().current_tx = checked.tx_bytes.clone();
 
         for (index, message) in checked.messages.iter().enumerate() {
             let response = self
@@ -1563,21 +1640,27 @@ fn messages_in(messages: &[Any]) -> u64 {
         .sum()
 }
 
-/// Aura's ante decorator of ID-67 (aura-spec, `identities.typ`): the transaction must not carry
-/// a message of the list ([`is_outside_authz`]) inside a `MsgExec`, at any depth, through
-/// `MsgHostingExec` too. `aura-node` has
-/// no such decorator yet; aura-spec names Evmos's `AuthzLimiterDecorator` as its model, whose
-/// refusal the substitute gives: the SDK's `unauthorized` with `found disabled msg type: <type>`.
-fn refuse_what_authz_never_executes(messages: &[Any]) -> Result<(), NodeRefusal> {
-    // Inside a `MsgExec` the decorator descends into `MsgExec` and `MsgHostingExec` alike (ID-67,
-    // ID-74). A carrier it cannot read is a transaction that does not decode: the SDK's
-    // `tx parse error`, as unpacking the interface does.
-    fn inside_carrier(messages: &[Any]) -> Result<(), NodeRefusal> {
+/// Aura's `MessageTreeDecorator` of ID-67 (`aura-node/app/budget_charge.go`, the walk of
+/// `util/msgwalk`): a message of the list ([`is_outside_authz`]) at a depth above 0 is refused
+/// with the identity module's `ErrNotAllowed`, "<type> must be signed by its key, not sent inside
+/// another message (ID-67)". The walk goes depth first into a `MsgExec` and a `MsgHostingExec`
+/// at any depth; a carrier it cannot read is a transaction that does not decode, the SDK's
+/// `tx parse error`. The messages of a `MsgExec` inside a `MsgHostingExec` are never unpacked,
+/// and a container is not on the closed list of the hosting account: `ErrInvalidHostingMsg`.
+fn refuse_what_must_be_signed_directly(messages: &[Any]) -> Result<(), NodeRefusal> {
+    fn walk(messages: &[Any], depth: usize, in_hosting: bool) -> Result<(), NodeRefusal> {
         for message in messages {
-            if is_outside_authz(message) {
-                return Err(
-                    SDK_UNAUTHORIZED.wrap(format!("found disabled msg type: {}", message.type_url))
-                );
+            if depth > 0 && is_outside_authz(message) {
+                return Err(IDENTITY_NOT_ALLOWED.wrap(format!(
+                    "{} must be signed by its key, not sent inside another message (ID-67)",
+                    message.type_url
+                )));
+            }
+            if in_hosting && message.type_url == x_ports::chain::grants::exec_type_url() {
+                return Err(IDENTITY_INVALID_HOSTING_MSG.wrap(format!(
+                    "{} is not on the list of the hosting account",
+                    message.type_url
+                )));
             }
             let carried = carried_by(message).map_err(|_| {
                 SDK_TX_DECODE.wrap(format!(
@@ -1585,24 +1668,14 @@ fn refuse_what_authz_never_executes(messages: &[Any]) -> Result<(), NodeRefusal>
                     message.type_url
                 ))
             })?;
-            inside_carrier(&carried)?;
+            let hosting = message.type_url == MsgHostingExec::type_url();
+            walk(&carried, depth + 1, hosting)?;
         }
 
         Ok(())
     }
 
-    // At the top level only a `MsgExec` is descended into. A `MsgHostingExec` signed directly is
-    // checked by its handler (`ErrInvalidHostingMsg` of ID-74's closed list, in `aura.rs`),
-    // which executes none of its messages.
-    for message in messages {
-        if message.type_url == x_ports::chain::grants::exec_type_url() {
-            let carried = carried_by(message)
-                .map_err(|_| SDK_TX_DECODE.wrap("the messages of a MsgExec cannot be read"))?;
-            inside_carrier(&carried)?;
-        }
-    }
-
-    Ok(())
+    walk(messages, 0, false)
 }
 
 /// The number the next new account gets.
@@ -1631,7 +1704,7 @@ fn decode_any<M: Message + Name + Default>(any: &Any) -> Result<M, NodeRefusal> 
 /// The request of a query: the SDK's `invalid request` when it is no protobuf of its type.
 fn decode_request<M: Message + Default>(data: &[u8]) -> Result<M, NodeRefusal> {
     M::decode(data).map_err(|error| {
-        SDK_INVALID_REQUEST.wrap(format!("the request is no protobuf of its type: {error}"))
+        PLAIN_ERROR.wrap(format!("the request is no protobuf of its type: {error}"))
     })
 }
 
@@ -1710,6 +1783,8 @@ fn any_of_account(address: &str, account: &NodeAccount) -> Any {
 /// A transaction the ante handler took, the accounts and the store of `x/feegrant` as it leaves
 /// them and its events.
 struct CheckedTx {
+    /// The transaction as it came, a `TxRaw`.
+    tx_bytes: Vec<u8>,
     messages: Vec<Any>,
     fee: Fee,
     accounts: BTreeMap<String, NodeAccount>,

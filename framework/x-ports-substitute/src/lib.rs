@@ -9,6 +9,10 @@
 //!   `abci_query` by path, `broadcast_tx_sync` and `tx`, and state the test sets;
 //! - [`SubstituteAura`]: the identity and service modules of Aura on that node, in memory;
 //! - [`FakeKeyService`]: the key service of a network, signing with a test key;
+//! - [`SubstituteBme`]: the swap of `bme` between `uakt` and `uact`, the hosting account's way to
+//!   pay what a replica reserves;
+//! - [`SubstituteXs3`]: the buckets of the `xs3` module with their keys, as far as Ł4a's messages
+//!   and queries go;
 //! - [`SteeredClock`]: a clock the test moves, which the network's pauses move too;
 //! - [`SubstituteFiles`]: files kept in memory, read and written in chunks as the port says;
 //! - [`SeededRandomness`]: a generator whose bytes the test's seed fixes;
@@ -24,6 +28,7 @@
 #![forbid(unsafe_code)]
 
 pub mod aura;
+pub mod bme;
 pub mod chain_node;
 pub mod clock;
 pub mod connection;
@@ -34,8 +39,10 @@ pub mod key_service;
 pub mod network;
 pub mod randomness;
 pub mod signer;
+pub mod xs3;
 
 pub use aura::SubstituteAura;
+pub use bme::SubstituteBme;
 pub use chain_node::SubstituteNode;
 pub use clock::SteeredClock;
 pub use connection::SubstituteConnection;
@@ -45,3 +52,4 @@ pub use key_service::FakeKeyService;
 pub use network::{SubstituteNetwork, SubstituteServer};
 pub use randomness::SeededRandomness;
 pub use signer::SubstituteSigner;
+pub use xs3::SubstituteXs3;
