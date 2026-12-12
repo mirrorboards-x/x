@@ -22,6 +22,8 @@ aura-chain-sdk = { path = "../../../../mirrorboards-aura/aura-chain-sdk/rs" }
 base64 = "0.22"
 futures = { version = "0.3", default-features = false, features = ["std"] }
 hex = "0.4"
+# The key service's answers are signed with secp256k1, and the port checks the signature.
+k256 = { version = "0.14", default-features = false, features = ["ecdsa", "sha256"] }
 # `NoCommandPorts`, the command ports of a router without commands.
 korea-core = { path = "../../../../../mirrorboards-lib/mirrorboards-korea/korea/core" }
 # `Any` of the chain's messages, the well-known type aura-chain-sdk uses.
@@ -41,6 +43,7 @@ zeroize = { version = "1", default-features = false }
 # Cargo allows the cycle for tests, which therefore live in tests/.
 [dev-dependencies]
 futures = { version = "0.3", default-features = false, features = ["std", "executor"] }
+x-ports-conformance = { path = "../x-ports-conformance" }
 x-ports-substitute = { path = "../x-ports-substitute" }
 x-scenario = { path = "../x-scenario" }
 

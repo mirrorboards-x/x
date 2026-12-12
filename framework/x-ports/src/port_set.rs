@@ -28,6 +28,10 @@
 //! reaches it only through its own [`CallFiles`] or [`CallFilesRead`], with the call's
 //! cancellation and effects, and `call_ended` once the call ended.
 //!
+//! The key service port ([`KeyService`], decision X-39) is composed like the chain port, from
+//! the network port of the call: bound to the network's table `keys`, it checks every signed
+//! answer of the service and stores no key.
+//!
 //! The connection port is held and bound likewise ([`CallConnection`], [`CallConnectionRead`]):
 //! the connection a call opens ends with the call, with `cancelled` and then with `call_ended`.
 //!
@@ -57,6 +61,7 @@ use crate::connection::{
 };
 use crate::data_keys::{CallDataKeys, DataKeys};
 use crate::files::{CallFiles, CallFilesRead, Files, FilesRead};
+use crate::key_service::{KeyService, KeyServiceRead};
 use crate::network::{CallNetwork, CallNetworkRead, Network, NetworkRead};
 use crate::randomness::Randomness;
 use crate::signer::{Signer, SignerRead};
@@ -189,6 +194,7 @@ pub struct CallPorts {
     pub randomness: Arc<dyn Randomness>,
     pub signer: Rc<dyn SignerRead>,
     pub chain: Rc<Chain>,
+    pub key_service: Rc<KeyService>,
     pub data_keys: Rc<CallDataKeys>,
 }
 
@@ -203,6 +209,7 @@ pub struct CallPortsRead {
     pub randomness: Arc<dyn Randomness>,
     pub signer: Rc<dyn SignerRead>,
     pub chain: Rc<ChainRead>,
+    pub key_service: Rc<KeyServiceRead>,
     pub data_keys: Rc<CallDataKeys>,
 }
 
@@ -261,9 +268,13 @@ impl PortSet {
             call.clone(),
         ));
         let chain = Chain::bound(chain_read, self.network.clone(), self.signer.clone());
-        let network = CallNetwork::bound(
+        let network = Rc::new(CallNetwork::bound(
             Rc::new(CallNetworkRead::bound(network_read, call.clone())),
             self.network.clone(),
+        ));
+        let key_service = KeyService::bound(
+            Rc::new(KeyServiceRead::bound(network.reading(), call.clone())),
+            network.clone(),
         );
 
         let files_read: Rc<dyn FilesRead> = self.files.clone();
@@ -283,13 +294,14 @@ impl PortSet {
         let data_keys = CallDataKeys::bound(Rc::downgrade(&self.data_keys), call.clone());
 
         let ports = CallPorts {
-            network: Rc::new(network),
+            network,
             clock: self.clock.clone(),
             files: Rc::new(files),
             connection: Rc::new(connection),
             randomness: self.randomness.clone(),
             signer: self.signer(),
             chain: Rc::new(chain),
+            key_service: Rc::new(key_service),
             data_keys: Rc::new(data_keys),
         };
 
@@ -308,6 +320,7 @@ impl CallPorts {
             randomness: self.randomness.clone(),
             signer: self.signer.clone(),
             chain: self.chain.reading(),
+            key_service: self.key_service.reading(),
             data_keys: self.data_keys.clone(),
         }
     }

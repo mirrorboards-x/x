@@ -50,7 +50,7 @@ cargo test --locked --workspace
 cargo test --locked -p x-host-terminal --features localnet-keys
 
 echo "== scenarios natively and as WASM"
-bin/test-scenarios.sh framework/x-ports chain data_keys signers bucket_keys files connection
+bin/test-scenarios.sh framework/x-ports chain data_keys signers bucket_keys key_service files connection
 bin/test-scenarios.sh framework/x-ports-substitute conformance node
 bin/test-scenarios.sh framework/x-engine protocol
 bin/test-scenarios.sh framework/x-flow streams

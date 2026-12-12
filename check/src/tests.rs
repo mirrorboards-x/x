@@ -1810,6 +1810,105 @@ pub const TESTS: &[ListedTest] = &[
             },
         ],
     },
+    ListedTest {
+        number: 29,
+        sentence: "Port usługi kluczy (X-39) to port złożony frameworka, zbudowany z portu sieci \
+                   wywołania i związany z tablicą `keys` jego sieci (X-10): sieć bez niej kończy \
+                   każde z trzech wywołań (wgranie kluczy usługi, wgranie sekretu i prośba o klucz \
+                   epoki) kodem `key_service_unknown`, zanim cokolwiek zostanie wysłane. Każda \
+                   podpisana odpowiedź jest sprawdzana kluczem `keys.public_key` w domenie swojego \
+                   wywołania, zanim cokolwiek z niej zostanie odczytane: zła domena, zły klucz, \
+                   zmieniony bit, wysoki `s`, podpis pusty i odpowiedź, która się nie czyta, to \
+                   `key_service_signature_invalid`. Odpowiedź o statusie innym niż 200 nie ma \
+                   podpisu, więc niczego nie odmawia: to `key_service_unavailable`, także z kodem \
+                   usługi w ciele, który trafia tylko do komunikatu. Odmowa usługi, także z \
+                   pustymi polami albo z pustym wynikiem, to `key_service_refused` z jej kodem, \
+                   ale tylko z pokwitowania o sprawdzonym podpisie. Każde pokwitowanie, także \
+                   odmowa, musi nazywać `chain_id` sieci; odmowa kluczy usługi także `service` \
+                   wgrania, a pokwitowanie sekretu, odmowa także, wszystkie sześć pól wgrania \
+                   (`chain_id`, `service_id`, `name`, `incarnation`, `version`, `content_hash`), \
+                   inaczej to `key_service_receipt_mismatch`, jak podpisana odmowa innej sieci, \
+                   usługi, sekretu albo wcześniejszego wgrania tego samego sekretu wysłana \
+                   ponownie, albo pokwitowanie usługi, która nie znalazła `MsgSetSecret` i \
+                   zostawiła pola puste. Pokwitowanie `accepted` kluczy usługi musi mieć też \
+                   skrót klucza z delegacji i, gdy wołający zna je, `service_id`. Wgrania są wywołaniami zmieniającymi portu sieci \
+                   (`command_sent`), a prośba o klucz epoki czyta; wgranie przerwane przed \
+                   wyjściem nic nie wysyła ani nie zgłasza. Fałszywa usługa kluczy zastępczej \
+                   sieci odpowiada bajt w bajt jak wektory VK-8 i SDK, czyta `MsgSetSecret` także \
+                   w `MsgExec` (SE-14) i przechodzi swój zestaw zgodności.",
+        level: 2,
+        decisions: &["X-39", "X-10", "X-16"],
+        places: &[
+            Place::Scenario {
+                file: "framework/x-ports/tests/key_service.rs",
+                name: "a_vk8_vector_replay_gives_the_vector_s_bytes",
+            },
+            Place::Scenario {
+                file: "framework/x-ports/tests/key_service.rs",
+                name: "an_epoch_response_of_the_sdk_vector_is_taken_with_its_signature_checked",
+            },
+            Place::Scenario {
+                file: "framework/x-ports/tests/key_service.rs",
+                name: "a_response_with_a_wrong_domain_or_signature_is_key_service_signature_invalid",
+            },
+            Place::Scenario {
+                file: "framework/x-ports/tests/key_service.rs",
+                name: "a_refusal_with_empty_fields_is_accepted_only_after_the_signature_check",
+            },
+            Place::Scenario {
+                file: "framework/x-ports/tests/key_service.rs",
+                name: "a_refusal_with_the_fields_of_the_upload_names_the_service_s_code",
+            },
+            Place::Scenario {
+                file: "framework/x-ports/tests/key_service.rs",
+                name: "a_receipt_with_another_content_hash_is_key_service_receipt_mismatch",
+            },
+            Place::Scenario {
+                file: "framework/x-ports/tests/key_service.rs",
+                name: "a_service_keys_receipt_that_names_another_upload_is_key_service_receipt_mismatch",
+            },
+            Place::Scenario {
+                file: "framework/x-ports/tests/key_service.rs",
+                name: "a_network_without_keys_is_key_service_unknown_and_nothing_is_sent",
+            },
+            Place::Scenario {
+                file: "framework/x-ports/tests/key_service.rs",
+                name: "a_call_without_a_network_and_an_ended_call_are_refused_before_anything_is_sent",
+            },
+            Place::Scenario {
+                file: "framework/x-ports/tests/key_service.rs",
+                name: "an_upload_is_a_changing_call_that_reports_its_effect_and_the_epoch_request_reads",
+            },
+            Place::Scenario {
+                file: "framework/x-ports/tests/key_service.rs",
+                name: "an_answer_that_is_not_200_is_key_service_unavailable_and_never_a_refusal",
+            },
+            Place::Scenario {
+                file: "framework/x-ports/tests/key_service.rs",
+                name: "a_replayed_signed_refusal_of_another_chain_or_service_is_a_mismatch",
+            },
+            Place::Scenario {
+                file: "framework/x-ports/tests/key_service.rs",
+                name: "an_accepted_receipt_names_the_service_id_the_caller_expects",
+            },
+            Place::Scenario {
+                file: "framework/x-ports/tests/key_service.rs",
+                name: "a_signed_receipt_with_an_empty_result_is_a_refusal_and_never_an_acceptance",
+            },
+            Place::Scenario {
+                file: "framework/x-ports/tests/key_service.rs",
+                name: "a_cancelled_upload_sends_nothing_and_reports_nothing",
+            },
+            Place::Scenario {
+                file: "framework/x-ports-substitute/tests/conformance.rs",
+                name: "the_fake_key_service_conforms",
+            },
+            Place::Scenario {
+                file: "framework/x-ports-substitute/tests/conformance.rs",
+                name: "the_key_service_suite_names_a_service_that_changes_the_vectors_bytes",
+            },
+        ],
+    },
 ];
 
 pub fn listed_test(number: u16) -> Option<&'static ListedTest> {

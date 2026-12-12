@@ -6,6 +6,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use async_trait::async_trait;
+use aura_chain_sdk::aura::keys::v1::{EpochKeyResponse, SecretUploadReceipt, ServiceKeysReceipt};
 use futures::{Sink, Stream, StreamExt as _};
 use x_core::{CallContext, CallContextOptions, Cancellation, Failure, KeyLabel};
 use x_ports::clock::Clock;
@@ -33,10 +34,12 @@ use x_ports_conformance::connection::{
     OPENING_HEADER, Observed, Pauses, TestEndpoint as ConnectionEndpoint, check_connection,
 };
 use x_ports_conformance::files::{FilesUnderTest, Storage, check_files};
+use x_ports_conformance::key_service::{KeyServiceUnderTest, check_key_service};
 use x_ports_conformance::network::{NetworkUnderTest, ReceivedCall, TestEndpoint, check_network};
 use x_ports_conformance::randomness::{RandomnessUnderTest, check_randomness};
 use x_ports_conformance::signer::{OpeningCase, SignerUnderTest, check_signer};
 use x_ports_substitute::connection::{SubstituteGateway, SubstituteLimits};
+use x_ports_substitute::key_service::{Behaviour, FakeKeyService, Route};
 use x_ports_substitute::network::ServerAnswer;
 use x_ports_substitute::signer::{ScriptedOpening, StubKeyCheck};
 use x_ports_substitute::{
@@ -2226,4 +2229,90 @@ async fn a_connection_port_that_breaks_a_promise_fails_the_suite() {
 
         assert_eq!(named, promises, "{broken:?}");
     }
+}
+
+/// The fake key service as the suite sees it, optionally changed by one byte of its answers.
+struct FakeKeyServiceUnderTest {
+    service: Option<Rc<FakeKeyService>>,
+    flips_a_byte: bool,
+}
+
+impl KeyServiceUnderTest for FakeKeyServiceUnderTest {
+    fn start(&mut self, chain_id: &str, signing_key: [u8; 32]) {
+        self.service = Some(FakeKeyService::with_signing_key(chain_id, signing_key));
+    }
+
+    fn script_service_keys_receipt(&mut self, receipt: ServiceKeysReceipt) {
+        self.service().script_service_keys_receipt(receipt);
+    }
+
+    fn script_secret_upload_receipt(&mut self, receipt: SecretUploadReceipt) {
+        self.service().script_secret_upload_receipt(receipt);
+    }
+
+    fn script_epoch_key_response(&mut self, response: EpochKeyResponse) {
+        self.service().script_epoch_key_response(response);
+    }
+
+    fn refuse_service_keys(&mut self, result: &str, empty_fields: bool) {
+        let behaviour = if empty_fields {
+            Behaviour::RefuseEmpty(result.to_owned())
+        } else {
+            Behaviour::Refuse(result.to_owned())
+        };
+        self.service().behave(Route::ServiceKeys, behaviour);
+    }
+
+    fn post(&mut self, path: &str, body: Vec<u8>) -> HttpAnswer {
+        let mut answer = self.service().post(path, &body);
+        if self.flips_a_byte && answer.status == 200 {
+            let last = answer.body.len() - 1;
+            answer.body[last] ^= 1;
+        }
+
+        answer
+    }
+}
+
+impl FakeKeyServiceUnderTest {
+    fn service(&self) -> Rc<FakeKeyService> {
+        self.service
+            .clone()
+            .expect("the suite starts a service first")
+    }
+}
+
+#[scenario]
+fn the_fake_key_service_conforms() {
+    check_key_service(&mut FakeKeyServiceUnderTest {
+        service: None,
+        flips_a_byte: false,
+    })
+    .unwrap();
+}
+
+/// A service whose signed bytes differ from the vectors' by one bit is named by every promise
+/// that replays them, and by no other.
+#[scenario]
+fn the_key_service_suite_names_a_service_that_changes_the_vectors_bytes() {
+    let broken = check_key_service(&mut FakeKeyServiceUnderTest {
+        service: None,
+        flips_a_byte: true,
+    })
+    .expect_err("the suite passed a service that changes a byte");
+    let named: Vec<&str> = broken
+        .broken
+        .iter()
+        .map(|promise| promise.promise)
+        .collect();
+
+    assert_eq!(
+        named,
+        [
+            "the_receipts_of_vk8_come_out_as_the_vectors_bytes",
+            "the_sdk_vectors_of_a_secret_and_an_epoch_key_come_out_as_their_bytes",
+            "an_unscripted_upload_is_accepted_in_a_receipt_that_names_it",
+        ],
+        "{broken:?}"
+    );
 }
