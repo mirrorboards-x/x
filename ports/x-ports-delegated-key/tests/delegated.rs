@@ -113,6 +113,13 @@ fn a_file_x_cannot_take_is_delegated_key_file_invalid_on_every_call() {
         .as_object_mut()
         .unwrap()
         .remove("hosting_exec_messages");
+    let mut without_mesh = file_json();
+    without_mesh.as_object_mut().unwrap().remove("mesh");
+    let mut without_delegation = file_json();
+    without_delegation
+        .as_object_mut()
+        .unwrap()
+        .remove("delegation");
     let cases = [
         ("open to others", file_json(), 0o644),
         (
@@ -131,6 +138,16 @@ fn a_file_x_cannot_take_is_delegated_key_file_invalid_on_every_call() {
             0o600,
         ),
         ("with a field the format has not", unknown_field, 0o600),
+        (
+            "without the key mesh, which v3 always has",
+            without_mesh,
+            0o600,
+        ),
+        (
+            "without the key delegation, which v3 always has",
+            without_delegation,
+            0o600,
+        ),
         (
             "without the field hosting_exec_messages, which v3 always has",
             without_hosting_exec_messages,
@@ -247,7 +264,8 @@ fn a_file_x_cannot_take_is_delegated_key_file_invalid_on_every_call() {
 }
 
 /// A file of the format v3 whose `mesh` and `delegation` are set is taken as the one without
-/// them: x reads both fields and does not use them yet (XV-X-13).
+/// them: x does not check the content of the two fields while it does not use them (X-32), so it
+/// lists the same and signs the same bytes.
 #[test]
 fn a_file_with_a_mesh_scope_and_a_delegation_is_taken_and_signs_as_without() {
     let directory = TempDir::new().unwrap();
@@ -261,10 +279,18 @@ fn a_file_with_a_mesh_scope_and_a_delegation_is_taken_and_signs_as_without() {
     });
     json["delegation"] = serde_json::json!("CgR0ZXN0");
     let signer = signer_of(&directory, &json, 0o600);
+    let plain_directory = TempDir::new().unwrap();
+    let plain = signer_of(&plain_directory, &file_json(), 0o600);
 
-    let key = block_on(signer.key(&KeyLabel::parse(LABEL).unwrap())).unwrap();
+    let keys = block_on(signer.keys()).unwrap();
 
-    assert_eq!(key.label.as_str(), LABEL);
+    assert_eq!(keys, block_on(plain.keys()).unwrap());
+    assert_eq!(keys[0].label.as_str(), LABEL);
+    let transaction = delegated_transaction(&the_key());
+    assert_eq!(
+        block_on(signer.approve(alone(&transaction))).unwrap(),
+        block_on(plain.approve(alone(&transaction))).unwrap()
+    );
 }
 
 #[test]
@@ -292,8 +318,8 @@ fn the_listing_is_the_file_s_key_its_chain_and_its_scope() {
     assert_eq!(other.code, "key_not_found");
 }
 
-/// The format v2 (X-32): the types its `MsgHostingExec` may execute are the key's scope, read from
-/// the file as the vault holds them, ascending.
+/// The file (X-32, XV-58): the types its `MsgHostingExec` may execute are the key's scope, read
+/// from the file as the vault holds them, ascending.
 #[test]
 fn the_listing_carries_the_inner_types_of_a_hosting_exec_scope() {
     let directory = TempDir::new().unwrap();

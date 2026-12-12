@@ -5,13 +5,18 @@
 //! The file is the JSON `xvault key export` writes with the permissions `0600`:
 //! `{"format": "xvault/delegated-key/v3", "chain_id", "label", "address", "identity", "messages",
 //! "hosting_exec_messages", "mesh", "delegation", "private_key"}`, its type the vault client's own
-//! [`DelegatedKeyFile`]. `mesh` and `delegation` are read and not used yet: presenting the CI
-//! delegation is XV-X-13. The signer reads it at every call of the port, opening it once without
+//! [`DelegatedKeyFile`]. x's cut carries out XV-X-13 as XV-62 requires: x reads v3 with `mesh`
+//! and `delegation`. It checks the file as the rest of this paragraph says (the format, the
+//! permissions, the XV-58 scope, `label`, `identity`, `chain_id`, `private_key` and `address`),
+//! but not the content of `mesh` and `delegation` while it does not use them. Their use and
+//! validation come with XS3 1a steps 19-21, after a decision, through a conversion
+//! `xvault-client` will expose. The signer reads the file at every call of the port, opening it once without
 //! following a symbolic link or waiting on a FIFO, and wipes its bytes and its key once used. A
 //! file it cannot take ends every call with `delegated_key_file_invalid`: an empty name, no
 //! file, a symbolic link, no regular file, permissions other than `0600`, another format (the
 //! formats v1 and v2, which had no `mesh` and `delegation`, included: one cut, no reading of
-//! them), a label, identity, chain or scope the vault would not make a delegated key of (the
+//! them), a file without the key `mesh` or without the key `delegation` (null is allowed), a
+//! label, identity, chain or scope the vault would not make a delegated key of (the
 //! inner types of `MsgHostingExec` exactly when `messages` holds it, XV-58), `messages` or
 //! `hosting_exec_messages` that are not strictly ascending, as xvault writes them, a private key
 //! that is no 32 bytes of lower-case hex of a secp256k1 key, an address that is not that key's.

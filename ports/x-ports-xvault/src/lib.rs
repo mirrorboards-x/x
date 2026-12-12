@@ -193,7 +193,6 @@ mod tests {
         let hosting = xvault_client::Delegation {
             messages: vec!["/aura.identity.v1.MsgHostingExec".to_owned()],
             hosting_exec_messages: vec!["/aura.deployment.v1beta4.MsgCreateDeployment".to_owned()],
-            mesh: None,
             ..scope()
         };
 

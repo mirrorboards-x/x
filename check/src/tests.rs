@@ -757,9 +757,9 @@ pub const TESTS: &[ListedTest] = &[
     ListedTest {
         number: 21,
         sentence: "Klucz delegowany z pliku: zły plik (brak, pusta nazwa, dowiązanie \
-                   symboliczne, FIFO, prawa inne niż dokładnie `0600`, inny format, pole spoza \
-                   formatu, zła etykieta, pusta tożsamość, zakres, z którego skarbiec nie zrobi \
-                   klucza delegowanego, zły klucz prywatny, adres innego klucza) to \
+                   symboliczne, FIFO, prawa inne niż dokładnie `0600`, inny format, brak klucza \
+                   `mesh` albo `delegation`, pole spoza formatu, zła etykieta, pusta tożsamość, \
+                   zakres, z którego skarbiec nie zrobi klucza delegowanego, zły klucz prywatny, adres innego klucza) to \
                    `delegated_key_file_invalid` przy każdym wywołaniu portu, także przy \
                    zatwierdzeniu, a dowiązanie w katalogu nad plikiem nie; lista kluczy to klucz \
                    pliku z jego łańcuchem i zakresem; podpisana jest tylko transakcja w kształcie \
@@ -779,6 +779,10 @@ pub const TESTS: &[ListedTest] = &[
             Place::Test {
                 file: "ports/x-ports-delegated-key/tests/delegated.rs",
                 name: "the_listing_is_the_file_s_key_its_chain_and_its_scope",
+            },
+            Place::Test {
+                file: "ports/x-ports-delegated-key/tests/delegated.rs",
+                name: "a_file_with_a_mesh_scope_and_a_delegation_is_taken_and_signs_as_without",
             },
             Place::Test {
                 file: "ports/x-ports-delegated-key/tests/delegated.rs",
