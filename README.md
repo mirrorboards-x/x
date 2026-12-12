@@ -44,8 +44,9 @@ one delegated key alone, without the vault's daemon and the localnet keys: CI ac
 identity's active key through its grants.
 
 Networks: the built-in `localnet` and `[[network]]` entries of
-`$XDG_CONFIG_HOME/x/networks.toml`. Data: `$XDG_DATA_HOME/x/`. Only a call and `x network list`
-read them: help, `x version` and `x completion` work without `HOME` and with a broken file.
+`$XDG_CONFIG_HOME/x/networks.toml`, and `[[key_service]]` entries there that give a network, the
+built-in `localnet` included, its key service (`network`, `url`, `sealing_key`, `public_key`).
+Data: `$XDG_DATA_HOME/x/`. Only a call and `x network list` read them: help, `x version` and `x completion` work without `HOME` and with a broken file.
 
 ## Layout
 
@@ -173,7 +174,8 @@ take (R-22).
 Both hosts are thin wrappers of one engine, `x-engine` (x-spec, decision X-23): the call flow on
 the host's ports, on one thread, with the routers of the terminal and a signer that holds no key
 yet. The page or the app gives the network descriptions at the start, as a JSON array of
-objects with `name`, `chain_id`, `rpc`, `fee_denom`, `gas_price`, `gas_adjustment` and `kind`;
+objects with `name`, `chain_id`, `rpc`, `fee_denom`, `gas_price`, `gas_adjustment`, `kind` and,
+optionally, `keys` (`url`, `sealing_key`, `public_key`; leave the field out rather than `null`);
 no network is built in. Every call is one message, and gets one reply:
 
 ```text

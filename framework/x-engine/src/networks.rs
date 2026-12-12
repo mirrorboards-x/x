@@ -68,4 +68,40 @@ mod tests {
         assert_eq!(refused.code, NETWORKS_INVALID.code);
         assert!(refused.message.contains("rpc"), "{refused}");
     }
+
+    #[test]
+    fn the_keys_of_a_network_are_carried_and_checked_whole() {
+        let mut localnet = Network::built_in(LOCALNET).unwrap();
+        localnet.keys = Some(x_core::network::Keys::new(
+            "http://localhost:8443".to_owned(),
+            "11".repeat(32),
+            format!("02{}", "aa".repeat(32)),
+        ));
+        let json = serde_json::to_string(&localnet).unwrap();
+
+        assert_eq!(
+            networks_of_json(&format!("[{json}]")).unwrap(),
+            vec![localnet]
+        );
+
+        let short = json.replace(&"11".repeat(32), "1111");
+        let refused = networks_of_json(&format!("[{short}]")).unwrap_err();
+        assert_eq!(refused.code, NETWORKS_INVALID.code);
+        assert!(refused.message.contains("sealing_key"), "{refused}");
+
+        let half = json.replace("\"public_key\"", "\"public_key_\"");
+        let refused = networks_of_json(&format!("[{half}]")).unwrap_err();
+        assert_eq!(refused.code, NETWORKS_INVALID.code);
+    }
+
+    #[test]
+    fn keys_are_left_out_and_never_null() {
+        let absent = networks_of_json(&format!("[{}]", localnet_json())).unwrap();
+        assert_eq!(absent[0].keys, None);
+
+        let null = localnet_json().replacen('{', "{\"keys\": null, ", 1);
+        let refused = networks_of_json(&format!("[{null}]")).unwrap_err();
+
+        assert_eq!(refused.code, NETWORKS_INVALID.code);
+    }
 }

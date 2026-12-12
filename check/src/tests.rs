@@ -1450,6 +1450,89 @@ pub const TESTS: &[ListedTest] = &[
             },
         ],
     },
+    ListedTest {
+        number: 27,
+        sentence: "Tabela `keys` sieci (X-10): opis sieci ze `sealing_key` innym niż 32 bajty \
+                   szesnastkowo, z `public_key` innym niż skompresowany klucz secp256k1 \
+                   (33 bajty), z adresem `url`, który nie jest adresem http, z tabelą bez \
+                   jednego pola i z adresem poza tym komputerem w sieci rodzaju `local` jest \
+                   odrzucany w całości, w sieci każdego rodzaju; klucze pisane wielkimi \
+                   literami są zapisywane małymi. Terminal czyta tablicę `[[key_service]]` \
+                   i daje jej tabelę `keys` sieci, którą nazywa, także wbudowanej `localnet`, \
+                   a odmawia pliku z siecią nieznaną, z drugą tablicą dla jednej sieci, \
+                   z siecią, która ma już `keys`, i z tablicą bez pola; `x network list` \
+                   pokazuje adres usługi kluczy każdej sieci, nigdy klucz, a silnik \
+                   przeglądarki i Fluttera niesie `keys` opisu sieci, sprawdza go w całości \
+                   i odrzuca `null` zamiast pominięcia pola.",
+        level: 1,
+        decisions: &["X-10"],
+        places: &[
+            Place::Test {
+                file: "framework/x-core/src/network.rs",
+                name: "a_half_table_of_keys_is_refused",
+            },
+            Place::Test {
+                file: "framework/x-core/src/network.rs",
+                name: "a_sealing_key_that_is_not_32_bytes_of_hex_is_refused",
+            },
+            Place::Test {
+                file: "framework/x-core/src/network.rs",
+                name: "a_public_key_that_is_not_a_compressed_secp256k1_key_is_refused",
+            },
+            Place::Test {
+                file: "framework/x-core/src/network.rs",
+                name: "a_local_network_has_a_key_service_on_this_computer_only",
+            },
+            Place::Test {
+                file: "framework/x-core/src/network.rs",
+                name: "the_url_of_the_key_service_is_an_http_address",
+            },
+            Place::Test {
+                file: "framework/x-core/src/network.rs",
+                name: "hex_is_taken_in_either_case_and_kept_in_lower_case",
+            },
+            Place::Test {
+                file: "framework/x-core/src/network.rs",
+                name: "keys_are_left_out_never_null",
+            },
+            Place::Test {
+                file: "hosts/x-host-terminal/src/networks.rs",
+                name: "a_key_service_gives_a_network_of_the_file_its_keys",
+            },
+            Place::Test {
+                file: "hosts/x-host-terminal/src/networks.rs",
+                name: "keys_in_the_network_table_itself_are_read_and_checked",
+            },
+            Place::Test {
+                file: "hosts/x-host-terminal/src/networks.rs",
+                name: "the_hex_of_a_key_service_is_kept_in_lower_case",
+            },
+            Place::Test {
+                file: "framework/x-engine/src/networks.rs",
+                name: "keys_are_left_out_and_never_null",
+            },
+            Place::Test {
+                file: "hosts/x-host-terminal/src/networks.rs",
+                name: "a_key_service_gives_the_built_in_localnet_its_keys",
+            },
+            Place::Test {
+                file: "hosts/x-host-terminal/src/networks.rs",
+                name: "a_key_service_that_breaks_a_rule_refuses_the_file",
+            },
+            Place::Test {
+                file: "hosts/x-host-terminal/src/program_commands.rs",
+                name: "the_list_of_networks_names_the_key_service_of_each",
+            },
+            Place::Test {
+                file: "hosts/x-host-terminal/tests/process.rs",
+                name: "the_terminal_reads_a_key_service_for_the_localnet",
+            },
+            Place::Test {
+                file: "framework/x-engine/src/networks.rs",
+                name: "the_keys_of_a_network_are_carried_and_checked_whole",
+            },
+        ],
+    },
 ];
 
 pub fn listed_test(number: u16) -> Option<&'static ListedTest> {

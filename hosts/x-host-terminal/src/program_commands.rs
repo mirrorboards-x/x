@@ -40,7 +40,7 @@ pub fn completion_script(parser: &Command, shell: Shell) -> Vec<u8> {
 }
 
 /// The fields of a network in `x network list`, in their order.
-const NETWORK_LIST_FIELDS: [&str; 8] = [
+const NETWORK_LIST_FIELDS: [&str; 9] = [
     "name",
     "chain_id",
     "kind",
@@ -48,6 +48,7 @@ const NETWORK_LIST_FIELDS: [&str; 8] = [
     "fee_denom",
     "gas_price",
     "gas_adjustment",
+    "key_service",
     "source",
 ];
 
@@ -74,6 +75,7 @@ pub fn network_list(networks: &[Network]) -> (Value, ResponseShape) {
                 "fee_denom": network.fee_denom,
                 "gas_price": network.gas_price,
                 "gas_adjustment": network.gas_adjustment,
+                "key_service": network.keys.as_ref().map(|keys| keys.url.as_str()),
                 "source": source,
             })
         })
@@ -89,4 +91,49 @@ pub fn network_list(networks: &[Network]) -> (Value, ResponseShape) {
     };
 
     (json!({"networks": listed}), shape)
+}
+
+#[cfg(test)]
+mod tests {
+    use x_core::network::Keys;
+    use x_core::network::LOCALNET;
+
+    use super::*;
+
+    #[test]
+    fn the_list_of_networks_names_the_key_service_of_each() {
+        let mut localnet = Network::built_in(LOCALNET).unwrap();
+        let without = localnet.clone();
+        localnet.keys = Some(Keys::new(
+            "http://localhost:8443".to_owned(),
+            "11".repeat(32),
+            format!("02{}", "aa".repeat(32)),
+        ));
+        let other = Network {
+            name: "other".to_owned(),
+            ..without
+        };
+
+        let (response, shape) = network_list(&[localnet, other]);
+
+        let listed = &response["networks"];
+        assert_eq!(listed[0]["key_service"], "http://localhost:8443");
+        assert_eq!(listed[1]["key_service"], Value::Null);
+        assert!(shape.main_list_fields.contains(&"key_service".to_owned()));
+        for network in listed.as_array().unwrap() {
+            let mut fields: Vec<&str> = network
+                .as_object()
+                .unwrap()
+                .keys()
+                .map(String::as_str)
+                .collect();
+            let mut expected = NETWORK_LIST_FIELDS.to_vec();
+            fields.sort_unstable();
+            expected.sort_unstable();
+            assert_eq!(
+                fields, expected,
+                "no key is printed, and no field is missing"
+            );
+        }
+    }
 }

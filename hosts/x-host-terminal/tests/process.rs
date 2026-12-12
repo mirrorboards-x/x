@@ -162,6 +162,46 @@ fn help_version_and_completion_need_no_home_and_no_good_networks_toml() {
     assert!(told.contains("networks.toml"), "{told}");
 }
 
+/// A `[[key_service]]` of `networks.toml` gives the built-in localnet its keys (X-10), and
+/// `x network list` shows where its key service is; a half table refuses the file.
+#[test]
+fn the_terminal_reads_a_key_service_for_the_localnet() {
+    let configuration = tempfile::tempdir().unwrap();
+    std::fs::create_dir(configuration.path().join("x")).unwrap();
+    let file = configuration.path().join("x/networks.toml");
+    let table = format!(
+        "[[key_service]]\nnetwork = \"localnet\"\nurl = \"http://localhost:8443\"\n\
+         sealing_key = \"{}\"\npublic_key = \"02{}\"\n",
+        "11".repeat(32),
+        "aa".repeat(32)
+    );
+    let data = tempfile::tempdir().unwrap();
+    let list = || {
+        x().args(["network", "list", "-o", "json"])
+            .env("HOME", data.path())
+            .env("XDG_DATA_HOME", data.path())
+            .env("XDG_CONFIG_HOME", configuration.path())
+            .stdin(Stdio::null())
+            .output()
+            .unwrap()
+    };
+
+    std::fs::write(&file, &table).unwrap();
+    let listed = list();
+    assert_eq!(listed.status.code(), Some(0), "{listed:?}");
+    let listed: Value = serde_json::from_slice(&listed.stdout).unwrap();
+    assert_eq!(listed["networks"][0]["name"], "localnet", "{listed}");
+    assert_eq!(
+        listed["networks"][0]["key_service"], "http://localhost:8443",
+        "{listed}"
+    );
+
+    std::fs::write(&file, table.replace("url = ", "address = ")).unwrap();
+    let half = list();
+    assert_eq!(half.status.code(), Some(1), "{half:?}");
+    assert!(String::from_utf8_lossy(&half.stderr).contains("networks.toml"));
+}
+
 /// With `X_DELEGATED_KEY_FILE` the terminal signs with the file's delegated key alone (X-32): the
 /// list of keys is that key, with its chain and scope, and no vault is asked; a file open to
 /// others makes every call that reaches the signer `delegated_key_file_invalid`.
