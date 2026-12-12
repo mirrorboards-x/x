@@ -372,6 +372,43 @@ pub const VAULT: &[ErrorCode] = &[
     ANSWER_UNREADABLE,
 ];
 
+/// Every code the opening of an owner bucket's epoch keys can end with
+/// ([`crate::signer::open_bucket_keys`], decision X-12, xvault-spec XV-54): its own closed
+/// list, a part of [`ALL`]. `key_not_found`: the signer has no key that opens a wrapped key, or
+/// holds no keys of buckets; `approval_invalid`: the opening does not check, or the signer found
+/// the key of the current epoch not the one its record's `key_check` confirms;
+/// `key_for_another_chain`: the key that opened is of another chain than the bucket's;
+/// `answer_unreadable`: the signer's answer is not an opening's: of another bucket, of epochs
+/// other than those the links reach, or with a key the caller's `key_check` does not confirm.
+/// The rest are the vault's, of the call and its window: there is no fresh proof, so no hardware
+/// key code, and no transaction, so none of a transaction's.
+pub const OPEN_BUCKET_KEYS: &[ErrorCode] = &[
+    KEY_NOT_FOUND,
+    APPROVAL_INVALID,
+    KEY_FOR_ANOTHER_CHAIN,
+    ANSWER_UNREADABLE,
+    VAULT_ABSENT,
+    VAULT_LOCKED,
+    VAULT_DAMAGED,
+    VAULT_CHANGED,
+    WINDOW_REFUSED,
+    PLATFORM_WRAP_UNAVAILABLE,
+    WINDOW_UNAVAILABLE,
+    WINDOW_FAILED,
+    WINDOW_TEXT_TOO_LONG,
+    WINDOW_TEXT_NOT_SHOWABLE,
+    FILES_EXPOSED,
+    FILES_MALFORMED,
+    FILES_FAILED,
+    PLATFORM_WRAP_REFUSED,
+    PLATFORM_WRAP_FAILED,
+    MESSAGE_TOO_LONG,
+    TOO_MANY_CONNECTIONS,
+    PEER_REFUSED,
+    DAEMON_NOT_RUNNING,
+    DAEMON_CONNECTION_FAILED,
+];
+
 /// Every code of the signer port: x's own, then the vault's of [`VAULT`].
 pub const ALL: &[ErrorCode] = &[
     KEY_NOT_FOUND,

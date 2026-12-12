@@ -718,6 +718,13 @@ impl Signer for NeverAnswersAndCancels {
 
         std::future::pending().await
     }
+
+    async fn open_bucket_keys(
+        &self,
+        opening: &x_ports::signer::BucketOpening,
+    ) -> Result<x_ports::signer::OpenedAnswer, x_core::Failure> {
+        self.inner.open_bucket_keys(opening).await
+    }
 }
 
 /// Ctrl-C while the signer is asked ends the call with `cancelled` at once, not when the person

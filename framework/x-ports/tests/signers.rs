@@ -434,6 +434,13 @@ impl Signer for AnswersReversed {
 
         Ok(approved)
     }
+
+    async fn open_bucket_keys(
+        &self,
+        opening: &x_ports::signer::BucketOpening,
+    ) -> Result<x_ports::signer::OpenedAnswer, x_core::Failure> {
+        self.0.open_bucket_keys(opening).await
+    }
 }
 
 /// An answer of the signer without a signature of each key in the list's order is

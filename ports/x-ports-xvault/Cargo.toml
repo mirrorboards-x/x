@@ -38,3 +38,9 @@ x-ports-substitute = { path = "../../framework/x-ports-substitute" }
 # The test vault: the daemon in the test's process on substitute ports (XV-26). A test crate,
 # which a release never contains (R-14).
 xvault-host-test = { path = "../../../../mirrorboards-xvault/xvault/hosts/xvault-host-test" }
+# tests/common: the key check of an epoch key as the vault computes it, which stands in for the
+# format of XS3 (xs3-spec XS-54) until `xs3-format` exists.
+xvault-aura = { path = "../../../../mirrorboards-xvault/xvault/framework/xvault-aura" }
+xvault-format = { path = "../../../../mirrorboards-xvault/xvault/framework/xvault-format" }
+# src/bucket_keys.rs's test: the client's keys lie in wiped memory.
+zeroize = { version = "1", default-features = false }

@@ -10,12 +10,14 @@
 //! host and its keys are wiped when the port set is dropped, also while a port of a call still
 //! exists. A call reaches the store through [`CallDataKeys`] in its ports, in a query's and in a
 //! command's alike, and a router can only read: [`CallDataKeys::with_key`]. Only the framework
-//! puts a key, by three paths, none of which exists yet: the key-service port (X-39) after it
-//! checked the signature of the response, the opening of the signer's answer (XV-54) after
-//! `key_check`, and the keys of earlier epochs opened from `previous` (XS-27, XS-54, XS-46),
-//! each after the `key_check` of its epoch. `key_check` and `previous` come with `xs3-format` at
-//! XS3 1a, and `x-ports` will carry them then, since only code in this crate puts. A router that
-//! tries does not compile (the error is E0624, a private method):
+//! puts a key, by three paths, none of which puts yet: the key-service port (X-39) after it
+//! checked the signature of the response, the opening of the signer's answer (XV-54), which
+//! [`open_bucket_keys`](crate::signer::open_bucket_keys) gives checked, and the keys of earlier
+//! epochs opened from `previous` (XS-27, XS-54, XS-46), each after the `key_check` of its epoch.
+//! `key_check` is computed by `xs3-format`, which only the s3 router may depend on (X-5), so
+//! `x-ports` takes it as a trait, [`KeyCheck`](crate::signer::KeyCheck), that the s3 router
+//! implements with the format and supplies to the opening; only code in this crate puts. A router
+//! that tries does not compile (the error is E0624, a private method):
 //!
 //! ```compile_fail,E0624
 //! use x_ports::data_keys::{DataKey, DataKeyId, KEY_LENGTH};
@@ -241,6 +243,15 @@ impl DataKey {
     pub fn from_bytes(bytes: [u8; KEY_LENGTH]) -> Self {
         let mut boxed = Box::new([0; KEY_LENGTH]);
         boxed.copy_from_slice(&bytes);
+
+        Self { bytes: boxed }
+    }
+
+    /// The key of `bytes`, copied from a borrow into the key's own box, so no copy of it lies
+    /// anywhere this crate does not wipe: for a caller that holds the bytes in memory it wipes.
+    pub fn copy_of(bytes: &[u8; KEY_LENGTH]) -> Self {
+        let mut boxed = Box::new([0; KEY_LENGTH]);
+        boxed.copy_from_slice(bytes);
 
         Self { bytes: boxed }
     }
@@ -557,6 +568,14 @@ mod test_support {
     impl Signer for Unused {
         async fn approve(&self, _approval: Approval) -> Result<Approved, Failure> {
             unreachable!("no test of this crate signs")
+        }
+
+        async fn open_bucket_keys(
+            &self,
+            opening: &crate::signer::BucketOpening,
+        ) -> Result<crate::signer::OpenedAnswer, Failure> {
+            let _ = opening;
+            unreachable!("no test of this crate opens a bucket's keys")
         }
     }
 

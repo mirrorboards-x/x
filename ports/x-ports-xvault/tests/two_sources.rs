@@ -15,16 +15,19 @@ use std::sync::Arc;
 use async_trait::async_trait;
 use prost::Message as _;
 use x_core::{Failure, KeyLabel, PublicKey};
-use x_ports::signer::{Approval, Approved, KeyInfo, Signer, SignerRead};
-use x_ports_conformance::signer::{SignerUnderTest, approval, check_signer};
-use x_ports_substitute::signer::{SubstituteSigner, substitute_public_key};
+use x_ports::data_keys::BucketId;
+use x_ports::signer::{Approval, Approved, KeyInfo, Signer, SignerRead, open_bucket_keys};
+use x_ports_conformance::signer::{OpeningCase, SignerUnderTest, approval, check_signer};
+use x_ports_substitute::signer::{ScriptedOpening, SubstituteSigner, substitute_public_key};
 use x_ports_xvault::{TwoSources, XvaultSigner};
 use xvault_client::Client;
 use xvault_host_test::{
     Answer, Harness, Seen, Setup, TEST_PASSWORD, TEST_PIN, TestVault, TestWindow,
 };
 
-use common::{ANOTHER_CHAIN, run, vault_key, verifies, verifies_over};
+use common::{
+    ANOTHER_CHAIN, BUCKET, VaultKeyCheck, run, vault_key, vault_opening, verifies, verifies_over,
+};
 
 /// The name of the other source in messages, as the terminal names the localnet keys.
 const OTHER: &str = "the localnet keys";
@@ -46,6 +49,8 @@ struct TwoSourcesUnderTest {
     label: String,
     /// The label of the second key of a list: a key of the other source than `label`'s.
     second_label: String,
+    /// The opening the vault made before the suite runs, which opens through the vault alone.
+    case: Option<OpeningCase>,
 }
 
 #[async_trait(?Send)]
@@ -74,6 +79,10 @@ impl SignerUnderTest for TwoSourcesUnderTest {
     fn local_chain_ids(&self) -> Vec<String> {
         vec![self.vault.chain_id().to_owned()]
     }
+
+    fn opening(&mut self) -> Option<OpeningCase> {
+        self.case.clone()
+    }
 }
 
 #[test]
@@ -82,10 +91,13 @@ fn the_two_sources_conform_with_a_key_of_the_vault() {
     let label = vault.active_key().label.clone();
     let second_label = LOCALNET_LABEL.to_owned();
 
+    let case = Some(vault_opening(&vault));
+
     run(check_signer(&mut TwoSourcesUnderTest {
         vault,
         label,
         second_label,
+        case,
     }))
     .unwrap();
 }
@@ -96,10 +108,13 @@ fn the_two_sources_conform_with_a_key_of_the_other_source() {
     let label = LOCALNET_LABEL.to_owned();
     let second_label = vault.active_key().label.clone();
 
+    let case = Some(vault_opening(&vault));
+
     run(check_signer(&mut TwoSourcesUnderTest {
         vault,
         label,
         second_label,
+        case,
     }))
     .unwrap();
 }
@@ -282,6 +297,13 @@ impl Signer for CountingSource {
 
         self.signer.approve(approval).await
     }
+
+    async fn open_bucket_keys(
+        &self,
+        opening: &x_ports::signer::BucketOpening,
+    ) -> Result<x_ports::signer::OpenedAnswer, x_core::Failure> {
+        self.signer.open_bucket_keys(opening).await
+    }
 }
 
 /// A list with a key of each source is one transaction approved twice: the vault first, which
@@ -347,4 +369,36 @@ fn a_list_with_keys_of_both_sources_is_signed_by_the_vault_then_the_other_in_its
         shown_for_the_unknown.is_empty(),
         "{shown_for_the_unknown:?}"
     );
+}
+
+/// An opening of a bucket's keys goes to the vault alone (XV-54): the other source, which here is
+/// scripted to answer the same bucket with keys no record confirms, is never asked, and a vault
+/// without a daemon is the answer, not the other source's `key_not_found`.
+#[test]
+fn an_opening_of_a_bucket_s_keys_goes_to_the_vault_alone() {
+    let vault = TestVault::start().unwrap();
+    let case = vault_opening(&vault);
+    let other = SubstituteSigner::with_keys(&[LOCALNET_LABEL]).opening(
+        BucketId::new(BUCKET),
+        ScriptedOpening {
+            chain_id: vault.chain_id().to_owned(),
+            keys: vec![(2, [0x22; 32]), (1, [0x11; 32])],
+        },
+    );
+    let signer = TwoSources::new(XvaultSigner::new(vault.client()), Rc::new(other), OTHER);
+
+    let opened = run(open_bucket_keys(&signer, &case.opening, &VaultKeyCheck)).unwrap();
+
+    let epochs: Vec<u64> = opened.keys().iter().map(|key| key.epoch.get()).collect();
+    assert_eq!(epochs, [2, 1]);
+
+    let directory = tempfile::tempdir().unwrap();
+    let without_daemon = two_sources(Client::new(directory.path().join("xvault.sock")), &[]);
+    let refused = run(open_bucket_keys(
+        &without_daemon,
+        &case.opening,
+        &VaultKeyCheck,
+    ))
+    .unwrap_err();
+    assert_eq!(refused.code, "daemon_not_running");
 }

@@ -17,6 +17,12 @@
 //!   `answer`): x gives out no signature it did not verify.
 //! - Dropping the future of [`Signer::approve`] cancels the vault's call through the client,
 //!   and the vault closes its window without a consent.
+//! - [`Signer::open_bucket_keys`] opens an owner bucket's wrapped keys through the client's
+//!   `open_bucket_keys` (XV-54): the vault opens with a key it holds after the person consents in
+//!   its window, and answers raw; x checks the opening before and the answer after, against the
+//!   records' `key_check`, in [`x_ports::signer::open_bucket_keys`]. The vault's names for the
+//!   records are in module `bucket_keys` only. The vault's refusals have their own list of codes
+//!   ([`x_ports::signer::failures::OPEN_BUCKET_KEYS`]).
 //! - A refusal of the vault keeps its code (module `codes`): the vault's own codes are those of
 //!   [`x_ports::signer::failures::VAULT`], and any code outside the list is `answer_unreadable`.
 //!
@@ -26,6 +32,7 @@
 #![forbid(unsafe_code)]
 
 mod answer;
+mod bucket_keys;
 mod codes;
 mod two_sources;
 
@@ -34,11 +41,13 @@ pub use two_sources::TwoSources;
 use async_trait::async_trait;
 use x_core::{Delegation, Failure, KeyLabel, PublicKey};
 use x_ports::signer::failures::{ANSWER_UNREADABLE, KEY_NOT_FOUND};
-use x_ports::signer::{Approval, Approved, KeyInfo, Signer, SignerRead, SignsFor};
+use x_ports::signer::{
+    Approval, Approved, BucketOpening, KeyInfo, OpenedAnswer, Signer, SignerRead, SignsFor,
+};
 use xvault_client::{Client, Role};
 
 use crate::answer::verified;
-use crate::codes::failure_of;
+use crate::codes::{failure_of, open_failure_of};
 
 /// The signer of the vault whose daemon answers the client's socket.
 pub struct XvaultSigner {
@@ -138,6 +147,19 @@ impl Signer for XvaultSigner {
             .map_err(failure_of)?;
 
         verified(&to_sign, &answer)
+    }
+
+    async fn open_bucket_keys(&self, opening: &BucketOpening) -> Result<OpenedAnswer, Failure> {
+        let records = bucket_keys::records_of(opening);
+        let wrapped_keys = bucket_keys::wrapped_keys_of(opening);
+
+        let keys = self
+            .client
+            .open_bucket_keys(opening.bucket.get(), &records, &wrapped_keys)
+            .await
+            .map_err(open_failure_of)?;
+
+        Ok(bucket_keys::answer_of(keys))
     }
 }
 

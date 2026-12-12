@@ -26,6 +26,9 @@
 //! file holds none, and x's chain port has already made the identity's current active key, read
 //! from the chain, the messages' signer and the fee's granter, so the granter the transaction
 //! names stands for it.
+//!
+//! The key opens no key of a bucket: that opening is the vault's, and the file's signer refuses
+//! it with `key_not_found`.
 
 #![forbid(unsafe_code)]
 
@@ -42,7 +45,8 @@ use x_ports::signer::failures::{
     KEY_FOR_ANOTHER_CHAIN, KEY_NOT_FOUND, MESSAGE_NOT_SHOWN,
 };
 use x_ports::signer::{
-    Approval, Approved, BytesToSign, KeyInfo, Signature, Signed, Signer, SignerRead, SignsFor,
+    Approval, Approved, BucketOpening, BytesToSign, KeyInfo, OpenedAnswer, Signature, Signed,
+    Signer, SignerRead, SignsFor,
 };
 use xvault_aura::approval::{Signer as VaultSigner, check_delegated};
 use xvault_aura::chain::ChainId;
@@ -316,5 +320,13 @@ impl Signer for DelegatedKeyFileSigner {
             .collect();
 
         Ok(Approved { signatures })
+    }
+
+    async fn open_bucket_keys(&self, opening: &BucketOpening) -> Result<OpenedAnswer, Failure> {
+        Err(KEY_NOT_FOUND.failure(format!(
+            "this x signs with the delegated key from its file alone, and that key opens no key \
+             of the bucket {}",
+            opening.bucket
+        )))
     }
 }

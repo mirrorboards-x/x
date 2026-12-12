@@ -16,6 +16,9 @@
 //!   signers (XV-63). Every key is found in its source before either is asked, and a refusal of
 //!   either ends the approval without a signature.
 //!
+//! - An opening of a bucket's keys goes to the vault: the localnet keys open none, so the vault's
+//!   refusals, `vault_absent` and `daemon_not_running` too, are the answer.
+//!
 //! The two sources do not look at networks: the call flow refuses a key whose listing does not
 //! sign for the call's chain (`signs_for`), and each source refuses its own.
 
@@ -26,7 +29,9 @@ use x_core::{Failure, KeyLabel, PublicKey};
 use x_ports::signer::failures::{
     DAEMON_NOT_RUNNING, KEY_LABEL_AMBIGUOUS, KEY_NOT_FOUND, VAULT_ABSENT, VAULT_LOCKED,
 };
-use x_ports::signer::{Approval, Approved, KeyInfo, Signer, SignerRead};
+use x_ports::signer::{
+    Approval, Approved, BucketOpening, KeyInfo, OpenedAnswer, Signer, SignerRead,
+};
 
 use crate::XvaultSigner;
 
@@ -207,5 +212,9 @@ impl Signer for TwoSources {
         });
 
         Ok(Approved { signatures })
+    }
+
+    async fn open_bucket_keys(&self, opening: &BucketOpening) -> Result<OpenedAnswer, Failure> {
+        self.vault.open_bucket_keys(opening).await
     }
 }

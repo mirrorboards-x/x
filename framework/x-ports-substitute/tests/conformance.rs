@@ -14,12 +14,16 @@ use x_ports::connection::{
     Connection, ConnectionChunks, ConnectionRead, ConnectionRequest, ConnectionSender,
     OpenConnection, OpeningAnswer,
 };
+use x_ports::data_keys::{BucketId, DataKeyId, Epoch};
 use x_ports::files::failures::FILE_NOT_FOUND;
 use x_ports::files::{FileChunks, FileWritten, Files, FilesRead};
 use x_ports::network::{HttpAnswer, Network};
 use x_ports::randomness::Randomness;
 use x_ports::randomness::failures::RANDOMNESS_FAILED;
-use x_ports::signer::{Approval, Approved, KeyInfo, Signer, SignerRead, SignsFor};
+use x_ports::signer::bucket_keys::{EpochRecord, PREVIOUS_LENGTH, WrappedKey};
+use x_ports::signer::{
+    Approval, Approved, BucketOpening, KeyInfo, OpenedAnswer, Signer, SignerRead, SignsFor,
+};
 use x_ports_conformance::clock::{ClockUnderTest, check_clock};
 use x_ports_conformance::connection::{
     ANSWER_HEADER, ANSWER_LIMIT, ANSWER_VALUE, CONNECT_LIMIT, ConnectionUnderTest, IDLE_LIMIT,
@@ -28,9 +32,10 @@ use x_ports_conformance::connection::{
 use x_ports_conformance::files::{FilesUnderTest, Storage, check_files};
 use x_ports_conformance::network::{NetworkUnderTest, ReceivedCall, TestEndpoint, check_network};
 use x_ports_conformance::randomness::{RandomnessUnderTest, check_randomness};
-use x_ports_conformance::signer::{SignerUnderTest, check_signer};
+use x_ports_conformance::signer::{OpeningCase, SignerUnderTest, check_signer};
 use x_ports_substitute::connection::{SubstituteGateway, SubstituteLimits};
 use x_ports_substitute::network::ServerAnswer;
+use x_ports_substitute::signer::{ScriptedOpening, StubKeyCheck};
 use x_ports_substitute::{
     SeededRandomness, SteeredClock, SubstituteConnection, SubstituteFiles, SubstituteNetwork,
     SubstituteSigner,
@@ -653,6 +658,47 @@ async fn a_files_port_that_breaks_a_promise_fails_the_suite() {
     }
 }
 
+/// The bucket of the substitute signer's scripted opening.
+const OPENED_BUCKET: u64 = 42;
+
+/// The keys the substitute signer's script gives for the bucket, the current epoch first.
+const SCRIPTED_KEYS: [(u64, [u8; 32]); 2] = [(2, [0x22; 32]), (1, [0x11; 32])];
+
+/// The opening the substitute signer opens on `chain_id`, with the keys of [`SCRIPTED_KEYS`] and
+/// records whose key checks are the substitute's.
+fn scripted_case(chain_id: &str) -> OpeningCase {
+    let bucket = BucketId::new(OPENED_BUCKET);
+    let record = |epoch: u64, key: [u8; 32]| EpochRecord {
+        epoch,
+        key_check: StubKeyCheck::of(
+            chain_id,
+            DataKeyId::new(bucket, Epoch::new(epoch).unwrap()),
+            &key,
+        ),
+        previous_epoch: epoch - 1,
+        previous: if epoch == 1 {
+            Vec::new()
+        } else {
+            vec![7; PREVIOUS_LENGTH]
+        },
+    };
+
+    OpeningCase {
+        opening: BucketOpening {
+            chain_id: chain_id.to_owned(),
+            bucket,
+            records: vec![record(1, [0x11; 32]), record(2, [0x22; 32])],
+            wrapped_keys: vec![WrappedKey {
+                enc: [3; 32],
+                ciphertext: [4; 48],
+                tag: [5; 16],
+            }],
+        },
+        check: Rc::new(StubKeyCheck),
+        epochs: vec![2, 1],
+    }
+}
+
 /// The substitute signer whose key `alice` signs for `signs_for`.
 struct SubstituteSignerUnderTest {
     signs_for: SignsFor,
@@ -663,8 +709,19 @@ impl SignerUnderTest for SubstituteSignerUnderTest {
     fn signer(&mut self) -> Rc<dyn Signer> {
         Rc::new(
             SubstituteSigner::with_keys(&["alice", "bob"])
-                .signing_for("alice", self.signs_for.clone()),
+                .signing_for("alice", self.signs_for.clone())
+                .opening(
+                    BucketId::new(OPENED_BUCKET),
+                    ScriptedOpening {
+                        chain_id: self.chain_id(),
+                        keys: SCRIPTED_KEYS.to_vec(),
+                    },
+                ),
         )
+    }
+
+    fn opening(&mut self) -> Option<OpeningCase> {
+        Some(scripted_case(&self.chain_id()))
     }
 
     fn label(&self) -> KeyLabel {
@@ -737,6 +794,10 @@ impl SignerRead for ListsOtherwise {
 impl Signer for ListsOtherwise {
     async fn approve(&self, approval: Approval) -> Result<Approved, Failure> {
         self.inner.approve(approval).await
+    }
+
+    async fn open_bucket_keys(&self, opening: &BucketOpening) -> Result<OpenedAnswer, Failure> {
+        self.inner.open_bucket_keys(opening).await
     }
 }
 

@@ -1533,6 +1533,162 @@ pub const TESTS: &[ListedTest] = &[
             },
         ],
     },
+    ListedTest {
+        number: 28,
+        sentence: "Otwarcie kluczy bucketu `custody: owner` (X-12, XV-54) to osobne wywołanie \
+                   portu podpisu z własną zamkniętą listą kodów, a podpis odpowiada surowo i nie \
+                   widzi `key_check`: jedna funkcja frameworku sprawdza otwarcie, pyta podpis \
+                   i sprawdza odpowiedź. Otwarcie, które się nie sprawdza (bez łańcucha, \
+                   rekordu albo zawiniętego klucza, z więcej niż 1024 zawiniętymi kluczami, \
+                   epoką 0, dwoma rekordami jednej epoki, łączem w epoce 1 albo w innej epoce \
+                   za krótkim, za długim, brakującym, do epoki nie niższej albo bez rekordu), to \
+                   `approval_invalid`, zanim ktokolwiek zostanie zapytany, także u podpisu, \
+                   który nic nie otwiera. Odpowiedź ma dokładnie te epoki, do których prowadzą \
+                   łącza od bieżącej, ani więcej, ani mniej, z tego bucketu, a bucket i łańcuch \
+                   kluczy są z otwarcia; inaczej to `answer_unreadable`, także gdy klucza nie \
+                   potwierdza `key_check` podany przez wywołującego. Klucz bieżącej epoki, \
+                   którego nie potwierdza jego rekord, odrzuca podpis kodem `approval_invalid` \
+                   jak skarbiec; klucz innego łańcucha niż bucketu to `key_for_another_chain`; \
+                   podpis, który nic nie otwiera (klucze localnetu, plik klucza delegowanego, \
+                   host bez klucza), odmawia `key_not_found`. Skarbiec oddaje po zgodzie w \
+                   oknie klucz każdej epoki, do której prowadzą łącza, zachowuje swoje kody z \
+                   listy otwarcia, a reszta, także kod ze sprawdzenia, które otwarcia nie \
+                   dotyczy, to `answer_unreadable`; dwa źródła kluczy terminala (X-27) \
+                   przekazują otwarcie skarbcowi samemu. `x` nie wstawia otwartych kluczy do \
+                   pamięci kluczy danych, dopóki `xs3-format` nie da `key_check`.",
+        level: 2,
+        decisions: &["X-12", "X-26", "X-27"],
+        places: &[
+            Place::Scenario {
+                file: "framework/x-ports/tests/bucket_keys.rs",
+                name: "the_keys_of_every_epoch_the_links_reach_come_back_from_the_current_down",
+            },
+            Place::Scenario {
+                file: "framework/x-ports/tests/bucket_keys.rs",
+                name: "the_answer_holds_exactly_the_epochs_the_links_reach",
+            },
+            Place::Scenario {
+                file: "framework/x-ports/tests/bucket_keys.rs",
+                name: "a_key_its_key_check_does_not_confirm_is_refused_with_the_code_of_who_found_it",
+            },
+            Place::Scenario {
+                file: "framework/x-ports/tests/bucket_keys.rs",
+                name: "keys_the_caller_s_key_check_does_not_confirm_after_an_answer_are_answer_unreadable",
+            },
+            Place::Scenario {
+                file: "framework/x-ports/tests/bucket_keys.rs",
+                name: "a_key_is_confirmed_for_its_own_chain_bucket_and_epoch_only",
+            },
+            Place::Scenario {
+                file: "framework/x-ports/tests/bucket_keys.rs",
+                name: "the_chain_of_the_opening_key_must_be_the_chain_of_the_bucket",
+            },
+            Place::Scenario {
+                file: "framework/x-ports/tests/bucket_keys.rs",
+                name: "an_answer_that_is_no_opening_of_the_bucket_is_answer_unreadable",
+            },
+            Place::Scenario {
+                file: "framework/x-ports/tests/bucket_keys.rs",
+                name: "checked_refuses_an_answer_of_another_chain",
+            },
+            Place::Scenario {
+                file: "framework/x-ports/tests/bucket_keys.rs",
+                name: "checked_refuses_an_opening_with_a_self_linked_record",
+            },
+            Place::Scenario {
+                file: "framework/x-ports/tests/bucket_keys.rs",
+                name: "an_unscripted_bucket_has_no_key_that_opens",
+            },
+            Place::Test {
+                file: "framework/x-ports/src/signer/bucket_keys.rs",
+                name: "the_walk_of_the_links_ends_on_a_record_that_links_to_itself_or_up",
+            },
+            Place::Test {
+                file: "framework/x-ports/src/signer/bucket_keys.rs",
+                name: "a_self_linked_record_does_not_check",
+            },
+            Place::Scenario {
+                file: "framework/x-ports/tests/bucket_keys.rs",
+                name: "an_opening_that_does_not_check_is_refused_before_any_signer_is_asked",
+            },
+            Place::Scenario {
+                file: "framework/x-ports/tests/bucket_keys.rs",
+                name: "a_signer_that_holds_no_key_opens_nothing",
+            },
+            Place::Scenario {
+                file: "framework/x-ports/tests/bucket_keys.rs",
+                name: "the_codes_of_an_opening_are_a_list_of_the_signer_s_codes_without_repeats",
+            },
+            Place::Scenario {
+                file: "framework/x-ports-substitute/tests/conformance.rs",
+                name: "the_substitute_signer_conforms",
+            },
+            Place::Test {
+                file: "ports/x-ports-xvault/tests/conformance.rs",
+                name: "the_vault_s_signer_conforms",
+            },
+            Place::Test {
+                file: "ports/x-ports-xvault/tests/bucket_keys.rs",
+                name: "the_vault_opens_every_epoch_its_links_reach_after_the_person_consents",
+            },
+            Place::Test {
+                file: "ports/x-ports-xvault/tests/bucket_keys.rs",
+                name: "a_refusal_in_the_window_gives_no_key_and_is_window_refused",
+            },
+            Place::Test {
+                file: "ports/x-ports-xvault/tests/bucket_keys.rs",
+                name: "a_wrapped_key_no_vault_key_opens_is_key_not_found",
+            },
+            Place::Test {
+                file: "ports/x-ports-xvault/tests/bucket_keys.rs",
+                name: "a_locked_vault_is_vault_locked",
+            },
+            Place::Test {
+                file: "ports/x-ports-xvault/tests/bucket_keys.rs",
+                name: "no_daemon_on_the_socket_is_daemon_not_running",
+            },
+            Place::Test {
+                file: "ports/x-ports-xvault/tests/answer.rs",
+                name: "an_opening_the_daemon_refuses_with_a_code_off_its_list_is_answer_unreadable",
+            },
+            Place::Test {
+                file: "ports/x-ports-xvault/tests/two_sources.rs",
+                name: "the_two_sources_conform_with_a_key_of_the_vault",
+            },
+            Place::Test {
+                file: "ports/x-ports-xvault/tests/two_sources.rs",
+                name: "the_two_sources_conform_with_a_key_of_the_other_source",
+            },
+            Place::Test {
+                file: "ports/x-ports-xvault/tests/two_sources.rs",
+                name: "an_opening_of_a_bucket_s_keys_goes_to_the_vault_alone",
+            },
+            Place::Test {
+                file: "ports/x-ports-xvault/src/codes.rs",
+                name: "every_code_of_an_opening_is_on_the_clients_list",
+            },
+            Place::Test {
+                file: "ports/x-ports-xvault/src/codes.rs",
+                name: "a_code_of_an_opening_passes_through_one_to_one",
+            },
+            Place::Test {
+                file: "ports/x-ports-xvault/src/codes.rs",
+                name: "a_code_an_opening_never_ends_with_is_answer_unreadable",
+            },
+            Place::Test {
+                file: "ports/x-ports-xvault/src/codes.rs",
+                name: "korea_s_cancelled_and_internal_stay_korea_s",
+            },
+            Place::Test {
+                file: "ports/x-ports-xvault/src/bucket_keys.rs",
+                name: "the_records_and_wrapped_keys_pass_to_the_client_field_for_field",
+            },
+            Place::Test {
+                file: "ports/x-ports-xvault/src/bucket_keys.rs",
+                name: "the_client_s_keys_come_as_data_keys_in_their_order",
+            },
+        ],
+    },
 ];
 
 pub fn listed_test(number: u16) -> Option<&'static ListedTest> {

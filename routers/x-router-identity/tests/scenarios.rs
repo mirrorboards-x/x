@@ -780,6 +780,13 @@ impl Signer for BobSaysNo {
 
         self.0.approve(approval).await
     }
+
+    async fn open_bucket_keys(
+        &self,
+        opening: &x_ports::signer::BucketOpening,
+    ) -> Result<x_ports::signer::OpenedAnswer, x_core::Failure> {
+        self.0.open_bucket_keys(opening).await
+    }
 }
 
 #[scenario]
@@ -860,6 +867,13 @@ impl Signer for AliceSpendsFirst {
         }
 
         self.inner.approve(approval).await
+    }
+
+    async fn open_bucket_keys(
+        &self,
+        opening: &x_ports::signer::BucketOpening,
+    ) -> Result<x_ports::signer::OpenedAnswer, x_core::Failure> {
+        self.inner.open_bucket_keys(opening).await
     }
 }
 
@@ -1115,6 +1129,13 @@ impl Signer for Watched {
         }
 
         self.inner.approve(approval).await
+    }
+
+    async fn open_bucket_keys(
+        &self,
+        opening: &x_ports::signer::BucketOpening,
+    ) -> Result<x_ports::signer::OpenedAnswer, x_core::Failure> {
+        self.inner.open_bucket_keys(opening).await
     }
 }
 

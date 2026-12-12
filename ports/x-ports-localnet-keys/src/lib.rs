@@ -2,7 +2,8 @@
 //! private keys, written as hex in `<directory>/<label>.key` with the permissions `0600`. It
 //! approves a transaction only for a chain of a network of the kind `local`, the chain the
 //! `SignDoc` itself names, and refuses every other with `key_for_another_chain`. A transaction of
-//! several of its keys gets a signature of each or none. No localnet key is delegated.
+//! several of its keys gets a signature of each or none. No localnet key is delegated, and none
+//! opens a bucket's keys: that opening is the vault's (`key_not_found`).
 //!
 //! A key file it cannot take (open to others, no hex, no secp256k1 key) makes that key alone
 //! unusable: the list leaves it out and asking for its label is `key_unreadable`; the other
@@ -19,7 +20,8 @@ use k256::ecdsa::{Signature as EcdsaSignature, SigningKey};
 use x_core::{Failure, KeyLabel, PublicKey};
 use x_ports::signer::failures::{KEY_FOR_ANOTHER_CHAIN, KEY_NOT_FOUND, KEY_UNREADABLE};
 use x_ports::signer::{
-    Approval, Approved, KeyInfo, Signature, Signed, Signer, SignerRead, SignsFor,
+    Approval, Approved, BucketOpening, KeyInfo, OpenedAnswer, Signature, Signed, Signer,
+    SignerRead, SignsFor,
 };
 use zeroize::Zeroizing;
 
@@ -191,5 +193,12 @@ impl Signer for LocalnetKeys {
             .collect();
 
         Ok(Approved { signatures })
+    }
+
+    async fn open_bucket_keys(&self, opening: &BucketOpening) -> Result<OpenedAnswer, Failure> {
+        Err(KEY_NOT_FOUND.failure(format!(
+            "a localnet key opens no key of a bucket, and the bucket {} is not opened by one",
+            opening.bucket
+        )))
     }
 }

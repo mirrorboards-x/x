@@ -3468,8 +3468,11 @@ dependencies = [
  "x-ports",
  "x-ports-conformance",
  "x-ports-substitute",
+ "xvault-aura",
  "xvault-client",
+ "xvault-format",
  "xvault-host-test",
+ "zeroize",
 ]
 
 [[package]]

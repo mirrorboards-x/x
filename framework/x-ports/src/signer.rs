@@ -20,10 +20,16 @@
 //! the call flow refuses a key for another chain before anything is sent. A delegated key's
 //! listing carries its scope ([`KeyInfo::delegation`], decision X-29). The port's failures are
 //! in [`failures`]; [`NoSigner`] is the signer of a host that holds no key.
+//!
+//! Beside approvals the port has one more call, [`Signer::open_bucket_keys`], which opens the
+//! epoch keys of an owner bucket and gives data keys, not a signature, so it is no approval and
+//! has its own closed list of codes ([`failures::OPEN_BUCKET_KEYS`], module [`bucket_keys`]).
 
+pub mod bucket_keys;
 pub mod failures;
 mod no_signer;
 
+pub use bucket_keys::{BucketOpening, KeyCheck, OpenedAnswer, OpenedKeys, open_bucket_keys};
 pub use no_signer::NoSigner;
 
 use std::collections::BTreeSet;
@@ -251,4 +257,15 @@ pub trait Signer: SignerRead {
     /// one key signs for another chain; then no signature comes back. The signatures come back in
     /// the approval's order.
     async fn approve(&self, approval: Approval) -> Result<Approved, Failure>;
+
+    /// Opens the epoch keys of the owner bucket of `opening`, with a key of the signer's own, and
+    /// answers, raw, with the chain of the key that opened and the key of every epoch the links
+    /// of `previous` reach, from the current epoch down. The opening arrives checked
+    /// ([`BucketOpening::check`]) and the answer leaves checked: callers use the function
+    /// [`open_bucket_keys`], which checks both and takes the caller's [`KeyCheck`], and a signer
+    /// neither checks the opening again nor sees the check. A signer that has no key that opens,
+    /// or no keys of buckets, refuses with `key_not_found`; one that finds the key of the current
+    /// epoch not the one its record confirms, `approval_invalid`, as the vault does. The codes
+    /// are those of [`failures::OPEN_BUCKET_KEYS`] and no others.
+    async fn open_bucket_keys(&self, opening: &BucketOpening) -> Result<OpenedAnswer, Failure>;
 }

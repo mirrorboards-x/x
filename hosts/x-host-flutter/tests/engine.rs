@@ -83,6 +83,14 @@ impl Signer for SignerThatNeverAnswers {
     async fn approve(&self, _approval: Approval) -> Result<Approved, Failure> {
         std::future::pending().await
     }
+
+    async fn open_bucket_keys(
+        &self,
+        opening: &x_ports::signer::BucketOpening,
+    ) -> Result<x_ports::signer::OpenedAnswer, x_core::Failure> {
+        let _ = opening;
+        std::future::pending().await
+    }
 }
 
 fn localnet_json() -> String {

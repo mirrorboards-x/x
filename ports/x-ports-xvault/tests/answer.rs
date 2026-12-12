@@ -16,7 +16,9 @@ use serde_json::{Value, json};
 use tokio::io::{AsyncBufReadExt as _, AsyncWriteExt as _, BufReader};
 use tokio::net::UnixListener;
 use x_core::{Failure, PublicKey};
-use x_ports::signer::{Approval, Approved, Signer as _};
+use x_ports::data_keys::{BucketId, DataKey, DataKeyId};
+use x_ports::signer::bucket_keys::{EpochRecord, WrappedKey};
+use x_ports::signer::{Approval, Approved, BucketOpening, KeyCheck, Signer as _, open_bucket_keys};
 use x_ports_conformance::signer::approval;
 use x_ports_xvault::XvaultSigner;
 use xvault_client::Client;
@@ -197,4 +199,84 @@ fn a_signature_that_does_not_check_is_vault_signature_invalid() {
             refused.message
         );
     }
+}
+
+/// A daemon that answers the one call on `socket`, which must be of `operation`, with the error
+/// `code` of the kind `error_type`.
+fn refusing(
+    socket: &Path,
+    operation: &'static str,
+    error_type: &'static str,
+    code: &'static str,
+) -> impl Future<Output = ()> + use<> {
+    let listener = UnixListener::bind(socket).unwrap();
+
+    async move {
+        let (stream, _) = listener.accept().await.unwrap();
+        let (read, mut write) = stream.into_split();
+        let mut line = String::new();
+        BufReader::new(read).read_line(&mut line).await.unwrap();
+        let call: Value = serde_json::from_str(&line).unwrap();
+        assert_eq!(call["call"]["operation"], operation);
+        let reply = json!({"id": call["call"]["id"], "error": {
+            "error_type": error_type, "code": code, "message": "a refusal", "effects": [],
+        }});
+        write
+            .write_all(format!("{reply}\n").as_bytes())
+            .await
+            .unwrap();
+    }
+}
+
+struct ConfirmsAll;
+
+impl KeyCheck for ConfirmsAll {
+    fn confirms(&self, _: &str, _: DataKeyId, _: &DataKey, _: &[u8; 32]) -> bool {
+        true
+    }
+}
+
+/// What the port gives for an opening of one epoch when the daemon on its socket refuses it with
+/// `code`.
+fn opened_refused_with(code: &'static str) -> Failure {
+    let directory = tempfile::tempdir().unwrap();
+    let socket = directory.path().join("xvault.sock");
+    let opening = BucketOpening {
+        chain_id: CHAIN_ID.to_owned(),
+        bucket: BucketId::new(42),
+        records: vec![EpochRecord {
+            epoch: 1,
+            key_check: [1; 32],
+            previous_epoch: 0,
+            previous: Vec::new(),
+        }],
+        wrapped_keys: vec![WrappedKey {
+            enc: [3; 32],
+            ciphertext: [4; 48],
+            tag: [5; 16],
+        }],
+    };
+
+    run(async move {
+        let daemon = refusing(&socket, "vault.buckets.command.open", "forbidden", code);
+        let signer = XvaultSigner::new(Client::new(socket.clone()));
+        let (opened, ()) = tokio::join!(open_bucket_keys(&signer, &opening, &ConfirmsAll), daemon);
+
+        opened.unwrap_err()
+    })
+}
+
+/// A refusal of the vault that an opening never ends with, e.g. the fresh proof of a control key,
+/// is `answer_unreadable`; one of its own list keeps its code.
+#[test]
+fn an_opening_the_daemon_refuses_with_a_code_off_its_list_is_answer_unreadable() {
+    let refused = opened_refused_with("secret_wrong");
+
+    assert_eq!(refused.code, "answer_unreadable", "{}", refused.message);
+    assert!(
+        refused.message.contains("secret_wrong"),
+        "{}",
+        refused.message
+    );
+    assert_eq!(opened_refused_with("window_refused").code, "window_refused");
 }

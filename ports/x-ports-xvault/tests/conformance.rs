@@ -14,15 +14,18 @@ use async_trait::async_trait;
 use prost::Message as _;
 use x_core::{KeyLabel, PublicKey};
 use x_ports::signer::{Approval, Signer, SignerRead as _};
-use x_ports_conformance::signer::{SignerUnderTest, approval, check_signer};
+use x_ports_conformance::signer::{OpeningCase, SignerUnderTest, approval, check_signer};
 use x_ports_xvault::XvaultSigner;
 use xvault_client::Client;
 use xvault_host_test::{Answer, TestVault};
 
-use common::{ANOTHER_CHAIN, run, vault_key, verifies, verifies_over};
+use common::{ANOTHER_CHAIN, run, vault_key, vault_opening, verifies, verifies_over};
 
 struct XvaultSignerUnderTest {
     vault: TestVault,
+    /// The opening the vault made once, before the suite runs: the vault remembers the epochs it
+    /// made, and the suite's runtime is no place to make them.
+    case: Option<OpeningCase>,
 }
 
 #[async_trait(?Send)]
@@ -53,13 +56,20 @@ impl SignerUnderTest for XvaultSignerUnderTest {
     fn local_chain_ids(&self) -> Vec<String> {
         vec![self.vault.chain_id().to_owned()]
     }
+
+    /// A bucket whose two epochs the vault made, wrapped for the vault's own encryption key.
+    fn opening(&mut self) -> Option<OpeningCase> {
+        self.case.clone()
+    }
 }
 
 #[test]
 fn the_vault_s_signer_conforms() {
     let vault = TestVault::start().unwrap();
 
-    run(check_signer(&mut XvaultSignerUnderTest { vault })).unwrap();
+    let case = Some(vault_opening(&vault));
+
+    run(check_signer(&mut XvaultSignerUnderTest { vault, case })).unwrap();
 }
 
 /// The control key signs too, after the content and a fresh proof (XV-14): the test vault's

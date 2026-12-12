@@ -4,6 +4,12 @@
 //! approval refuses a chain its binding excludes with `key_for_another_chain`, as every signer
 //! does. A key is delegated when the test gives it a scope ([`SubstituteSigner::delegating`]).
 //! An approval of several keys signs with all of them or with none.
+//!
+//! The opening of an owner bucket's epoch keys is scripted ([`SubstituteSigner::opening`]): the
+//! test says which keys the signer answers for a bucket, and from which chain, and x checks the
+//! answer as it checks every signer's ([`x_ports::signer::open_bucket_keys`]). [`StubKeyCheck`]
+//! is the key check of the substitute, a SHA-256 over the key's name and bytes, until
+//! `xs3-format` computes the real one (xs3-spec XS-54).
 
 use std::collections::BTreeMap;
 
@@ -12,9 +18,12 @@ use k256::ecdsa::signature::Signer as _;
 use k256::ecdsa::{Signature as EcdsaSignature, SigningKey};
 use sha2::{Digest, Sha256};
 use x_core::{Delegation, Failure, KeyLabel, Network, NetworkKind, PublicKey};
-use x_ports::signer::failures::{KEY_FOR_ANOTHER_CHAIN, KEY_NOT_FOUND};
+use x_ports::data_keys::{BucketId, DataKey, DataKeyId, Epoch};
+use x_ports::signer::bucket_keys::AnsweredKey;
+use x_ports::signer::failures::{APPROVAL_INVALID, KEY_FOR_ANOTHER_CHAIN, KEY_NOT_FOUND};
 use x_ports::signer::{
-    Approval, Approved, KeyInfo, Signature, Signed, Signer, SignerRead, SignsFor,
+    Approval, Approved, BucketOpening, KeyCheck, KeyInfo, OpenedAnswer, Signature, Signed, Signer,
+    SignerRead, SignsFor,
 };
 
 /// The private key of the test key `label`.
@@ -42,10 +51,47 @@ struct TestKey {
     delegation: Option<Delegation>,
 }
 
-/// A signer that holds the test keys it was given, each with where it signs.
+/// What the substitute answers to an opening of one bucket: the chain of the key that opens, and
+/// the key of each epoch, from the current down. The test scripts it as it likes, a wrong key
+/// or a wrong chain included, to see that x refuses it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ScriptedOpening {
+    pub chain_id: String,
+    pub keys: Vec<(u64, [u8; 32])>,
+}
+
+/// A signer that holds the test keys it was given, each with where it signs, and the openings it
+/// was scripted.
 #[derive(Default)]
 pub struct SubstituteSigner {
     keys: BTreeMap<KeyLabel, TestKey>,
+    openings: BTreeMap<BucketId, ScriptedOpening>,
+}
+
+/// The key check of the substitute: the SHA-256 of `x substitute key check`, the chain, the
+/// bucket, the epoch and the key, so a key is confirmed for its own place only. It stands in for
+/// the format of XS3, which computes `key_check` (XS-54).
+#[derive(Debug, Clone, Copy, Default)]
+pub struct StubKeyCheck;
+
+impl StubKeyCheck {
+    /// The `key_check` of `key` at `id` on the chain `chain_id`.
+    pub fn of(chain_id: &str, id: DataKeyId, key: &[u8; 32]) -> [u8; 32] {
+        let mut hash = Sha256::new();
+        hash.update(b"x substitute key check");
+        hash.update(chain_id.as_bytes());
+        hash.update(id.bucket.get().to_be_bytes());
+        hash.update(id.epoch.get().to_be_bytes());
+        hash.update(key);
+
+        hash.finalize().into()
+    }
+}
+
+impl KeyCheck for StubKeyCheck {
+    fn confirms(&self, chain_id: &str, id: DataKeyId, key: &DataKey, key_check: &[u8; 32]) -> bool {
+        Self::of(chain_id, id, key.as_bytes()) == *key_check
+    }
 }
 
 impl SubstituteSigner {
@@ -65,7 +111,10 @@ impl SubstituteSigner {
             })
             .collect();
 
-        Self { keys }
+        Self {
+            keys,
+            openings: BTreeMap::new(),
+        }
     }
 
     /// The same signer with the test key `label`, added when it has none, signing for
@@ -80,6 +129,14 @@ impl SubstituteSigner {
     /// the scope `delegation` (decision X-29).
     pub fn delegating(mut self, label: &str, delegation: Delegation) -> Self {
         self.key_mut(label).delegation = Some(delegation);
+
+        self
+    }
+
+    /// The same signer, answering openings of `bucket` with `script`; a bucket it was given
+    /// no script for has no key that opens (`key_not_found`).
+    pub fn opening(mut self, bucket: BucketId, script: ScriptedOpening) -> Self {
+        self.openings.insert(bucket, script);
 
         self
     }
@@ -174,5 +231,52 @@ impl Signer for SubstituteSigner {
             .collect();
 
         Ok(Approved { signatures })
+    }
+
+    async fn open_bucket_keys(&self, opening: &BucketOpening) -> Result<OpenedAnswer, Failure> {
+        let script = self.openings.get(&opening.bucket).ok_or_else(|| {
+            KEY_NOT_FOUND.failure(format!(
+                "the signer has no key that opens the bucket {}",
+                opening.bucket
+            ))
+        })?;
+        // As the vault does, before it answers: the key of the current epoch must be the one its
+        // record's key check confirms.
+        let current = opening
+            .records
+            .iter()
+            .max_by_key(|record| record.epoch)
+            .and_then(|record| {
+                let (_, key) = script
+                    .keys
+                    .iter()
+                    .find(|(epoch, _)| *epoch == record.epoch)?;
+                let id = DataKeyId::new(opening.bucket, Epoch::new(record.epoch).ok()?);
+
+                Some((record, id, key))
+            });
+        if let Some((record, id, key)) = current {
+            // The chain of the key that opens, as the vault takes it (XV-54).
+            let chain_id = &script.chain_id;
+            if StubKeyCheck::of(chain_id, id, key) != record.key_check {
+                return Err(APPROVAL_INVALID.failure(format!(
+                    "the key of epoch {} of the bucket {} is not the one its key check confirms",
+                    id.epoch, opening.bucket
+                )));
+            }
+        }
+
+        Ok(OpenedAnswer {
+            chain_id: script.chain_id.clone(),
+            bucket: opening.bucket,
+            keys: script
+                .keys
+                .iter()
+                .map(|(epoch, key)| AnsweredKey {
+                    epoch: *epoch,
+                    key: DataKey::copy_of(key),
+                })
+                .collect(),
+        })
     }
 }

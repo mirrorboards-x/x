@@ -7,7 +7,7 @@ use async_trait::async_trait;
 use x_core::{Failure, KeyLabel};
 
 use crate::signer::failures::KEY_NOT_FOUND;
-use crate::signer::{Approval, Approved, KeyInfo, Signer, SignerRead};
+use crate::signer::{Approval, Approved, BucketOpening, KeyInfo, OpenedAnswer, Signer, SignerRead};
 
 /// A signer that holds no key.
 pub struct NoSigner;
@@ -39,6 +39,13 @@ impl Signer for NoSigner {
         Err(KEY_NOT_FOUND.failure(format!(
             "this x holds no key, so it has none of {}",
             keys.join(", ")
+        )))
+    }
+
+    async fn open_bucket_keys(&self, opening: &BucketOpening) -> Result<OpenedAnswer, Failure> {
+        Err(KEY_NOT_FOUND.failure(format!(
+            "this x holds no key, so it opens no key of the bucket {}",
+            opening.bucket
         )))
     }
 }
