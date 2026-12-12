@@ -155,7 +155,7 @@ impl Signer for XvaultSigner {
 
         let keys = self
             .client
-            .open_bucket_keys(opening.bucket.get(), &records, &wrapped_keys)
+            .open_bucket_keys(opening.bucket.get(), &records, &wrapped_keys, None)
             .await
             .map_err(open_failure_of)?;
 
@@ -183,6 +183,7 @@ mod tests {
             identity: "demo-7".to_owned(),
             messages: vec!["/aura.service.v1.MsgCreateService".to_owned()],
             hosting_exec_messages: Vec::new(),
+            mesh: None,
         }
     }
 
@@ -192,6 +193,7 @@ mod tests {
         let hosting = xvault_client::Delegation {
             messages: vec!["/aura.identity.v1.MsgHostingExec".to_owned()],
             hosting_exec_messages: vec!["/aura.deployment.v1beta4.MsgCreateDeployment".to_owned()],
+            mesh: None,
             ..scope()
         };
 

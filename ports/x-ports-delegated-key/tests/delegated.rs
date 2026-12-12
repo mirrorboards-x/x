@@ -121,13 +121,18 @@ fn a_file_x_cannot_take_is_delegated_key_file_invalid_on_every_call() {
             0o600,
         ),
         (
+            "of the format v2, which x no longer reads",
+            with("format", "xvault/delegated-key/v2".into()),
+            0o600,
+        ),
+        (
             "of a format that is no xvault's",
-            with("format", "xvault/delegated-key/v3".into()),
+            with("format", "xvault/delegated-key/v4".into()),
             0o600,
         ),
         ("with a field the format has not", unknown_field, 0o600),
         (
-            "without the field hosting_exec_messages, which v2 always has",
+            "without the field hosting_exec_messages, which v3 always has",
             without_hosting_exec_messages,
             0o600,
         ),
@@ -239,6 +244,27 @@ fn a_file_x_cannot_take_is_delegated_key_file_invalid_on_every_call() {
         block_on(missing.keys()).unwrap_err().code,
         "delegated_key_file_invalid"
     );
+}
+
+/// A file of the format v3 whose `mesh` and `delegation` are set is taken as the one without
+/// them: x reads both fields and does not use them yet (XV-X-13).
+#[test]
+fn a_file_with_a_mesh_scope_and_a_delegation_is_taken_and_signs_as_without() {
+    let directory = TempDir::new().unwrap();
+    let mut json = file_json();
+    json["mesh"] = serde_json::json!({
+        "kind": "ci",
+        "services": null,
+        "bucket_ids": null,
+        "bucket_actions": null,
+        "objects": null,
+    });
+    json["delegation"] = serde_json::json!("CgR0ZXN0");
+    let signer = signer_of(&directory, &json, 0o600);
+
+    let key = block_on(signer.key(&KeyLabel::parse(LABEL).unwrap())).unwrap();
+
+    assert_eq!(key.label.as_str(), LABEL);
 }
 
 #[test]

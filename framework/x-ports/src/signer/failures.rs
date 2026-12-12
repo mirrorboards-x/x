@@ -54,7 +54,7 @@ pub const VAULT_SIGNATURE_INVALID: ErrorCode = ErrorCode {
 pub const DELEGATED_KEY_FILE_INVALID: ErrorCode = ErrorCode {
     code: "delegated_key_file_invalid",
     kind: ErrorKind::BadRequest,
-    description: "The file of the delegated key X_DELEGATED_KEY_FILE names does not read, is open to other users than its owner (chmod 600 it), is not of the format xvault/delegated-key/v2, or holds no secp256k1 private key of its address; x signs nothing with it.",
+    description: "The file of the delegated key X_DELEGATED_KEY_FILE names does not read, is open to other users than its owner (chmod 600 it), is not of the format xvault/delegated-key/v3, or holds no secp256k1 private key of its address; x signs nothing with it.",
 };
 
 /// A label both of the terminal's sources of keys hold, the vault and the localnet keys, or a

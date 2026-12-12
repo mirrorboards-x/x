@@ -63,6 +63,7 @@ fn vault_with_a_delegated_key() -> (TestVault, PublicKey) {
             label: DELEGATED.to_owned(),
             messages: vec![in_scope()],
             hosting_exec_messages: Vec::new(),
+            mesh: None,
         },
         None,
     ))
@@ -161,6 +162,7 @@ fn the_vault_lists_the_inner_types_of_a_hosting_exec_scope() {
             label: DELEGATED.to_owned(),
             messages: vec![hosting_exec.clone()],
             hosting_exec_messages: vec![create_lease.clone(), create_deployment.clone()],
+            mesh: None,
         },
         None,
     ))
@@ -354,6 +356,7 @@ fn a_hosting_exec_of_the_key_s_inner_types_is_signed_and_any_other_is_refused() 
             label: DELEGATED.to_owned(),
             messages: vec![MsgHostingExec::type_url()],
             hosting_exec_messages: vec![close],
+            mesh: None,
         },
         None,
     ))
