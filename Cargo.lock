@@ -805,6 +805,7 @@ dependencies = [
  "digest 0.11.3",
  "ff",
  "group",
+ "hkdf 0.13.0",
  "hybrid-array",
  "rand_core 0.10.1",
  "sec1",
@@ -1714,6 +1715,17 @@ checksum = "9aa2b01e1d916879f73a53d01d1d6cee68adbb31d6d9177a8cfce093cced1d50"
 dependencies = [
  "futures-core",
  "pin-project-lite",
+]
+
+[[package]]
+name = "p256"
+version = "0.14.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "d2c9239b2dbc807adbbe147e8cf72ea7450c3a0aabe62cb8e75ff4ec22e1f72a"
+dependencies = [
+ "elliptic-curve",
+ "primefield",
+ "primeorder",
 ]
 
 [[package]]
@@ -3781,6 +3793,7 @@ dependencies = [
  "ed25519-dalek",
  "hkdf 0.12.4",
  "hmac 0.12.1",
+ "p256",
  "sha2 0.10.9",
  "unicode-normalization",
  "zeroize",
@@ -3945,6 +3958,7 @@ dependencies = [
  "getrandom 0.4.4",
  "rustix",
  "xvault-core",
+ "xvault-format",
  "xvault-ports",
 ]
 
