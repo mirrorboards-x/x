@@ -114,6 +114,8 @@ struct Target {
     chain_id: String,
     url: String,
     public_key: PublicKey,
+    /// The network's extra TLS roots, which the calls to its service trust.
+    tls_roots: Option<String>,
 }
 
 impl Target {
@@ -197,6 +199,7 @@ impl KeyServiceRead {
             chain_id: network.chain_id.clone(),
             url: keys.url.clone(),
             public_key,
+            tls_roots: network.tls_roots.clone(),
         })
     }
 
@@ -222,6 +225,7 @@ impl KeyServiceRead {
                 content_type: PROTOBUF.to_owned(),
                 headers: Vec::new(),
                 body: request.encode_to_vec(),
+                tls_roots: target.tls_roots.clone(),
             })
             .await?;
         let body = answer::body_of(answer)?;
@@ -262,6 +266,7 @@ impl KeyService {
                 content_type: PROTOBUF.to_owned(),
                 headers: Vec::new(),
                 body,
+                tls_roots: target.tls_roots.clone(),
             })
             .await?;
 

@@ -23,11 +23,12 @@ use std::rc::Rc;
 use std::sync::Arc;
 
 use wasm_bindgen::prelude::*;
-use x_core::Network;
+use x_core::{Failure, Network};
 use x_engine::{Engine, networks_of_json};
 use x_flow::CallFlow;
 use x_ports::connection::unavailable_connection::UnavailableConnection;
 use x_ports::files::unavailable_files::UnavailableFiles;
+use x_ports::network::failures::TLS_ROOTS_UNSUPPORTED;
 use x_ports::port_set::SimplePorts;
 use x_ports::signer::NoSigner;
 use x_ports_browser::{BrowserClock, BrowserNetwork, BrowserNetworkOptions, BrowserRandomness};
@@ -39,6 +40,22 @@ use x_router_key::XKeyRouter;
 use x_router_s3::XS3Router;
 use x_router_s3::key_check::S3KeyCheck;
 use x_router_service::XServiceRouter;
+
+/// The networks of `text`, a JSON array of network descriptions, as the browser takes them:
+/// checked whole like the engine's, and without `tls_roots`, because the browser owns TLS and
+/// adds no roots (decision X-10); a network with them is `tls_roots_unsupported`.
+pub fn browsers_networks(text: &str) -> Result<Vec<Network>, Failure> {
+    let networks = networks_of_json(text)?;
+
+    if let Some(rooted) = networks.iter().find(|network| network.tls_roots.is_some()) {
+        return Err(TLS_ROOTS_UNSUPPORTED.failure(format!(
+            "the network `{}` has `tls_roots`, and the browser owns TLS",
+            rooted.name
+        )));
+    }
+
+    Ok(networks)
+}
 
 /// `flow` with the routers of the browser, one line each: the terminal's. None of them needs a
 /// signer to be mounted; a command that acts with a key ends with `key_not_found` until the
@@ -89,7 +106,7 @@ impl BrowserEngine {
     #[wasm_bindgen(constructor)]
     pub fn new(networks: &str) -> Result<BrowserEngine, JsError> {
         let networks =
-            networks_of_json(networks).map_err(|failure| JsError::new(&failure.to_string()))?;
+            browsers_networks(networks).map_err(|failure| JsError::new(&failure.to_string()))?;
         let simple = SimplePorts {
             network: Rc::new(BrowserNetwork::new(BrowserNetworkOptions::default())),
             clock: Arc::new(BrowserClock::new()),

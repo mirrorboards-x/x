@@ -24,6 +24,17 @@
 //! public_key = "<33 bytes as hex>"
 //! ```
 //!
+//! `tls_roots` gives a network extra TLS trust roots, PEM text with at least one certificate,
+//! besides the webpki roots (decision X-10); a multi-line string keeps the text readable:
+//!
+//! ```toml
+//! tls_roots = """
+//! -----BEGIN CERTIFICATE-----
+//! …
+//! -----END CERTIFICATE-----
+//! """
+//! ```
+//!
 //! The file is checked whole when it is read: one wrong network, or one whose name hides a
 //! built-in network or another of the file, refuses the file.
 
@@ -315,5 +326,33 @@ public_key = "02aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
             networks[0].keys.as_ref().unwrap().url,
             "https://keys.example"
         );
+    }
+
+    /// A CA's certificate as PEM text, made in the test.
+    fn ca_pem() -> String {
+        let mut params = rcgen::CertificateParams::new(Vec::<String>::new()).unwrap();
+        params.is_ca = rcgen::IsCa::Ca(rcgen::BasicConstraints::Unconstrained);
+        let key = rcgen::KeyPair::generate().unwrap();
+
+        params.self_signed(&key).unwrap().pem()
+    }
+
+    #[test]
+    fn tls_roots_of_the_network_table_are_read_as_a_multi_line_string_and_checked() {
+        let pem = ca_pem();
+        let text = format!("{DEVNET}tls_roots = \"\"\"\n{pem}\"\"\"\n");
+
+        let networks = networks_of_file(&text, vec![]).unwrap();
+
+        assert_eq!(networks[0].tls_roots.as_deref(), Some(pem.as_str()));
+        assert_eq!(networks[0].tls_root_ders().unwrap().len(), 1);
+
+        for wrong in ["", "not a certificate"] {
+            let text = format!("{DEVNET}tls_roots = \"{wrong}\"\n");
+            let refused = networks_of_file(&text, vec![]).unwrap_err();
+            assert!(refused.contains("tls_roots"), "{wrong:?}: {refused}");
+        }
+        let unknown = format!("{DEVNET}tls_root = \"x\"\n");
+        assert!(networks_of_file(&unknown, vec![]).is_err());
     }
 }

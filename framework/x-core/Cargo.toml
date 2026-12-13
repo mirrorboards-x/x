@@ -12,6 +12,9 @@ publish.workspace = true
 workspace = true
 
 [dependencies]
+# The walk of `Network::tls_roots` decodes each PEM block itself, strictly (standard alphabet,
+# canonical padding), so what is checked is exactly what is trusted.
+base64 = { version = "0.22", default-features = false, features = ["alloc"] }
 # An address `aura1…` is the bech32 text of a key's hash (A-9).
 bech32 = { version = "0.11", default-features = false, features = ["alloc"] }
 futures = { version = "0.3", default-features = false, features = ["std"] }
@@ -21,6 +24,11 @@ hex = "0.4"
 korea-core = { path = "../../../../../mirrorboards-lib/mirrorboards-korea/korea/core" }
 # An address hashes the public key with SHA-256 and then RIPEMD-160, as Cosmos does.
 ripemd = "0.1"
+# The check of `Network::tls_roots`: PEM text into certificates, and webpki's own judgement of a
+# certificate as a trust anchor, the one the TLS clients apply. Neither takes a crypto provider,
+# so both build for wasm32.
+rustls-pki-types = "1"
+rustls-webpki = { version = "0.103", default-features = false, features = ["alloc"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 sha2 = "0.10"
@@ -28,4 +36,6 @@ sha2 = "0.10"
 utoipa = "5"
 
 [dev-dependencies]
+# The certificates of the tests of `tls_roots`.
+rcgen = { version = "0.14", default-features = false, features = ["crypto", "pem", "ring"] }
 futures = { version = "0.3", default-features = false, features = ["std", "executor"] }

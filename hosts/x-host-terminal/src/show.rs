@@ -406,8 +406,74 @@ fn list_text(elements: &[Value]) -> String {
 
     objects
         .iter()
-        .map(|object| record_text(&simple_lines(object), ""))
+        .map(|object| record_text(&record_lines(object), ""))
         .collect()
+}
+
+/// The lines of a record: its simple fields, then each list of objects in it under its name, one
+/// line for each element, so what a list holds is not left out of the text.
+fn record_lines(object: &Map<String, Value>) -> Vec<String> {
+    let mut lines = simple_lines(object);
+    for (name, value) in object {
+        let Value::Array(elements) = value else {
+            continue;
+        };
+        if !is_a_list_of_objects(elements) {
+            continue;
+        }
+        lines.push(format!("{name}:"));
+        lines.extend(
+            elements
+                .iter()
+                .filter_map(Value::as_object)
+                .map(|element| format!("  - {}", element_line(element))),
+        );
+    }
+
+    lines
+}
+
+/// An element of a list on one line: its fields a comma apart as `name: value`, a field that is
+/// `null` as `no name` (underscores as spaces).
+fn element_line(object: &Map<String, Value>) -> String {
+    object
+        .iter()
+        .map(|(name, value)| match value {
+            Value::Null => format!("no {}", name.replace('_', " ")),
+            value => format!("{name}: {}", inline(value)),
+        })
+        .collect::<Vec<_>>()
+        .join(", ")
+}
+
+/// A value inside an element's line: a text always quoted and escaped as in JSON (so `""` for
+/// none needs no case of its own, and a separator inside a text cannot fake the structure of the
+/// line), a list in brackets, an object of simple values as its values a space apart, any other
+/// object as `name: value` a semicolon apart, without a field that is an empty list.
+fn inline(value: &Value) -> String {
+    match value {
+        Value::String(text) => serde_json::to_string(text).expect("a text is JSON"),
+        Value::Null => String::new(),
+        Value::Array(elements) => {
+            format!(
+                "[{}]",
+                elements.iter().map(inline).collect::<Vec<_>>().join(", ")
+            )
+        }
+        Value::Object(object) if object.values().all(is_simple) => {
+            object.values().map(inline).collect::<Vec<_>>().join(" ")
+        }
+        Value::Object(object) => object
+            .iter()
+            .filter(|(_, value)| !matches!(value, Value::Array(elements) if elements.is_empty()))
+            .map(|(name, value)| match value {
+                Value::Null => format!("no {}", name.replace('_', " ")),
+                value => format!("{name}: {}", inline(value)),
+            })
+            .collect::<Vec<_>>()
+            .join("; "),
+        other => other.to_string(),
+    }
 }
 
 fn table_line(cells: &[String], widths: &[usize]) -> String {
@@ -536,6 +602,32 @@ mod tests {
 
         assert_eq!(written(&literal, OutputFormat::Text), "note: a\\\\nb\n");
         assert_eq!(written(&real, OutputFormat::Text), "note: a\\nb\n");
+    }
+
+    #[test]
+    fn a_text_inside_an_elements_line_is_quoted_and_escaped_whatever_it_holds() {
+        for (text, shown) in [
+            ("", "\"\""),
+            ("plain", "\"plain\""),
+            ("a\"b", "\"a\\\"b\""),
+            ("a\\b", "\"a\\\\b\""),
+            ("a\u{1b}b", "\"a\\u001bb\""),
+            ("a\rb\nc", "\"a\\rb\\nc\""),
+            ("]; excluded: [", "\"]; excluded: [\""),
+        ] {
+            assert_eq!(inline(&json!(text)), shown, "{text:?}");
+        }
+        let element = json!({"type": "dns_name", "value": "x\"], excluded: [\"y"});
+        let line = inline(&element);
+        assert_eq!(line, "\"dns_name\" \"x\\\"], excluded: [\\\"y\"");
+    }
+
+    #[test]
+    fn an_empty_list_inside_an_object_is_not_written() {
+        let element = json!({"permitted": [], "excluded": [{"type": "dns_name", "value": "a"}]});
+
+        assert_eq!(inline(&element), "excluded: [\"dns_name\" \"a\"]");
+        assert_eq!(inline(&json!([])), "[]");
     }
 
     #[test]

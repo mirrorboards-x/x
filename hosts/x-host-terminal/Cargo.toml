@@ -71,6 +71,8 @@ x-fixture-router = { path = "../../framework/x-fixture-router" }
 aura-chain-sdk = { path = "../../../../mirrorboards-aura/aura-chain-sdk/rs" }
 futures = { version = "0.3", default-features = false, features = ["std", "executor"] }
 prost = "0.13"
+# The CA of the tests of `tls_roots` in `networks.toml`.
+rcgen = { version = "0.14", default-features = false, features = ["crypto", "pem", "ring"] }
 tempfile = "3"
 x-ports-substitute = { path = "../../framework/x-ports-substitute" }
 

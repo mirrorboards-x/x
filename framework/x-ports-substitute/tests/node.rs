@@ -164,6 +164,7 @@ fn call(world: &ExampleWorld, method: &str, params: Value) -> Value {
         headers: Vec::new(),
         body: serde_json::to_vec(&body).unwrap(),
         changing: method == "broadcast_tx_sync",
+        tls_roots: None,
     });
     let ServerAnswer::Answer(HttpAnswer { body, .. }) = answer else {
         panic!("the node did not answer {method}");

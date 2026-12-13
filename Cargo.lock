@@ -1765,6 +1765,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "pem"
+version = "4.0.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "d354a98a3d1251555de99e8fdd8afda05573c31b82f59063a7b0a29b5527f120"
+dependencies = [
+ "base64 0.23.1",
+ "serde_core",
+]
+
+[[package]]
 name = "percent-encoding"
 version = "2.3.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2029,6 +2039,7 @@ version = "0.14.12"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "583c44c2a24fa99b42f798a62fb22a13ec819d1d381d58a424453ebfda8e724e"
 dependencies = [
+ "pem",
  "ring",
  "rustls-pki-types",
  "time",
@@ -3165,11 +3176,15 @@ dependencies = [
 name = "x-core"
 version = "0.1.0"
 dependencies = [
+ "base64 0.22.1",
  "bech32",
  "futures",
  "hex",
  "korea-core",
+ "rcgen",
  "ripemd",
+ "rustls-pki-types",
+ "rustls-webpki",
  "serde",
  "serde_json",
  "sha2 0.10.9",
@@ -3290,6 +3305,7 @@ dependencies = [
  "futures",
  "korea-core",
  "prost",
+ "rcgen",
  "rustix",
  "serde",
  "serde_json",
@@ -3470,10 +3486,12 @@ dependencies = [
  "h2",
  "http",
  "libc",
+ "rcgen",
  "reqwest",
  "rustls",
  "tokio",
  "tokio-rustls",
+ "webpki-roots",
  "x-core",
  "x-ports",
  "x-ports-conformance",

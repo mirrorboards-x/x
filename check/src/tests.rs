@@ -1664,7 +1664,29 @@ pub const TESTS: &[ListedTest] = &[
                    z siecią, która ma już `keys`, i z tablicą bez pola; `x network list` \
                    pokazuje adres usługi kluczy każdej sieci, nigdy klucz, a silnik \
                    przeglądarki i Fluttera niesie `keys` opisu sieci, sprawdza go w całości \
-                   i odrzuca `null` zamiast pominięcia pola.",
+                   i odrzuca `null` zamiast pominięcia pola. Pole `tls_roots` (dodatkowe \
+                   korzenie TLS): `Network::check` odrzuca pusty tekst, tekst spoza PEM \
+                   i blok, który nie jest certyfikatem przyjmowanym przez webpki jako kotwica \
+                   zaufania, także blok innego rodzaju (klucz prywatny, CRL), tekst poza \
+                   blokami i blok uszkodzony w dowolnym miejscu; odciski SHA-256 wszystkich \
+                   korzeni i ich ograniczenia nazw liczy ta sama funkcja, którą pokazuje \
+                   `x network list` (nigdy certyfikatów), a jedno czytanie tekstu PEM (linie \
+                   bez spacji i tabulatorów na brzegach, LF albo CR LF, samotny CR odrzucony, \
+                   w bloku tylko base64, koniec dokładnie `-----END CERTIFICATE-----`) decyduje \
+                   o tym, co sprawdza `check`, co pokazuje lista i czemu ufa port; `check` \
+                   czyta też ograniczenia nazw w gramatyce webpki, więc lista nigdy nie zawodzi \
+                   na sprawdzonej sieci; domyślny tekst `x network list` ma wiersz na korzeń; \
+                   terminal czyta pole z `networks.toml`; \
+                   port sieci ufa korzeniom sieci wywołania obok wszystkich korzeni webpki \
+                   (nie korzeniom innej sieci, także gdy paczki zaczynają się tym samym \
+                   certyfikatem, ani wywołaniu bez pola), w odczycie i w poleceniu, sprawdza \
+                   nazwę hosta, egzekwuje ograniczenia nazw CA osobno dla każdego typu nazwy, \
+                   nazywa odrzucony certyfikat i nie ponawia go (inny błąd połączenia ponawia), \
+                   oferuje ALPN `h2` i `http/1.1` jak klient bez korzeni, a polecenie, którego \
+                   klienta nie zbudowano, nie zgłasza `command_sent`; wywołania portu łańcucha \
+                   i usługi kluczy niosą korzenie swojej sieci; silnik przeglądarki odrzuca \
+                   opis sieci z `tls_roots` kodem `tls_roots_unsupported`, każdą sieć tablicy, a port sieci \
+                   przeglądarki odrzuca tym kodem wywołanie, które niesie `tls_roots`.",
         level: 1,
         decisions: &["X-10"],
         places: &[
@@ -1731,6 +1753,274 @@ pub const TESTS: &[ListedTest] = &[
             Place::Test {
                 file: "framework/x-engine/src/networks.rs",
                 name: "the_keys_of_a_network_are_carried_and_checked_whole",
+            },
+            Place::Test {
+                file: "framework/x-core/src/network.rs",
+                name: "tls_roots_of_certificates_are_accepted_in_a_network_of_any_kind",
+            },
+            Place::Test {
+                file: "framework/x-core/src/network.rs",
+                name: "tls_roots_that_are_no_certificates_are_refused",
+            },
+            Place::Test {
+                file: "framework/x-core/src/network.rs",
+                name: "the_fingerprints_of_tls_roots_are_sha256_of_the_der_in_lower_case_hex",
+            },
+            Place::Test {
+                file: "framework/x-core/src/network.rs",
+                name: "tls_roots_are_left_out_never_null",
+            },
+            Place::Test {
+                file: "hosts/x-host-terminal/src/networks.rs",
+                name: "tls_roots_of_the_network_table_are_read_as_a_multi_line_string_and_checked",
+            },
+            Place::Test {
+                file: "hosts/x-host-terminal/src/program_commands.rs",
+                name: "the_list_of_networks_shows_tls_roots_with_their_name_constraints_never_the_certificates",
+            },
+            Place::Test {
+                file: "hosts/x-host-terminal/tests/process.rs",
+                name: "the_terminal_lists_the_fingerprints_of_the_tls_roots_of_a_network",
+            },
+            Place::Test {
+                file: "ports/x-ports-system/tests/tls_roots.rs",
+                name: "a_call_with_the_roots_of_its_network_trusts_a_server_of_that_ca",
+            },
+            Place::Test {
+                file: "ports/x-ports-system/tests/tls_roots.rs",
+                name: "a_server_of_a_ca_is_trusted_by_the_calls_with_its_roots_and_by_no_other_call",
+            },
+            Place::Test {
+                file: "ports/x-ports-system/tests/tls_roots.rs",
+                name: "a_server_outside_the_name_constraints_of_the_ca_is_not_trusted",
+            },
+            Place::Test {
+                file: "ports/x-ports-system/tests/tls_roots.rs",
+                name: "a_server_inside_the_name_constraints_of_the_ca_is_trusted",
+            },
+            Place::Scenario {
+                file: "framework/x-ports/tests/chain.rs",
+                name: "the_tls_roots_of_the_network_go_with_every_call_to_its_node",
+            },
+            Place::Scenario {
+                file: "framework/x-ports/tests/key_service.rs",
+                name: "the_tls_roots_of_the_network_go_with_every_call_to_its_key_service",
+            },
+            Place::Test {
+                file: "framework/x-engine/src/networks.rs",
+                name: "the_tls_roots_of_a_network_are_carried_and_checked_whole",
+            },
+            Place::Scenario {
+                file: "hosts/x-host-browser/tests/engine.rs",
+                name: "a_network_with_tls_roots_is_refused_at_the_start",
+            },
+            Place::Test {
+                file: "framework/x-core/src/network.rs",
+                name: "tls_roots_are_certificates_only_and_nothing_is_dropped_in_silence",
+            },
+            Place::Test {
+                file: "framework/x-core/src/network.rs",
+                name: "every_root_of_a_bundle_has_its_fingerprint_in_the_order_of_the_text",
+            },
+            Place::Test {
+                file: "framework/x-core/src/tls_roots.rs",
+                name: "a_root_without_name_constraints_has_none",
+            },
+            Place::Test {
+                file: "framework/x-core/src/tls_roots.rs",
+                name: "the_name_constraints_of_a_root_are_listed_by_type_and_value",
+            },
+            Place::Test {
+                file: "framework/x-core/src/tls_roots.rs",
+                name: "a_root_with_only_excluded_subtrees_has_no_permitted_ones",
+            },
+            Place::Test {
+                file: "ports/x-ports-system/src/network.rs",
+                name: "the_store_holds_every_webpki_root_and_each_extra_root",
+            },
+            Place::Test {
+                file: "ports/x-ports-system/src/network.rs",
+                name: "roots_that_are_no_certificate_make_no_store",
+            },
+            Place::Test {
+                file: "ports/x-ports-system/tests/tls_roots.rs",
+                name: "the_host_name_of_the_certificate_is_still_checked",
+            },
+            Place::Test {
+                file: "ports/x-ports-system/tests/tls_roots.rs",
+                name: "a_root_that_excludes_all_dns_names_refuses_a_dns_server_although_it_permits_only_an_address",
+            },
+            Place::Test {
+                file: "ports/x-ports-system/tests/tls_roots.rs",
+                name: "rfc_5280_a_root_that_permits_only_an_address_does_not_restrict_dns_names",
+            },
+            Place::Test {
+                file: "ports/x-ports-system/tests/tls_roots.rs",
+                name: "a_bundle_of_two_cas_trusts_the_servers_of_both_by_a_read_and_by_a_command",
+            },
+            Place::Test {
+                file: "ports/x-ports-system/tests/tls_roots.rs",
+                name: "a_network_whose_bundle_shares_the_first_certificate_does_not_trust_the_second_ca_of_another",
+            },
+            Place::Test {
+                file: "ports/x-ports-system/tests/tls_roots.rs",
+                name: "a_certificate_the_client_does_not_trust_is_named_as_such_and_not_tried_again",
+            },
+            Place::Test {
+                file: "ports/x-ports-system/tests/tls_roots.rs",
+                name: "a_command_whose_client_cannot_be_built_reports_no_command_sent",
+            },
+            Place::Test {
+                file: "ports/x-ports-browser/tests/tls_roots.rs",
+                name: "a_read_that_carries_tls_roots_is_refused_and_not_sent",
+            },
+            Place::Test {
+                file: "ports/x-ports-browser/tests/tls_roots.rs",
+                name: "a_command_that_carries_tls_roots_is_refused_and_reports_no_command_sent",
+            },
+            Place::Test {
+                file: "hosts/x-host-browser/tests/constructor.rs",
+                name: "the_constructor_refuses_a_network_with_tls_roots_wherever_it_is",
+            },
+            Place::Test {
+                file: "hosts/x-host-browser/tests/constructor.rs",
+                name: "the_constructor_takes_the_same_networks_without_tls_roots",
+            },
+            Place::Test {
+                file: "framework/x-core/src/tls_roots.rs",
+                name: "the_fingerprint_is_the_sha256_in_lower_case_hex",
+            },
+            Place::Test {
+                file: "framework/x-core/src/tls_roots.rs",
+                name: "an_end_line_with_trailing_text_does_not_close_a_block",
+            },
+            Place::Test {
+                file: "framework/x-core/src/tls_roots.rs",
+                name: "a_lone_carriage_return_is_refused_wherever_it_is",
+            },
+            Place::Test {
+                file: "framework/x-core/src/tls_roots.rs",
+                name: "a_begin_line_with_trailing_text_does_not_open_a_block",
+            },
+            Place::Test {
+                file: "framework/x-core/src/tls_roots.rs",
+                name: "base64_is_canonical_in_padding_and_in_the_bits_after_the_data",
+            },
+            Place::Test {
+                file: "framework/x-core/src/tls_roots.rs",
+                name: "a_bad_base64_block_is_named_by_its_line_and_never_by_an_offset_into_the_body",
+            },
+            Place::Test {
+                file: "framework/x-core/src/tls_roots.rs",
+                name: "two_files_glued_without_a_final_newline_are_refused",
+            },
+            Place::Test {
+                file: "framework/x-core/src/tls_roots.rs",
+                name: "indented_pem_is_read_as_it_is_checked_listed_and_trusted",
+            },
+            Place::Test {
+                file: "framework/x-core/src/tls_roots.rs",
+                name: "a_line_that_starts_a_marker_inside_a_block_is_refused",
+            },
+            Place::Test {
+                file: "framework/x-core/src/tls_roots.rs",
+                name: "a_line_of_a_block_holds_only_base64_characters_and_padding",
+            },
+            Place::Test {
+                file: "framework/x-core/src/tls_roots.rs",
+                name: "outside_the_blocks_only_blank_lines_are_allowed_and_a_vertical_tab_is_no_blank",
+            },
+            Place::Test {
+                file: "framework/x-core/src/tls_roots.rs",
+                name: "one_block_is_one_certificate_never_two_in_one_body",
+            },
+            Place::Test {
+                file: "framework/x-core/src/tls_roots.rs",
+                name: "a_name_is_read_by_the_exact_tag_of_its_type_as_webpki_reads_it",
+            },
+            Place::Test {
+                file: "framework/x-core/src/tls_roots.rs",
+                name: "permitted_then_excluded_each_at_most_once_and_nothing_after_them",
+            },
+            Place::Test {
+                file: "framework/x-core/src/tls_roots.rs",
+                name: "a_subtree_is_one_sequence_of_one_name_without_minimum_or_maximum",
+            },
+            Place::Test {
+                file: "framework/x-core/src/tls_roots.rs",
+                name: "lengths_are_minimal_definite_and_below_the_limit_of_webpki",
+            },
+            Place::Test {
+                file: "framework/x-core/src/tls_roots.rs",
+                name: "a_length_of_webpkis_limit_or_more_is_refused",
+            },
+            Place::Test {
+                file: "framework/x-core/src/tls_roots.rs",
+                name: "an_element_longer_than_its_input_is_refused_never_a_panic",
+            },
+            Place::Test {
+                file: "framework/x-core/src/tls_roots.rs",
+                name: "an_address_is_exactly_eight_or_thirty_two_bytes",
+            },
+            Place::Test {
+                file: "framework/x-core/src/tls_roots.rs",
+                name: "a_mask_that_is_no_prefix_is_refused_and_a_prefix_is_shown_as_one",
+            },
+            Place::Test {
+                file: "framework/x-core/src/tls_roots.rs",
+                name: "text_of_a_name_is_printable_ascii_and_nothing_else",
+            },
+            Place::Test {
+                file: "framework/x-core/src/tls_roots.rs",
+                name: "the_extension_as_webpki_hands_it_over_is_the_contents_without_a_header",
+            },
+            Place::Test {
+                file: "framework/x-core/src/network.rs",
+                name: "a_root_whose_name_constraints_cannot_be_read_is_refused_by_check",
+            },
+            Place::Test {
+                file: "framework/x-core/src/network.rs",
+                name: "a_checked_network_always_lists_its_roots",
+            },
+            Place::Test {
+                file: "ports/x-ports-system/src/network.rs",
+                name: "the_port_trusts_exactly_the_roots_the_network_lists",
+            },
+            Place::Test {
+                file: "ports/x-ports-system/src/network.rs",
+                name: "the_port_refuses_the_texts_that_check_refuses",
+            },
+            Place::Test {
+                file: "ports/x-ports-system/tests/tls_roots.rs",
+                name: "a_connection_that_is_closed_is_tried_again",
+            },
+            Place::Test {
+                file: "ports/x-ports-system/tests/tls_roots.rs",
+                name: "a_body_that_broke_off_after_the_status_is_tried_again",
+            },
+            Place::Test {
+                file: "ports/x-ports-system/tests/tls_roots.rs",
+                name: "a_refused_connection_is_tried_again",
+            },
+            Place::Test {
+                file: "ports/x-ports-system/tests/tls_roots.rs",
+                name: "a_rustls_error_that_is_no_certificate_error_is_tried_again",
+            },
+            Place::Test {
+                file: "ports/x-ports-system/tests/tls_roots.rs",
+                name: "the_client_with_roots_offers_the_same_alpn_as_the_client_without",
+            },
+            Place::Test {
+                file: "hosts/x-host-terminal/src/program_commands.rs",
+                name: "the_text_of_the_list_shows_each_root_on_a_line_with_its_constraints",
+            },
+            Place::Test {
+                file: "framework/x-engine/src/networks.rs",
+                name: "a_network_with_a_wrong_field_is_refused_in_any_position",
+            },
+            Place::Test {
+                file: "framework/x-ports/src/network/failures.rs",
+                name: "all_follows_the_order_in_which_the_codes_are_defined",
             },
         ],
     },

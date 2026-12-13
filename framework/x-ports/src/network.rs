@@ -3,10 +3,14 @@
 //! It comes in two interfaces (decision X-7). [`NetworkRead`] reads and pauses; queries get it.
 //! [`Network`] extends it with a changing call, which only a command gets.
 //!
-//! The port knows no addresses and does not understand the content. The host sets its time
-//! limits and the largest answer in one place; the port itself retries a reading call that
-//! failed transiently, so a router writes no retry loop. A changing call is sent once and never
-//! repeated, and it reports its effect ([`effects`]). The port's failures are in [`failures`].
+//! The port knows no addresses and does not understand the content. A call carries the extra TLS
+//! roots of its network (`tls_roots`, decision X-10), which the host's port trusts for that call
+//! besides its own roots.
+//!
+//! The host sets its time limits and the largest answer in one place; the port itself retries a
+//! reading call that failed transiently, so a router writes no retry loop. A changing call is sent
+//! once and never repeated, and it reports its effect ([`effects`]). The port's failures are in
+//! [`failures`].
 //!
 //! A router never gets the host's port. It gets the network port of its call, [`CallNetworkRead`]
 //! and [`CallNetwork`], which the port set builds for the call
@@ -54,6 +58,10 @@ pub struct HttpRead {
     /// Headers beside the body; usually none.
     pub headers: Vec<(String, String)>,
     pub body: Vec<u8>,
+    /// The extra TLS trust roots of the call's network (`Network::tls_roots`, decision X-10): PEM
+    /// text the port trusts for this call besides the webpki roots, never instead of them. A
+    /// call of a network without the field has none.
+    pub tls_roots: Option<String>,
 }
 
 /// One HTTP call that changes: a body sent by POST.
@@ -63,6 +71,10 @@ pub struct HttpCommand {
     pub content_type: String,
     pub headers: Vec<(String, String)>,
     pub body: Vec<u8>,
+    /// The extra TLS trust roots of the call's network (`Network::tls_roots`, decision X-10): PEM
+    /// text the port trusts for this call besides the webpki roots, never instead of them. A
+    /// call of a network without the field has none.
+    pub tls_roots: Option<String>,
 }
 
 /// The server's answer. A refusal is an answer with its status, not a failure; a failure means

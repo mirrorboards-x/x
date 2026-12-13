@@ -552,6 +552,7 @@ fn get_status() -> HttpRead {
         content_type: String::new(),
         headers: Vec::new(),
         body: Vec::new(),
+        tls_roots: None,
     }
 }
 
@@ -562,6 +563,7 @@ fn post_to_the_node() -> HttpCommand {
         content_type: "application/json".to_owned(),
         headers: Vec::new(),
         body: b"{}".to_vec(),
+        tls_roots: None,
     }
 }
 
@@ -765,6 +767,45 @@ async fn a_call_cancelled_while_the_signer_is_asked_ends_at_once_and_broadcasts_
     assert!(question_dropped.get(), "the signer's question was dropped");
     assert!(call.context.effects().is_empty());
     assert!(world.network.calls().iter().all(|call| !call.changing));
+}
+
+/// The extra TLS roots of the call's network go with every call of the chain port, a reading
+/// one and a changing one, and a network without them sends none (decision X-10).
+#[scenario]
+async fn the_tls_roots_of_the_network_go_with_every_call_to_its_node() {
+    let world = ExampleWorld::new();
+    let roots = "-----BEGIN CERTIFICATE-----\nAAAA\n-----END CERTIFICATE-----\n";
+    let mut rooted = Network::built_in(LOCALNET).unwrap();
+    rooted.tls_roots = Some(roots.to_owned());
+    let port_set = PortSet::new(world.simple_ports());
+    let call = call_on(&port_set, Some(rooted), &["bob"], Cancellation::new());
+
+    call.ports.chain.reading().status().await.unwrap();
+    call.ports
+        .chain
+        .submit(
+            &[label("bob")],
+            vec![send_one("bob", "alice")],
+            &shown_fee(&call.ports),
+        )
+        .await
+        .unwrap();
+
+    let received = world.network.calls();
+    assert!(received.iter().any(|call| call.changing));
+    assert!(received.iter().any(|call| !call.changing));
+    for sent in &received {
+        assert_eq!(sent.tls_roots.as_deref(), Some(roots), "{sent:?}");
+    }
+
+    let plain = call_on(
+        &port_set,
+        Network::built_in(LOCALNET),
+        &[],
+        Cancellation::new(),
+    );
+    plain.ports.chain.reading().status().await.unwrap();
+    assert_eq!(world.network.calls().last().unwrap().tls_roots, None);
 }
 
 /// A network on which Ctrl-C lands while the changing call is on its way out, e.g. while the

@@ -55,6 +55,7 @@ pub(crate) async fn read(
         content_type: "application/json".to_owned(),
         headers: Vec::new(),
         body: body_of(method, params),
+        tls_roots: network.tls_roots.clone(),
     };
 
     let answer = context.until_cancelled(port.read(request)).await?;
@@ -76,6 +77,7 @@ pub(crate) async fn command(
         content_type: "application/json".to_owned(),
         headers: Vec::new(),
         body: body_of(method, params),
+        tls_roots: network.tls_roots.clone(),
     };
 
     // The network port checks the call's cancellation right before the request leaves; once it

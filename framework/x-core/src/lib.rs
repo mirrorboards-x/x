@@ -28,6 +28,7 @@ pub mod key;
 pub mod named_key;
 pub mod network;
 pub mod plan;
+pub mod tls_roots;
 
 pub use cancellation::Cancellation;
 pub use chain_types::{BudgetSubject, Coin, GrantExpiration, Transaction};

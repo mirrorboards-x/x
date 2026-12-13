@@ -46,6 +46,16 @@ identity's active key through its grants.
 Networks: the built-in `localnet` and `[[network]]` entries of
 `$XDG_CONFIG_HOME/x/networks.toml`, and `[[key_service]]` entries there that give a network, the
 built-in `localnet` included, its key service (`network`, `url`, `sealing_key`, `public_key`).
+A `[[network]]` may carry `tls_roots`, a multi-line string of PEM certificates that the terminal and
+Flutter trust for the calls of that network, besides the webpki roots and never the system's;
+`x network list` shows each root as `{fingerprint, name_constraints}`: its SHA-256 fingerprint and
+its name constraints (`{permitted, excluded}`, lists of `{type, value}`; `null` for a root without
+them), never the certificate; its default text has a line for each root, `no name constraints` for
+a root without them. A root need not carry name constraints, and a CA for a LAN address should
+permit `iPAddress /32` and exclude `dNSName ""` (RFC 5280 binds each type of name apart). One
+reading of the text decides what is checked, listed and trusted: each line is trimmed of spaces and
+tabs (so PEM indented in the TOML string is read), lines end with LF or CR LF, and only blank lines
+lie outside the `CERTIFICATE` blocks. The browser refuses them (`tls_roots_unsupported`).
 Data: `$XDG_DATA_HOME/x/`. Only a call and `x network list` read them: help, `x version` and `x completion` work without `HOME` and with a broken file.
 
 ## Layout

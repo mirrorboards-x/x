@@ -58,6 +58,10 @@ bin/test-scenarios.sh framework/x-hpke rfc9180_vectors
 bin/test-scenarios.sh hosts/x-host-browser engine format_vectors reference_vectors
 # The page's function of a stream's items has no native twin: WASM only.
 wasm-pack test --node hosts/x-host-browser --test js_callback --locked
+# The browser refuses `tls_roots` (X-10) at the page's constructor and in a call of its network
+# port: WASM only, since a `JsError` and `fetch` exist there only.
+wasm-pack test --node hosts/x-host-browser --test constructor --locked
+wasm-pack test --node ports/x-ports-browser --test tls_roots --locked
 for ROUTER in routers/*/; do
   bin/test-scenarios.sh "${ROUTER%/}"
 done

@@ -39,6 +39,8 @@ pub struct ReceivedCall {
     pub body: Vec<u8>,
     /// Whether the call was the network's changing call.
     pub changing: bool,
+    /// The extra TLS roots the call carried (`Network::tls_roots` of its network).
+    pub tls_roots: Option<String>,
 }
 
 /// What a server does with a call.
@@ -207,6 +209,7 @@ impl NetworkRead for SubstituteNetwork {
             headers: request.headers,
             body: request.body,
             changing: false,
+            tls_roots: request.tls_roots,
         };
 
         let mut attempt = 1;
@@ -255,6 +258,7 @@ impl Network for SubstituteNetwork {
             headers: request.headers,
             body: request.body,
             changing: true,
+            tls_roots: request.tls_roots,
         };
 
         let (status, outcome) = self.send(call).await;

@@ -35,7 +35,7 @@ use x_core::{CallContext, Failure};
 use x_ports::network::effects::report_command_sent;
 use x_ports::network::failures::{
     ADDRESS_INVALID, ANSWER_TOO_LARGE, CONNECTION_FAILED, HTTP_CLIENT_UNAVAILABLE,
-    REDIRECT_NOT_FOLLOWED, REQUEST_FAILED, REQUEST_TIMED_OUT,
+    REDIRECT_NOT_FOLLOWED, REQUEST_FAILED, REQUEST_TIMED_OUT, TLS_ROOTS_UNSUPPORTED,
 };
 use x_ports::network::{HttpAnswer, HttpCommand, HttpMethod, HttpRead, Network, NetworkRead};
 
@@ -267,6 +267,17 @@ fn is_a_redirect(status: u16) -> bool {
     (300..400).contains(&status)
 }
 
+/// The browser owns TLS and takes no extra roots (decision X-10): a call that carries `tls_roots`
+/// is refused before anything is sent, never sent with the roots dropped.
+fn refuse_tls_roots(tls_roots: Option<&str>, address: &str) -> Result<(), Failure> {
+    match tls_roots {
+        None => Ok(()),
+        Some(_) => Err(TLS_ROOTS_UNSUPPORTED.failure(format!(
+            "the call to {address} carries tls_roots, and the browser owns TLS"
+        ))),
+    }
+}
+
 /// A failure after which a reading call is tried again.
 fn is_transient(failure: &Failure) -> bool {
     failure.code == CONNECTION_FAILED.code || failure.code == REQUEST_FAILED.code
@@ -288,6 +299,7 @@ fn text_of(error: &JsValue) -> String {
 #[async_trait(?Send)]
 impl NetworkRead for BrowserNetwork {
     async fn read(&self, request: HttpRead) -> Result<HttpAnswer, Failure> {
+        refuse_tls_roots(request.tls_roots.as_deref(), &request.address)?;
         let call = Call {
             method: request.method.name(),
             address: &request.address,
@@ -331,6 +343,7 @@ impl Network for BrowserNetwork {
         context: &CallContext,
         request: HttpCommand,
     ) -> Result<HttpAnswer, Failure> {
+        refuse_tls_roots(request.tls_roots.as_deref(), &request.address)?;
         // Ctrl-C up to here sends nothing: the call's cancellation is checked right before
         // `fetch` is called, with no wait between.
         if context.cancellation().is_cancelled() {

@@ -73,6 +73,7 @@ impl TestServerControl {
             content_type: "application/json".to_owned(),
             headers: Vec::new(),
             body,
+            tls_roots: None,
         };
 
         let answer =

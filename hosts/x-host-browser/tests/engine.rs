@@ -13,11 +13,12 @@ use std::rc::Rc;
 
 use futures::future::join;
 use serde_json::{Value, json};
+use x_core::network::LOCALNET;
 use x_core::{Network, SafeInteger};
 use x_engine::protocol::{Call, CallMessage, example_run_of};
 use x_fixture_router::XFixtureRouter;
 use x_flow::{CallFlow, example_calls};
-use x_host_browser::{BrowserEngine, with_the_browsers_routers};
+use x_host_browser::{BrowserEngine, browsers_networks, with_the_browsers_routers};
 use x_ports::port_set::SimplePorts;
 use x_ports::signer::NoSigner;
 use x_ports_substitute::ExampleWorld;
@@ -199,4 +200,43 @@ async fn the_id_of_a_running_call_is_taken() {
     })
     .await;
     assert_eq!(json_of(&again)["error"]["code"], "cancelled");
+}
+
+/// A CA's certificate, made once for the tests of `tls_roots`.
+const CA_PEM: &str = "\
+-----BEGIN CERTIFICATE-----\n\
+MIIBbTCCARKgAwIBAgIUGq4wLAjAYoCZQleu6t4vu6O/eBYwCgYIKoZIzj0EAwIw\n\
+FDESMBAGA1UEAwwJeCB0ZXN0IENBMB4XDTI2MTIxMzA0MjUyMloXDTM2MTIxMDA0\n\
+MjUyMlowFDESMBAGA1UEAwwJeCB0ZXN0IENBMFkwEwYHKoZIzj0CAQYIKoZIzj0D\n\
+AQcDQgAEb3dp929jTaVgENXpiGUtIzVIOsak9Jjc+w86sD+46ElXgBVSlM5+ob8W\n\
+gVE2wJYT9ne76uiWbIv/JlYp4890xqNCMEAwHQYDVR0OBBYEFEmfiidTyurDLcQK\n\
+fHMQ/DfFde1sMA8GA1UdEwEB/wQFMAMBAf8wDgYDVR0PAQH/BAQDAgEGMAoGCCqG\n\
+SM49BAMCA0kAMEYCIQDjL/T1YUo1L/SKAuy0kLwgHVqiCOLmSRo29u/P5R8lXQIh\n\
+AMY+V4J5H5/wh705U167X5DmYT29Q0Ag5euiplaDWRzE\n\
+-----END CERTIFICATE-----\n";
+
+/// The browser owns TLS, so it adds no roots: networks with `tls_roots` are refused at the
+/// start with `tls_roots_unsupported`, and the same networks without them are taken (X-10).
+#[scenario]
+async fn a_network_with_tls_roots_is_refused_at_the_start() {
+    let mut rooted = Network::built_in(LOCALNET).unwrap();
+    rooted.tls_roots = Some(CA_PEM.to_owned());
+    let plain = Network::built_in(LOCALNET).unwrap();
+    let json_of_networks = |networks: &[&Network]| serde_json::to_string(networks).unwrap();
+
+    let refused = browsers_networks(&json_of_networks(&[&rooted])).unwrap_err();
+    // Every network is checked, not only the first.
+    let mut second = plain.clone();
+    second.name = "second".to_owned();
+    let mut third = rooted.clone();
+    third.name = "third".to_owned();
+    for networks in [[&plain, &second, &third], [&third, &plain, &second]] {
+        let refused = browsers_networks(&json_of_networks(&networks)).unwrap_err();
+        assert_eq!(refused.code, "tls_roots_unsupported", "{refused}");
+    }
+    let taken = browsers_networks(&json_of_networks(&[&plain])).unwrap();
+
+    assert_eq!(refused.code, "tls_roots_unsupported", "{refused}");
+    assert!(refused.message.contains("localnet"), "{refused}");
+    assert_eq!(taken, vec![plain]);
 }

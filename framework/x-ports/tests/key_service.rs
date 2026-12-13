@@ -219,6 +219,31 @@ fn effect_kinds(call: &Call) -> Vec<&'static str> {
         .collect()
 }
 
+/// The extra TLS roots of the call's network go with every call to its key service, whichever
+/// route, and a network without them sends none (decision X-10).
+#[scenario]
+async fn the_tls_roots_of_the_network_go_with_every_call_to_its_key_service() {
+    let roots = "-----BEGIN CERTIFICATE-----\nAAAA\n-----END CERTIFICATE-----\n";
+    for expected in [Some(roots), None] {
+        let world = ExampleWorld::new();
+        let service = FakeKeyService::new(CHAIN_ID);
+        service.place_on(&world.network, URL);
+        let mut network = network_of(&service, CHAIN_ID);
+        network.tls_roots = expected.map(str::to_owned);
+        let call = call_on(&world, Some(network), Cancellation::new());
+
+        for route in ROUTES {
+            code_of_call(&call, route).await;
+        }
+
+        let received = world.network.calls();
+        assert!(received.len() >= ROUTES.len(), "{received:?}");
+        for sent in &received {
+            assert_eq!(sent.tls_roots.as_deref(), expected, "{sent:?}");
+        }
+    }
+}
+
 #[scenario]
 async fn a_vk8_vector_replay_gives_the_vector_s_bytes() {
     let vectors = upload_vectors();

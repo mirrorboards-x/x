@@ -144,6 +144,7 @@ fn get(address: &str) -> HttpRead {
         content_type: String::new(),
         headers: Vec::new(),
         body: Vec::new(),
+        tls_roots: None,
     }
 }
 
@@ -153,6 +154,7 @@ fn command_to(address: &str) -> HttpCommand {
         content_type: "application/json".to_owned(),
         headers: Vec::new(),
         body: b"{\"change\":1}".to_vec(),
+        tls_roots: None,
     }
 }
 
@@ -214,6 +216,7 @@ pub async fn a_read_sends_its_method_headers_and_body(
             content_type: "application/json".to_owned(),
             headers: vec![("x-conformance".to_owned(), "yes".to_owned())],
             body: b"{\"read\":1}".to_vec(),
+            tls_roots: None,
         })
         .await?;
 

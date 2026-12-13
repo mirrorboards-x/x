@@ -59,6 +59,26 @@ mod tests {
         assert!(refused.message.contains("two networks"), "{refused}");
     }
 
+    /// Every network is checked, not the first only: an invalid one in any position is refused
+    /// (a mutant that checked the first alone survived).
+    #[test]
+    fn a_network_with_a_wrong_field_is_refused_in_any_position() {
+        let localnet = localnet_json();
+        let other = localnet.replace("\"localnet\"", "\"other\"");
+        let wrong = other.replace("http://localhost:26657", "localhost");
+
+        for text in [
+            format!("[{localnet}, {wrong}]"),
+            format!("[{localnet}, {other}, {wrong}]"),
+            format!("[{wrong}, {localnet}]"),
+        ] {
+            let refused = networks_of_json(&text).unwrap_err();
+
+            assert_eq!(refused.code, NETWORKS_INVALID.code, "{text}");
+            assert!(refused.message.contains("rpc"), "{refused}");
+        }
+    }
+
     #[test]
     fn a_network_with_a_wrong_field_is_refused() {
         let wrong = localnet_json().replace("http://localhost:26657", "localhost");
@@ -102,6 +122,40 @@ mod tests {
         let null = localnet_json().replacen('{', "{\"keys\": null, ", 1);
         let refused = networks_of_json(&format!("[{null}]")).unwrap_err();
 
+        assert_eq!(refused.code, NETWORKS_INVALID.code);
+    }
+
+    /// A CA's certificate, made once for the tests of `tls_roots`.
+    const CA_PEM: &str = "\
+    -----BEGIN CERTIFICATE-----\n\
+    MIIBbTCCARKgAwIBAgIUGq4wLAjAYoCZQleu6t4vu6O/eBYwCgYIKoZIzj0EAwIw\n\
+    FDESMBAGA1UEAwwJeCB0ZXN0IENBMB4XDTI2MTIxMzA0MjUyMloXDTM2MTIxMDA0\n\
+    MjUyMlowFDESMBAGA1UEAwwJeCB0ZXN0IENBMFkwEwYHKoZIzj0CAQYIKoZIzj0D\n\
+    AQcDQgAEb3dp929jTaVgENXpiGUtIzVIOsak9Jjc+w86sD+46ElXgBVSlM5+ob8W\n\
+    gVE2wJYT9ne76uiWbIv/JlYp4890xqNCMEAwHQYDVR0OBBYEFEmfiidTyurDLcQK\n\
+    fHMQ/DfFde1sMA8GA1UdEwEB/wQFMAMBAf8wDgYDVR0PAQH/BAQDAgEGMAoGCCqG\n\
+    SM49BAMCA0kAMEYCIQDjL/T1YUo1L/SKAuy0kLwgHVqiCOLmSRo29u/P5R8lXQIh\n\
+    AMY+V4J5H5/wh705U167X5DmYT29Q0Ag5euiplaDWRzE\n\
+    -----END CERTIFICATE-----\n";
+
+    #[test]
+    fn the_tls_roots_of_a_network_are_carried_and_checked_whole() {
+        let mut localnet = Network::built_in(LOCALNET).unwrap();
+        localnet.tls_roots = Some(CA_PEM.to_owned());
+        let json = serde_json::to_string(&localnet).unwrap();
+
+        assert_eq!(
+            networks_of_json(&format!("[{json}]")).unwrap(),
+            vec![localnet]
+        );
+
+        let wrong = json.replace("BEGIN CERTIFICATE", "BEGIN GARBAGE");
+        let refused = networks_of_json(&format!("[{wrong}]")).unwrap_err();
+        assert_eq!(refused.code, NETWORKS_INVALID.code);
+        assert!(refused.message.contains("tls_roots"), "{refused}");
+
+        let null = localnet_json().replacen('{', "{\"tls_roots\": null, ", 1);
+        let refused = networks_of_json(&format!("[{null}]")).unwrap_err();
         assert_eq!(refused.code, NETWORKS_INVALID.code);
     }
 }

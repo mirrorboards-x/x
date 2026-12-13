@@ -9,6 +9,13 @@ pub const HTTP_CLIENT_UNAVAILABLE: ErrorCode = ErrorCode {
     description: "The HTTP client cannot be built.",
 };
 
+pub const TLS_ROOTS_UNSUPPORTED: ErrorCode = ErrorCode {
+    code: "tls_roots_unsupported",
+    kind: ErrorKind::BadRequest,
+    description: "A network description or a call has `tls_roots`, and the browser owns TLS: it \
+                  trusts the roots of the browser and takes no others.",
+};
+
 pub const ADDRESS_INVALID: ErrorCode = ErrorCode {
     code: "address_invalid",
     kind: ErrorKind::BadRequest,
@@ -48,6 +55,7 @@ pub const ANSWER_TOO_LARGE: ErrorCode = ErrorCode {
 /// Every code above.
 pub const ALL: &[ErrorCode] = &[
     HTTP_CLIENT_UNAVAILABLE,
+    TLS_ROOTS_UNSUPPORTED,
     ADDRESS_INVALID,
     CONNECTION_FAILED,
     REQUEST_TIMED_OUT,
@@ -55,3 +63,22 @@ pub const ALL: &[ErrorCode] = &[
     REDIRECT_NOT_FOLLOWED,
     ANSWER_TOO_LARGE,
 ];
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// `ALL` lists the codes in the order in which this file defines them.
+    #[test]
+    fn all_follows_the_order_in_which_the_codes_are_defined() {
+        let defined: Vec<&str> = include_str!("failures.rs")
+            .lines()
+            .filter_map(|line| line.trim().strip_prefix("code: \""))
+            .filter_map(|rest| rest.strip_suffix("\","))
+            .collect();
+
+        let listed: Vec<&str> = ALL.iter().map(|code| code.code).collect();
+
+        assert_eq!(listed, defined);
+    }
+}

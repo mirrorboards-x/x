@@ -162,6 +162,101 @@ fn help_version_and_completion_need_no_home_and_no_good_networks_toml() {
     assert!(told.contains("networks.toml"), "{told}");
 }
 
+/// The `tls_roots` of a network in `networks.toml` are listed, each by its SHA-256 fingerprint,
+/// lower-case hex of the DER, with its name constraints (`null` for a root without them), and the
+/// certificates are never printed; a network without them lists `[]`. A network with two roots
+/// lists both.
+#[test]
+fn the_terminal_lists_the_fingerprints_of_the_tls_roots_of_a_network() {
+    use rcgen::{
+        BasicConstraints, CertificateParams, CidrSubnet, GeneralSubtree, IsCa, KeyPair,
+        NameConstraints,
+    };
+
+    let mut constrained = CertificateParams::new(Vec::<String>::new()).unwrap();
+    constrained.is_ca = IsCa::Ca(BasicConstraints::Unconstrained);
+    constrained.name_constraints = Some(NameConstraints {
+        permitted_subtrees: vec![GeneralSubtree::IpAddress(CidrSubnet::from_v4_prefix(
+            [192, 0, 2, 7],
+            32,
+        ))],
+        excluded_subtrees: vec![GeneralSubtree::DnsName(String::new())],
+    });
+    let mut open = CertificateParams::new(Vec::<String>::new()).unwrap();
+    open.is_ca = IsCa::Ca(BasicConstraints::Unconstrained);
+    let constrained = constrained
+        .self_signed(&KeyPair::generate().unwrap())
+        .unwrap();
+    let open = open.self_signed(&KeyPair::generate().unwrap()).unwrap();
+    let fingerprint =
+        |certificate: &rcgen::Certificate| x_core::tls_roots::fingerprint(certificate.der());
+    let configuration = tempfile::tempdir().unwrap();
+    std::fs::create_dir(configuration.path().join("x")).unwrap();
+    let text = format!(
+        "[[network]]\nname = \"lan\"\nchain_id = \"aura-lan-1\"\n\
+         rpc = \"https://192.0.2.7:26657\"\nfee_denom = \"uakt\"\ngas_price = \"0.025\"\n\
+         gas_adjustment = \"1.5\"\nkind = \"test\"\n\
+         tls_roots = \"\"\"\n{}{}\"\"\"\n",
+        constrained.pem(),
+        open.pem()
+    );
+    std::fs::write(configuration.path().join("x/networks.toml"), text).unwrap();
+    let data = tempfile::tempdir().unwrap();
+
+    let listed = x()
+        .args(["network", "list", "-o", "json"])
+        .env("HOME", data.path())
+        .env("XDG_DATA_HOME", data.path())
+        .env("XDG_CONFIG_HOME", configuration.path())
+        .stdin(Stdio::null())
+        .output()
+        .unwrap();
+
+    assert_eq!(listed.status.code(), Some(0), "{listed:?}");
+    assert!(!String::from_utf8_lossy(&listed.stdout).contains("BEGIN CERTIFICATE"));
+    let listed: Value = serde_json::from_slice(&listed.stdout).unwrap();
+    assert_eq!(listed["networks"][0]["tls_roots"], serde_json::json!([]));
+    assert_eq!(listed["networks"][1]["name"], "lan", "{listed}");
+    assert_eq!(
+        listed["networks"][1]["tls_roots"],
+        serde_json::json!([
+            {
+                "fingerprint": fingerprint(&constrained),
+                "name_constraints": {
+                    "permitted": [{"type": "ip_address", "value": "192.0.2.7/32"}],
+                    "excluded": [{"type": "dns_name", "value": ""}],
+                },
+            },
+            {"fingerprint": fingerprint(&open), "name_constraints": null},
+        ]),
+        "{listed}"
+    );
+
+    // The default text shows each root on a line, too.
+    let shown = x()
+        .args(["network", "list"])
+        .env("HOME", data.path())
+        .env("XDG_DATA_HOME", data.path())
+        .env("XDG_CONFIG_HOME", configuration.path())
+        .stdin(Stdio::null())
+        .output()
+        .unwrap();
+    assert_eq!(shown.status.code(), Some(0), "{shown:?}");
+    let shown = String::from_utf8(shown.stdout).unwrap();
+    let line_of = |certificate: &rcgen::Certificate| {
+        shown
+            .lines()
+            .find(|line| line.contains(&fingerprint(certificate)))
+            .unwrap_or_else(|| panic!("a line of the root in {shown}"))
+            .to_owned()
+    };
+    assert!(
+        line_of(&constrained).contains("\"ip_address\" \"192.0.2.7/32\""),
+        "{shown}"
+    );
+    assert!(line_of(&open).contains("no name constraints"), "{shown}");
+}
+
 /// A `[[key_service]]` of `networks.toml` gives the built-in localnet its keys (X-10), and
 /// `x network list` shows where its key service is; a half table refuses the file.
 #[test]
@@ -315,6 +410,7 @@ fn serve_until_it_ends(
             headers: Vec::new(),
             changing: method["method"] == "broadcast_tx_sync",
             body,
+            tls_roots: None,
         };
         let ServerAnswer::Answer(answer) = node.answer(&call) else {
             panic!("the substitute node answers every call");
