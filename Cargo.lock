@@ -3711,15 +3711,30 @@ dependencies = [
 ]
 
 [[package]]
+name = "xvault-channel"
+version = "0.1.0"
+dependencies = [
+ "chacha20poly1305",
+ "curve25519-dalek",
+ "hkdf 0.13.0",
+ "sha2 0.11.3",
+ "xvault-format",
+ "zeroize",
+]
+
+[[package]]
 name = "xvault-client"
 version = "0.1.0"
 dependencies = [
  "base64 0.22.1",
+ "korea-core",
+ "korea-http-transport",
  "serde",
  "serde_json",
  "tokio",
  "xs3-format",
  "xvault-aura",
+ "xvault-channel",
  "xvault-core",
  "xvault-format",
  "zeroize",
@@ -3788,9 +3803,12 @@ version = "0.1.0"
 dependencies = [
  "futures-util",
  "korea-core",
+ "serde",
  "serde_json",
  "tokio",
+ "xvault-channel",
  "xvault-client",
+ "xvault-format",
  "xvault-ports",
  "xvault-router-vault",
  "zeroize",
