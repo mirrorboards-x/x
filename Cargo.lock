@@ -3760,7 +3760,6 @@ dependencies = [
  "futures-channel",
  "futures-util",
  "ghash",
- "korea-core",
  "libproc",
  "polyval",
  "rustix",
@@ -3769,6 +3768,7 @@ dependencies = [
  "xvault-client",
  "xvault-core",
  "xvault-format",
+ "xvault-host-protocol",
  "xvault-ports",
  "xvault-ports-ctap",
  "xvault-ports-keychain",
@@ -3776,6 +3776,20 @@ dependencies = [
  "xvault-ports-power",
  "xvault-ports-store-http",
  "xvault-ports-system",
+ "xvault-router-vault",
+ "zeroize",
+]
+
+[[package]]
+name = "xvault-host-protocol"
+version = "0.1.0"
+dependencies = [
+ "futures-util",
+ "korea-core",
+ "serde_json",
+ "tokio",
+ "xvault-client",
+ "xvault-ports",
  "xvault-router-vault",
  "zeroize",
 ]
@@ -3792,6 +3806,7 @@ dependencies = [
  "xvault-core",
  "xvault-format",
  "xvault-host-daemon",
+ "xvault-host-protocol",
  "xvault-ports",
  "xvault-ports-substitute",
  "xvault-router-vault",

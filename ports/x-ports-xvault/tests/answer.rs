@@ -58,7 +58,7 @@ fn approved_with(asked: Approval, answer: Vec<Value>) -> Result<Approved, Failur
 
     run(async move {
         let daemon = answering(&socket, json!({"signatures": answer}));
-        let signer = XvaultSigner::new(Client::new(socket.clone()));
+        let signer = XvaultSigner::new(Client::socket(socket.clone()));
         let (approved, ()) = tokio::join!(signer.approve(asked), daemon);
 
         approved
@@ -259,7 +259,7 @@ fn opened_refused_with(code: &'static str) -> Failure {
 
     run(async move {
         let daemon = refusing(&socket, "vault.buckets.command.open", "forbidden", code);
-        let signer = XvaultSigner::new(Client::new(socket.clone()));
+        let signer = XvaultSigner::new(Client::socket(socket.clone()));
         let (opened, ()) = tokio::join!(open_bucket_keys(&signer, &opening, &ConfirmsAll), daemon);
 
         opened.unwrap_err()

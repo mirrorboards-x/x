@@ -19,8 +19,9 @@ async-trait = "0.1"
 k256 = { version = "0.14", default-features = false, features = ["ecdsa", "sha256"] }
 x-core = { path = "../../framework/x-core" }
 x-ports = { path = "../../framework/x-ports" }
-# The vault's protocol, only from its own client in the mirror (decision X-26), never copied.
-xvault-client = { path = "../../../../mirrorboards-xvault/xvault/clients/xvault-client" }
+# The vault's protocol, only from its own client in the mirror (decision X-26), never copied;
+# `socket`: its transport over the daemon's Unix socket.
+xvault-client = { path = "../../../../mirrorboards-xvault/xvault/clients/xvault-client", features = ["socket"] }
 
 [dev-dependencies]
 # The messages of a delegated key's transaction: `MsgExec` and what it carries.

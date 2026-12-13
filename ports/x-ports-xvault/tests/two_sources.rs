@@ -173,7 +173,7 @@ fn a_label_both_sources_hold_is_key_label_ambiguous() {
 #[test]
 fn an_absent_vault_or_no_daemon_gives_no_keys() {
     let directory = tempfile::tempdir().unwrap();
-    let no_daemon = Client::new(directory.path().join("xvault.sock"));
+    let no_daemon = Client::socket(directory.path().join("xvault.sock"));
     let no_vault = Harness::start(Setup::new(
         Arc::new(TestWindow::new(TEST_PASSWORD, TEST_PIN)),
         TEST_PIN,
@@ -393,7 +393,7 @@ fn an_opening_of_a_bucket_s_keys_goes_to_the_vault_alone() {
     assert_eq!(epochs, [2, 1]);
 
     let directory = tempfile::tempdir().unwrap();
-    let without_daemon = two_sources(Client::new(directory.path().join("xvault.sock")), &[]);
+    let without_daemon = two_sources(Client::socket(directory.path().join("xvault.sock")), &[]);
     let refused = run(open_bucket_keys(
         &without_daemon,
         &case.opening,

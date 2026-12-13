@@ -90,7 +90,7 @@ fn no_daemon_on_the_socket_is_daemon_not_running() {
     let vault = TestVault::start().unwrap();
     let case = vault_opening(&vault);
     let directory = tempfile::tempdir().unwrap();
-    let signer = XvaultSigner::new(Client::new(directory.path().join("xvault.sock")));
+    let signer = XvaultSigner::new(Client::socket(directory.path().join("xvault.sock")));
 
     let refused = run(open_bucket_keys(&signer, &case.opening, &StubKeyCheck)).unwrap_err();
 

@@ -158,7 +158,7 @@ fn a_locked_vault_is_vault_locked() {
 #[test]
 fn no_daemon_on_the_socket_is_daemon_not_running() {
     let directory = tempfile::tempdir().unwrap();
-    let signer = XvaultSigner::new(Client::new(directory.path().join("xvault.sock")));
+    let signer = XvaultSigner::new(Client::socket(directory.path().join("xvault.sock")));
     let nobody = PublicKey::parse_hex(common::NOBODYS_KEY).unwrap();
 
     let listed = run(signer.keys()).unwrap_err();
