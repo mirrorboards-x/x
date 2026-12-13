@@ -1191,10 +1191,48 @@ async fn a_refusal_in_the_block_without_its_events_is_unreadable() {
         )
         .await;
 
-    let Err(ChainError::OutcomeUnknown { failure, .. }) = refused else {
+    let Err(ChainError::OutcomeUnknown {
+        failure, included, ..
+    }) = refused
+    else {
         panic!("a refusal without events gave {refused:?}");
     };
     assert_eq!(failure.code, "node_answer_unreadable");
+    assert!(
+        !included,
+        "a block that refused took no transaction's effects"
+    );
+}
+
+/// A block that took the transaction with code 0 and an answer that cannot be read is no
+/// doubt about the transaction: it is on the chain, and the error says so.
+#[scenario]
+async fn a_transaction_in_a_block_with_code_zero_whose_data_cannot_be_read_is_included() {
+    let world = ExampleWorld::new();
+    world.node.set_inclusions_garbled(true);
+    let call = localnet_call(&world);
+
+    let refused = call
+        .ports
+        .chain
+        .submit(
+            &[label("bob")],
+            vec![send_one("bob", "alice")],
+            &shown_fee(&call.ports),
+        )
+        .await;
+
+    let Err(ChainError::OutcomeUnknown {
+        hash,
+        failure,
+        included,
+    }) = refused
+    else {
+        panic!("an unreadable answer gave {refused:?}");
+    };
+    assert!(included, "the block took it with code 0");
+    assert_eq!(failure.code, "node_answer_unreadable");
+    assert_eq!(hash.len(), 64);
 }
 
 #[scenario]
@@ -1371,7 +1409,19 @@ async fn every_other_outcome_of_the_broadcast_reports_its_hash() {
             )
             .await;
 
-        let failure: x_core::Failure = refused.unwrap_err().into();
+        // No block was seen: the outcome is unknown, and nothing proves the transaction is in one.
+        let error = refused.unwrap_err();
+        assert!(
+            matches!(
+                error,
+                x_ports::chain::ChainError::OutcomeUnknown {
+                    included: false,
+                    ..
+                }
+            ),
+            "{outcome}: {error:?}"
+        );
+        let failure: x_core::Failure = error.into();
         assert_eq!(failure.code, code, "{outcome}");
         let broadcast = call.context.effects_as_json().pop().unwrap();
         assert_eq!(broadcast["kind"], json!("tx_broadcast"), "{outcome}");
@@ -1435,10 +1485,16 @@ async fn a_transaction_no_block_takes_ends_with_tx_not_included_and_its_effect()
         .await;
 
     // Broadcast and not seen in a block: its outcome is unknown, and the error names its hash.
-    let Err(ChainError::OutcomeUnknown { hash, failure }) = refused else {
+    let Err(ChainError::OutcomeUnknown {
+        hash,
+        failure,
+        included,
+    }) = refused
+    else {
         panic!("a transaction no block takes gave {refused:?}");
     };
     assert_eq!(failure.code, "tx_not_included");
+    assert!(!included, "nothing proves a block took it");
     let broadcast = call.context.effects_as_json().pop().unwrap();
     assert_eq!(broadcast["kind"], json!("tx_broadcast"));
     assert_eq!(broadcast["network"], json!("localnet"));

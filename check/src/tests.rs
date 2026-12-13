@@ -2319,6 +2319,110 @@ pub const TESTS: &[ListedTest] = &[
             },
             Place::Scenario {
                 file: "routers/x-router-s3/tests/scenarios.rs",
+                name: "mb_makes_each_replica_a_deployment_of_the_fixed_group_with_the_hash_of_xs_8",
+            },
+            Place::Scenario {
+                file: "routers/x-router-s3/tests/scenarios.rs",
+                name: "the_default_backup_takes_the_cheapest_bid_of_another_provider_never_the_primarys",
+            },
+            Place::Scenario {
+                file: "routers/x-router-s3/tests/scenarios.rs",
+                name: "a_named_provider_that_never_bids_has_its_deployment_closed_and_its_deposit_back",
+            },
+            Place::Scenario {
+                file: "routers/x-router-s3/tests/scenarios.rs",
+                name: "a_default_backup_that_finds_no_bid_is_a_missing_bid_too",
+            },
+            Place::Scenario {
+                file: "routers/x-router-s3/tests/scenarios.rs",
+                name: "the_plan_shows_each_deployment_and_binds_the_deposit_and_the_reserve_ceiling_to_the_act",
+            },
+            Place::Scenario {
+                file: "routers/x-router-s3/tests/scenarios.rs",
+                name: "the_swap_covers_each_deposit_and_each_reserve_ceiling_and_the_surplus_stays",
+            },
+            Place::Scenario {
+                file: "routers/x-router-s3/tests/scenarios.rs",
+                name: "the_plan_shows_the_gas_and_fee_of_the_replica_transactions_and_the_close_as_conditional",
+            },
+            Place::Scenario {
+                file: "routers/x-router-s3/tests/scenarios.rs",
+                name: "a_replica_transaction_over_the_gas_the_plan_assumed_is_replicas_gas_over_expected",
+            },
+            Place::Scenario {
+                file: "routers/x-router-s3/tests/scenarios.rs",
+                name: "mb_refuses_two_replicas_at_one_provider_before_any_transaction",
+            },
+            Place::Scenario {
+                file: "routers/x-router-s3/tests/scenarios.rs",
+                name: "the_gas_of_a_lease_follows_the_order_max_bids_of_the_markets_params",
+            },
+            Place::Scenario {
+                file: "routers/x-router-s3/tests/scenarios.rs",
+                name: "a_plan_over_the_blocks_gas_limit_is_refused_and_no_limit_passes",
+            },
+            Place::Scenario {
+                file: "routers/x-router-s3/tests/scenarios.rs",
+                name: "mb_takes_a_quota_from_5_mib_the_least_the_chain_takes_for_a_volume",
+            },
+            Place::Scenario {
+                file: "routers/x-router-s3/tests/scenarios.rs",
+                name: "mb_takes_at_most_eight_replicas_and_refuses_more_before_the_chain_is_asked",
+            },
+            Place::Scenario {
+                file: "routers/x-router-s3/tests/scenarios.rs",
+                name: "mb_refuses_an_async_backup_in_stage_1a_before_the_chain_is_asked",
+            },
+            Place::Scenario {
+                file: "routers/x-router-s3/tests/scenarios.rs",
+                name: "mb_refuses_a_max_price_of_zero_since_the_chain_takes_no_bid_of_zero",
+            },
+            Place::Scenario {
+                file: "routers/x-router-s3/tests/scenarios.rs",
+                name: "mb_refuses_a_provider_that_can_never_bid_before_any_transaction",
+            },
+            Place::Scenario {
+                file: "routers/x-router-s3/tests/scenarios.rs",
+                name: "mb_refuses_a_reclamation_window_the_market_does_not_allow_before_any_transaction",
+            },
+            Place::Scenario {
+                file: "routers/x-router-s3/tests/scenarios.rs",
+                name: "a_default_backup_waits_the_full_60_seconds_and_takes_the_cheapest_bid_of_them_all",
+            },
+            Place::Scenario {
+                file: "routers/x-router-s3/tests/scenarios.rs",
+                name: "the_wait_ends_as_soon_as_every_named_provider_has_a_bid",
+            },
+            Place::Scenario {
+                file: "routers/x-router-s3/tests/scenarios.rs",
+                name: "a_lease_the_chain_refuses_ends_in_an_answer_with_what_is_on_chain",
+            },
+            Place::Scenario {
+                file: "routers/x-router-s3/tests/scenarios.rs",
+                name: "a_deployments_batch_the_chain_refuses_is_an_answer_with_the_bucket_and_no_deployments",
+            },
+            Place::Scenario {
+                file: "routers/x-router-s3/tests/scenarios.rs",
+                name: "a_read_that_fails_while_the_bids_are_waited_for_is_an_answer_with_the_open_deployments",
+            },
+            Place::Scenario {
+                file: "routers/x-router-s3/tests/scenarios.rs",
+                name: "a_cancel_while_the_bids_are_waited_for_is_an_answer_too",
+            },
+            Place::Scenario {
+                file: "routers/x-router-s3/tests/scenarios.rs",
+                name: "a_close_that_returns_deposits_is_sent_before_the_leases",
+            },
+            Place::Scenario {
+                file: "routers/x-router-s3/tests/scenarios.rs",
+                name: "the_blocks_gas_limit_takes_gas_wanted_equal_to_it_and_the_conditional_close_counts",
+            },
+            Place::Scenario {
+                file: "routers/x-router-s3/tests/scenarios.rs",
+                name: "a_simulation_at_the_plans_bound_passes_and_the_bound_counts_every_replica",
+            },
+            Place::Scenario {
+                file: "routers/x-router-s3/tests/scenarios.rs",
                 name: "a_bare_address_or_ref_is_refused_with_the_hint_that_names_the_form",
             },
             Place::Scenario {

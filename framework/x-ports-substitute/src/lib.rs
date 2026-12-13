@@ -13,6 +13,8 @@
 //!   pay what a replica reserves;
 //! - [`SubstituteXs3`]: the buckets of the `xs3` module with their keys, as far as Ł4a's messages
 //!   and queries go;
+//! - [`SubstituteMarket`]: the deployments, bids and leases of the replicas, with scripted
+//!   providers that bid;
 //! - [`SteeredClock`]: a clock the test moves, which the network's pauses move too;
 //! - [`SubstituteFiles`]: files kept in memory, read and written in chunks as the port says;
 //! - [`SeededRandomness`]: a generator whose bytes the test's seed fixes;
@@ -36,6 +38,7 @@ pub mod example_world;
 pub mod files;
 pub mod hosting;
 pub mod key_service;
+pub mod market;
 pub mod network;
 pub mod randomness;
 pub mod signer;
@@ -49,6 +52,7 @@ pub use connection::SubstituteConnection;
 pub use example_world::ExampleWorld;
 pub use files::SubstituteFiles;
 pub use key_service::FakeKeyService;
+pub use market::SubstituteMarket;
 pub use network::{SubstituteNetwork, SubstituteServer};
 pub use randomness::SeededRandomness;
 pub use signer::SubstituteSigner;

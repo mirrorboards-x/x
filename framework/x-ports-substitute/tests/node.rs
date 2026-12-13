@@ -1295,6 +1295,18 @@ fn hosted_close(identity_id: u64) -> Any {
     })
 }
 
+/// A `MsgCloseGroup` of the hosting account of the identity `identity_id`, a message of the list
+/// the substitute does not run.
+fn hosted_close_group(identity_id: u64) -> Any {
+    any_of(&aura_chain_sdk::aura::deployment::v1beta4::MsgCloseGroup {
+        id: Some(aura_chain_sdk::aura::deployment::v1::GroupId {
+            owner: x_ports::chain::identity::hosting_account(identity_id).to_string(),
+            dseq: 1,
+            gseq: 1,
+        }),
+    })
+}
+
 /// `HostingExecAuthorization` (ID-80) on the substitute's `x/authz`: a grant on `MsgHostingExec`
 /// takes one only of its shape (1 to 32 types, each starting with `/`, none twice, a budget
 /// subject that is empty or of a known kind with an identifier above 0, `ErrInvalidHostingMsg`),
@@ -2046,15 +2058,16 @@ async fn a_hosting_exec_sends_from_the_hosting_account() {
         &world,
         &signer,
         "alice",
-        hosting_exec_by("alice", 1, vec![send(1), hosted_close(1)]),
+        hosting_exec_by("alice", 1, vec![send(1), hosted_close_group(1)]),
     )
     .await;
+    // The substitute models the deployment, lease and close of a replica, and no group message.
     // The same code as the `IDENTITY` acceptance the node does not simulate: `invalid request`.
     assert_eq!((codespace.as_str(), code), ("sdk", 18), "{log}");
     assert!(
         log.contains("message 1 of the hosting account")
             && log.contains("does not simulate")
-            && log.contains("MsgCloseDeployment"),
+            && log.contains("MsgCloseGroup"),
         "{log}"
     );
     assert_eq!(
@@ -2831,5 +2844,31 @@ async fn a_hosting_exec_with_a_msg_exec_inside_is_refused_at_check_tx() {
         (checked["codespace"].clone(), checked["code"].clone()),
         (json!("identity"), json!(26)),
         "{checked}"
+    );
+}
+
+/// A response that no module runs inside a `MsgHostingExec` cannot be made unreadable or empty:
+/// a test that asks for it has the wrong type, and the substitute refuses and says so.
+#[scenario]
+async fn garbling_the_response_of_a_message_no_module_hosts_is_refused() {
+    let world = ExampleWorld::new();
+
+    let refusal = world.aura.garble_hosted_response::<MsgSend>().unwrap_err();
+
+    assert_eq!(
+        refusal.to_string(),
+        "no module runs /cosmos.bank.v1beta1.MsgSend inside a MsgHostingExec"
+    );
+}
+
+#[scenario]
+async fn emptying_the_response_of_a_message_no_module_hosts_is_refused() {
+    let world = ExampleWorld::new();
+
+    let refusal = world.aura.empty_hosted_response::<MsgSend>().unwrap_err();
+
+    assert_eq!(
+        refusal.to_string(),
+        "no module runs /cosmos.bank.v1beta1.MsgSend inside a MsgHostingExec"
     );
 }

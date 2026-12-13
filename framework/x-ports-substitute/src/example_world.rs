@@ -9,10 +9,11 @@
 //! | node | `aura-local-1` at height 1200 |
 //! | `alice` | account 7, sequence 3, 1000000000 uakt; control and active key of `acme` |
 //! | `bob` | account 8, sequence 0, 25000000 uakt |
-//! | hosting account of `acme` | account 9, [`ExampleWorld::HOSTING_FUNDS`] uakt, funded as an organization funds it before it creates services (SV-9, ID-73); `globex` has an empty one |
+//! | hosting account of `acme` | account 9, [`ExampleWorld::HOSTING_FUNDS`] uakt and [`ExampleWorld::HOSTING_ACT`] uact, funded as an organization funds it before it creates services (SV-9, ID-73); `globex` has an empty one |
 //! | `release` | the delegated key of `acme` that may create services (decision X-29): `alice` grants it `MsgCreateService` until revoked and an allowance of 5000000 uakt for its `MsgExec`, without a term; its account, created by the grant, holds nothing |
 //! | `acme` | identity 1, top level |
 //! | `bme` | no swap; `uakt` at a dollar |
+//! | `market` | four providers: `provider-a` (which runs `acme:public`), `provider-b` and `provider-c` of XS3, which bid on a replica's order in the next block for 9, 8 and 7 `uact` a block with a window of 7 days, and `provider-d`, which is none of XS3 (a bid of 1 `uact` that no order of XS3 takes); the least deposit of a deployment is [`crate::market::MIN_DEPOSIT`] |
 //! | `xs3` | the params of the genesis, and four buckets, scripted (none in [`ExampleWorld::without_buckets`]), three of `acme`: `docs.acme` (1, platform, led by one of its two voting replicas), `vault.acme` (2, owner, at epoch 2 with its two records and two wrapped keys, led by its one voting replica) and `archive.acme` (3, platform, read-only since [`ExampleWorld::ARCHIVE_READ_ONLY_SINCE`], its one replica retained through the grace period); and `notes.acme` (4, platform, of `acme/xyz`, with no leader yet) |
 //! | opening | the signer opens `vault.acme`: epoch 2 and 1, whose checks the records hold |
 //! | `acme:public` | service 1, kind `xmcp`, capabilities hash [`ExampleWorld::CAPABILITIES_HASH`]; its one live binding is the lease 11 at `provider-a` |
@@ -41,6 +42,7 @@ use crate::chain_node::{NodeAccount, SubstituteNode};
 use crate::clock::SteeredClock;
 use crate::connection::SubstituteConnection;
 use crate::files::SubstituteFiles;
+use crate::market::{ScriptedBid, SubstituteMarket};
 use crate::network::SubstituteNetwork;
 use crate::randomness::SeededRandomness;
 use crate::signer::{ScriptedOpening, StubKeyCheck, SubstituteSigner, substitute_public_key};
@@ -53,6 +55,7 @@ pub struct ExampleWorld {
     pub aura: SubstituteAura,
     pub bme: SubstituteBme,
     pub xs3: SubstituteXs3,
+    pub market: SubstituteMarket,
     pub clock: SteeredClock,
     pub files: SubstituteFiles,
     pub connection: SubstituteConnection,
@@ -88,6 +91,10 @@ impl ExampleWorld {
 
     /// What the hosting account of `acme` holds in uakt: the deposits of a few services (SV-9).
     pub const HOSTING_FUNDS: u128 = 10_000_000;
+
+    /// What the hosting account of `acme` holds in uact: the deposits and reserves of a few
+    /// replicas (XS-12, XS-15).
+    pub const HOSTING_ACT: u128 = 20_000_000;
 
     /// The spend limit of the allowance `alice` gives the delegated key, in uakt.
     pub const DELEGATED_SPEND_LIMIT: u128 = 5_000_000;
@@ -129,13 +136,22 @@ impl ExampleWorld {
         let aura = SubstituteAura::mount_on(&node);
         let bme = SubstituteBme::mount_on(&node, &aura);
         let xs3 = SubstituteXs3::mount_on(&node, &aura);
+        let market = SubstituteMarket::mount_on(&node, &aura);
+        script_providers(&market);
         aura.add_identity("acme", &alice, &alice);
         if with_buckets {
             script_buckets(&xs3, &localnet.chain_id);
         }
         node.set_account(
             &x_ports::chain::identity::hosting_account(1),
-            NodeAccount::base(9, 0, vec![("uakt".to_owned(), Self::HOSTING_FUNDS)]),
+            NodeAccount::base(
+                9,
+                0,
+                vec![
+                    ("uakt".to_owned(), Self::HOSTING_FUNDS),
+                    ("uact".to_owned(), Self::HOSTING_ACT),
+                ],
+            ),
         );
         let capabilities_hash =
             hex::decode(Self::CAPABILITIES_HASH).expect("the capabilities hash is hex");
@@ -178,6 +194,7 @@ impl ExampleWorld {
             aura,
             bme,
             xs3,
+            market,
             clock,
             files,
             connection: SubstituteConnection::new(),
@@ -433,4 +450,28 @@ fn script_buckets(xs3: &SubstituteXs3, chain_id: &str) {
             )
         }],
     );
+}
+
+/// The providers of the world and what they bid: those of XS3 offer the capabilities of XS-13.
+fn script_providers(market: &SubstituteMarket) {
+    const XS3: [(&str, &str); 4] = [
+        ("capabilities/aura/xs3", "true"),
+        ("capabilities/storage/1/class", "xs3"),
+        ("capabilities/storage/1/persistent", "true"),
+        ("capabilities/aura/mesh", "true"),
+    ];
+    let bid = |price| ScriptedBid {
+        price,
+        window: Some(std::time::Duration::from_secs(7 * 24 * 60 * 60)),
+        after_blocks: Some(1),
+    };
+
+    for (label, price) in [("provider-a", 9), ("provider-b", 8), ("provider-c", 7)] {
+        let provider = substitute_public_key(label).address();
+        market.add_provider(&provider, &XS3);
+        market.script_bid(&provider, bid(price));
+    }
+    let other = substitute_public_key("provider-d").address();
+    market.add_provider(&other, &[("capabilities/aura/hosting", "true")]);
+    market.script_bid(&other, bid(1));
 }

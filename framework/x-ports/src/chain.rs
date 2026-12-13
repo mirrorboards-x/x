@@ -44,11 +44,14 @@
 pub mod bank;
 pub mod bme;
 pub mod delegation;
+pub mod deployment;
 pub mod effects;
 pub mod failures;
 pub mod grants;
 pub mod identity;
+pub mod market;
 pub mod oracle;
+pub mod provider;
 mod rpc;
 pub mod service;
 pub mod subject;
@@ -127,6 +130,9 @@ pub struct ChainLimits {
     /// How long a swap of the `bme` module that a block took may wait for its epoch block
     /// ([`ChainRead::wait_for_settlement`]).
     pub swap_wait: Duration,
+    /// How long `mb` waits for the bids on all the orders of a bucket, in all: the chain gives a
+    /// provider no time to bid, so the host gives it this one ([`ChainRead::wait_for_bids`]).
+    pub bid_wait: Duration,
 }
 
 impl Default for ChainLimits {
@@ -135,6 +141,7 @@ impl Default for ChainLimits {
             block_wait: Duration::from_secs(60),
             poll_interval: Duration::from_secs(1),
             swap_wait: Duration::from_secs(10 * 60),
+            bid_wait: Duration::from_secs(60),
         }
     }
 }
@@ -268,6 +275,8 @@ fn last_bounded(log: &str, description: &str) -> Option<usize> {
 ///   of it reached the chain, `cancelled` included;
 /// - [`ChainError::OutcomeUnknown`]: a failure after a transaction was broadcast, a refusal in
 ///   the block aside, e.g. `tx_not_included` or `cancelled`: the transaction may be in a block.
+///   When `included` is set, a block took it with code 0, so its messages ran, and only what the
+///   node answered for it (its data, height or gas) could not be read.
 ///
 /// A router may turn a refusal of either kind into its own code; it keeps the code of the
 /// other two.
@@ -288,6 +297,10 @@ pub enum ChainError {
         /// The hash of the transaction broadcast, as its `tx_broadcast` effect names it.
         hash: String,
         failure: Failure,
+        /// Whether a block took the transaction with code 0, so that it is on the chain and its
+        /// messages ran; what the node answered for it could not be read. `false` when nothing
+        /// proves the transaction is in a block.
+        included: bool,
     },
 }
 
@@ -644,6 +657,62 @@ impl ChainRead {
         refuse_another_chain(network, &status.chain_id)?;
 
         Ok(status)
+    }
+
+    /// The chain's waits as the host set them, in one place: an operation reads them, as the
+    /// plan shows the wait, and gives none of its own.
+    pub fn limits(&self) -> ChainLimits {
+        self.limits
+    }
+
+    /// Waits the host's poll interval on the call's clock, before a read is tried again; the
+    /// wait ends with `cancelled` when the caller cancels (X-40).
+    async fn pause_before_reading_again(&self) -> Result<(), Failure> {
+        self.context()
+            .until_cancelled(async {
+                self.network.pause(self.limits.poll_interval).await;
+                Ok(())
+            })
+            .await
+    }
+
+    /// Waits, on the call's clock and after the host's poll interval each time, until the node's
+    /// latest height is above `height`, and gives the latest height it saw; at the host's block
+    /// wait it gives what it saw last, which may be `height` still. The wait ends with
+    /// `cancelled` when the caller cancels (X-40).
+    pub async fn wait_for_height_above(&self, height: u64) -> Result<u64, Failure> {
+        let started = self.clock.monotonic();
+        loop {
+            self.pause_before_reading_again().await?;
+            let latest = self.status().await?.height;
+            if latest > height
+                || self.clock.monotonic().saturating_sub(started) >= self.limits.block_wait
+            {
+                return Ok(latest);
+            }
+        }
+    }
+
+    /// The block's gas limit of the consensus params (`block.max_gas`, CometBFT's
+    /// `/consensus_params`): `None` when the chain sets none (-1), which no transaction exceeds.
+    pub async fn block_max_gas(&self) -> Result<Option<u64>, Failure> {
+        let network = self.network()?;
+        let method = "consensus_params";
+        let result = rpc::read(
+            self.network.as_ref(),
+            network,
+            self.context(),
+            method,
+            json!({}),
+        )
+        .await?
+        .into_result(method)?;
+        let text = text_at(&result, "/consensus_params/block/max_gas", method)?;
+        let max_gas: i64 = text.parse().map_err(|_| {
+            NODE_ANSWER_UNREADABLE.failure(format!("the block's max_gas {text:?} is no number"))
+        })?;
+
+        Ok(u64::try_from(max_gas).ok())
     }
 
     async fn node_status(
@@ -1106,8 +1175,10 @@ impl Chain {
     ///    messages the router gave; a refusal in the block is [`ChainError::RefusedInBlock`].
     ///
     /// A failure after the broadcast, but a refusal in the block, is
-    /// [`ChainError::OutcomeUnknown`]: the transaction may still be in a block, cancelled or
-    /// not.
+    /// [`ChainError::OutcomeUnknown`]. With `included: false` nothing proves a block took the
+    /// transaction: it may still be in one, cancelled or not. With `included: true` a block took
+    /// it with code 0, so it is on the chain and its messages ran, and what the node answered for
+    /// it (its data, height or gas) could not be read.
     pub async fn submit(
         &self,
         signers: &[KeyLabel],
@@ -1138,6 +1209,7 @@ impl Chain {
                 ChainError::Failed(failure) => ChainError::OutcomeUnknown {
                     hash: hash.clone(),
                     failure,
+                    included: false,
                 },
                 known => known,
             })
@@ -1145,7 +1217,10 @@ impl Chain {
 
     /// The broadcast transaction `hash` once a block took it: its refusal in the block, or
     /// what it gave, the responses of the messages a delegated key's `MsgExec` carried when it
-    /// is `executed`. Every failure here comes after the broadcast; the caller tells so.
+    /// is `executed`. Every failure here comes after the broadcast. A failure of the wait or of
+    /// the look for the block is returned as it is, for the caller to make it
+    /// [`ChainError::OutcomeUnknown`] with `included: false`; a failure to read what a block took
+    /// with code 0 is already `OutcomeUnknown` with `included: true`.
     async fn included(
         &self,
         hash: &str,
@@ -1167,6 +1242,27 @@ impl Chain {
             });
         }
 
+        // A block took it with code 0: what cannot be read from here on is no doubt about whether
+        // the transaction is on the chain.
+        Self::read_included(&included, result, hash, estimate, executed).map_err(|failure| {
+            ChainError::OutcomeUnknown {
+                hash: hash.to_owned(),
+                failure,
+                included: true,
+            }
+        })
+    }
+
+    /// What the node answered for a transaction a block took with code 0: its hash, height, gas
+    /// and the responses of its messages.
+    fn read_included(
+        included: &Value,
+        result: &Value,
+        hash: &str,
+        estimate: &Estimate,
+        executed: bool,
+    ) -> Result<Submitted, Failure> {
+        let method = "tx";
         let data = text_at(result, "/data", method)?;
         let data = BASE64.decode(data).map_err(|error| {
             NODE_ANSWER_UNREADABLE
@@ -1192,7 +1288,7 @@ impl Chain {
 
         Ok(Submitted {
             hash: hash.to_owned(),
-            height: number_at(&included, "/height", method)?,
+            height: number_at(included, "/height", method)?,
             gas_wanted: number_at(result, "/gas_wanted", method)?,
             gas_used: number_at(result, "/gas_used", method)?,
             fee: estimate.fee.clone(),
@@ -1225,6 +1321,7 @@ impl Chain {
         let unknown = |failure: Failure| ChainError::OutcomeUnknown {
             hash: hash.to_owned(),
             failure,
+            included: false,
         };
 
         let checked =

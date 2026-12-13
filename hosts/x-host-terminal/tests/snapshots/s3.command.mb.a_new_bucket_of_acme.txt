@@ -1,6 +1,6 @@
 bucket: id: 5, ref: bxodtd5jfng656gua6yn6pmax, address: logs.acme, identity: acme, custody: owner, require_tee: true, state: new, stale: false
 min_copies: 1
-unfinished: code: bucket_without_replicas, description: The bucket exists on the chain, and its replicas, their deployments and leases and its primary are not made yet., completed_by: nothing
+unfinished: code: bucket_without_replicas, description: The bucket exists on the chain with a lease for each replica, and the replicas are not declared and its primary is not set yet., completed_by: nothing
 
 transaction:
   hash: 773CA085851C6E33F6C08BC5F4338DCF345039496B4329F9316BC35AD52A92E2
@@ -8,3 +8,25 @@ transaction:
   gas_wanted: 150000
   gas_used: 100000
   fee: denom: uakt, amount: 3750
+
+replicas:
+  DSEQ    STATE  PROVIDER
+  307456  open   aura16vspmhcncw8gqnm7kl9xxve6fezwkpc30g509m
+  307457  open   aura1xaxs2wfap95472x0g7n6ssj00tj8nkh7y2tds3
+
+replica_transactions:
+  - hash: 2A6C4183DCA490538FAE616AF9ED7B3ACA04E25671FA132917BFF831D6AFB1E1
+    height: 1202
+    gas_wanted: 639000
+    gas_used: 100000
+    fee: denom: uakt, amount: 15975
+  - hash: 16AA6EF09CC8C63AA156BDBFF6054BDDD2022FB3C6A6E9FB0D8549DC5D2411D1
+    height: 1204
+    gas_wanted: 3575850
+    gas_used: 100000
+    fee: denom: uakt, amount: 89397
+  - hash: E0E12325154FE97CDEA4AB9FA2D683B69905BBFE15EB039E973A4BB5E6147728
+    height: 1205
+    gas_wanted: 3575850
+    gas_used: 100000
+    fee: denom: uakt, amount: 89397

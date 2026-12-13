@@ -61,7 +61,7 @@ use crate::chain_node::{
     Bank, GrpcCode, NodeError, NodeRefusal, RestoreState, SDK_INVALID_ADDRESS, SDK_INVALID_REQUEST,
     SubstituteNode, paginate, sdk_address,
 };
-use crate::hosting::{self, Hosted};
+use crate::hosting::{self, Hosted, NoModuleRuns};
 
 /// An error of a module of Aura, as its `types/errors.go` registers it.
 pub(crate) const fn module_error(
@@ -477,6 +477,28 @@ impl SubstituteAura {
     /// The messages a module runs for `MsgHostingExec`, for a module mounted on the same node.
     pub(crate) fn hosted(&self) -> &Hosted {
         &self.hosted
+    }
+
+    /// Makes the response of the message `M` that runs inside a `MsgHostingExec` unreadable to
+    /// a decoder of its type: the message does what it does, and its result cannot be read.
+    ///
+    /// # Errors
+    ///
+    /// [`NoModuleRuns`] when the module of `M` is not mounted with its messages in the hosting
+    /// router.
+    pub fn garble_hosted_response<M: prost::Name>(&self) -> Result<(), NoModuleRuns> {
+        self.hosted.garble_response(&M::type_url())
+    }
+
+    /// Makes the response of the message `M` that runs inside a `MsgHostingExec` empty: the
+    /// message does what it does, and a decoder of its type reads every field as its default.
+    ///
+    /// # Errors
+    ///
+    /// [`NoModuleRuns`] when the module of `M` is not mounted with its messages in the hosting
+    /// router.
+    pub fn empty_hosted_response<M: prost::Name>(&self) -> Result<(), NoModuleRuns> {
+        self.hosted.empty_response(&M::type_url())
     }
 
     /// Makes `holds` a holder of ID-35 (`AddHolder`): an identity that it says holds something

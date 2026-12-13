@@ -1,12 +1,13 @@
 {
   "request": {
-    "bucket": "xs3://logs.acme",
-    "quota": "10GiB",
-    "custody": "owner",
-    "require_tee": "true",
     "backup": [
-      "aura1lm34hgxcg0pmxhvghyg65axhhqj4u3kxqczcd4:sync"
-    ]
+      "aura1xaxs2wfap95472x0g7n6ssj00tj8nkh7y2tds3:sync"
+    ],
+    "bucket": "xs3://logs.acme",
+    "custody": "owner",
+    "max_price": "10uact",
+    "quota": "10GiB",
+    "require_tee": "true"
   },
   "response": {
     "bucket": {
@@ -19,7 +20,53 @@
       "stale": false,
       "state": "new"
     },
+    "failure": null,
     "min_copies": 1,
+    "missing_bids": [],
+    "replica_transactions": [
+      {
+        "fee": {
+          "amount": "15975",
+          "denom": "uakt"
+        },
+        "gas_used": 100000,
+        "gas_wanted": 639000,
+        "hash": "2A6C4183DCA490538FAE616AF9ED7B3ACA04E25671FA132917BFF831D6AFB1E1",
+        "height": 1202
+      },
+      {
+        "fee": {
+          "amount": "89397",
+          "denom": "uakt"
+        },
+        "gas_used": 100000,
+        "gas_wanted": 3575850,
+        "hash": "16AA6EF09CC8C63AA156BDBFF6054BDDD2022FB3C6A6E9FB0D8549DC5D2411D1",
+        "height": 1204
+      },
+      {
+        "fee": {
+          "amount": "89397",
+          "denom": "uakt"
+        },
+        "gas_used": 100000,
+        "gas_wanted": 3575850,
+        "hash": "E0E12325154FE97CDEA4AB9FA2D683B69905BBFE15EB039E973A4BB5E6147728",
+        "height": 1205
+      }
+    ],
+    "replicas": [
+      {
+        "dseq": "307456",
+        "provider": "aura16vspmhcncw8gqnm7kl9xxve6fezwkpc30g509m",
+        "state": "open"
+      },
+      {
+        "dseq": "307457",
+        "provider": "aura1xaxs2wfap95472x0g7n6ssj00tj8nkh7y2tds3",
+        "state": "open"
+      }
+    ],
     "swap": null,
     "transaction": {
       "fee": {
@@ -34,7 +81,7 @@
     "unfinished": {
       "code": "bucket_without_replicas",
       "completed_by": "nothing",
-      "description": "The bucket exists on the chain, and its replicas, their deployments and leases and its primary are not made yet."
+      "description": "The bucket exists on the chain with a lease for each replica, and the replicas are not declared and its primary is not set yet."
     }
   }
 }

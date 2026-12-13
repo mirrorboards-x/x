@@ -22,6 +22,8 @@ korea-core = { path = "../../../../../mirrorboards-lib/mirrorboards-korea/korea/
 # The type URL of a message `mb` runs inside `MsgHostingExec`.
 prost = "0.13"
 serde = { version = "1", features = ["derive"] }
+# The hash of the deployment of a replica (XS-8).
+sha2 = "0.10"
 utoipa = "5"
 x-core = { path = "../../framework/x-core" }
 x-ports = { path = "../../framework/x-ports" }

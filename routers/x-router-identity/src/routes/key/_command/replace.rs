@@ -293,7 +293,7 @@ async fn replace(
         .submit(&second.signers, second.messages.clone(), &second.estimate)
         .await
         .map_err(|error| match error {
-            ChainError::OutcomeUnknown { hash, failure } => told(
+            ChainError::OutcomeUnknown { hash, failure, .. } => told(
                 failure,
                 format!("the replacement {hash} may still be in a block"),
             )

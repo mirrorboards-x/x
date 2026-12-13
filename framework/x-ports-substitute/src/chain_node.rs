@@ -437,6 +437,9 @@ type SendRestriction = Rc<dyn Fn(&str, &str, &[&str]) -> Result<(), NodeRefusal>
 /// What a module does at the end of a block: it gets the block's height and the bank.
 type EndBlockHook = Rc<dyn Fn(u64, &Bank<'_>)>;
 
+/// Whether a module has work that waits for a block after the one at the given height.
+type WaitsForBlocks = Rc<dyn Fn(u64) -> bool>;
+
 /// A message type's signer, its `ValidateBasic` and its handler.
 #[derive(Clone)]
 struct MessageHandlers {
@@ -470,6 +473,10 @@ struct NodeState {
     messages: BTreeMap<String, MessageHandlers>,
     txs: BTreeMap<String, IncludedTx>,
     looks_before_inclusion: u32,
+    /// Whether the `data` of a transaction a block takes is bytes no `TxMsgData` decodes.
+    garbles_inclusions: bool,
+    /// Whether the node answers `status` with an error.
+    status_failing: bool,
     /// Whether a message runs for a grantee of `x/authz`, not for its own signer.
     in_authz: bool,
     /// Whether a caller's pause commits the blocks of the seconds that went by.
@@ -486,10 +493,16 @@ struct NodeState {
     /// What the modules mounted on the node do at the end of every block, in the order they
     /// were mounted.
     end_block_hooks: Vec<EndBlockHook>,
+    /// What the modules mounted on the node wait for: while one says it waits for a block, a
+    /// caller's pause commits the blocks of the seconds that went by, as a chain's blocks come
+    /// while a provider has yet to bid.
+    waits_for_blocks: Vec<WaitsForBlocks>,
     /// The bytes of the transaction whose messages run now, which `ctx.TxBytes()` is.
     current_tx: Vec<u8>,
-    /// The transaction the last `Simulate` ran.
-    simulated_tx: Vec<u8>,
+    /// The transactions every `Simulate` ran, in order.
+    simulated_txs: Vec<Vec<u8>>,
+    /// `block.max_gas` of the consensus params; -1 is no limit.
+    block_max_gas: i64,
 }
 
 /// The bank as a message's handler sees it: what the message costs leaves an account here.
@@ -711,6 +724,8 @@ impl SubstituteNode {
                 messages: BTreeMap::new(),
                 txs: BTreeMap::new(),
                 looks_before_inclusion: 0,
+                garbles_inclusions: false,
+                status_failing: false,
                 in_authz: false,
                 blocks_with_time: false,
                 scripted_gas: VecDeque::new(),
@@ -718,15 +733,27 @@ impl SubstituteNode {
                 module_states: Vec::new(),
                 send_restriction: None,
                 end_block_hooks: Vec::new(),
+                waits_for_blocks: Vec::new(),
                 current_tx: Vec::new(),
-                simulated_tx: Vec::new(),
+                simulated_txs: Vec::new(),
+                block_max_gas: -1,
             }),
         }
     }
 
     /// The bytes of the transaction the last simulation ran, which has no signature.
     pub fn last_simulated_tx_bytes(&self) -> Vec<u8> {
-        self.state.borrow().simulated_tx.clone()
+        self.state
+            .borrow()
+            .simulated_txs
+            .last()
+            .cloned()
+            .unwrap_or_default()
+    }
+
+    /// The bytes of every transaction a simulation ran, in order: none has a signature.
+    pub fn simulated_tx_bytes(&self) -> Vec<Vec<u8>> {
+        self.state.borrow().simulated_txs.clone()
     }
 
     /// The bytes of the transaction a block at `height` took, the `TxRaw` as it came.
@@ -851,6 +878,19 @@ impl SubstituteNode {
         self.state.borrow_mut().looks_before_inclusion = looks;
     }
 
+    /// Makes the `data` of every transaction a block takes from now, while `on`, bytes that no
+    /// `TxMsgData` decodes: the transaction is in a block with code 0, its messages have run,
+    /// and the node's answer for it cannot be read.
+    pub fn set_inclusions_garbled(&self, on: bool) {
+        self.state.borrow_mut().garbles_inclusions = on;
+    }
+
+    /// Makes the node answer `status` with an error while `failing`, as a node does that is
+    /// behind a load balancer that lost it; the other methods go on answering.
+    pub fn set_status_failing(&self, failing: bool) {
+        self.state.borrow_mut().status_failing = failing;
+    }
+
     /// The gas the next simulations use, one number each, in order; after them a simulation
     /// uses the gas of its messages again. A node whose answer to `Simulate` changes between
     /// a plan and its command, as a chain's may.
@@ -862,6 +902,20 @@ impl SubstituteNode {
     /// it.
     pub fn delivered_fees(&self) -> Vec<Fee> {
         self.state.borrow().delivered_fees.clone()
+    }
+
+    /// Sets `block.max_gas` of the consensus params the node answers; -1, the default, is no limit.
+    pub fn set_block_max_gas(&self, max_gas: i64) {
+        self.state.borrow_mut().block_max_gas = max_gas;
+    }
+
+    fn consensus_params(&self) -> Value {
+        let state = self.state.borrow();
+
+        json!({
+            "block_height": state.height.to_string(),
+            "consensus_params": {"block": {"max_bytes": "22020096", "max_gas": state.block_max_gas.to_string()}},
+        })
     }
 
     /// Answers the query `method` with `handler`.
@@ -899,6 +953,17 @@ impl SubstituteNode {
     /// runs none.
     pub fn on_end_block(&self, hook: impl Fn(u64, &Bank<'_>) + 'static) {
         self.state.borrow_mut().end_block_hooks.push(Rc::new(hook));
+    }
+
+    /// Makes a caller's pause commit a block for each second that goes by while `waits` says, for
+    /// the height of the last block, that a module's work waits for a block (a scripted provider
+    /// that has yet to bid on an order, say); with none, a pause moves nothing unless
+    /// [`SubstituteNode::set_blocks_with_time`] is on.
+    pub fn commit_blocks_while(&self, waits: impl Fn(u64) -> bool + 'static) {
+        self.state
+            .borrow_mut()
+            .waits_for_blocks
+            .push(Rc::new(waits));
     }
 
     /// Mounts the send restriction of the application, which `x/bank` runs on every send of a
@@ -1079,7 +1144,10 @@ impl SubstituteNode {
         let request = SimulateRequest::decode(data)
             .map_err(|error| PLAIN_ERROR.wrap(error.to_string()).of_query())?;
 
-        self.state.borrow_mut().simulated_tx = request.tx_bytes.to_vec();
+        self.state
+            .borrow_mut()
+            .simulated_txs
+            .push(request.tx_bytes.to_vec());
         let checked = self
             .ante(&request.tx_bytes, Execution::Simulation)
             .map_err(|failure| failure.of_simulation(GAS_BASE))?;
@@ -1543,7 +1611,7 @@ impl SubstituteNode {
         match self.run_messages(checked) {
             Ok(responses) => json!({
                 "code": 0,
-                "data": BASE64.encode(TxMsgData { msg_responses: responses, ..Default::default() }.encode_to_vec()),
+                "data": BASE64.encode(self.data_of(responses)),
                 "log": "", "info": "", "codespace": "",
                 "gas_wanted": gas_wanted.to_string(), "gas_used": gas_used.to_string(),
                 "events": checked.events,
@@ -1554,6 +1622,20 @@ impl SubstituteNode {
                 refused_in_block(&failure, gas_wanted, gas_used, &checked.events)
             }
         }
+    }
+
+    /// The `data` of a transaction the block took: its `TxMsgData`, or, while the node garbles
+    /// them, a wire type no message has.
+    fn data_of(&self, responses: Vec<Any>) -> Vec<u8> {
+        if self.state.borrow().garbles_inclusions {
+            return vec![0x07];
+        }
+
+        TxMsgData {
+            msg_responses: responses,
+            ..Default::default()
+        }
+        .encode_to_vec()
     }
 
     fn tx(&self, params: &Value) -> Result<Value, Value> {
@@ -1916,10 +1998,19 @@ impl SubstituteServer for SubstituteNode {
     /// Commits a block without transactions for each whole second that went by, one second
     /// apart ([`BLOCK_INTERVAL_SECONDS`]): the blocks a waiting caller sees come.
     fn elapse(&self, duration: Duration) {
-        if !self.state.borrow().blocks_with_time {
-            return;
-        }
         for _ in 0..duration.as_secs() / BLOCK_INTERVAL_SECONDS.unsigned_abs() {
+            let (always, waits, height) = {
+                let state = self.state.borrow();
+
+                (
+                    state.blocks_with_time,
+                    state.waits_for_blocks.clone(),
+                    state.height,
+                )
+            };
+            if !always && !waits.iter().any(|waits| waits(height)) {
+                return;
+            }
             let last = self.block_time();
             self.commit_block_at(UnixTime {
                 seconds: last.seconds + BLOCK_INTERVAL_SECONDS,
@@ -1935,10 +2026,14 @@ impl SubstituteServer for SubstituteNode {
         let id = parsed["id"].clone();
 
         let outcome = match method {
+            "status" if self.state.borrow().status_failing => Err(
+                json!({"code": -32603, "message": "Internal error", "data": "the node cannot tell its status"}),
+            ),
             "status" => Ok(self.status()),
             "abci_query" => Ok(self.abci_query(params)),
             "broadcast_tx_sync" if call.changing => Ok(self.broadcast_tx_sync(params)),
             "tx" => self.tx(params),
+            "consensus_params" => Ok(self.consensus_params()),
             _ => Err(json!({"code": -32601, "message": "Method not found", "data": method})),
         };
 

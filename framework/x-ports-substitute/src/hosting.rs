@@ -39,6 +39,25 @@ use crate::chain_node::{
     SubstituteNode,
 };
 
+/// The refusal of a test's request to change the response of a message that no module runs inside
+/// a `MsgHostingExec`: the test names the wrong type.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct NoModuleRuns {
+    type_url: String,
+}
+
+impl std::fmt::Display for NoModuleRuns {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(
+            formatter,
+            "no module runs {} inside a MsgHostingExec",
+            self.type_url
+        )
+    }
+}
+
+impl std::error::Error for NoModuleRuns {}
+
 /// A message of the hosting account that a module runs: what its handler does with the account as
 /// the signer, and the response it gives, which `MsgHostingExec` carries in its results.
 pub(crate) type HostedHandler = Rc<dyn Fn(&Address, &Bank<'_>, &Any) -> Result<Any, NodeRefusal>>;
@@ -52,6 +71,45 @@ impl Hosted {
     /// Lets the messages of the type `type_url` run inside a `MsgHostingExec` with `handler`.
     pub(crate) fn add(&self, type_url: String, handler: HostedHandler) {
         self.0.borrow_mut().insert(type_url, handler);
+    }
+
+    /// Makes the response of the message of the type `type_url` unreadable to a decoder of its
+    /// type, after the handler has run: its changes stay, as those of a message whose result a
+    /// client cannot read.
+    ///
+    /// # Errors
+    ///
+    /// [`NoModuleRuns`] when no module mounted a message of that type in the router.
+    pub(crate) fn garble_response(&self, type_url: &str) -> Result<(), NoModuleRuns> {
+        // Field 1 as a length-delimited string: the wire type of no `uint64` field.
+        self.replace_response(type_url, &[0x0a, 0x01, b'x'])
+    }
+
+    /// Makes the response of the message of the type `type_url` empty, after the handler has run:
+    /// a decoder of its type reads the default of every field.
+    ///
+    /// # Errors
+    ///
+    /// [`NoModuleRuns`] when no module mounted a message of that type in the router.
+    pub(crate) fn empty_response(&self, type_url: &str) -> Result<(), NoModuleRuns> {
+        self.replace_response(type_url, &[])
+    }
+
+    fn replace_response(&self, type_url: &str, value: &'static [u8]) -> Result<(), NoModuleRuns> {
+        let handler = self.handler_of(type_url).ok_or_else(|| NoModuleRuns {
+            type_url: type_url.to_owned(),
+        })?;
+        self.add(
+            type_url.to_owned(),
+            Rc::new(move |signer: &Address, bank: &Bank<'_>, any: &Any| {
+                let mut response = handler(signer, bank, any)?;
+                response.value = value.to_vec().into();
+
+                Ok(response)
+            }),
+        );
+
+        Ok(())
     }
 
     fn handler_of(&self, type_url: &str) -> Option<HostedHandler> {

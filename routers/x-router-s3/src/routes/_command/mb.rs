@@ -1,5 +1,12 @@
+use std::collections::BTreeMap;
+
 use aura_chain_sdk::aura::bme::v1::MsgMintAct;
+use aura_chain_sdk::aura::deployment::v1::DeploymentId;
+use aura_chain_sdk::aura::deployment::v1beta4::MsgCloseDeployment;
+use aura_chain_sdk::aura::identity::v1::Identity;
+use aura_chain_sdk::aura::market::v1beta5::{Bid, MsgCreateLease};
 use aura_chain_sdk::aura::xs3::v1::MsgCreateBucketResponse;
+use aura_chain_sdk::cosmos::base::v1beta1::Coin as ChainCoin;
 use korea_core::neutral::{
     CompletedBy, OperationError, OperationRequest, PlanDigest, Refused, Unfinished, UnfinishedCode,
     operation,
@@ -7,17 +14,24 @@ use korea_core::neutral::{
 use serde::{Deserialize, Serialize};
 use utoipa::ToSchema;
 use x_core::plan::refuse_a_changed_plan;
-use x_core::{Address, CallContext, Coin, Failure, Transaction};
+use x_core::{Address, CallContext, Coin, DecimalString, Failure, KeyLabel, Transaction};
 use x_ports::chain::bank::spendable_balance;
 use x_ports::chain::bme::Settlement;
+use x_ports::chain::deployment::DEPLOYMENT_EXISTS;
 use x_ports::chain::failures::NODE_ANSWER_UNREADABLE;
-use x_ports::chain::xs3::{BUCKET_NAME_TAKEN, ERRORS, bucket};
-use x_ports::chain::{ChainError, TxMessage};
+use x_ports::chain::provider::{attributes, is_xs3};
+use x_ports::chain::xs3::{BUCKET_NAME_TAKEN, BucketRecord, ERRORS, bucket};
+use x_ports::chain::{ChainError, ChainRead, Submitted, TxMessage};
 
-use crate::bucket::{Bucket, Custody, coin_of, identity_of};
+use crate::bucket::{Bucket, BucketState, Custody, coin_of, identity_of};
 use crate::hosting::GrantState;
+use crate::placement::Placement;
 use crate::ports::S3Ports;
-use crate::routes::_query::mb::{CREATE_GAS_EXPECTED, Planned, akt_coin, planned, quote};
+use crate::price::MaxPrice;
+use crate::replica::{Step, Wanted, candidates, creation, dseq};
+use crate::routes::_query::mb::{
+    CREATE_GAS_EXPECTED, Planned, ReplicaEstimates, Response as Plan, akt_coin, planned, quote,
+};
 use crate::swap::ACT;
 
 /// `--require-tee true|false`: written out in the request, true when it is absent, and always
@@ -41,8 +55,13 @@ pub struct Request {
     #[word]
     pub bucket: String,
     /// The capacity of each replica: a whole number and `B`, `KiB`, `MiB`, `GiB` or `TiB`, e.g.
-    /// `10GiB`, up to 32 TiB. It is paid for, so it has no default (XS-12).
+    /// `10GiB`, from 5 MiB, the least volume the chain takes, up to 32 TiB. It is paid for, so it
+    /// has no default (XS-12).
     pub quota: String,
+    /// The most a replica's group may cost a block, in `uact`, as the chain writes a decimal: e.g.
+    /// `10uact` or `0.5uact`, above 0, since the chain takes no bid of zero. No bid may exceed it,
+    /// and the plan counts the reserve of each replica at it. It is money, so it has no default.
+    pub max_price: String,
     /// Who creates the epoch key: `platform` or `owner` (XS-30); `platform` without it. The
     /// chain gets it always, written out.
     pub custody: Option<Custody>,
@@ -76,9 +95,34 @@ pub enum Error {
     #[refusal(bad_request, code = "bucket_name_required", message = "{reason}")]
     BucketNameRequired { reason: String },
 
-    /// The quota is no whole number with a unit, is 0, or is over 32 TiB (XS-37).
+    /// The quota is no whole number with a unit, is under 5 MiB, the least volume the chain takes,
+    /// or is over 32 TiB (XS-37).
     #[refusal(bad_request, code = "quota_invalid", message = "{reason}")]
     QuotaInvalid { reason: String },
+
+    /// `--max-price` is no price in `uact` the chain takes, or is zero: no bid of zero is taken.
+    #[refusal(bad_request, code = "max_price_invalid", message = "{reason}")]
+    MaxPriceInvalid { reason: String },
+
+    /// The bucket would have more replicas than XS-9's `MaxActiveReplicas`.
+    #[refusal(
+        bad_request,
+        code = "replicas_too_many",
+        message = "the bucket would have {count} replicas, the primary and {backups} backups, and a bucket has at most {most} (XS-9, MaxActiveReplicas): name fewer backups"
+    )]
+    ReplicasTooMany {
+        count: usize,
+        backups: usize,
+        most: usize,
+    },
+
+    /// A backup is not `sync`: the chain takes only `sync` replicas in stage 1a.
+    #[refusal(
+        bad_request,
+        code = "backup_mode_unsupported",
+        message = "the backup at {provider} is {mode}, and in stage 1a of XS3 the chain takes only sync replicas (MsgDeclareReplica refuses any other mode, XS-75): write `{provider}:sync`"
+    )]
+    BackupModeUnsupported { provider: String, mode: String },
 
     /// `--min-copies` is neither 1 nor 2.
     #[refusal(
@@ -124,6 +168,29 @@ pub enum Error {
         message = "the provider {provider} would hold two replicas of the bucket: the replicas of a bucket lie at different providers"
     )]
     ProviderRepeated { provider: String },
+
+    /// A provider the plan names, by a flag or by a service, is none the market would match a
+    /// replica's group to, so it can never bid on its order: it lacks the attribute of XS3 or the
+    /// persistent volume of class `xs3` (`CreateBid` checks both).
+    #[refusal(
+        bad_request,
+        code = "provider_not_xs3",
+        message = "the provider {provider} ({how}) {why}, so it could never bid on a replica of XS3, whose group requires the attribute capabilities/aura/xs3=true and a persistent volume of class xs3 (XS-12, XS-13): name a provider of XS3; nothing was signed"
+    )]
+    ProviderNotXs3 {
+        provider: String,
+        how: String,
+        why: String,
+    },
+
+    /// The market's params allow no reclamation window of 7 days, the one a replica's deployment
+    /// asks (XS-9, XS-12): the chain would refuse the deployments after the swap and the bucket.
+    #[refusal(
+        conflict,
+        code = "reclamation_window_not_allowed",
+        message = "the deployments of the replicas ask a reclamation window of 7 days ({asked} s), and the market's params allow {min} to {max} seconds, so the chain would refuse them (XS-9, XS-12); nothing was signed: governance sets these bounds"
+    )]
+    ReclamationWindowNotAllowed { asked: u64, min: u64, max: u64 },
 
     /// The acting key is the active key of no identity.
     #[refusal(
@@ -252,6 +319,16 @@ pub enum Error {
         balance: String,
     },
 
+    /// A deployment of the hosting account took the sequence x chose, and no block above the one
+    /// that collided came within the block wait: the same batch would collide again, so it is not
+    /// simulated again.
+    #[refusal(
+        conflict,
+        code = "replica_block_missing",
+        message = "the deployments of the replicas collided with another deployment of the hosting account at the sequence of height {height}: no block above height {height} within the block wait of {seconds} s, so the same batch would collide again; nothing was signed"
+    )]
+    ReplicaBlockMissing { height: u64, seconds: u64 },
+
     /// The simulation of the create, after the swap, uses more gas than the plan assumed.
     #[refusal(
         conflict,
@@ -262,6 +339,32 @@ pub enum Error {
         address: String,
         gas: u64,
         expected: u64,
+    },
+
+    /// The simulation of a transaction of the replicas uses more gas than the plan assumed: the key
+    /// signs nothing more, and what was made before it stays.
+    #[refusal(
+        conflict,
+        code = "replicas_gas_over_expected",
+        message = "{step} for the bucket {address} would use {gas} gas, more than the {expected} the plan assumed, so the key signed nothing more; the bucket and what was made before this step stay on the chain, and the deposit of a deployment waits in its escrow"
+    )]
+    ReplicasGasOverExpected {
+        step: String,
+        address: String,
+        gas: u64,
+        expected: u64,
+    },
+
+    /// A transaction of the replicas asks for more gas than a block of the chain takes.
+    #[refusal(
+        conflict,
+        code = "transaction_over_block_gas",
+        message = "{transaction} would ask {gas} gas, and a block of the chain takes {limit} (the block's max_gas); nothing was signed: a lower OrderMaxBids of the market or fewer replicas lower it"
+    )]
+    TransactionOverBlockGas {
+        transaction: String,
+        gas: u64,
+        limit: u64,
     },
 
     /// The chain refused the creation of the bucket after the swap settled: the swap stays.
@@ -295,12 +398,140 @@ pub enum Error {
     SwapFellShort { held: String, needed: String },
 }
 
-/// The command made the bucket and not its replicas: those are built by the steps after this one,
-/// and no repetition of this command makes them, for the name is taken.
+/// The command made the bucket and the deployments and leases of its replicas, and not the
+/// replicas: those are declared by the step after this one, and no repetition of this command
+/// makes them, for the name is taken.
 const BUCKET_WITHOUT_REPLICAS: UnfinishedCode = UnfinishedCode {
     code: "bucket_without_replicas",
-    description: "The bucket exists on the chain, and its replicas, their deployments and leases and its primary are not made yet.",
+    description: "The bucket exists on the chain with a lease for each replica, and the replicas are not declared and its primary is not set yet.",
 };
+
+/// A replica got no usable bid in time, and its deployment was closed.
+const REPLICA_BID_MISSING: UnfinishedCode = UnfinishedCode {
+    code: "replica_bid_missing",
+    description: "The bucket exists on the chain, and a replica got no usable bid in time: its deployment was closed and its deposit returned; the replicas are not declared and its primary is not set yet.",
+};
+
+/// A step of the replicas failed after the bucket was made, or the result of the create could not
+/// be read, so no step began: what the chain holds stays.
+const REPLICA_STEPS_INTERRUPTED: UnfinishedCode = UnfinishedCode {
+    code: "replica_steps_interrupted",
+    description: "The bucket exists on the chain, and a step of its replicas failed or never began (the cause is in `failure`): the deployments and leases listed are on the chain and stay, a deployment whose lease is missing waits with its deposit in escrow, and the replicas are not declared and its primary is not set yet.",
+};
+
+/// A replica that got no bid, and why: its deployment is closed and its deposit is back.
+#[derive(Debug, Serialize, ToSchema)]
+#[schema(as = S3MbMissingBid)]
+pub struct MissingBid {
+    /// The provider that was named and did not bid; `null` for the default backup.
+    pub provider: Option<String>,
+    pub reason: String,
+}
+
+/// What `x` knows of a replica's deployment on the chain.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, ToSchema)]
+#[schema(as = S3MbDeploymentState)]
+#[serde(rename_all = "snake_case")]
+pub enum DeploymentState {
+    /// The deployment is open, with its deposit in escrow.
+    Open,
+    /// The deployment was closed and its deposit returned.
+    Closed,
+    /// The transaction that made or changed it ended with an outcome `x` does not know.
+    Unknown,
+}
+
+/// The deployment of a replica, and the lease that took a bid for it.
+#[derive(Debug, Serialize, ToSchema)]
+#[schema(as = S3MbReplica)]
+pub struct MadeReplica {
+    /// The sequence of its deployment, owned by the hosting account.
+    pub dseq: DecimalString,
+    pub state: DeploymentState,
+    /// The provider whose bid it leased; `null` when no lease was made.
+    pub provider: Option<String>,
+}
+
+/// Why the answer is not whole once the bucket exists.
+#[derive(Debug, Serialize, ToSchema)]
+#[schema(as = S3MbFailure)]
+pub struct MadeFailure {
+    /// The code of the error the failure would have been: `chain_refused`,
+    /// `replicas_gas_over_expected`, `replica_block_missing`, `cancelled`, `node_answer_unreadable`, or the code of a failed
+    /// read.
+    pub code: String,
+    /// What failed. For a transaction whose outcome is unknown it names the transaction's hash.
+    pub message: String,
+}
+
+impl MadeFailure {
+    fn of(refused: impl Into<Refused<Error>>) -> Self {
+        let error = refused.into().into_call_error();
+
+        Self {
+            code: error.code,
+            message: error.message,
+        }
+    }
+}
+
+/// The bucket the command made. It is the bucket as the chain holds it after the transaction;
+/// when the chain's record could not be read back it is what `x` sent, with the identifier of the
+/// create's result, which carries no ref (`MsgCreateBucketResponse` has only the identifier), and
+/// with the id `null` too when that result could not be read or carries no identifier.
+#[derive(Debug, Serialize, ToSchema)]
+#[schema(as = S3MbBucket)]
+pub struct MadeBucket {
+    /// The bucket's number on the chain; `null` when the result of the create could not be read or
+    /// carries no identifier (the chain's identifiers begin at 1).
+    pub id: Option<DecimalString>,
+    /// The bucket's permanent identifier (XS-68), the letter `b` and 24 characters; `null` when
+    /// the bucket could not be read back from the chain.
+    pub r#ref: Option<String>,
+    /// `<name>.<organization>` (XS-5), the name the bucket carries.
+    pub address: String,
+    /// The identity the bucket belongs to, e.g. `acme` or `acme/agent`.
+    pub identity: String,
+    pub custody: Custody,
+    /// Whether the replicas must run in a TEE (XS-30).
+    pub require_tee: bool,
+    /// `new` for a bucket that could not be read back: the transaction just made it, and it has
+    /// had no leader yet.
+    pub state: BucketState,
+    /// Whether the bucket belongs to the seller of its organization after a takeover (XS-57);
+    /// `false` for a bucket that could not be read back, which the command has just made.
+    pub stale: bool,
+}
+
+impl MadeBucket {
+    fn of_chain(bucket: Bucket) -> Self {
+        Self {
+            id: Some(bucket.id),
+            r#ref: Some(bucket.r#ref),
+            address: bucket.address,
+            identity: bucket.identity,
+            custody: bucket.custody,
+            require_tee: bucket.require_tee,
+            state: bucket.state,
+            stale: bucket.stale,
+        }
+    }
+
+    /// The bucket as the command sent it to the chain, with the identifier the create gave, if
+    /// it gave one.
+    fn as_sent(plan: &Plan, id: Option<u64>) -> Self {
+        Self {
+            id: id.map(DecimalString::from),
+            r#ref: None,
+            address: plan.address.clone(),
+            identity: plan.identity.clone(),
+            custody: plan.custody,
+            require_tee: plan.require_tee,
+            state: BucketState::New,
+            stale: false,
+        }
+    }
+}
 
 /// What the swap of AKT for ACT came to.
 #[derive(Debug, Serialize, ToSchema)]
@@ -317,14 +548,32 @@ pub struct SwapDone {
 #[schema(as = S3MbResponse)]
 pub struct Response {
     /// The bucket as the chain holds it after the transaction: address, ref, custody,
-    /// `require_tee` and state.
-    pub bucket: Bucket,
-    /// The copies a committed write lies on at least (XS-75), as the chain holds it.
+    /// `require_tee` and state; as `x` sent it when the read of the chain's record failed.
+    pub bucket: MadeBucket,
+    /// The copies a committed write lies on at least (XS-75), as the chain holds it; as `x` sent
+    /// it when the read of the chain's record failed.
     pub min_copies: u32,
     /// The swap that came first, when the plan had one: the hosting account lacked ACT.
     pub swap: Option<SwapDone>,
-    /// The transaction that created the bucket.
-    pub transaction: Transaction,
+    /// The transaction that created the bucket; `null` when a block took it but what the node
+    /// answered for it cannot be read, or when its numbers cannot be shown; `failure` then says
+    /// which.
+    pub transaction: Option<Transaction>,
+    /// The replicas' deployments that are on the chain, the primary first, each with its state and
+    /// the provider of its lease.
+    pub replicas: Vec<MadeReplica>,
+    /// The replicas that got no usable bid in time and whose deployments `x` closed, each listed
+    /// once its close went through. A replica whose close failed or is unknown is not listed: its
+    /// deployment is in `replicas`, `open` or `unknown`, with no lease, and `failure` says why.
+    pub missing_bids: Vec<MissingBid>,
+    /// The transactions of the replicas, in order: the deployments, the closes, the leases.
+    pub replica_transactions: Vec<Transaction>,
+    /// Why the answer is not whole, when the bucket exists and something failed after it. Only
+    /// the first of these that failed is given: a step of the replicas, or the answer for the
+    /// create when it cannot be read (what the node answered for the transaction: its data,
+    /// height or gas; or a result with no bucket identifier), so that no step began; the read of the bucket; the transaction's numbers
+    /// that cannot be shown. `null` otherwise. What the chain holds is in the fields above.
+    pub failure: Option<MadeFailure>,
     /// Set while the command has made the bucket and not its replicas.
     pub unfinished: Option<Unfinished>,
 }
@@ -340,7 +589,7 @@ pub(crate) fn refusal_of(error: ChainError, address: &str) -> Refused<Error> {
             address: address.to_owned(),
         }
         .into(),
-        _ => Failure::from(error).into(),
+        _ => unknown_with_its_hash(error).into(),
     }
 }
 
@@ -386,6 +635,10 @@ pub async fn handler(
         swap_estimate,
         create_estimate,
         create_assumed,
+        quota_bytes,
+        max_price,
+        replica_deposit,
+        replica_estimates,
     } = planned;
     if plan.hosting.grant == GrantState::Missing {
         return Err(Error::HostingGrantMissing {
@@ -438,7 +691,7 @@ pub async fn handler(
             .chain
             .submit(&signers, vec![swap_message], swap_estimate)
             .await
-            .map_err(Failure::from)?;
+            .map_err(unknown_with_its_hash)?;
         let results = plan.hosting.results(&submitted, 0)?;
         let minted: aura_chain_sdk::aura::bme::v1::MsgMintActResponse = decode(&results, 0)?;
         let id = minted.id.ok_or_else(|| {
@@ -504,25 +757,137 @@ pub async fn handler(
     let submitted = ports
         .chain
         .submit(&signers, vec![create], &create_estimate)
-        .await
-        .map_err(|error| refusal_after(error, &plan.address, swapped.as_ref()))?;
-    let results = plan.hosting.results(&submitted, 0)?;
-    let created: MsgCreateBucketResponse = decode(&results, 0)?;
-    let record = bucket(&reading, created.bucket_id)
+        .await;
+
+    // What fails after a create that a block took is part of the answer, not an error: the bucket
+    // exists. That holds when the transaction answered (`Ok`) and for a create a block took with
+    // code 0 whose answer cannot be read (D1), which has no identifier to make replicas of and no
+    // numbers to show. Any other failure is an error: nothing proves a block took the create.
+    let (transaction, created) = match submitted {
+        Ok(submitted) => (
+            // The bucket exists from here.
+            submitted.transaction(),
+            plan.hosting
+                .results(&submitted, 0)
+                .and_then(|results| decode::<MsgCreateBucketResponse>(&results, 0))
+                .and_then(refuse_no_identifier),
+        ),
+        Err(ChainError::OutcomeUnknown {
+            hash,
+            failure,
+            included: true,
+        }) => {
+            // The bucket exists from here, though the node's answer for it cannot be read.
+            let failure = Failure {
+                message: format!("{} (the transaction {hash} is in a block)", failure.message),
+                ..failure
+            };
+
+            (Err(failure.clone()), Err(failure))
+        }
+        Err(error) => return Err(refusal_after(error, &plan.address, swapped.as_ref())),
+    };
+    let bucket_id = created.as_ref().ok().map(|created| created.bucket_id);
+    // The steps of the replicas need nothing but the identifier; with none, none begins.
+    let replicas = match created {
+        Ok(created) => {
+            Sending {
+                ports,
+                reading: &reading,
+                plan: &plan,
+                signers: &signers,
+                estimates: &replica_estimates,
+                bucket_id: created.bucket_id,
+                quota_bytes,
+                max_price,
+                deposit: &replica_deposit,
+            }
+            .make()
+            .await
+        }
+        Err(failure) => Replicas {
+            made: Vec::new(),
+            missing: Vec::new(),
+            transactions: Vec::new(),
+            failure: Some(MadeFailure::of(failure)),
+        },
+    };
+    // The bucket is read last, so that nothing it fails at can cost the replicas.
+    let read = match bucket_id {
+        Some(id) => Some(read_back(&reading, id).await),
+        None => None,
+    };
+    let (bucket, min_copies, unread) = match read {
+        Some(Ok((bucket, min_copies))) => (bucket, min_copies, None),
+        Some(Err(failure)) => (
+            MadeBucket::as_sent(&plan, bucket_id),
+            plan.min_copies,
+            Some(MadeFailure::of(failure)),
+        ),
+        None => (MadeBucket::as_sent(&plan, None), plan.min_copies, None),
+    };
+    let (transaction, unshown) = match transaction {
+        Ok(transaction) => (Some(transaction), None),
+        Err(failure) => (None, Some(MadeFailure::of(failure))),
+    };
+    let steps_failed = replicas.failure.is_some();
+    let unfinished = match (steps_failed, replicas.missing.is_empty()) {
+        (true, _) => REPLICA_STEPS_INTERRUPTED,
+        (false, false) => REPLICA_BID_MISSING,
+        (false, true) => BUCKET_WITHOUT_REPLICAS,
+    };
+
+    Ok(Response {
+        bucket,
+        min_copies,
+        swap: swapped,
+        transaction,
+        unfinished: Some(unfinished.unfinished(CompletedBy::Nothing)),
+        replicas: replicas.made,
+        missing_bids: replicas.missing,
+        replica_transactions: replicas.transactions,
+        failure: replicas.failure.or(unread).or(unshown),
+    })
+}
+
+/// The bucket the chain holds under `bucket_id` after the create, and its `min_copies`: one read.
+/// A read that failed transiently is tried again by the network port, so the router writes no
+/// retry loop; a read that still fails is the answer's `failure`.
+async fn read_back(reading: &ChainRead, bucket_id: u64) -> Result<(MadeBucket, u32), Failure> {
+    let (record, owner) = read_once(reading, bucket_id).await?;
+
+    Ok((
+        MadeBucket::of_chain(Bucket::of_chain(&record, &owner)?),
+        record.bucket.min_copies,
+    ))
+}
+
+async fn read_once(
+    reading: &ChainRead,
+    bucket_id: u64,
+) -> Result<(BucketRecord, Identity), Failure> {
+    let record = bucket(reading, bucket_id)
         .await
         .map_err(Failure::from)?
         .ok_or_else(|| {
             NODE_ANSWER_UNREADABLE.failure("the chain has no bucket of the identifier it just gave")
         })?;
-    let owner = identity_of(&reading, record.bucket.identity_id).await?;
+    let owner = identity_of(reading, record.bucket.identity_id).await?;
 
-    Ok(Response {
-        bucket: Bucket::of_chain(&record, &owner)?,
-        min_copies: record.bucket.min_copies,
-        swap: swapped,
-        transaction: submitted.transaction()?,
-        unfinished: Some(BUCKET_WITHOUT_REPLICAS.unfinished(CompletedBy::Nothing)),
-    })
+    Ok((record, owner))
+}
+
+/// The result of a create that carries an identifier: the chain's identifiers begin at 1
+/// (`FirstBucketID`), so 0 is what an empty result decodes to, and no identifier.
+fn refuse_no_identifier(
+    created: MsgCreateBucketResponse,
+) -> Result<MsgCreateBucketResponse, Failure> {
+    if created.bucket_id < 1 {
+        return Err(NODE_ANSWER_UNREADABLE
+            .failure("the result of the create carries no bucket identifier (it is 0)"));
+    }
+
+    Ok(created)
 }
 
 /// The response `index` of the inner messages of a hosting exec, as `M`.
@@ -537,4 +902,351 @@ fn decode<M: prost::Message + Default>(results: &[Vec<u8>], index: usize) -> Res
             "the result {index} of the hosting exec is unreadable: {error}"
         ))
     })
+}
+
+/// What the command needs to make the replicas of the bucket it made.
+struct Sending<'a> {
+    ports: &'a S3Ports,
+    reading: &'a ChainRead,
+    plan: &'a Plan,
+    signers: &'a [KeyLabel],
+    estimates: &'a ReplicaEstimates,
+    bucket_id: u64,
+    quota_bytes: u64,
+    max_price: MaxPrice,
+    deposit: &'a ChainCoin,
+}
+
+/// What came of the replicas: a deployment each, the provider each leased, the ones that got no
+/// bid, and the failure that stopped the steps, if one did.
+struct Replicas {
+    made: Vec<MadeReplica>,
+    missing: Vec<MissingBid>,
+    transactions: Vec<Transaction>,
+    failure: Option<MadeFailure>,
+}
+
+/// What the steps have made so far: the command answers with it whatever stops them.
+#[derive(Default)]
+struct Progress {
+    /// The sequences of the deployments, the primary first.
+    dseqs: Vec<u64>,
+    /// What is known of each deployment that may be on the chain.
+    states: BTreeMap<u64, DeploymentState>,
+    /// The provider of the lease of each deployment.
+    leases: BTreeMap<u64, String>,
+    /// The replicas whose deployments were closed, for want of a usable bid.
+    missing: Vec<MissingBid>,
+    transactions: Vec<Transaction>,
+}
+
+impl Progress {
+    fn set_all(&mut self, state: DeploymentState) {
+        for dseq in &self.dseqs {
+            self.states.insert(*dseq, state);
+        }
+    }
+
+    fn finish(self, failure: Option<MadeFailure>) -> Replicas {
+        let made = self
+            .dseqs
+            .iter()
+            .filter_map(|dseq| {
+                Some(MadeReplica {
+                    dseq: DecimalString::from(*dseq),
+                    state: *self.states.get(dseq)?,
+                    provider: self.leases.get(dseq).cloned(),
+                })
+            })
+            .collect();
+
+        Replicas {
+            made,
+            missing: self.missing,
+            transactions: self.transactions,
+            failure,
+        }
+    }
+}
+
+/// Why a step did not go through, and whether `x` knows that nothing of it is on the chain.
+struct StepFailure {
+    refused: Box<Refused<Error>>,
+    /// The transaction was broadcast and its outcome is unknown.
+    outcome_unknown: bool,
+    /// The simulation of the transaction was refused because a deployment of that sequence
+    /// exists already: nothing was signed.
+    deployment_exists: bool,
+}
+
+impl<E: Into<Refused<Error>>> From<E> for StepFailure {
+    fn from(error: E) -> Self {
+        Self {
+            refused: Box::new(error.into()),
+            outcome_unknown: false,
+            deployment_exists: false,
+        }
+    }
+}
+
+/// The failure of a transaction, and for one whose outcome is unknown the hash of the transaction
+/// that may be in a block, which a person needs to look it up: some failures carry it in their
+/// message already.
+fn unknown_with_its_hash(error: ChainError) -> Failure {
+    match error {
+        ChainError::OutcomeUnknown { hash, failure, .. } if !failure.message.contains(&hash) => {
+            Failure {
+                message: format!(
+                    "{} (the transaction {hash} may be on the chain)",
+                    failure.message
+                ),
+                ..failure
+            }
+        }
+        error => Failure::from(error),
+    }
+}
+
+impl Sending<'_> {
+    /// One `MsgHostingExec` of `inner`, simulated first: gas above what the plan assumed for the
+    /// step means the fee it showed does not cover it, and the key signs nothing more.
+    async fn send(&self, step: Step, inner: &[TxMessage]) -> Result<Submitted, StepFailure> {
+        let transaction = self.plan.hosting.exec(inner);
+        let simulated = self
+            .reading
+            .estimate(self.signers, std::slice::from_ref(&transaction))
+            .await
+            .map_err(|error| StepFailure {
+                deployment_exists: error
+                    .refusal()
+                    .is_some_and(|refusal| refusal.registered_in(&[DEPLOYMENT_EXISTS]).is_some()),
+                outcome_unknown: false,
+                refused: Box::new(Failure::from(error).into()),
+            })?;
+        let expected = self.estimates.bound(step);
+        if simulated.gas_used() > expected {
+            return Err(Error::ReplicasGasOverExpected {
+                step: step.text().to_owned(),
+                address: self.plan.address.clone(),
+                gas: simulated.gas_used(),
+                expected,
+            }
+            .into());
+        }
+
+        self.ports
+            .chain
+            .submit(self.signers, vec![transaction], self.estimates.of(step))
+            .await
+            .map_err(|error| StepFailure {
+                outcome_unknown: matches!(error, ChainError::OutcomeUnknown { .. }),
+                deployment_exists: false,
+                refused: Box::new(unknown_with_its_hash(error).into()),
+            })
+    }
+
+    /// The deployment of every replica, the bids waited for, the close of the deployment of each
+    /// replica that got none, and the lease of each bid taken. The bucket exists, so whatever
+    /// stops the steps is not an error: the answer is what was made, and why it stopped.
+    async fn make(&self) -> Replicas {
+        let mut progress = Progress::default();
+        let failure = match self.run(&mut progress).await {
+            Ok(()) => None,
+            Err(refused) => Some(MadeFailure::of(refused)),
+        };
+
+        progress.finish(failure)
+    }
+
+    async fn run(&self, progress: &mut Progress) -> Result<(), Refused<Error>> {
+        let owner = self.plan.hosting.account.as_str();
+        let owner_address = Address::parse(owner).map_err(|problem| {
+            NODE_ANSWER_UNREADABLE.failure(format!("the hosting account: {problem}"))
+        })?;
+        let primary = &self.plan.primary;
+        let except = primary.provider.clone().unwrap_or_default();
+        let places: Vec<(&Placement, Wanted)> =
+            std::iter::once((primary, Wanted::Named(except.clone())))
+                .chain(self.plan.backups.iter().map(|backup| {
+                    (
+                        backup,
+                        match &backup.provider {
+                            Some(named) => Wanted::Named(named.clone()),
+                            None => Wanted::Cheapest {
+                                except: except.clone(),
+                            },
+                        },
+                    )
+                }))
+                .collect();
+
+        // The deployments' sequence is the latest height and the place. Another deployment of the
+        // hosting account may have taken it: two `mb` of one organization that read the same
+        // height make the same sequences, and then the chain refuses the whole batch when it is
+        // simulated, with nothing signed. This is no retry of a failed call, which the ports do:
+        // it is a new choice of sequence after a new block. The wait is the chain port's
+        // `wait_for_height_above`, at most the host's block wait, and the batch that follows is
+        // another one, of the higher height; when no higher block comes the steps end.
+        let mut collisions = 0;
+        let mut height = self.reading.status().await?.height;
+        let dseqs = loop {
+            let dseqs = (0..places.len())
+                .map(|place| dseq(height, place))
+                .collect::<Result<Vec<_>, _>>()?;
+            progress.dseqs.clone_from(&dseqs);
+            let creations: Vec<TxMessage> = dseqs
+                .iter()
+                .map(|dseq| {
+                    TxMessage::of(&creation(
+                        owner,
+                        *dseq,
+                        self.bucket_id,
+                        self.quota_bytes,
+                        self.max_price,
+                        self.deposit,
+                    ))
+                })
+                .collect();
+            match self.send(Step::CreateDeployments, &creations).await {
+                Ok(submitted) => {
+                    progress.set_all(DeploymentState::Open);
+                    progress.transactions.push(submitted.transaction()?);
+
+                    break dseqs;
+                }
+                Err(failure) if failure.deployment_exists && collisions == 0 => {
+                    collisions += 1;
+                    // Not a retry of the call that failed but a new choice of sequence: the
+                    // port's wait for a higher block gives a height, and the router sends a
+                    // different batch. With no higher block the batch would be the same.
+                    let latest = self.reading.wait_for_height_above(height).await?;
+                    if latest <= height {
+                        return Err(Error::ReplicaBlockMissing {
+                            height,
+                            seconds: self.reading.limits().block_wait.as_secs(),
+                        }
+                        .into());
+                    }
+                    height = latest;
+                }
+                Err(failure) => {
+                    if failure.outcome_unknown {
+                        progress.set_all(DeploymentState::Unknown);
+                    }
+                    return Err(*failure.refused);
+                }
+            }
+        };
+
+        // The providers that were named have each one bid to wait for, and the wait ends once
+        // they all have a usable one, or at the limit. The default backup takes the cheapest bid
+        // of the whole window, so while there is one the wait lasts the full limit.
+        let bid_wait = self.reading.limits().bid_wait;
+        let cheapest_wanted = places
+            .iter()
+            .any(|(_, wanted)| matches!(wanted, Wanted::Cheapest { .. }));
+        let seen =
+            self.reading
+                .wait_for_bids(&owner_address, &dseqs, |seen: &BTreeMap<u64, Vec<Bid>>| {
+                    !cheapest_wanted
+                        && dseqs.iter().zip(&places).all(|(dseq, (_, wanted))| {
+                            !candidates(&seen[dseq], wanted).0.is_empty()
+                        })
+                })
+                .await?;
+
+        let mut taken: Vec<(u64, Bid)> = Vec::new();
+        let mut without_bid: Vec<(u64, MissingBid)> = Vec::new();
+        for (dseq, (_, wanted)) in dseqs.iter().zip(&places) {
+            let (found, skipped) = candidates(&seen[dseq], wanted);
+            let mut chosen = None;
+            for bid in found {
+                let provider = bid.id.clone().unwrap_or_default().provider;
+                // The default backup is a provider of XS3 by its registered attributes (XS-16).
+                let fits = match wanted {
+                    Wanted::Named(_) => true,
+                    Wanted::Cheapest { .. } => match Address::parse(&provider) {
+                        Ok(provider) => attributes(self.reading, &provider)
+                            .await?
+                            .is_some_and(|held| is_xs3(&held)),
+                        Err(_) => false,
+                    },
+                };
+                if fits {
+                    chosen = Some(bid);
+                    break;
+                }
+            }
+            let skipped = match skipped {
+                0 => String::new(),
+                count => format!(
+                    ", and skipped {count} of the bids a declaration would refuse (a reclamation window under 7 days, or a price not in uact)"
+                ),
+            };
+            match (chosen, wanted) {
+                (Some(bid), _) => taken.push((*dseq, bid)),
+                (None, Wanted::Named(provider)) => without_bid.push((
+                    *dseq,
+                    MissingBid {
+                        provider: Some(provider.clone()),
+                        reason: format!("the provider placed no usable bid within {} s{skipped}", bid_wait.as_secs()),
+                    },
+                )),
+                (None, Wanted::Cheapest { except }) => without_bid.push((
+                    *dseq,
+                    MissingBid {
+                        provider: None,
+                        reason: format!("no provider of XS3 (capabilities/aura/xs3=true and a persistent volume of class xs3) other than the primary's {except} placed a usable bid within {} s{skipped}", bid_wait.as_secs()),
+                    },
+                )),
+            }
+        }
+
+        // A close and a lease each close the other open bids of their order, so each is a
+        // transaction of its own. The closes come first: they return deposits.
+        for (dseq, missing) in without_bid {
+            let close = TxMessage::of(&MsgCloseDeployment {
+                id: Some(DeploymentId {
+                    owner: owner.to_owned(),
+                    dseq,
+                }),
+            });
+            match self.send(Step::CloseDeployment, &[close]).await {
+                Ok(submitted) => {
+                    // Listed before the transaction's numbers are shown, which can fail: a close
+                    // that shows `closed` is always in `missing_bids`.
+                    progress.states.insert(dseq, DeploymentState::Closed);
+                    progress.missing.push(missing);
+                    progress.transactions.push(submitted.transaction()?);
+                }
+                Err(failure) => {
+                    if failure.outcome_unknown {
+                        progress.states.insert(dseq, DeploymentState::Unknown);
+                    }
+                    return Err(*failure.refused);
+                }
+            }
+        }
+        for (dseq, bid) in &taken {
+            let lease = TxMessage::of(&MsgCreateLease {
+                bid_id: bid.id.clone(),
+            });
+            match self.send(Step::CreateLease, &[lease]).await {
+                Ok(submitted) => {
+                    if let Some(id) = &bid.id {
+                        progress.leases.insert(*dseq, id.provider.clone());
+                    }
+                    progress.transactions.push(submitted.transaction()?);
+                }
+                Err(failure) => {
+                    if failure.outcome_unknown {
+                        progress.states.insert(*dseq, DeploymentState::Unknown);
+                    }
+                    return Err(*failure.refused);
+                }
+            }
+        }
+
+        Ok(())
+    }
 }

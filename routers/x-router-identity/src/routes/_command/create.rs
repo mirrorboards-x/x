@@ -422,7 +422,9 @@ pub async fn handler(
         )
         .await
         .map_err(|error| match error {
-            ChainError::OutcomeUnknown { hash, failure } => after.may_exist(failure, &hash).into(),
+            ChainError::OutcomeUnknown { hash, failure, .. } => {
+                after.may_exist(failure, &hash).into()
+            }
             ChainError::RefusedInBlock {
                 ref hash,
                 fee_taken,
@@ -508,7 +510,7 @@ async fn accept(
         .submit(std::slice::from_ref(label), messages, &second.estimate)
         .await
         .map_err(|error| match error {
-            ChainError::OutcomeUnknown { hash, failure } => {
+            ChainError::OutcomeUnknown { hash, failure, .. } => {
                 after.may_be_accepted(failure, &hash).into()
             }
             ChainError::RefusedInBlock { fee_taken, .. } => {

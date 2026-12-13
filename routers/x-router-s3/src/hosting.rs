@@ -4,9 +4,11 @@
 //! identity in the organization's space creates a bucket and declares its replicas only with the
 //! grant of that key.
 
+use aura_chain_sdk::aura::deployment::v1beta4::{MsgCloseDeployment, MsgCreateDeployment};
 use aura_chain_sdk::aura::identity::v1::{
     HostingExecAuthorization, Identity, MsgHostingExec, MsgHostingExecResponse,
 };
+use aura_chain_sdk::aura::market::v1beta5::MsgCreateLease;
 use aura_chain_sdk::aura::xs3::v1::MsgCreateBucket;
 use aura_chain_sdk::cosmos::authz::v1beta1::{MsgExec, MsgExecResponse};
 use prost::{Message, Name};
@@ -19,12 +21,17 @@ use x_ports::chain::identity::hosting_account;
 use x_ports::chain::{ChainRead, Submitted, TxMessage};
 
 /// The types of messages `mb` runs inside `MsgHostingExec` through a grant (XS-39, ID-74): the
-/// bucket. The swap of AKT for ACT is not among them: a swap through a grant or a delegated key is
-/// reverted by the chain (BU-30), so only the organization's active key swaps, directly.
-/// A deployment, a lease and the declaration of a replica come with the step that makes the
-/// replicas.
+/// bucket, and the deployment and lease of each replica, with the close of a deployment that got
+/// no bid. The swap of AKT for ACT is not among them: a swap through a grant or a delegated key is
+/// reverted by the chain (BU-30), so only the organization's active key swaps, directly. The
+/// declaration of a replica comes with the step that makes them.
 pub fn inner_types() -> Vec<String> {
-    vec![MsgCreateBucket::type_url()]
+    vec![
+        MsgCreateBucket::type_url(),
+        MsgCreateDeployment::type_url(),
+        MsgCreateLease::type_url(),
+        MsgCloseDeployment::type_url(),
+    ]
 }
 
 /// Whether the acting key may send `MsgHostingExec` for the organization.

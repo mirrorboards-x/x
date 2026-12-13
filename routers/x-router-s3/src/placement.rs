@@ -11,6 +11,7 @@ use x_ports::chain::ChainRead;
 use x_ports::chain::service::live_bindings;
 
 use crate::bucket::ReplicaMode;
+use crate::replica::DeploymentPlan;
 
 /// How the provider of a replica was chosen.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, ToSchema)]
@@ -37,6 +38,8 @@ pub struct Placement {
     pub provider: Option<String>,
     pub mode: ReplicaMode,
     pub chosen_by: ChosenBy,
+    /// The deployment `mb` makes for the replica, and what it costs the hosting account at most.
+    pub deployment: DeploymentPlan,
 }
 
 /// A `--backup` value: `<provider>:sync` or `<provider>:async`.
