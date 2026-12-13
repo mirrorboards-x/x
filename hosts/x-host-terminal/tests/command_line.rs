@@ -564,32 +564,68 @@ fn a_response_that_says_the_command_is_unfinished_ends_with_3_or_1_by_what_compl
     assert_eq!(ExitStatus::of_response(&waiting).code(), 3);
 }
 
+const MB: [&str; 10] = [
+    "s3",
+    "mb",
+    "xs3://logs.acme",
+    "--quota",
+    "1GiB",
+    "--max-price",
+    "10uact",
+    "--yes",
+    "--network",
+    "localnet",
+];
+
 #[test]
-fn mb_ends_with_1_after_it_made_the_bucket_and_printed_what_is_not_made() {
+fn mb_ends_with_0_when_the_bucket_its_replicas_and_its_primary_are_made() {
+    let printed = run(&[&MB[..], &["--key", "alice", "-o", "json"]].concat());
+
+    assert_eq!(printed.status, ExitStatus::Response, "{printed:?}");
+    assert_eq!(printed.status.code(), 0);
+    let response = json_of(&printed.standard_output);
+    assert_eq!(response["bucket"]["address"], json!("logs.acme"));
+    assert_eq!(response["unfinished"], json!(null), "{response}");
+    assert_eq!(response["replicas"][0]["primary"], json!(true));
+}
+
+#[test]
+fn mb_of_an_owner_bucket_ends_with_1_while_its_first_epoch_key_is_missing() {
+    // The bucket, its replicas and its primary are made; the first rotation from the vault is a
+    // later step, so nothing completes the command yet.
     let printed = run(&[
-        "s3",
-        "mb",
-        "xs3://logs.acme",
-        "--quota",
-        "1GiB",
-        "--max-price",
-        "10uact",
-        "--yes",
-        "--network",
-        "localnet",
-        "--key",
-        "alice",
-        "-o",
-        "json",
-    ]);
+        &MB[..],
+        &["--custody", "owner", "--key", "alice", "-o", "json"],
+    ]
+    .concat());
+
+    assert_eq!(printed.status, ExitStatus::Unfinished, "{printed:?}");
+    assert_eq!(printed.status.code(), 1);
+    let response = json_of(&printed.standard_output);
+    assert_eq!(response["unfinished"]["code"], json!("bucket_key_missing"));
+    assert_eq!(response["replicas"][0]["primary"], json!(true));
+}
+
+#[test]
+fn mb_ends_with_1_after_it_made_the_bucket_when_a_replica_does_not_vote() {
+    // The server of the default backup's provider never confirms its replica, and nothing
+    // completes the command yet.
+    let world = ExampleWorld::new();
+    world.xs3.script_confirmation(
+        &x_ports_substitute::signer::substitute_public_key("provider-c").address(),
+        None,
+    );
+
+    let printed = run_on(
+        &world,
+        &[&MB[..], &["--key", "alice", "-o", "json"]].concat(),
+        None,
+    );
 
     // A response, not an error: the bucket exists. The status says the work is not all done.
     assert_eq!(printed.status, ExitStatus::Unfinished, "{printed:?}");
     assert_eq!(printed.status.code(), 1);
     let response = json_of(&printed.standard_output);
     assert_eq!(response["bucket"]["address"], json!("logs.acme"));
-    assert_eq!(
-        response["unfinished"]["code"],
-        json!("bucket_without_replicas")
-    );
+    assert_eq!(response["unfinished"]["code"], json!("replicas_not_voting"));
 }

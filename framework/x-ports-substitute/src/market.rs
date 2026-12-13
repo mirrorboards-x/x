@@ -163,11 +163,53 @@ pub const MIN_DEPOSIT: u128 = 5_000_000;
 pub struct ScriptedBid {
     /// The price of the bid in `uact` a block, a whole number.
     pub price: u128,
+    /// What the price has besides its whole `uact`, in atoms (18 places, so under 10^18): the
+    /// provider's price is `price` and this many atoms, the way a provider bids a fraction of a
+    /// `uact`. 0 for a whole price.
+    pub fraction: u128,
     /// The reclamation window offered; none offers none.
     pub window: Option<Duration>,
     /// How many blocks after the order the provider bids, at least 1 (a provider bids in a block
     /// after the order's: 0 is taken as 1); `None` never bids.
     pub after_blocks: Option<u64>,
+}
+
+impl ScriptedBid {
+    /// The price of the bid in atoms of a `uact` (18 places).
+    fn atoms(&self) -> u128 {
+        self.price * ATOMS + self.fraction
+    }
+}
+
+/// What `xs3`'s keeper reads of a lease (`ReplicaLease`, `aura-node/app/types/xs3.go`): the lease,
+/// its deployment's hash and its group, copied as the adapter copies them.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub(crate) struct ReplicaLease {
+    /// The lease exists.
+    pub found: bool,
+    /// The lease is active (or reclaiming), so it lasts.
+    pub lasts: bool,
+    /// The reclamation of the lease has begun: the substitute models none.
+    pub reclaiming: bool,
+    /// The reclamation window of the lease; 0 without one.
+    pub reclaim_window: Duration,
+    /// The hash of the deployment (XS-8).
+    pub deployment_hash: Vec<u8>,
+    /// The attributes of the group's placement requirements.
+    pub requirements: Vec<(String, String)>,
+    /// The resource units of the group: the count and the volumes of each.
+    pub resources: Vec<(u32, Vec<ReplicaVolume>)>,
+    /// The price of the lease a block, in atoms (18 places) and its denomination.
+    pub price: (String, u128),
+}
+
+/// A volume of a unit of the group, as `xs3` reads it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct ReplicaVolume {
+    pub class: String,
+    pub persistent: bool,
+    /// The size in bytes; `u64::MAX` for a size that is no `uint64`.
+    pub size: u64,
 }
 
 /// A deployment as the chain holds it, for a test to read.
@@ -464,6 +506,94 @@ impl SubstituteMarket {
     /// Every deployment, in the order they were made.
     pub fn deployments(&self) -> Vec<StoredDeployment> {
         self.state.borrow().deployments.clone()
+    }
+
+    /// The lease `id` as `xs3`'s keeper reads it: found when a bid of it is active, with its
+    /// deployment's hash, its group and its price (`ReplicaLease`).
+    pub(crate) fn replica_lease(
+        &self,
+        id: &aura_chain_sdk::aura::xs3::v1::LeaseId,
+    ) -> ReplicaLease {
+        let state = self.state.borrow();
+        let Some(lease) = state.bids.iter().find(|held| {
+            held.state == bid::State::Active as i32
+                && held.id.as_ref().is_some_and(|bid| {
+                    (
+                        bid.owner.as_str(),
+                        bid.dseq,
+                        bid.gseq,
+                        bid.oseq,
+                        bid.provider.as_str(),
+                        bid.bseq,
+                    ) == (
+                        id.owner.as_str(),
+                        id.dseq,
+                        id.gseq,
+                        id.oseq,
+                        id.provider.as_str(),
+                        id.bseq,
+                    )
+                })
+        }) else {
+            return ReplicaLease::default();
+        };
+        let mut info = ReplicaLease {
+            found: true,
+            lasts: true,
+            reclaim_window: window_of(&lease.reclamation_window).unwrap_or_default(),
+            price: lease.price.as_ref().map_or_else(Default::default, |price| {
+                (price.denom.clone(), price.amount.parse().unwrap_or(0))
+            }),
+            ..ReplicaLease::default()
+        };
+        let Some(deployment) = state
+            .deployments
+            .iter()
+            .find(|held| held.owner == id.owner && held.dseq == id.dseq)
+        else {
+            return info;
+        };
+        info.deployment_hash.clone_from(&deployment.hash);
+        info.requirements = deployment
+            .group
+            .requirements
+            .iter()
+            .flat_map(|requirements| &requirements.attributes)
+            .map(|attribute| (attribute.key.clone(), attribute.value.clone()))
+            .collect();
+        info.resources = deployment
+            .group
+            .resources
+            .iter()
+            .map(|unit| {
+                let volumes = unit
+                    .resource
+                    .iter()
+                    .flat_map(|resources| &resources.storage)
+                    .map(|storage| {
+                        let find = |key: &str| {
+                            storage
+                                .attributes
+                                .iter()
+                                .find(|attribute| attribute.key == key)
+                                .map(|attribute| attribute.value.as_str())
+                        };
+
+                        ReplicaVolume {
+                            class: find("class").unwrap_or_default().to_owned(),
+                            persistent: find("persistent") == Some("true"),
+                            size: value_of(storage.quantity.as_ref())
+                                .and_then(|size| u64::try_from(size).ok())
+                                .unwrap_or(u64::MAX),
+                        }
+                    })
+                    .collect();
+
+                (unit.count, volumes)
+            })
+            .collect();
+
+        info
     }
 
     /// The bids on the deployment `dseq`, in the order they were made.
@@ -933,7 +1063,7 @@ fn bid_from(
     (!made
         && script.price != 0
         && on_order < state.order_max_bids as usize
-        && script.price * ATOMS <= order_price
+        && script.atoms() <= order_price
         && provider_fits(attributes, &deployment.group)
         && window_allowed)
         .then_some(deployment.created_at + after)
@@ -995,7 +1125,7 @@ fn place_scripted_bids(state: &mut State, height: u64, bank: &Bank<'_>) {
                 state: bid::State::Open as i32,
                 price: Some(DecCoin {
                     denom: SETTLEMENT_DENOM.to_owned(),
-                    amount: (script.price * ATOMS).to_string(),
+                    amount: script.atoms().to_string(),
                 }),
                 created_at: i64::try_from(height).unwrap_or(i64::MAX),
                 resources_offer: Vec::new(),

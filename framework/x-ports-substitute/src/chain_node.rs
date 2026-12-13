@@ -535,8 +535,10 @@ impl Bank<'_> {
 
     /// Takes `amount` of `denom` from the account `address`, as the module's
     /// `SendCoinsFromAccountToModule` does: the SDK's `insufficient funds` when its balance is
-    /// smaller. Nothing is taken for 0. It runs no send restriction, which is harmless: the
-    /// only deposit taken is in `uakt`, a denomination every account takes.
+    /// smaller. Nothing is taken for 0. It runs no send restriction and credits no account: what
+    /// it takes is a deposit in `uakt` (a bucket's, an identity's), or in `uact` a deployment's or
+    /// a bid's, which go to escrow, a destination of bme's `act_dest`. A payment to a module
+    /// account whose coins are to be seen, a replica's reserve, is [`Bank::send`].
     pub fn take(&self, address: &Address, denom: &str, amount: u128) -> Result<(), NodeRefusal> {
         take_from(
             &mut self.state.borrow_mut().accounts,

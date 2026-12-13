@@ -2,10 +2,11 @@
 //! "Wiadomości" and "Zapytania", XS-5, XS-6, XS-54 to XS-59; `aura-node-modules/xs3`, the
 //! keeper on `main` after C7): the buckets of the identities of an organization, their keys and
 //! their deposits, with the keeper's checks in the keeper's order and with its codes. The messages
-//! are `MsgCreateBucket`, `MsgUpdateBucket`, `MsgDeleteBucket`, `MsgRotateBucketKey` and
-//! `MsgAddWrappedKeys`, and the queries `Bucket`, `BucketByAddress`, `BucketByRef`,
-//! `BucketByLease`, `Buckets`, `BucketsByIdentity`, `BucketsByOrganization`, `OrganizationFunds`,
-//! `Replicas`, `ReplicasByProvider`, `EpochKey`, `EpochKeys`, `WrappedKeys` and `Params`.
+//! are `MsgCreateBucket`, `MsgUpdateBucket`, `MsgDeleteBucket`, `MsgRotateBucketKey`,
+//! `MsgAddWrappedKeys` and `MsgDeclareReplica`, and the queries `Bucket`, `BucketByAddress`,
+//! `BucketByRef`, `BucketByLease`, `Buckets`, `BucketsByIdentity`, `BucketsByOrganization`,
+//! `OrganizationFunds`, `Replicas`, `ReplicasByProvider`, `EpochKey`, `EpochKeys`, `WrappedKeys`
+//! and `Params`.
 //!
 //! What the module does that `x` sees:
 //!
@@ -35,18 +36,40 @@
 //! empty (`retention`, `primary`, `leader`, `deposit`, the key records, the wrapped keys of an
 //! owner bucket before its first key, `{epoch: 0, wrapped_keys: []}`).
 //!
-//! Not modelled, and left to later steps of the stage: replicas and everything about them
-//! (`MsgDeclareReplica`, `MsgSetReplicaMode`, `MsgConfirmReplica`, `MsgSuspendReplica`,
-//! `MsgRemoveReplica`, a lease, a leader, a term, the read-only state, the retention queue, the
-//! reserves, the grace period): no message makes a replica, so a bucket the messages made has
-//! none, `BucketByLease` is `replica not found`, a `primary` of `MsgUpdateBucket` is no replica
-//! of the bucket, and a deleted bucket is destroyed on the spot. A test can script what the
-//! messages cannot make yet, for the reads of a router ([`SubstituteXs3::script_bucket`],
-//! [`SubstituteXs3::script_keys`], [`SubstituteXs3::script_replicas`]): `Replicas` and
-//! `ReplicasByProvider` answer the scripted replicas; `MsgUpdateParams`, which
-//! the governance module sends (a test sets the params, [`SubstituteXs3::set_params`]); the
-//! events; the identifier limit of 2^64 - 1; the counters 0x0B, 0x0D and 0x0F of the store, which
-//! the substitute reads from the buckets themselves.
+//! The replicas (xs3-spec 03-lancuch, XS-7 to XS-12, XS-15, XS-59, XS-75), as far as `x` sees them:
+//!
+//! - `MsgDeclareReplica` runs inside `MsgHostingExec` (ID-74), and the node runs the keeper's
+//!   checks in the keeper's order: the bucket, the signer is the hosting account of the bucket's
+//!   organization, the lease's owner is that account, the lease lasts and is not reclaiming, the
+//!   group and the deployment's hash (XS-8, XS-12), a reclamation window of 7 days, a lease no
+//!   other replica holds (a replica RETAINED of the bucket comes back), one replica of the bucket
+//!   for each provider, and at most 8 replicas LEARNING or VOTING. The reserve, the lease's price
+//!   times `grace_reserve_blocks` rounded up to a whole unit, goes from the hosting account to
+//!   the account of the module ([`MODULE_ACCOUNT`]), and the replica is LEARNING;
+//! - the XS3 server of the lease's provider learns the bucket and confirms the replica (the
+//!   `MsgConfirmReplica` stub, [`SubstituteXs3::script_confirmation`]): the replica LEARNING of a
+//!   lease that lasts is VOTING in the block that is the scripted number of blocks above the
+//!   block that declared it, or never;
+//! - `MsgUpdateBucket` sets a `primary` that is a replica of the bucket LEARNING or VOTING in
+//!   the mode SYNC.
+//!
+//! Not modelled, and so a drift from the chain: the leader's election and the term (a bucket
+//! stays at term 0, whose confirmation needs no certificate, and it has no leader, no read-only
+//! state, no leader queue), the certificate of a confirmation and the checks of `MsgConfirmReplica`
+//! on the bucket (`existingBucket`), its `replaces` (the replica that is replaced leaves) and its
+//! statuses; `MsgSetReplicaMode`, `MsgSuspendReplica` and `MsgRemoveReplica`; the deletion of a
+//! bucket with replicas (the keeper's `leave()` at term 0 pays their reserves back and the
+//! retention of a bucket with a leader; here `MsgDeleteBucket` destroys the bucket on the spot
+//! and leaves its replicas and their reserves); `BlockedAddr` of a provider; the revival of a
+//! deleted bucket by a declaration (XS-10); the canonical form of a lease (`Lease.Canonical()`),
+//! which the substitute reads as it is given; `bme`'s `act_dest`, which on the chain lets a
+//! reserve of `uact` go to the module's account; the retention queue and the grace period. A
+//! test can script what the messages cannot make, for the reads of a router
+//! ([`SubstituteXs3::script_bucket`], [`SubstituteXs3::script_keys`],
+//! [`SubstituteXs3::script_replicas`]); `MsgUpdateParams`, which the governance module sends (a
+//! test sets the params, [`SubstituteXs3::set_params`]); the events; the identifier limit of
+//! 2^64 - 1; the counters 0x0B, 0x0D and 0x0F of the store, which the substitute reads from the
+//! buckets themselves.
 
 use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet};
@@ -55,14 +78,15 @@ use std::rc::Rc;
 use aura_chain_sdk::aura::identity::v1::{Custody, IdentityStatus};
 use aura_chain_sdk::aura::xs3::v1::{
     Bucket, BucketEntry, BucketFunds, EpochKey, ExpiryRule, LeaseId, MsgAddWrappedKeys,
-    MsgAddWrappedKeysResponse, MsgCreateBucket, MsgCreateBucketResponse, MsgDeleteBucket,
-    MsgDeleteBucketResponse, MsgRotateBucketKey, MsgRotateBucketKeyResponse, MsgUpdateBucket,
-    MsgUpdateBucketResponse, OwnerEpochKey, Params, QueryBucketByAddressResponse,
-    QueryBucketByLeaseResponse, QueryBucketByRefResponse, QueryBucketResponse,
-    QueryBucketsByIdentityResponse, QueryBucketsByOrganizationResponse, QueryBucketsResponse,
-    QueryEpochKeyResponse, QueryEpochKeysResponse, QueryOrganizationFundsResponse,
-    QueryParamsResponse, QueryReplicasByProviderResponse, QueryReplicasResponse,
-    QueryWrappedKeysResponse, Replica, Retention, WrappedKey, WrappedKeys,
+    MsgAddWrappedKeysResponse, MsgCreateBucket, MsgCreateBucketResponse, MsgDeclareReplica,
+    MsgDeclareReplicaResponse, MsgDeleteBucket, MsgDeleteBucketResponse, MsgRotateBucketKey,
+    MsgRotateBucketKeyResponse, MsgUpdateBucket, MsgUpdateBucketResponse, OwnerEpochKey, Params,
+    QueryBucketByAddressResponse, QueryBucketByLeaseResponse, QueryBucketByRefResponse,
+    QueryBucketResponse, QueryBucketsByIdentityResponse, QueryBucketsByOrganizationResponse,
+    QueryBucketsResponse, QueryEpochKeyResponse, QueryEpochKeysResponse,
+    QueryOrganizationFundsResponse, QueryParamsResponse, QueryReplicasByProviderResponse,
+    QueryReplicasResponse, QueryWrappedKeysResponse, Replica, ReplicaMode, ReplicaState, Retention,
+    WrappedKey, WrappedKeys,
 };
 use aura_chain_sdk::cosmos::base::v1beta1::Coin as ChainCoin;
 use pbjson_types::Duration;
@@ -77,6 +101,7 @@ use crate::chain_node::{
     SubstituteNode, paginate, sdk_address,
 };
 use crate::hosting::mount_message;
+use crate::market::{ReplicaLease, SubstituteMarket};
 
 /// An error of the `xs3` module, with the gRPC code `errors.go` registers it with.
 const fn error(registered: x_ports::chain::RegisteredError, grpc: GrpcCode) -> NodeError {
@@ -90,6 +115,22 @@ pub const ADDRESS_TOO_LONG: NodeError = error(chain::ADDRESS_TOO_LONG, GrpcCode:
 pub const BUCKET_DESTROYED: NodeError =
     error(chain::BUCKET_DESTROYED, GrpcCode::FailedPrecondition);
 pub const REPLICA_NOT_FOUND: NodeError = error(chain::REPLICA_NOT_FOUND, GrpcCode::NotFound);
+pub const REPLICA_STATE: NodeError = error(chain::REPLICA_STATE, GrpcCode::FailedPrecondition);
+pub const LEASE_TAKEN: NodeError = error(chain::LEASE_TAKEN, GrpcCode::AlreadyExists);
+pub const PROVIDER_HAS_REPLICA: NodeError =
+    error(chain::PROVIDER_HAS_REPLICA, GrpcCode::FailedPrecondition);
+pub const NOT_REPLICA_DEPLOYMENT: NodeError =
+    error(chain::NOT_REPLICA_DEPLOYMENT, GrpcCode::FailedPrecondition);
+pub const RECLAMATION_TOO_SHORT: NodeError =
+    error(chain::RECLAMATION_TOO_SHORT, GrpcCode::FailedPrecondition);
+pub const LEASE_CLOSED: NodeError = error(chain::LEASE_CLOSED, GrpcCode::FailedPrecondition);
+pub const TOO_MANY_REPLICAS: NodeError =
+    error(chain::TOO_MANY_REPLICAS, GrpcCode::ResourceExhausted);
+pub const LEASE_RECLAIMING: NodeError =
+    error(chain::LEASE_RECLAIMING, GrpcCode::FailedPrecondition);
+pub const REPLICA_MODE: NodeError = error(chain::REPLICA_MODE, GrpcCode::FailedPrecondition);
+pub const NO_LEADING_REPLICA: NodeError =
+    error(chain::NO_LEADING_REPLICA, GrpcCode::FailedPrecondition);
 pub const EPOCH_MISMATCH: NodeError = error(chain::EPOCH_MISMATCH, GrpcCode::FailedPrecondition);
 pub const NOT_ALLOWED: NodeError = error(chain::NOT_ALLOWED, GrpcCode::PermissionDenied);
 pub const INVALID_OWNER_KEY: NodeError = error(chain::INVALID_OWNER_KEY, GrpcCode::InvalidArgument);
@@ -110,6 +151,20 @@ const MIN_EXPIRY_DAYS: u32 = 1;
 const MAX_EXPIRY_DAYS: u32 = 3650;
 const MIN_COPIES: u32 = 1;
 const MAX_COPIES: u32 = 2;
+/// `MaxActiveReplicas` and `MaxReplicas` (XS-9).
+const MAX_ACTIVE_REPLICAS: usize = 8;
+const MAX_REPLICAS: usize = 32;
+/// The shortest reclamation window of the lease of a replica (XS-9): 7 days.
+const MIN_RECLAMATION_WINDOW: std::time::Duration =
+    std::time::Duration::from_secs(7 * 24 * 60 * 60);
+/// The largest volume of a replica, 32 TiB (`MaxReplicaVolumeBytes`).
+const MAX_REPLICA_VOLUME_BYTES: u64 = 32 << 40;
+/// The account of the module: the first 20 bytes of SHA-256 of `xs3` (`ModuleName`) in bech32
+/// with the prefix `aura`, which a reserve is paid to (`SendCoinsFromAccountToModule`, XS-15).
+pub const MODULE_ACCOUNT: &str = "aura14x272j6nkyuc0mnuuafyq5v6nydpv278l95u65";
+/// The atoms of a `DecCoin`: 18 places.
+const ATOMS: u128 = 1_000_000_000_000_000_000;
+const REPLICA_DOMAIN: &[u8] = b"aura/xs3/replica/v1";
 const KEY_CHECK_SIZE: usize = 32;
 const PREVIOUS_SIZE: usize = 72;
 const WRAPPED_KEY_ENC_SIZE: usize = 32;
@@ -194,13 +249,19 @@ struct State {
     refs: BTreeMap<String, u64>,
     epoch_keys: BTreeMap<(u64, u64), EpochKey>,
     wrapped_keys: BTreeMap<u64, WrappedKeys>,
-    /// The replicas a test scripted, by bucket ([`SubstituteXs3::script_replicas`]); no message
-    /// of the module makes one.
+    /// The replicas of each bucket: those `MsgDeclareReplica` made and those a test scripted
+    /// ([`SubstituteXs3::script_replicas`]).
     replicas: BTreeMap<u64, Vec<Replica>>,
     /// The buckets of an identity, tombstones included (`0x10`).
     by_identity: BTreeSet<(u64, u64)>,
     /// The destroyed buckets whose keys the `EndBlocker` has still to remove (`0x0A`).
     cleanup: BTreeSet<u64>,
+    /// When the provider's server confirms a replica declared at its lease
+    /// ([`SubstituteXs3::script_confirmation`]), by the provider's address.
+    confirmations: BTreeMap<String, Option<u64>>,
+    /// The height of the block that declared each replica a message declared, by bucket and
+    /// lease path: only these replicas are confirmed by a script.
+    declared_at: BTreeMap<(u64, String), u64>,
 }
 
 impl State {
@@ -216,6 +277,8 @@ impl State {
             replicas: BTreeMap::new(),
             by_identity: BTreeSet::new(),
             cleanup: BTreeSet::new(),
+            confirmations: BTreeMap::new(),
+            declared_at: BTreeMap::new(),
         }
     }
 }
@@ -225,6 +288,8 @@ impl State {
 struct Module {
     state: Rc<RefCell<State>>,
     registry: Rc<RefCell<Registry>>,
+    /// The leases of `x/market`, which the keeper reads through `LeaseKeeper`.
+    market: SubstituteMarket,
 }
 
 /// The `xs3` module, mounted on one node.
@@ -234,14 +299,19 @@ pub struct SubstituteXs3 {
 }
 
 impl SubstituteXs3 {
-    /// The module with no bucket, answering on `node`, reading the identities of `aura`. Its
-    /// `MsgCreateBucket` runs inside a `MsgHostingExec` as well, and an identity with a bucket is
-    /// not deleted.
-    pub fn mount_on(node: &SubstituteNode, aura: &SubstituteAura) -> Self {
+    /// The module with no bucket, answering on `node`, reading the identities of `aura` and the
+    /// leases of `market`. Its `MsgCreateBucket` and `MsgDeclareReplica` run inside a
+    /// `MsgHostingExec` as well, and an identity with a bucket is not deleted.
+    pub fn mount_on(
+        node: &SubstituteNode,
+        aura: &SubstituteAura,
+        market: &SubstituteMarket,
+    ) -> Self {
         let xs3 = Self {
             module: Module {
                 state: Rc::new(RefCell::new(State::new())),
                 registry: aura.registry(),
+                market: market.clone(),
             },
         };
 
@@ -254,6 +324,12 @@ impl SubstituteXs3 {
         });
         let state = xs3.module.state.clone();
         node.on_end_block(move |_height, _bank| clean_up(&mut state.borrow_mut(), 100));
+        // The XS3 servers of the providers learn the replicas declared at their leases and
+        // confirm them, as the script of each says.
+        let module = xs3.module.clone();
+        node.on_end_block(move |height, _bank| module.confirm_due(height));
+        let module = xs3.module.clone();
+        node.commit_blocks_while(move |height| module.confirmation_waits(height));
         xs3.mount_queries(node);
         xs3.mount_messages(node, aura);
 
@@ -356,8 +432,37 @@ impl SubstituteXs3 {
         state.wrapped_keys.insert(bucket_id, wrapped);
     }
 
-    /// Sets the replicas of the bucket `bucket_id`, in the order the query answers them.
-    /// Scripting only: the messages that declare, confirm and remove replicas are not modelled.
+    /// Makes the XS3 server of `provider` confirm a replica declared at its lease `after_blocks`
+    /// blocks after the declaration (`MsgConfirmReplica`), or never (`None`). The chain cannot
+    /// confirm a replica in the block that declares it, so 0 is taken as 1, as a scripted bid's
+    /// 0 blocks after its order is.
+    pub fn script_confirmation(&self, provider: &Address, after_blocks: Option<u64>) {
+        self.module.state.borrow_mut().confirmations.insert(
+            provider.to_string(),
+            after_blocks.map(|blocks| blocks.max(1)),
+        );
+    }
+
+    /// Changes the bucket `bucket_id` with `change`, as a manager's `MsgUpdateBucket` would have
+    /// made its settings (retention, prefixes, expiry rules) between two steps of a router.
+    /// Scripting only: nothing is checked, so what `change` leaves is what the chain holds.
+    ///
+    /// # Panics
+    ///
+    /// When the bucket does not exist.
+    pub fn script_settings(&self, bucket_id: u64, change: impl FnOnce(&mut Bucket)) {
+        let mut state = self.module.state.borrow_mut();
+        change(
+            state
+                .buckets
+                .get_mut(&bucket_id)
+                .unwrap_or_else(|| panic!("no bucket {bucket_id}")),
+        );
+    }
+
+    /// Sets the replicas of the bucket `bucket_id`, in the order the query answers them, in place
+    /// of the ones it has. Scripting only, for what the messages do not make: a replica RETAINED,
+    /// one in the mode ASYNC, one of a bucket with a leader.
     ///
     /// # Panics
     ///
@@ -437,14 +542,23 @@ impl SubstituteXs3 {
             })
         });
 
-        // No bucket has a replica yet, so no lease is one.
+        // The bucket of the replica of a lease, never a tombstone.
+        let module = self.module.clone();
         node.answer_query(chain::BUCKET_BY_LEASE, move |request| {
             let lease = request.lease.unwrap_or_default();
             validate_lease(&lease).map_err(NodeRefusal::input_error)?;
+            let not_found = || REPLICA_NOT_FOUND.wrap(format!("lease {}", lease_path(&lease)));
+            let id = module.bucket_of_lease(&lease).ok_or_else(not_found)?;
+            let bucket = module.bucket(id)?;
+            if bucket.destroyed {
+                return Err(not_found());
+            }
+            let stale = module.is_stale(&bucket);
 
-            Err::<QueryBucketByLeaseResponse, _>(
-                REPLICA_NOT_FOUND.wrap(format!("lease {}", lease_path(&lease))),
-            )
+            Ok(QueryBucketByLeaseResponse {
+                bucket: Some(bucket),
+                stale,
+            })
         });
 
         let module = self.module.clone();
@@ -605,9 +719,8 @@ impl SubstituteXs3 {
 
     fn mount_messages(&self, node: &SubstituteNode, aura: &SubstituteAura) {
         let module = &self.module;
-        // The message of the hosting account, `MsgCreateBucket` here, and `MsgDeclareReplica` with
-        // the replicas (XS-59, ID-74): the account signs nothing itself, so only
-        // `MsgHostingExec` reaches it.
+        // The messages of the hosting account, `MsgCreateBucket` and `MsgDeclareReplica` (XS-59,
+        // ID-74): the account signs nothing itself, so only `MsgHostingExec` reaches them.
         mount_message(
             node,
             Some(aura.hosted()),
@@ -615,6 +728,14 @@ impl SubstituteXs3 {
             |message: &MsgCreateBucket| message.signer.clone(),
             validate_create_bucket,
             Module::create_bucket,
+        );
+        mount_message(
+            node,
+            Some(aura.hosted()),
+            module,
+            |message: &MsgDeclareReplica| message.signer.clone(),
+            validate_declare_replica,
+            Module::declare_replica,
         );
         mount_message(
             node,
@@ -700,7 +821,7 @@ impl Module {
 
     /// The deposits of the buckets of the organization `organization_id` that are not tombstones,
     /// under its counter now (`OrganizationFunds`): `ErrIdentityNotFound` for an identity that
-    /// does not exist. The reserves of replicas are none.
+    /// does not exist. The reserves are those of the replicas the messages made or a test scripted.
     fn funds(&self, organization_id: u64) -> Result<BucketFunds, NodeRefusal> {
         let registry = self.registry.borrow();
         let identity = registry
@@ -709,7 +830,9 @@ impl Module {
         let epoch = registry.control_epoch_of(identity);
 
         let mut deposits: BTreeMap<String, u128> = BTreeMap::new();
-        for bucket in self.state.borrow().buckets.values() {
+        let mut reserves: BTreeMap<String, u128> = BTreeMap::new();
+        let state = self.state.borrow();
+        for bucket in state.buckets.values() {
             let in_organization = registry
                 .identity_by_id(bucket.identity_id)
                 .and_then(|owner| registry.organization_of(owner))
@@ -723,17 +846,27 @@ impl Module {
                     *deposits.entry(deposit.denom.clone()).or_default() += amount;
                 }
             }
+            for replica in state.replicas.get(&bucket.id).into_iter().flatten() {
+                if let Some(reserve) = &replica.reserve {
+                    let amount = reserve.amount.parse::<u128>().unwrap_or(0);
+                    if amount > 0 {
+                        *reserves.entry(reserve.denom.clone()).or_default() += amount;
+                    }
+                }
+            }
         }
-
-        Ok(BucketFunds {
-            deposits: deposits
-                .into_iter()
+        let coins = |sums: BTreeMap<String, u128>| -> Vec<ChainCoin> {
+            sums.into_iter()
                 .map(|(denom, amount)| ChainCoin {
                     denom,
                     amount: amount.to_string(),
                 })
-                .collect(),
-            reserves: Vec::new(),
+                .collect()
+        };
+
+        Ok(BucketFunds {
+            deposits: coins(deposits),
+            reserves: coins(reserves),
         })
     }
 
@@ -903,7 +1036,9 @@ impl Module {
     }
 
     /// `UpdateBucket`: the settings the manager may replace (XS-6, XS-36, XS-75, XS-79, XS-81,
-    /// XS-84). A `primary` names a replica of the bucket, and the substitute has none.
+    /// XS-84). A `primary` is empty or a replica of the bucket LEARNING or VOTING in the mode
+    /// SYNC, and `min_copies` stays or changes only while the bucket is not read-only and still
+    /// has a leading replica after the change.
     fn update_bucket(
         &self,
         signer: &Address,
@@ -914,16 +1049,53 @@ impl Module {
         self.check_manager(&bucket, signer)?;
 
         let primary = message.primary.unwrap_or_default();
+        let replicas = self
+            .state
+            .borrow()
+            .replicas
+            .get(&bucket.id)
+            .cloned()
+            .unwrap_or_default();
         if primary != LeaseId::default() {
-            return Err(REPLICA_NOT_FOUND.wrap(format!(
-                "primary {} is no replica of bucket {}",
-                lease_path(&primary),
-                bucket.id
-            )));
+            let replica = replicas
+                .iter()
+                .find(|replica| replica.lease.as_ref() == Some(&primary))
+                .ok_or_else(|| {
+                    REPLICA_NOT_FOUND.wrap(format!(
+                        "primary {} is no replica of bucket {}",
+                        lease_path(&primary),
+                        bucket.id
+                    ))
+                })?;
+            if !is_active(replica) {
+                return Err(REPLICA_STATE.wrap(format!(
+                    "primary {} is {}",
+                    lease_path(&primary),
+                    replica.state
+                )));
+            }
+            if replica.mode != ReplicaMode::Sync as i32 {
+                return Err(REPLICA_MODE.wrap(format!(
+                    "primary {} has the mode {}",
+                    lease_path(&primary),
+                    replica.mode
+                )));
+            }
         }
 
-        // `min_copies` changes freely while the bucket has no leader (term 0, not read-only).
-        bucket.primary = Some(LeaseId::default());
+        if message.min_copies != bucket.min_copies {
+            let mut after = bucket.clone();
+            after.min_copies = message.min_copies;
+            let leading = replicas.iter().any(|replica| is_leading(&after, replica));
+            if bucket.read_only_since.is_some() || (bucket.term > 0 && !leading) {
+                return Err(NO_LEADING_REPLICA.wrap(format!(
+                    "bucket {} would be read-only with min_copies {}",
+                    bucket.id, message.min_copies
+                )));
+            }
+        }
+
+        bucket.primary = Some(primary);
         bucket.retention = Some(message.retention.unwrap_or_default());
         bucket.min_copies = message.min_copies;
         bucket.append_only_prefixes = message.append_only_prefixes;
@@ -932,6 +1104,219 @@ impl Module {
         self.state.borrow_mut().buckets.insert(bucket.id, bucket);
 
         Ok(MsgUpdateBucketResponse {})
+    }
+
+    /// `DeclareReplica` (XS-7, XS-8, XS-9, XS-12, XS-15, XS-59, XS-75): binds a lease of the
+    /// hosting account to a bucket as a replica LEARNING and takes its reserve, in the order of
+    /// the keeper's checks. The replica RETAINED of the same lease comes back to LEARNING with
+    /// its reserve (XS-10).
+    fn declare_replica(
+        &self,
+        signer: &Address,
+        bank: &Bank<'_>,
+        message: MsgDeclareReplica,
+    ) -> Result<MsgDeclareReplicaResponse, NodeRefusal> {
+        let bucket = self.existing_bucket(message.bucket_id)?;
+        let hosting = self.hosting_account_of(&bucket)?;
+        if signer != &hosting {
+            return Err(NOT_ALLOWED.wrap(format!(
+                "{signer} is not the hosting account of the organization of bucket {}",
+                bucket.id
+            )));
+        }
+        let lease = message.lease.unwrap_or_default();
+        let replaces = message.replaces.unwrap_or_default();
+        if lease.owner != signer.as_str() {
+            return Err(NOT_REPLICA_DEPLOYMENT.wrap(format!(
+                "the owner of the lease is {}, not the hosting account {signer}",
+                lease.owner
+            )));
+        }
+
+        let info = self.market.replica_lease(&lease);
+        if !info.found || !info.lasts {
+            return Err(LEASE_CLOSED.wrap(format!("lease {}", lease_path(&lease))));
+        }
+        if info.reclaiming {
+            return Err(LEASE_RECLAIMING.wrap(format!("lease {}", lease_path(&lease))));
+        }
+        check_replica_group(bucket.id, &lease, &info)?;
+        if info.reclaim_window < MIN_RECLAMATION_WINDOW {
+            return Err(RECLAMATION_TOO_SHORT.wrap(format!(
+                "window {:?}, at least {MIN_RECLAMATION_WINDOW:?}",
+                info.reclaim_window
+            )));
+        }
+
+        // The condition "the lease is no replica of another bucket and no replica LEARNING or
+        // VOTING of this one"; a replica RETAINED of this bucket comes back.
+        let mut state = self.state.borrow_mut();
+        let grace = u128::from(state.params.grace_reserve_blocks);
+        let holder = state.replicas.iter().find_map(|(id, replicas)| {
+            replicas
+                .iter()
+                .find(|replica| replica.lease.as_ref() == Some(&lease))
+                .map(|replica| (*id, replica.state))
+        });
+        let returning = match holder {
+            None => false,
+            Some((id, held)) if id == bucket.id && held == ReplicaState::Retained as i32 => true,
+            Some((id, _)) => {
+                return Err(LEASE_TAKEN.wrap(format!(
+                    "lease {} is a replica of bucket {id}",
+                    lease_path(&lease)
+                )));
+            }
+        };
+        let replicas = state.replicas.entry(bucket.id).or_default();
+        if replaces != LeaseId::default()
+            && !replicas
+                .iter()
+                .any(|replica| replica.lease.as_ref() == Some(&replaces) && is_active(replica))
+        {
+            return Err(REPLICA_NOT_FOUND.wrap(format!(
+                "replaces {} is not a replica LEARNING or VOTING of bucket {}",
+                lease_path(&replaces),
+                bucket.id
+            )));
+        }
+        let mut active = 0;
+        for replica in replicas.iter().filter(|replica| is_active(replica)) {
+            active += 1;
+            let held = replica.lease.clone().unwrap_or_default();
+            if held != lease && held.provider == lease.provider && held != replaces {
+                return Err(PROVIDER_HAS_REPLICA.wrap(format!(
+                    "provider {} has replica {} of bucket {}",
+                    lease.provider,
+                    lease_path(&held),
+                    bucket.id
+                )));
+            }
+        }
+        if active + 1 > MAX_ACTIVE_REPLICAS || (!returning && replicas.len() + 1 > MAX_REPLICAS) {
+            return Err(TOO_MANY_REPLICAS.wrap(format!(
+                "bucket {} has {} replicas, {active} LEARNING or VOTING",
+                bucket.id,
+                replicas.len()
+            )));
+        }
+
+        if returning {
+            let held = replicas
+                .iter_mut()
+                .find(|replica| replica.lease.as_ref() == Some(&lease))
+                .expect("the lease is a replica of the bucket");
+            held.state = ReplicaState::Learning as i32;
+            held.mode = message.mode;
+            held.replaces = Some(replaces);
+            held.retained_until = None;
+            held.replaced_by = Some(LeaseId::default());
+        } else {
+            // The reserve of the grace: the lease's price times `grace_reserve_blocks`, rounded
+            // up to a whole unit (XS-15), from the hosting account to the module.
+            let (denom, atoms) = info.price;
+            let amount = (atoms * grace).div_ceil(ATOMS);
+            if amount > 0 {
+                bank.send(signer, MODULE_ACCOUNT, &denom, amount)?;
+            }
+            let replica = Replica {
+                bucket_id: bucket.id,
+                lease: Some(lease.clone()),
+                state: ReplicaState::Learning as i32,
+                mode: message.mode,
+                replaces: Some(replaces),
+                voting_since: 0,
+                retained_until: None,
+                replaced_by: Some(LeaseId::default()),
+                reserve: Some(ChainCoin {
+                    denom,
+                    amount: amount.to_string(),
+                }),
+            };
+            state.replicas.entry(bucket.id).or_default().push(replica);
+        }
+        // The node raises the height in the block's `begin_block`, before its messages run, so
+        // the height they see is the declaring block's own; a server confirms in a later one.
+        state
+            .declared_at
+            .insert((bucket.id, lease_path(&lease)), bank.height());
+
+        Ok(MsgDeclareReplicaResponse {})
+    }
+
+    /// The hosting account of the organization of `bucket`.
+    fn hosting_account_of(&self, bucket: &Bucket) -> Result<Address, NodeRefusal> {
+        let registry = self.registry.borrow();
+        let organization = registry
+            .identity_by_id(bucket.identity_id)
+            .and_then(|identity| registry.organization_of(identity))
+            .ok_or_else(|| IDENTITY_NOT_FOUND.wrap(format!("identity {}", bucket.identity_id)))?;
+
+        Ok(hosting_account(organization.id))
+    }
+
+    /// The bucket whose replica holds `lease`.
+    fn bucket_of_lease(&self, lease: &LeaseId) -> Option<u64> {
+        self.state
+            .borrow()
+            .replicas
+            .iter()
+            .find(|(_, replicas)| {
+                replicas
+                    .iter()
+                    .any(|replica| replica.lease.as_ref() == Some(lease))
+            })
+            .map(|(id, _)| *id)
+    }
+
+    /// The `MsgConfirmReplica` of the providers' servers that are due at the block `height`: the
+    /// replica LEARNING that a message declared goes to VOTING when its provider's script says
+    /// the server confirms by now and its lease lasts. A bucket at term 0, which needs no
+    /// certificate (`checkCertificate`), is the only one modelled.
+    fn confirm_due(&self, height: u64) {
+        let mut state = self.state.borrow_mut();
+        let State {
+            replicas,
+            confirmations,
+            declared_at,
+            ..
+        } = &mut *state;
+        for (bucket_id, held) in replicas.iter_mut() {
+            for replica in held.iter_mut() {
+                let lease = replica.lease.clone().unwrap_or_default();
+                let due = declared_at
+                    .get(&(*bucket_id, lease_path(&lease)))
+                    .zip(confirmations.get(&lease.provider).copied().flatten())
+                    .is_some_and(|(declared, after)| declared + after <= height);
+                if replica.state == ReplicaState::Learning as i32
+                    && due
+                    && self.market.replica_lease(&lease).lasts
+                {
+                    replica.state = ReplicaState::Voting as i32;
+                    replica.voting_since = i64::try_from(height).unwrap_or(i64::MAX);
+                }
+            }
+        }
+    }
+
+    /// Whether a server of a provider has yet to confirm a replica after the block `height`: the
+    /// node commits the blocks of the seconds a caller waits while it does.
+    fn confirmation_waits(&self, height: u64) -> bool {
+        let state = self.state.borrow();
+
+        state.replicas.iter().any(|(bucket_id, replicas)| {
+            replicas.iter().any(|replica| {
+                let lease = replica.lease.clone().unwrap_or_default();
+
+                replica.state == ReplicaState::Learning as i32
+                    && state
+                        .declared_at
+                        .get(&(*bucket_id, lease_path(&lease)))
+                        .zip(state.confirmations.get(&lease.provider).copied().flatten())
+                        .is_some_and(|(declared, after)| height < declared + after)
+                    && self.market.replica_lease(&lease).lasts
+            })
+        })
     }
 
     /// `DeleteBucket` (XS-10, XS-57): a bucket with no replica with data is destroyed at once, so
@@ -1097,6 +1482,78 @@ impl Module {
 
         Ok(MsgAddWrappedKeysResponse {})
     }
+}
+
+/// Whether a replica is LEARNING or VOTING (`isActiveState`).
+fn is_active(replica: &Replica) -> bool {
+    replica.state == ReplicaState::Learning as i32 || replica.state == ReplicaState::Voting as i32
+}
+
+/// Whether a replica is a leading replica of `bucket` (XS-11, `isLeading`): VOTING in the mode
+/// SYNC, and in a bucket of `min_copies` 1 in the mode ASYNC too.
+fn is_leading(bucket: &Bucket, replica: &Replica) -> bool {
+    replica.state == ReplicaState::Voting as i32
+        && (replica.mode == ReplicaMode::Sync as i32 || bucket.min_copies == 1)
+}
+
+/// The hash of the deployment of a replica of the bucket `bucket_id` (XS-8,
+/// `ReplicaDeploymentHash`): SHA-256 of the domain and the identifier as 8 bytes, big-endian.
+fn replica_deployment_hash(bucket_id: u64) -> Vec<u8> {
+    Sha256::new()
+        .chain_update(REPLICA_DOMAIN)
+        .chain_update(bucket_id.to_be_bytes())
+        .finalize()
+        .to_vec()
+}
+
+/// `checkReplicaGroup` (XS-8, XS-12): bseq 0, the hash of the deployment, the requirement
+/// `capabilities/aura/xs3=true`, one unit of count 1 with one persistent volume of the class `xs3`
+/// of 1 byte to 32 TiB, and a price in `uact`. The CPU and the memory are not checked.
+fn check_replica_group(
+    bucket_id: u64,
+    lease: &LeaseId,
+    info: &ReplicaLease,
+) -> Result<(), NodeRefusal> {
+    let wrong = |reason: String| Err(NOT_REPLICA_DEPLOYMENT.wrap(reason));
+    if lease.bseq != 0 {
+        return wrong(format!(
+            "the lease of a replica has bseq 0, not {}",
+            lease.bseq
+        ));
+    }
+    if info.deployment_hash != replica_deployment_hash(bucket_id) {
+        return wrong(format!(
+            "the deployment has not the hash of the replicas of bucket {bucket_id}"
+        ));
+    }
+    if !info
+        .requirements
+        .iter()
+        .any(|(key, value)| key == "capabilities/aura/xs3" && value == "true")
+    {
+        return wrong("the group does not require capabilities/aura/xs3=true".to_owned());
+    }
+    let [(1, volumes)] = info.resources.as_slice() else {
+        return wrong("the group has not one resource unit of count 1 with one volume".to_owned());
+    };
+    let [volume] = volumes.as_slice() else {
+        return wrong("the group has not one resource unit of count 1 with one volume".to_owned());
+    };
+    if volume.class != "xs3"
+        || !volume.persistent
+        || volume.size == 0
+        || volume.size > MAX_REPLICA_VOLUME_BYTES
+    {
+        return wrong(format!(
+            "the volume is class {:?}, persistent {}, {} bytes",
+            volume.class, volume.persistent, volume.size
+        ));
+    }
+    if info.price.0 != "uact" {
+        return wrong(format!("the price is in {:?}, not uact", info.price.0));
+    }
+
+    Ok(())
 }
 
 /// Step 4 of the `EndBlocker` (`cleanUp`): removes, in the order of the queue and in at most
@@ -1269,6 +1726,26 @@ fn validate_update_bucket(message: &MsgUpdateBucket) -> Result<(), NodeRefusal> 
         &message.expiry,
         &message.notification_prefixes,
     )
+}
+
+/// `ValidateBasic` of `MsgDeclareReplica`: the signer, the lease, `replaces` that is empty or a
+/// lease, and the mode, which is SYNC in stage 1a.
+fn validate_declare_replica(message: &MsgDeclareReplica) -> Result<(), NodeRefusal> {
+    validate_signer(&message.signer)?;
+    let lease = message.lease.clone().unwrap_or_default();
+    validate_lease(&lease)
+        .map_err(|refusal| INVALID_BUCKET.wrap(format!("lease: {}", refusal.text())))?;
+    if let Some(replaces) = &message.replaces
+        && *replaces != LeaseId::default()
+    {
+        validate_lease(replaces)
+            .map_err(|refusal| INVALID_BUCKET.wrap(format!("replaces: {}", refusal.text())))?;
+    }
+    if message.mode != ReplicaMode::Sync as i32 {
+        return Err(INVALID_BUCKET.wrap(format!("mode {}: in stage 1a only SYNC", message.mode)));
+    }
+
+    Ok(())
 }
 
 /// `ValidateBasic` of `MsgRotateBucketKey`: the signer, and an `owner_key` that is none or has
@@ -1468,7 +1945,9 @@ mod tests {
         let key = Address::from_bytes(&[1; 20]);
         aura.add_identity("acme", &key, &key);
 
-        SubstituteXs3::mount_on(&node, &aura)
+        let market = SubstituteMarket::mount_on(&node, &aura);
+
+        SubstituteXs3::mount_on(&node, &aura, &market)
     }
 
     fn scripted_with_ref(r#ref: &str) {

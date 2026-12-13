@@ -325,6 +325,7 @@ async fn a_provider_bids_late_never_or_with_a_window_the_order_does_not_take() {
             ScriptedBid {
                 price: 5,
                 window,
+                fraction: 0,
                 after_blocks,
             },
         );
@@ -366,6 +367,7 @@ async fn a_bid_with_a_window_outside_the_markets_bounds_is_not_made() {
             ScriptedBid {
                 price: 5,
                 window: Some(window),
+                fraction: 0,
                 after_blocks: Some(3),
             },
         );
@@ -569,6 +571,7 @@ fn script(world: &ExampleWorld, label: &str, price: u128, after_blocks: Option<u
         ScriptedBid {
             price,
             window: Some(Duration::from_secs(7 * 24 * 60 * 60)),
+            fraction: 0,
             after_blocks,
         },
     );

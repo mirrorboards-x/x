@@ -135,9 +135,9 @@ impl ExampleWorld {
 
         let aura = SubstituteAura::mount_on(&node);
         let bme = SubstituteBme::mount_on(&node, &aura);
-        let xs3 = SubstituteXs3::mount_on(&node, &aura);
         let market = SubstituteMarket::mount_on(&node, &aura);
-        script_providers(&market);
+        let xs3 = SubstituteXs3::mount_on(&node, &aura, &market);
+        script_providers(&market, &xs3);
         aura.add_identity("acme", &alice, &alice);
         if with_buckets {
             script_buckets(&xs3, &localnet.chain_id);
@@ -453,7 +453,7 @@ fn script_buckets(xs3: &SubstituteXs3, chain_id: &str) {
 }
 
 /// The providers of the world and what they bid: those of XS3 offer the capabilities of XS-13.
-fn script_providers(market: &SubstituteMarket) {
+fn script_providers(market: &SubstituteMarket, xs3: &SubstituteXs3) {
     const XS3: [(&str, &str); 4] = [
         ("capabilities/aura/xs3", "true"),
         ("capabilities/storage/1/class", "xs3"),
@@ -463,6 +463,7 @@ fn script_providers(market: &SubstituteMarket) {
     let bid = |price| ScriptedBid {
         price,
         window: Some(std::time::Duration::from_secs(7 * 24 * 60 * 60)),
+        fraction: 0,
         after_blocks: Some(1),
     };
 
@@ -470,6 +471,8 @@ fn script_providers(market: &SubstituteMarket) {
         let provider = substitute_public_key(label).address();
         market.add_provider(&provider, &XS3);
         market.script_bid(&provider, bid(price));
+        // Its XS3 server confirms a replica declared at its lease a block after the declaration.
+        xs3.script_confirmation(&provider, Some(1));
     }
     let other = substitute_public_key("provider-d").address();
     market.add_provider(&other, &[("capabilities/aura/hosting", "true")]);

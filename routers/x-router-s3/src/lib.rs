@@ -18,10 +18,13 @@
 //!   account lacks in ACT, sized as the chain's `bme` computes a mint. The command makes that swap
 //!   when the plan has one, waits for the module to settle it, and creates the bucket through
 //!   `MsgHostingExec` (ID-74). Then, for each replica, it makes the deployment of the fixed group
-//!   (XS-12, at `--max-price`), waits at most 60 s for bids, leases the bid of each (the named
-//!   provider's, or the cheapest of another provider for the default backup) and closes the
-//!   deployment of a replica that got none, which returns its deposit. It ends there and says so in
-//!   `unfinished`: the declaration of the replicas is the next step.
+//!   (XS-12, at `--max-price`, named after the replica's place), waits at most 60 s for bids,
+//!   leases the bid of each (the named provider's, or the cheapest of another provider for the
+//!   default backup) and closes the deployment of a replica that got none, which returns its
+//!   deposit. Once every replica has its lease it declares them (`MsgDeclareReplica` through
+//!   `MsgHostingExec`), sets the primary with a `MsgUpdateBucket` that the active key of the
+//!   bucket's identity signs, itself or through its grant ([`update`]), and waits at most
+//!   `vote_wait` for the replicas' votes. It says in `unfinished` what is left to do.
 //!
 //! A bucket is named in one form, `xs3://<target>`, where `<target>` is an address
 //! `<name>.<organization>` (XS-5) or a ref (XS-68); the module [`reference`] reads it with the
@@ -36,6 +39,7 @@
 
 pub mod bucket;
 pub mod funding;
+pub mod gas;
 pub mod hosting;
 pub mod key_check;
 pub mod placement;
@@ -45,6 +49,7 @@ pub mod quota;
 pub mod reference;
 pub mod replica;
 pub mod swap;
+pub mod update;
 
 korea_core::neutral_router! {
     router: XS3Router,

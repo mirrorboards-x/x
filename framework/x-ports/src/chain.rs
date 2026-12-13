@@ -133,6 +133,10 @@ pub struct ChainLimits {
     /// How long `mb` waits for the bids on all the orders of a bucket, in all: the chain gives a
     /// provider no time to bid, so the host gives it this one ([`ChainRead::wait_for_bids`]).
     pub bid_wait: Duration,
+    /// How long `mb` waits for the votes of the replicas it declared, in all: a replica votes
+    /// when its provider's server has learned the bucket and confirmed it, which the chain gives
+    /// no time to ([`ChainRead::wait_for_votes`]).
+    pub vote_wait: Duration,
 }
 
 impl Default for ChainLimits {
@@ -142,6 +146,7 @@ impl Default for ChainLimits {
             poll_interval: Duration::from_secs(1),
             swap_wait: Duration::from_secs(10 * 60),
             bid_wait: Duration::from_secs(60),
+            vote_wait: Duration::from_secs(120),
         }
     }
 }

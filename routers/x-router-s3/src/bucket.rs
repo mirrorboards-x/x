@@ -95,6 +95,18 @@ pub enum ReplicaState {
     Retained,
 }
 
+impl ReplicaState {
+    /// The state of a replica as the chain numbers it; `None` for one XS3 has not.
+    pub fn of_chain(number: i32) -> Option<Self> {
+        match ChainReplicaState::try_from(number) {
+            Ok(ChainReplicaState::Learning) => Some(Self::Learning),
+            Ok(ChainReplicaState::Voting) => Some(Self::Voting),
+            Ok(ChainReplicaState::Retained) => Some(Self::Retained),
+            _ => None,
+        }
+    }
+}
+
 /// How a replica takes part in the votes (XS-75).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, ToSchema)]
 #[schema(as = S3ReplicaMode)]
@@ -225,12 +237,8 @@ impl Replica {
                 "the chain answered the replica {what} {number}, which XS3 has not"
             ))
         };
-        let state = match ChainReplicaState::try_from(replica.state) {
-            Ok(ChainReplicaState::Learning) => ReplicaState::Learning,
-            Ok(ChainReplicaState::Voting) => ReplicaState::Voting,
-            Ok(ChainReplicaState::Retained) => ReplicaState::Retained,
-            _ => return Err(unreadable("state", replica.state)),
-        };
+        let state = ReplicaState::of_chain(replica.state)
+            .ok_or_else(|| unreadable("state", replica.state))?;
         let mode = match ChainReplicaMode::try_from(replica.mode) {
             Ok(ChainReplicaMode::Sync) => ReplicaMode::Sync,
             Ok(ChainReplicaMode::Async) => ReplicaMode::Async,

@@ -1255,6 +1255,19 @@ async fn the_refusal_of_a_long_address_says_what_the_spec_shows() {
 
 /// The request of `mb` for a new bucket `logs.acme`, with the one field that has no default and
 /// no flag but its own, and `changes` merged over it.
+/// The key of `acme/xyz`, which nobody here holds, lets `alice` send the `MsgUpdateBucket` of a
+/// bucket of `acme/xyz` (XS-41): the identity's active key signs it, and here through this grant.
+fn xyz_lets_alice_update_its_buckets(world: &ExampleWorld) {
+    use prost::Name;
+
+    world.node.set_grant(
+        &substitute_public_key("xyz-active").address(),
+        &substitute_public_key("alice").address(),
+        &aura_chain_sdk::aura::xs3::v1::MsgUpdateBucket::type_url(),
+        None,
+    );
+}
+
 fn mb_request(changes: Value) -> Value {
     let mut request = json!({
         "bucket": "xs3://logs.acme",
@@ -1297,6 +1310,7 @@ fn inner_types() -> Value {
         "/aura.deployment.v1beta4.MsgCreateDeployment",
         "/aura.market.v1beta5.MsgCreateLease",
         "/aura.deployment.v1beta4.MsgCloseDeployment",
+        "/aura.xs3.v1.MsgDeclareReplica",
     ])
 }
 
@@ -1353,7 +1367,7 @@ async fn mb_plans_a_bucket_with_every_default_resolved_and_where_it_came_from() 
              and user metadata are encrypted."
         )
     );
-    assert_eq!(warning_codes(&planned), ["bucket_without_replicas"]);
+    assert_eq!(warning_codes(&planned), Vec::<&str>::new());
     assert_eq!(planned["plan"]["consent"], json!("required"));
     let steps = planned["plan"]["steps"].as_array().unwrap();
     let step = |text: &str| {
@@ -1361,7 +1375,7 @@ async fn mb_plans_a_bucket_with_every_default_resolved_and_where_it_came_from() 
             .iter()
             .any(|step| step.as_str().unwrap().contains(text))
     };
-    // No swap was asked for, so none is planned; the replicas are declared by a later step.
+    // No swap was asked for, so none is planned.
     assert!(!step("MsgMintACT"));
     assert!(step("MsgCreateBucket through MsgHostingExec"));
     assert!(step(
@@ -1378,12 +1392,25 @@ async fn mb_plans_a_bucket_with_every_default_resolved_and_where_it_came_from() 
         at("ONLY IF a named provider does not bid") < at("with MsgCreateLease, without a manifest"),
         "the closes come before the leases"
     );
-    assert!(step(
-        "NOT YET, a later step: declare each replica with MsgDeclareReplica"
-    ));
-    assert!(step(
-        "NOT YET, a later step: set the primary with MsgUpdateBucket"
-    ));
+    assert!(
+        at("declare each replica with MsgDeclareReplica")
+            > at("with MsgCreateLease, without a manifest")
+    );
+    assert!(
+        at("wait for the votes of the replicas, at most 120 s")
+            > at("declare each replica with MsgDeclareReplica")
+    );
+    assert!(
+        at("set the primary with MsgUpdateBucket, a plain transaction, not of the hosting account")
+            > at("declare each replica with MsgDeclareReplica"),
+        "the primary after the declarations"
+    );
+    assert!(
+        at("set the primary with MsgUpdateBucket, a plain transaction, not of the hosting account")
+            < at("wait for the votes of the replicas"),
+        "and before the votes, so that the first leader is the primary"
+    );
+    assert!(!step("NOT YET, a later step: declare") && !step("NOT YET, a later step: set"));
     assert!(world.network.calls().iter().all(|call| !call.changing));
 }
 
@@ -1462,6 +1489,7 @@ async fn mb_near_a_service_takes_the_provider_that_runs_it() {
 #[scenario]
 async fn mb_without_a_service_to_be_near_is_near_unknown() {
     let world = ExampleWorld::new();
+    xyz_lets_alice_update_its_buckets(&world);
     // `acme/xyz` has no service: nothing says where its bucket goes.
     let none = plan(
         &world,
@@ -1640,10 +1668,7 @@ async fn mb_with_require_tee_false_and_without_backups_warns() {
     .await
     .unwrap();
 
-    assert_eq!(
-        warning_codes(&planned),
-        ["require_tee_false", "no_backups", "bucket_without_replicas"]
-    );
+    assert_eq!(warning_codes(&planned), ["require_tee_false", "no_backups"]);
     assert!(
         planned["warnings"][0]["text"]
             .as_str()
@@ -1673,9 +1698,9 @@ async fn mb_of_an_owner_bucket_warns_when_the_identity_is_at_the_level_assisted(
     // has no such risk to add.
     let still_platform = plan(&world, json!({}), "alice").await.unwrap();
 
-    assert_eq!(warning_codes(&before), ["bucket_without_replicas"]);
-    assert_eq!(warning_codes(&platform), ["bucket_without_replicas"]);
-    assert_eq!(warning_codes(&still_platform), ["bucket_without_replicas"]);
+    assert_eq!(warning_codes(&before), Vec::<&str>::new());
+    assert_eq!(warning_codes(&platform), Vec::<&str>::new());
+    assert_eq!(warning_codes(&still_platform), Vec::<&str>::new());
     assert_eq!(owner["warnings"][0]["code"], json!("assisted_identity"));
     assert!(
         owner["warnings"][0]["text"]
@@ -1852,9 +1877,9 @@ async fn mb_makes_the_bucket_with_min_copies_custody_and_require_tee_as_sent() {
     assert_eq!(made["swap"], json!(null));
     // The hosting account paid the deposit, and the acting key only the fee.
     assert_eq!(hosting_holds(&world, "uakt"), 10_000_000 - 1_000_000);
-    // The bucket exists and its replicas do not: the response says so, and nothing completes it.
-    assert_eq!(made["unfinished"]["code"], json!("bucket_without_replicas"));
-    assert_eq!(made["unfinished"]["completed_by"], json!("nothing"));
+    // The bucket, its replicas and its primary are done, and the owner's bucket has no first epoch
+    // key from the vault yet.
+    assert_eq!(made["unfinished"]["code"], json!("bucket_key_missing"));
     assert_eq!(
         world
             .network
@@ -1862,8 +1887,9 @@ async fn mb_makes_the_bucket_with_min_copies_custody_and_require_tee_as_sent() {
             .iter()
             .filter(|call| call.changing)
             .count(),
-        4,
-        "the bucket, the deployments and a lease for each of the two replicas"
+        6,
+        "the bucket, the deployments, a lease for each of the two replicas, the declarations and \
+         the primary"
     );
 }
 
@@ -1889,6 +1915,15 @@ async fn mb_sends_platform_and_true_when_the_flags_are_absent() {
 /// deposits of their deployments: the ceiling of their reserves at the default price of 10 `uact`
 /// a block (432000 blocks each, XS-15).
 const REPLICAS_ACT: u128 = 2 * 4_320_000;
+
+/// What the two replicas of a default request take as their reserves once they are declared (XS-15):
+/// the price of each lease, 9 and 7 `uact` a block of the default providers a and c, times the 432000
+/// blocks of the grace.
+const RESERVES: u128 = (9 + 7) * 432_000;
+
+/// What the ceilings of the reserves leave on the account after the declarations: the surplus
+/// stays.
+const LEFT_BY_THE_CEILINGS: u128 = REPLICAS_ACT - RESERVES;
 
 /// A bucket that takes `deposit` ACT as its own deposit, on an account that holds `uakt` and
 /// `uact` besides what the two replicas of the default request take (their deposits are 0 and
@@ -2042,12 +2077,13 @@ async fn mb_swaps_nothing_when_the_hosting_account_holds_the_act_it_needs() {
             .iter()
             .filter(|call| call.changing)
             .count(),
-        4,
-        "the bucket, the deployments and a lease for each of the two: no swap"
+        6,
+        "the bucket, the deployments, a lease for each of the two, the declarations and the \
+         primary: no swap"
     );
     assert_eq!(
         hosting_holds(&world, "uact"),
-        5_000_000 + REPLICAS_ACT,
+        5_000_000 + LEFT_BY_THE_CEILINGS,
         "the deposit was paid"
     );
     assert_eq!(
@@ -2099,7 +2135,7 @@ async fn mb_swaps_exactly_the_shortfall_and_the_account_then_covers_the_deposit(
     assert_eq!(hosting_holds(&world, "uakt"), 100_000_000 - burn);
     assert_eq!(
         hosting_holds(&world, "uact"),
-        REPLICAS_ACT,
+        LEFT_BY_THE_CEILINGS,
         "the ACT it got paid the deposit exactly"
     );
     let created = made["transaction"]["height"].as_u64().unwrap();
@@ -2133,7 +2169,7 @@ async fn mb_sizes_the_swap_by_the_oracles_price_and_leaves_what_the_truncations_
     assert_eq!(made["swap"]["amount"]["amount"], json!(burn.to_string()));
     // The truncations leave one ACT over: 20000001 arrived for a deposit of 20000000.
     assert_eq!(received_of(burn, 2_000_000), 20_000_001);
-    assert_eq!(hosting_holds(&world, "uact"), REPLICAS_ACT + 1);
+    assert_eq!(hosting_holds(&world, "uact"), LEFT_BY_THE_CEILINGS + 1);
 }
 
 #[scenario]
@@ -2164,7 +2200,7 @@ async fn mb_sizes_the_swap_at_a_price_that_is_no_whole_number_of_dollars() {
     assert!(received_of(burn - 1, 1_234_567) < 20_000_000, "the least");
     assert_eq!(
         hosting_holds(&world, "uact"),
-        received_of(burn, 1_234_567) - 20_000_000 + REPLICAS_ACT
+        received_of(burn, 1_234_567) - 20_000_000 + LEFT_BY_THE_CEILINGS
     );
 }
 
@@ -2199,7 +2235,7 @@ async fn mb_swaps_the_least_at_a_price_of_ten_to_fifty_cents_and_under_a_tenth_o
         );
         assert_eq!(
             hosting_holds(&world, "uact"),
-            received_of(burn, price) - 20_000_000 + REPLICAS_ACT,
+            received_of(burn, price) - 20_000_000 + LEFT_BY_THE_CEILINGS,
             "{price}"
         );
     }
@@ -2231,7 +2267,10 @@ async fn mb_swaps_the_minimum_mint_when_the_shortfall_is_below_it() {
             .contains("cancels a mint below its minimum of 10000000")
     );
     assert_eq!(made["swap"]["amount"]["amount"], json!("10000000"));
-    assert_eq!(hosting_holds(&world, "uact"), 6_975_000 + REPLICAS_ACT);
+    assert_eq!(
+        hosting_holds(&world, "uact"),
+        6_975_000 + LEFT_BY_THE_CEILINGS
+    );
     // With no minimum the swap is the shortfall's own.
     let world = ExampleWorld::new();
     deposit_in_act(&world, 3_000_000, 100_000_000, 0);
@@ -2463,6 +2502,12 @@ async fn mb_without_the_hosting_grant_signs_nothing_and_with_it_makes_the_bucket
 
     assert_eq!(made["bucket"]["address"], json!("bobs.acme"));
     assert_eq!(made["bucket"]["identity"], json!("acme/bob"));
+    // The grantee's steps all went through: its `MsgExec` carried the hosting account's
+    // declarations too, and nothing is left to do.
+    assert_eq!(made["failure"], json!(null), "{made}");
+    assert_eq!(made["unfinished"], json!(null), "{made}");
+    assert_eq!(made["replicas"][0]["replica_state"], json!("voting"));
+    assert_eq!(made["replicas"][0]["primary"], json!(true));
     assert_eq!(hosting_holds(&world, "uakt"), 10_000_000 - 1_000_000);
 }
 
@@ -2564,6 +2609,8 @@ async fn mb_shows_the_gas_and_fee_of_each_transaction_and_the_key_pays_exactly_t
             "close_deployment",
             "create_lease",
             "create_lease",
+            "declare_replicas",
+            "update_bucket",
         ]
     );
     assert_eq!(transactions[0]["gas_assumed"], json!(false));
@@ -2797,7 +2844,7 @@ async fn a_price_that_moves_within_the_threshold_is_no_plan_changed_and_the_swap
     assert!(burn <= amount_of(&seen["funding"]["swap"]["burn_ceiling"]));
     assert_eq!(
         hosting_holds(&world, "uact"),
-        received_of(burn, lower) - 20_000_000 + REPLICAS_ACT
+        received_of(burn, lower) - 20_000_000 + LEFT_BY_THE_CEILINGS
     );
 }
 
@@ -3000,6 +3047,7 @@ async fn mb_takes_a_deposit_the_chain_does_not_name_as_node_answer_unreadable() 
 #[scenario]
 async fn mb_warns_of_an_assisted_identity_by_the_identity_of_the_bucket_or_the_organization() {
     let world = ExampleWorld::new();
+    xyz_lets_alice_update_its_buckets(&world);
     let by_xyz = json!({
         "custody": "owner",
         "identity": "acme/xyz",
@@ -3018,22 +3066,17 @@ async fn mb_warns_of_an_assisted_identity_by_the_identity_of_the_bucket_or_the_o
     world.aura.add_attestation("acme", "security.assisted");
     let of_both = plan(&world, by_xyz, "alice").await.unwrap();
 
-    assert_eq!(warning_codes(&invalid), ["bucket_without_replicas"]);
-    assert_eq!(
-        warning_codes(&of_the_identity),
-        ["assisted_identity", "bucket_without_replicas"]
-    );
+    assert_eq!(warning_codes(&invalid), Vec::<&str>::new());
+    assert_eq!(warning_codes(&of_the_identity), ["assisted_identity"]);
     assert!(
         of_the_identity["warnings"][0]["text"]
             .as_str()
             .unwrap()
             .contains("the identity acme/xyz is at the level assisted")
     );
-    assert_eq!(
-        warning_codes(&of_both),
-        ["assisted_identity", "bucket_without_replicas"]
-    );
+    assert_eq!(warning_codes(&of_both), ["assisted_identity"]);
     let world = ExampleWorld::new();
+    xyz_lets_alice_update_its_buckets(&world);
     world.aura.add_attestation("acme", "security.assisted");
     let of_the_organization = plan(
         &world,
@@ -3055,6 +3098,7 @@ async fn mb_ignores_a_binding_that_is_not_live() {
     use aura_chain_sdk::aura::service::v1::LeaseId;
 
     let world = ExampleWorld::new();
+    xyz_lets_alice_update_its_buckets(&world);
     let one = world.aura.add_service("acme/xyz", "one", "xmcp", &[1; 32]);
     let lease = |label: &str| LeaseId {
         owner: "aura1owner".to_owned(),
@@ -3136,7 +3180,7 @@ async fn a_key_that_pays_the_create_but_not_the_create_and_the_swap_is_signer_fu
     let alice = substitute_public_key("alice").address();
     let seen = plan(&world, json!({}), "alice").await.unwrap();
     let transactions = seen["transactions"].as_array().unwrap();
-    assert!(transactions.len() == 7 && transactions.iter().all(|each| amount_of(&each["fee"]) > 0));
+    assert!(transactions.len() == 9 && transactions.iter().all(|each| amount_of(&each["fee"]) > 0));
     let fee_of = |what: &str, replica: Option<u64>| -> u128 {
         transactions
             .iter()
@@ -3144,11 +3188,13 @@ async fn a_key_that_pays_the_create_but_not_the_create_and_the_swap_is_signer_fu
             .map(|each| amount_of(&each["fee"]))
             .sum()
     };
-    // The worst case: the swap, the create and the deployments, and for each replica the dearer of
-    // its lease and its close, since it sends exactly one of them.
+    // The worst case: the swap, the create, the deployments, the declarations and the update, and
+    // for each replica the dearer of its lease and its close, since it sends exactly one of them.
     let total: u128 = fee_of("swap", None)
         + fee_of("create", None)
         + fee_of("create_deployments", None)
+        + fee_of("declare_replicas", None)
+        + fee_of("update_bucket", None)
         + (0..2)
             .map(|replica| {
                 fee_of("create_lease", Some(replica)).max(fee_of("close_deployment", Some(replica)))
@@ -3232,14 +3278,14 @@ async fn mb_swaps_the_least_at_a_spread_that_does_not_divide_ten_thousand() {
     assert_eq!(made["swap"]["amount"]["amount"], json!(burn.to_string()));
     assert_eq!(
         hosting_holds(&world, "uact"),
-        received(burn) - 20_000_000 + REPLICAS_ACT
+        received(burn) - 20_000_000 + LEFT_BY_THE_CEILINGS
     );
 }
 
 // Step 13a: the deployments, bids and leases of the replicas (XS-12, XS-13, XS-16).
 
 use x_ports_substitute::market::ScriptedBid;
-use x_router_s3::replica::Step;
+use x_router_s3::gas::{Path, Step};
 
 /// What `printf 'aura/xs3/replica/v1\x00\x00\x00\x00\x00\x00\x00\x01' | shasum -a 256` prints: the
 /// hash of XS-8 for the bucket 1, made outside Rust (the SDK's own test has the same vector).
@@ -3251,6 +3297,7 @@ fn bids_of(world: &ExampleWorld, label: &str, price: u128, after_blocks: Option<
         ScriptedBid {
             price,
             window: Some(std::time::Duration::from_secs(7 * 24 * 60 * 60)),
+            fraction: 0,
             after_blocks,
         },
     );
@@ -3325,6 +3372,15 @@ async fn mb_makes_each_replica_a_deployment_of_the_fixed_group_with_the_hash_of_
             .map(|attribute| (attribute.key.as_str(), attribute.value.as_str()))
             .collect();
         assert_eq!(attributes, [("capabilities/aura/xs3", "true")]);
+        // The group is named after its place, which the continuation matches it by.
+        assert_eq!(
+            group.name,
+            if index == 0 {
+                "primary".to_owned()
+            } else {
+                format!("backup-{index}")
+            }
+        );
         assert_eq!(group.resources.len(), 1);
         let unit = &group.resources[0];
         assert_eq!(unit.count, 1);
@@ -3379,8 +3435,7 @@ async fn the_default_backup_takes_the_cheapest_bid_of_another_provider_never_the
         [Some(provider("provider-a")), Some(provider("provider-c"))],
         "{made}"
     );
-    assert_eq!(made["unfinished"]["code"], json!("bucket_without_replicas"));
-    assert_eq!(made["unfinished"]["completed_by"], json!("nothing"));
+    assert_eq!(made["unfinished"], json!(null), "{made}");
 
     // Two bids at one price: the lower address wins, so the choice is the same on every run.
     let world = ExampleWorld::without_buckets();
@@ -3596,7 +3651,7 @@ async fn the_swap_covers_each_deposit_and_each_reserve_ceiling_and_the_surplus_s
     // reserves did not, since the declaration of 13b takes them, and the surplus stays.
     assert_eq!(
         hosting_holds(&world, "uact"),
-        received_of(burned, 1_000_000) + REPLICAS_ACT - 20_000_000 - 10_000_000
+        received_of(burned, 1_000_000) + LEFT_BY_THE_CEILINGS - 20_000_000 - 10_000_000
     );
 }
 
@@ -3622,6 +3677,8 @@ async fn the_plan_shows_the_gas_and_fee_of_the_replica_transactions_and_the_clos
             "close_deployment",
             "create_lease",
             "create_lease",
+            "declare_replicas",
+            "update_bucket",
         ],
         "the closes come before the leases: they return deposits"
     );
@@ -3629,7 +3686,10 @@ async fn the_plan_shows_the_gas_and_fee_of_the_replica_transactions_and_the_clos
         .iter()
         .map(|each| each["conditional"].as_bool().unwrap())
         .collect();
-    assert_eq!(conditional, [false, false, true, true, false, false]);
+    assert_eq!(
+        conditional,
+        [false, false, true, true, false, false, false, false]
+    );
     assert_eq!(
         transactions
             .iter()
@@ -3641,7 +3701,9 @@ async fn the_plan_shows_the_gas_and_fee_of_the_replica_transactions_and_the_clos
             json!(0),
             json!(1),
             json!(0),
-            json!(1)
+            json!(1),
+            json!(null),
+            json!(null)
         ]
     );
     for each in &transactions[1..] {
@@ -3649,10 +3711,10 @@ async fn the_plan_shows_the_gas_and_fee_of_the_replica_transactions_and_the_clos
         assert!(gas_of(each) > 0 && amount_of(&each["fee"]) > 0);
     }
     // Two replicas: the gas is the measured function of n = 2.
-    assert!(gas_of(&transactions[1]) >= Step::CreateDeployments.expected_gas(2, 20));
+    assert!(gas_of(&transactions[1]) >= Step::CreateDeployments.expected_gas(Path::Direct, 2, 20));
     // One lease: the base and the 19 losing bids of an order of 20; a close, up to 20 open ones.
-    assert!(gas_of(&transactions[4]) >= Step::CreateLease.expected_gas(2, 20));
-    assert!(gas_of(&transactions[2]) >= Step::CloseDeployment.expected_gas(2, 20));
+    assert!(gas_of(&transactions[4]) >= Step::CreateLease.expected_gas(Path::Direct, 2, 20));
+    assert!(gas_of(&transactions[2]) >= Step::CloseDeployment.expected_gas(Path::Direct, 2, 20));
 }
 
 #[scenario]
@@ -3736,13 +3798,13 @@ async fn the_gas_of_a_lease_follows_the_order_max_bids_of_the_markets_params() {
 
     assert_eq!((twenty, thirty), (json!(20), json!(30)));
     assert!(gas_30 > gas_20, "{gas_20} {gas_30}");
-    assert!(gas_30 >= Step::CreateLease.expected_gas(2, 30));
+    assert!(gas_30 >= Step::CreateLease.expected_gas(Path::Direct, 2, 30));
 }
 
 #[scenario]
 async fn a_plan_over_the_blocks_gas_limit_is_refused_and_no_limit_passes() {
     let world = ExampleWorld::new();
-    let lease_bound = Step::CreateLease.expected_gas(2, 20);
+    let lease_bound = Step::CreateLease.expected_gas(Path::Direct, 2, 20);
 
     // No limit (-1), the default.
     let unlimited = plan(&world, json!({"max_price": "10uact"}), "alice")
@@ -3916,6 +3978,7 @@ async fn mb_refuses_a_provider_that_can_never_bid_before_any_transaction() {
     use aura_chain_sdk::aura::service::v1::LeaseId;
 
     let world = ExampleWorld::new();
+    xyz_lets_alice_update_its_buckets(&world);
     let lease = |label: &str| LeaseId {
         owner: "aura1owner".to_owned(),
         dseq: 5,
@@ -4348,18 +4411,20 @@ async fn the_blocks_gas_limit_takes_gas_wanted_equal_to_it_and_the_conditional_c
 
 #[scenario]
 async fn a_simulation_at_the_plans_bound_passes_and_the_bound_counts_every_replica() {
-    let two = Step::CreateDeployments.expected_gas(2, 20);
-    let one = Step::CreateDeployments.expected_gas(1, 20);
+    let two = Step::CreateDeployments.expected_gas(Path::Direct, 2, 20);
+    let one = Step::CreateDeployments.expected_gas(Path::Direct, 1, 20);
     assert!(one < two);
 
     // Exactly the bound of the steps for two replicas passes: the command refuses only above it.
     let world = ExampleWorld::without_buckets();
-    world
-        .node
-        .script_simulated_gas(vec![100_000, two, Step::CreateLease.expected_gas(2, 20)]);
+    world.node.script_simulated_gas(vec![
+        100_000,
+        two,
+        Step::CreateLease.expected_gas(Path::Direct, 2, 20),
+    ]);
     let made = make(&world, json!({}), "alice").await.unwrap();
     assert_eq!(made["failure"], json!(null), "{made}");
-    assert_eq!(made["unfinished"]["code"], json!("bucket_without_replicas"));
+    assert_eq!(made["unfinished"], json!(null), "{made}");
 
     // A simulation between the bound for one replica and the bound for two is within the plan's
     // two replicas.
@@ -4417,9 +4482,11 @@ async fn a_bucket_read_that_fails_after_the_create_is_an_answer_with_the_replica
         .await
         .expect("the bucket exists, so the answer is no error");
 
-    // The router reads the bucket once, and the answer says what x sent: the network port retries
-    // a reading call that failed transiently, the router writes no retry loop.
-    assert_eq!(reads.get(), 1, "{made}");
+    // The router reads the bucket twice, once for the update with the primary, which carries
+    // every setting of the bucket as the chain holds it, and once for the answer: the network port
+    // retries a reading call that failed transiently, the router writes no retry loop. The answer
+    // says what x sent.
+    assert_eq!(reads.get(), 2, "{made}");
     assert!(made["failure"]["code"].is_string(), "{made}");
     assert_eq!(
         made["bucket"],
@@ -4445,8 +4512,18 @@ async fn a_bucket_read_that_fails_after_the_create_is_an_answer_with_the_replica
             ("open".to_owned(), Some(provider("provider-c")))
         ]
     );
-    assert_eq!(made["replica_transactions"].as_array().unwrap().len(), 3);
-    assert_eq!(made["unfinished"]["code"], json!("bucket_without_replicas"));
+    assert_eq!(
+        made["replica_transactions"].as_array().unwrap().len(),
+        4,
+        "the deployments, the two leases and the declarations: the primary waits for the read"
+    );
+    assert_eq!(
+        made["unfinished"]["code"],
+        json!("replica_steps_interrupted")
+    );
+    // The votes are not waited for: the read that the update needs failed first.
+    assert_eq!(made["replicas"][0]["replica_state"], json!("learning"));
+    assert_eq!(made["replicas"][0]["primary"], json!(false));
 }
 
 #[scenario]
@@ -4967,8 +5044,8 @@ async fn a_refused_close_stops_the_steps_so_no_lease_follows() {
 async fn a_close_is_checked_against_the_closes_bound_and_signed_with_the_closes_gas() {
     let world = ExampleWorld::without_buckets();
     bids_of(&world, "provider-a", 9, None);
-    let close_bound = Step::CloseDeployment.expected_gas(1, 20);
-    assert!(close_bound > Step::CreateLease.expected_gas(1, 20));
+    let close_bound = Step::CloseDeployment.expected_gas(Path::Direct, 1, 20);
+    assert!(close_bound > Step::CreateLease.expected_gas(Path::Direct, 1, 20));
     // The simulation of the close takes exactly the close's bound, which the lease's bound is
     // below.
     world
@@ -5004,8 +5081,8 @@ async fn a_close_is_checked_against_the_closes_bound_and_signed_with_the_closes_
 
 #[scenario]
 async fn the_commands_gas_bound_follows_the_order_max_bids_of_the_market() {
-    let bound = Step::CreateLease.expected_gas(2, 5);
-    assert!(bound < Step::CreateLease.expected_gas(2, 20));
+    let bound = Step::CreateLease.expected_gas(Path::Direct, 2, 5);
+    assert!(bound < Step::CreateLease.expected_gas(Path::Direct, 2, 20));
 
     // A lease that simulates at the bound for an order of 5 passes.
     let world = ExampleWorld::without_buckets();
@@ -5188,7 +5265,7 @@ async fn another_deployment_of_the_hosting_account_at_x_s_dseq_makes_the_batch_a
         2,
         "the batch is simulated twice: refused once, then clean"
     );
-    assert_eq!(made["unfinished"]["code"], json!("bucket_without_replicas"));
+    assert_eq!(made["unfinished"], json!(null), "{made}");
     let ours: Vec<_> = world
         .market
         .deployments()
@@ -5202,8 +5279,9 @@ async fn another_deployment_of_the_hosting_account_at_x_s_dseq_makes_the_batch_a
     );
     assert_eq!(
         made["replica_transactions"].as_array().unwrap().len(),
-        3,
-        "only the batch that was simulated clean was signed, and the two leases"
+        5,
+        "only the batch that was simulated clean was signed, the two leases, the declarations and \
+         the primary"
     );
 }
 
@@ -5450,4 +5528,1221 @@ async fn a_refusal_of_the_batch_that_is_no_collision_is_not_tried_again() {
         "refused once, not tried again"
     );
     assert_eq!(made["replicas"], json!([]));
+}
+
+// Step 13b: the declaration of the replicas, the wait for their votes, the primary.
+
+/// The lease of the replica made at the deployment `dseq` of the hosting account of `acme`, at
+/// the provider `label`, as the chain writes it in a bucket.
+fn lease_at(dseq: u64, label: &str) -> LeaseId {
+    LeaseId {
+        owner: x_ports::chain::identity::hosting_account(1).to_string(),
+        dseq,
+        gseq: 1,
+        oseq: 1,
+        provider: provider(label),
+        bseq: 0,
+    }
+}
+
+/// The replicas of the bucket `address` as the router reads them from the chain.
+async fn replicas_on_chain(world: &ExampleWorld, address: &str) -> Vec<Value> {
+    flow_on(world)
+        .call(bucket_call("replicas", address))
+        .await
+        .unwrap()["replicas"]
+        .as_array()
+        .unwrap()
+        .clone()
+}
+
+/// The transactions the node was asked to simulate that carry the message type `name`, each as
+/// the set of the types among `of` that it carries.
+fn simulations_with(world: &ExampleWorld, name: &str, of: &[String]) -> Vec<Vec<String>> {
+    let carries = |bytes: &[u8], type_url: &str| {
+        bytes
+            .windows(type_url.len())
+            .any(|window| window == type_url.as_bytes())
+    };
+
+    world
+        .node
+        .simulated_tx_bytes()
+        .iter()
+        .filter(|bytes| carries(bytes, name))
+        .map(|bytes| {
+            of.iter()
+                .filter(|type_url| carries(bytes, type_url))
+                .cloned()
+                .collect()
+        })
+        .collect()
+}
+
+#[scenario]
+async fn a_full_mb_declares_the_replicas_waits_for_their_votes_and_sets_the_primary() {
+    let world = ExampleWorld::without_buckets();
+    let before = hosting_holds(&world, "uact");
+
+    let made = make(&world, json!({"max_price": "10uact"}), "alice")
+        .await
+        .unwrap();
+
+    // Nothing is left to do: no `unfinished`, no failure.
+    assert_eq!(made["unfinished"], json!(null), "{made}");
+    assert_eq!(made["failure"], json!(null), "{made}");
+    let id: u64 = made["bucket"]["id"].as_str().unwrap().parse().unwrap();
+    let deployments = world.market.deployments();
+    // The chain shows every replica voting, in the mode sync, at the lease that was taken.
+    let replicas = replicas_on_chain(&world, "logs.acme").await;
+    let seen: Vec<_> = replicas
+        .iter()
+        .map(|replica| {
+            (
+                replica["lease"]["provider"].as_str().unwrap().to_owned(),
+                replica["lease"]["dseq"].as_str().unwrap().to_owned(),
+                replica["replica_state"].as_str().unwrap().to_owned(),
+                replica["mode"].as_str().unwrap().to_owned(),
+            )
+        })
+        .collect();
+    assert_eq!(
+        seen,
+        [
+            (
+                provider("provider-a"),
+                deployments[0].dseq.to_string(),
+                "voting".to_owned(),
+                "sync".to_owned()
+            ),
+            (
+                provider("provider-c"),
+                deployments[1].dseq.to_string(),
+                "voting".to_owned(),
+                "sync".to_owned()
+            ),
+        ],
+        "{made}"
+    );
+    // The reserves moved from the hosting account: the price of each lease, 9 and 7 `uact` a
+    // block, times the 432000 blocks of the grace (XS-15), besides the two deposits.
+    assert_eq!(
+        before - hosting_holds(&world, "uact"),
+        2 * 5_000_000 + (9 + 7) * 432_000
+    );
+    assert_eq!(replicas[0]["reserve"]["amount"], json!("3888000"));
+    assert_eq!(replicas[1]["reserve"]["amount"], json!("3024000"));
+    // The primary is the lease of the primary's replica.
+    assert_eq!(
+        world.xs3.bucket(id).unwrap().primary,
+        Some(lease_at(deployments[0].dseq, "provider-a"))
+    );
+    // The answer shows what was done: every replica voting, the primary set.
+    assert_eq!(made["replicas"][0]["replica_state"], json!("voting"));
+    assert_eq!(made["replicas"][1]["replica_state"], json!("voting"));
+    assert_eq!(made["replicas"][0]["primary"], json!(true));
+    assert_eq!(made["replicas"][1]["primary"], json!(false));
+    let sent = world
+        .network
+        .calls()
+        .iter()
+        .filter(|call| call.changing)
+        .count();
+    assert_eq!(
+        sent, 6,
+        "the bucket, the deployments, two leases, the declarations and the primary"
+    );
+    assert_eq!(made["replica_transactions"].as_array().unwrap().len(), 5);
+}
+
+#[scenario]
+async fn a_provider_that_never_confirms_leaves_replicas_not_voting_after_the_vote_wait() {
+    let world = ExampleWorld::without_buckets();
+    world.node.set_blocks_with_time(true);
+    world
+        .xs3
+        .script_confirmation(&substitute_public_key("provider-c").address(), None);
+    let limits = x_ports::chain::ChainLimits {
+        vote_wait: std::time::Duration::from_secs(7),
+        ..Default::default()
+    };
+    let started = world.clock.monotonic();
+    // A named backup ends the wait for the bids with its bid, so the wait is the votes'.
+    let backup = format!("{}:sync", provider("provider-c"));
+
+    let made = flow_limited(&world, limits)
+        .call(command(
+            json!({"max_price": "10uact", "backup": [backup]}),
+            "alice",
+        ))
+        .await
+        .unwrap();
+
+    // It waited the limit the host set, not a constant of the router.
+    let waited = world.clock.monotonic() - started;
+    assert!(
+        waited >= std::time::Duration::from_secs(7) && waited < std::time::Duration::from_secs(30),
+        "{waited:?}"
+    );
+    assert_eq!(made["unfinished"]["code"], json!("replicas_not_voting"));
+    assert_eq!(made["unfinished"]["completed_by"], json!("nothing"));
+    // It names the replica still learning, and the one that voted.
+    assert_eq!(made["replicas"][0]["replica_state"], json!("voting"));
+    assert_eq!(made["replicas"][1]["replica_state"], json!("learning"));
+    assert_eq!(
+        made["replicas"][1]["provider"],
+        json!(provider("provider-c"))
+    );
+    assert_eq!(made["failure"], json!(null), "{made}");
+    // The primary is set right after the declarations, so a replica that does not vote does not
+    // keep it from being the primary.
+    let id: u64 = made["bucket"]["id"].as_str().unwrap().parse().unwrap();
+    let deployments = world.market.deployments();
+    assert_eq!(
+        world.xs3.bucket(id).unwrap().primary,
+        Some(lease_at(deployments[0].dseq, "provider-a"))
+    );
+    assert_eq!(made["replicas"][0]["primary"], json!(true));
+    assert_eq!(made["replicas"][1]["primary"], json!(false));
+    let replicas = replicas_on_chain(&world, "logs.acme").await;
+    assert_eq!(replicas[1]["replica_state"], json!("learning"));
+    // The wait polled the replicas once a second for the 7 s of the limit, first at once: 8
+    // reads, not the 5 of half the limit, whatever else the command spent its time on.
+    let reads = world
+        .network
+        .calls()
+        .iter()
+        .filter(|call| {
+            let body = String::from_utf8_lossy(&call.body);
+            body.contains("aura.xs3.v1.Query/Replicas")
+        })
+        .count();
+    assert_eq!(
+        reads,
+        8 + 1,
+        "the polls of the wait, and the read just above"
+    );
+}
+
+/// The gas bounds of the steps for the two replicas of a default request, as the plan assumes them.
+/// `hosted` is the path of the `MsgHostingExec` of the create and the replicas, `updated` the
+/// path of the update.
+fn bounds_of_two(hosted: Path, updated: Path) -> [u64; 5] {
+    [
+        Step::CreateDeployments.expected_gas(hosted, 2, 20),
+        Step::CreateLease.expected_gas(hosted, 2, 20),
+        Step::CreateLease.expected_gas(hosted, 2, 20),
+        Step::DeclareReplicas.expected_gas(hosted, 2, 20),
+        Step::UpdateBucket.expected_gas(updated, 2, 20),
+    ]
+}
+
+#[scenario]
+async fn the_declarations_and_the_update_are_checked_against_the_measured_gas() {
+    let [deployments, lease_a, lease_b, declare, update] =
+        bounds_of_two(Path::Direct, Path::Direct);
+    // The measured constants by the direct path: 80 000 + 108 000 for each of the two replicas, and
+    // 123 000 + 1 125 for each of them.
+    assert_eq!(
+        (declare, update),
+        (80_000 + 2 * 108_000, 123_000 + 2 * 1_125)
+    );
+
+    // Exactly the bound passes, for both.
+    let world = ExampleWorld::without_buckets();
+    world.node.script_simulated_gas(vec![
+        100_000,
+        deployments,
+        lease_a,
+        lease_b,
+        declare,
+        update,
+    ]);
+    let made = make(&world, json!({"max_price": "10uact"}), "alice")
+        .await
+        .unwrap();
+    assert_eq!(made["failure"], json!(null), "{made}");
+    assert_eq!(made["unfinished"], json!(null), "{made}");
+
+    // One above the bound of the declarations is refused: no replica is declared, and the
+    // answer says which step it was.
+    let world = ExampleWorld::without_buckets();
+    world
+        .node
+        .script_simulated_gas(vec![100_000, deployments, lease_a, lease_b, declare + 1]);
+    let made = make(&world, json!({"max_price": "10uact"}), "alice")
+        .await
+        .unwrap();
+    assert_eq!(made["failure"]["code"], json!("replicas_gas_over_expected"));
+    assert!(
+        made["failure"]["message"]
+            .as_str()
+            .unwrap()
+            .starts_with("declaring the replicas"),
+        "{made}"
+    );
+    assert_eq!(
+        made["unfinished"]["code"],
+        json!("replica_steps_interrupted")
+    );
+    assert_eq!(replicas_on_chain(&world, "logs.acme").await.len(), 0);
+    // The chain refused the declarations, so it is known that no replica was declared: a replica's
+    // state is not "unknown".
+    for replica in made["replicas"].as_array().unwrap() {
+        assert_eq!(replica["replica_state"], json!(null), "{made}");
+    }
+
+    // One above the bound of the update is refused: the replicas are declared, and the primary is
+    // not set.
+    let world = ExampleWorld::without_buckets();
+    world.node.script_simulated_gas(vec![
+        100_000,
+        deployments,
+        lease_a,
+        lease_b,
+        declare,
+        update + 1,
+    ]);
+    let made = make(&world, json!({"max_price": "10uact"}), "alice")
+        .await
+        .unwrap();
+    assert_eq!(made["failure"]["code"], json!("replicas_gas_over_expected"));
+    assert!(
+        made["failure"]["message"]
+            .as_str()
+            .unwrap()
+            .starts_with("setting the primary of the bucket"),
+        "{made}"
+    );
+    assert_eq!(made["replicas"][0]["replica_state"], json!("learning"));
+    assert_eq!(made["replicas"][0]["primary"], json!(false));
+    assert_eq!(
+        world.xs3.bucket(1).unwrap().primary,
+        Some(LeaseId::default())
+    );
+}
+
+#[scenario]
+async fn the_update_is_a_plain_transaction_of_the_acting_key_and_the_declarations_go_through_the_hosting_account()
+ {
+    use aura_chain_sdk::aura::identity::v1::MsgHostingExec;
+    use aura_chain_sdk::aura::xs3::v1::{MsgDeclareReplica, MsgUpdateBucket};
+    use prost::Name;
+
+    let world = ExampleWorld::without_buckets();
+    make(&world, json!({"max_price": "10uact"}), "alice")
+        .await
+        .unwrap();
+
+    let (hosting, declare, update) = (
+        MsgHostingExec::type_url(),
+        MsgDeclareReplica::type_url(),
+        MsgUpdateBucket::type_url(),
+    );
+    let of = [hosting.clone(), declare.clone(), update.clone()];
+    // One transaction declares both replicas, inside `MsgHostingExec`.
+    assert_eq!(
+        simulations_with(&world, &declare, &of),
+        [[hosting.clone(), declare.clone()]]
+    );
+    // The update is a transaction of its own that carries no `MsgHostingExec`.
+    assert_eq!(simulations_with(&world, &update, &of), [[update.clone()]]);
+    // It is signed by the acting key's identity, its bucket's manager: the chain took it.
+    assert_eq!(
+        world.xs3.bucket(1).unwrap().primary.unwrap().provider,
+        provider("provider-a")
+    );
+}
+
+#[scenario]
+async fn the_primary_is_set_right_after_the_declarations_before_any_replica_votes() {
+    let world = ExampleWorld::without_buckets();
+    // The servers of the providers confirm 6 blocks after the declaring one, long after the
+    // update with the primary can be in a block.
+    for provider in ["provider-a", "provider-c"] {
+        world
+            .xs3
+            .script_confirmation(&substitute_public_key(provider).address(), Some(6));
+    }
+
+    let made = make(&world, json!({"max_price": "10uact"}), "alice")
+        .await
+        .unwrap();
+
+    assert_eq!(made["unfinished"], json!(null), "{made}");
+    let transactions = made["replica_transactions"].as_array().unwrap();
+    assert_eq!(transactions.len(), 5);
+    let height = |transaction: &Value| transaction["height"].as_u64().unwrap();
+    let (declared, updated) = (height(&transactions[3]), height(&transactions[4]));
+    assert!(declared < updated, "the update follows the declarations");
+    let voted = replicas_on_chain(&world, "logs.acme").await;
+    for replica in &voted {
+        let since: u64 = replica["voting_since"].as_str().unwrap().parse().unwrap();
+        assert!(
+            updated < since,
+            "the primary is set in block {updated}, before the replica votes in {since}"
+        );
+        assert_eq!(since, declared + 6, "6 blocks above the declaring one");
+    }
+}
+
+#[scenario]
+async fn a_group_is_named_after_the_place_of_its_replica_in_the_order_of_the_request() {
+    let world = ExampleWorld::without_buckets();
+    // Three replicas take more ACT than the world's hosting account holds.
+    world.node.set_account(
+        &account_of_hosting(),
+        NodeAccount::base(
+            9,
+            0,
+            vec![
+                ("uakt".to_owned(), 10_000_000),
+                ("uact".to_owned(), 100_000_000),
+            ],
+        ),
+    );
+    let backups =
+        [provider("provider-c"), provider("provider-b")].map(|provider| format!("{provider}:sync"));
+
+    let made = make(
+        &world,
+        json!({"max_price": "10uact", "backup": backups}),
+        "alice",
+    )
+    .await
+    .unwrap();
+
+    assert_eq!(made["failure"], json!(null), "{made}");
+    let names: Vec<_> = world
+        .market
+        .deployments()
+        .iter()
+        .map(|held| held.group.name.clone())
+        .collect();
+    assert_eq!(names, ["primary", "backup-1", "backup-2"]);
+    // The deployment of each place is the lease at the provider that was named for it, in the
+    // order of the request: the primary of the service, then `provider-c`, then `provider-b`.
+    assert_eq!(
+        lease_providers(&world),
+        [
+            Some(provider("provider-a")),
+            Some(provider("provider-c")),
+            Some(provider("provider-b")),
+        ]
+    );
+}
+
+/// `MsgUpdateBucket` and `MsgExec`, as type URLs.
+fn update_and_exec() -> (String, String) {
+    use prost::Name;
+
+    (
+        aura_chain_sdk::aura::xs3::v1::MsgUpdateBucket::type_url(),
+        aura_chain_sdk::cosmos::authz::v1beta1::MsgExec::type_url(),
+    )
+}
+
+#[scenario]
+async fn the_active_key_of_the_buckets_identity_sends_the_update_itself() {
+    let world = ExampleWorld::new();
+    let (bob, by_bob) = bob_of_acme(&world);
+    world.node.set_grant(
+        &substitute_public_key("alice").address(),
+        &bob,
+        &x_ports::chain::grants::hosting_exec_type_url(),
+        None,
+    );
+
+    // `acme`'s own key makes a bucket of `acme`, and `bob`'s a bucket of `acme/bob`: each is the
+    // active key of the identity the bucket belongs to.
+    let by_alice = plan(&world, json!({}), "alice").await.unwrap();
+    let by_bob = plan(&world, by_bob, "bob").await.unwrap();
+
+    assert_eq!(
+        by_alice["bucket_update"],
+        json!({"signer": provider("alice"), "via": "direct"})
+    );
+    assert_eq!(
+        by_bob["bucket_update"],
+        json!({"signer": bob.to_string(), "via": "direct"})
+    );
+    assert!(
+        by_alice["plan"]["steps"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|step| step
+                .as_str()
+                .unwrap()
+                .contains("its signer is the active key aura1")),
+        "the steps say who signs it: {by_alice}"
+    );
+}
+
+#[scenario]
+async fn a_key_with_the_grant_of_the_buckets_identity_sends_the_update_in_its_msg_exec() {
+    let world = ExampleWorld::new();
+    let bob = substitute_public_key("bob").address();
+    world.aura.add_owned_identity("acme/bob", "acme", &bob);
+    let (update, exec) = update_and_exec();
+    // The key of `acme/bob`, the manager of its bucket, lets `alice` set the bucket's settings.
+    world.node.set_grant(
+        &bob,
+        &substitute_public_key("alice").address(),
+        &update,
+        None,
+    );
+    let changes = json!({
+        "bucket": "xs3://bobs.acme",
+        "identity": "acme/bob",
+        "primary": provider("provider-b"),
+    });
+
+    let planned = plan(&world, changes.clone(), "alice").await.unwrap();
+    // The node's simulation counts a `MsgExec` as two messages of its own gas model; the scenario
+    // gives each simulation the gas of the plan's bounds, the update's through `MsgExec` included
+    // (its measured pair counts the grant's cost).
+    let [deployments, lease_a, lease_b, declare, update_gas] =
+        bounds_of_two(Path::Direct, Path::Exec);
+    world.node.script_simulated_gas(vec![
+        100_000,
+        deployments,
+        lease_a,
+        lease_b,
+        declare,
+        update_gas,
+    ]);
+    let made = make(&world, changes, "alice").await.unwrap();
+
+    assert_eq!(
+        planned["bucket_update"],
+        json!({"signer": bob.to_string(), "via": "grant"})
+    );
+    assert_eq!(made["failure"], json!(null), "{made}");
+    assert_eq!(made["unfinished"], json!(null), "{made}");
+    assert_eq!(made["replicas"][0]["primary"], json!(true));
+    // The chain took it: the bucket's manager is `bob`, and the primary is set. The update is
+    // `alice`'s `MsgExec` of `bob`'s `MsgUpdateBucket`, and it needs no `MsgHostingExec`.
+    assert!(world.xs3.bucket(5).unwrap().primary.unwrap().dseq > 0);
+    assert_eq!(
+        simulations_with(&world, &update, &[update.clone(), exec.clone()]),
+        [[update, exec]]
+    );
+}
+
+#[scenario]
+async fn a_key_that_may_not_send_the_update_is_refused_before_anything_is_signed() {
+    let world = ExampleWorld::new();
+    let alice = substitute_public_key("alice").address();
+    let bob = substitute_public_key("bob").address();
+    world.aura.add_owned_identity("acme/bob", "acme", &bob);
+    let (update, _) = update_and_exec();
+    let by_bobs_identity = json!({
+        "bucket": "xs3://bobs.acme",
+        "identity": "acme/bob",
+        "primary": provider("provider-b"),
+    });
+    let refuse = |planned: korea_core::neutral::CallError, why: &str| {
+        assert_eq!(
+            planned.code, "bucket_update_not_allowed",
+            "{why}: {planned:?}"
+        );
+        planned
+    };
+
+    // The review's probe: `alice`, the organization's key, makes a bucket of `acme/xyz`, whose
+    // active key nobody here holds, and no grant says she may.
+    let xyz = json!({
+        "bucket": "xs3://xyzs.acme",
+        "identity": "acme/xyz",
+        "primary": provider("provider-b"),
+    });
+    let refused = refuse(
+        plan(&world, xyz.clone(), "alice").await.unwrap_err(),
+        "plan",
+    );
+    assert!(
+        refused.message.contains(&provider("xyz-active")) && refused.message.contains(&update),
+        "it says whose key and which grant: {refused:?}"
+    );
+    refuse(make(&world, xyz, "alice").await.unwrap_err(), "command");
+    nothing_was_sent(&world);
+
+    // The wrong grant: the manager's grant of another type.
+    world
+        .node
+        .set_grant(&bob, &alice, "/cosmos.bank.v1beta1.MsgSend", None);
+    refuse(
+        plan(&world, by_bobs_identity.clone(), "alice")
+            .await
+            .unwrap_err(),
+        "another type",
+    );
+    // A grant to `alice` of the update from a key that is not the manager is no grant.
+    world.node.set_grant(
+        &substitute_public_key("globex-active").address(),
+        &alice,
+        &update,
+        None,
+    );
+    refuse(
+        plan(&world, by_bobs_identity.clone(), "alice")
+            .await
+            .unwrap_err(),
+        "another granter",
+    );
+    // A grant that lapses by the time of the last block: the node drops it only after that time
+    // (its queue excludes it), and the plan, which sends in a later block, takes it as lapsed.
+    let now = world.node.block_time();
+    world.node.set_grant(
+        &bob,
+        &alice,
+        &update,
+        Some(UnixTime {
+            seconds: now.seconds + 5,
+            nanoseconds: 0,
+        }),
+    );
+    plan(&world, by_bobs_identity.clone(), "alice")
+        .await
+        .unwrap();
+    world.node.commit_block_at(UnixTime {
+        seconds: now.seconds + 5,
+        nanoseconds: 0,
+    });
+    refuse(
+        plan(&world, by_bobs_identity, "alice").await.unwrap_err(),
+        "expired",
+    );
+    // A delegated key whose scope does not list the update.
+    refuse(
+        plan(&world, json!({}), ExampleWorld::DELEGATED_KEY)
+            .await
+            .unwrap_err(),
+        "a scope without the update",
+    );
+    nothing_was_sent(&world);
+}
+
+/// A world with a delegated key `pulumi` for `acme`, whose scope is `MsgHostingExec` and, when
+/// `scope_has_update`, `MsgUpdateBucket`: the X-29 path of XS-41 (Pulumi, CI). The active key
+/// `alice` grants it `MsgHostingExec` (for what `mb` runs) and the allowance of fees, and
+/// `MsgUpdateBucket` when `update_grant`.
+fn world_of_pulumi(scope_has_update: bool, update_grant: bool) -> ExampleWorld {
+    use x_core::Delegation;
+    use x_ports_substitute::signer::SubstituteSigner;
+
+    let mut world = ExampleWorld::without_buckets();
+    let inner: Vec<String> = inner_types()
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|each| each.as_str().unwrap().to_owned())
+        .collect();
+    let mut messages = vec!["/aura.identity.v1.MsgHostingExec".to_owned()];
+    if scope_has_update {
+        messages.push(update_and_exec().0);
+    }
+    world.signer = Rc::new(SubstituteSigner::with_keys(&["alice", "bob"]).delegating(
+        "pulumi",
+        Delegation {
+            identity: "acme".to_owned(),
+            messages,
+            hosting_exec_messages: inner.clone(),
+        },
+    ));
+    let alice = substitute_public_key("alice").address();
+    let pulumi = substitute_public_key("pulumi").address();
+    world
+        .node
+        .set_hosting_exec_grant(&alice, &pulumi, &inner, None);
+    if update_grant {
+        world
+            .node
+            .set_grant(&alice, &pulumi, &update_and_exec().0, None);
+    }
+    world.node.set_allowance(
+        &alice,
+        &pulumi,
+        &[],
+        None,
+        &[x_ports::chain::grants::exec_type_url()],
+    );
+
+    world
+}
+
+#[scenario]
+async fn a_delegated_key_with_the_hosting_and_the_update_grants_makes_the_bucket_and_sets_the_primary()
+ {
+    let changes = json!({"max_price": "10uact"});
+    let [deployments, lease_a, lease_b, declare, update] = bounds_of_two(Path::Exec, Path::Exec);
+    let bounds = [100_000, deployments, lease_a, lease_b, declare, update];
+
+    // The plan: the update is sent under the grant, and every hosted step and the update ask the
+    // exec bound (the port wraps a delegated key's transaction in a `MsgExec`).
+    let world = world_of_pulumi(true, true);
+    let planned = plan(&world, changes.clone(), "pulumi").await.unwrap();
+    assert_eq!(planned["hosting"]["grant"], json!("present"));
+    assert_eq!(planned["bucket_update"]["via"], json!("grant"));
+    assert_eq!(
+        planned["bucket_update"]["signer"],
+        json!(substitute_public_key("alice").address().to_string())
+    );
+    assert_eq!(
+        without_the_create(plan_gas(&planned)),
+        asked_by_paths(Path::Exec, Path::Exec)
+    );
+
+    // The command completes when each simulation uses exactly the exec bound of its step, and both
+    // replicas vote.
+    let world = world_of_pulumi(true, true);
+    world.node.script_simulated_gas(bounds.to_vec());
+    let made = make(&world, changes.clone(), "pulumi").await.unwrap();
+    assert_eq!(made["failure"], json!(null), "{made}");
+    assert_eq!(made["unfinished"], json!(null), "{made}");
+    assert_eq!(made["replicas"].as_array().unwrap().len(), 2, "{made}");
+    for replica in made["replicas"].as_array().unwrap() {
+        assert_eq!(replica["replica_state"], json!("voting"), "{made}");
+    }
+    assert_eq!(made["replicas"][0]["primary"], json!(true), "{made}");
+    assert!(world.xs3.bucket(1).unwrap().primary.unwrap().dseq > 0);
+
+    // One above the exec bound of any step is refused, so none of the bounds is looser.
+    for (step, what) in [
+        (1, "creating the deployments"),
+        (2, "a lease"),
+        (3, "a lease"),
+        (4, "declaring the replicas"),
+        (5, "setting the primary of the bucket"),
+    ] {
+        let world = world_of_pulumi(true, true);
+        let mut gas = bounds[..=step].to_vec();
+        gas[step] += 1;
+        world.node.script_simulated_gas(gas);
+        let made = make(&world, changes.clone(), "pulumi").await.unwrap();
+        assert_eq!(
+            made["failure"]["code"],
+            json!("replicas_gas_over_expected"),
+            "{what}: {made}"
+        );
+    }
+}
+
+#[scenario]
+async fn a_delegated_key_that_may_not_send_the_update_is_refused_with_the_hint_of_its_cause() {
+    let manager = provider("alice");
+    let pulumi = provider("pulumi");
+    let url = update_and_exec().0;
+    let bobs = |world: &ExampleWorld| {
+        let bob = substitute_public_key("bob").address();
+        world.aura.add_owned_identity("acme/bob", "acme", &bob);
+
+        json!({
+            "bucket": "xs3://bobs.acme",
+            "identity": "acme/bob",
+            "primary": provider("provider-b"),
+        })
+    };
+
+    // It acts for `acme`, whose active key is `alice`; the bucket's identity is `acme/bob`.
+    let world = world_of_pulumi(true, true);
+    let changes = bobs(&world);
+    let bob = provider("bob");
+    for refused in [
+        plan(&world, changes.clone(), "pulumi").await.unwrap_err(),
+        make(&world, changes, "pulumi").await.unwrap_err(),
+    ] {
+        assert_eq!(refused.code, "bucket_update_not_allowed", "{refused:?}");
+        for part in [
+            format!("is a delegated key that acts for {manager}, not for {bob}"),
+            format!("act with {bob}, or with a delegated key that acts for it"),
+            "nothing was signed".to_owned(),
+        ] {
+            assert!(refused.message.contains(&part), "{part}: {refused:?}");
+        }
+        assert!(!refused.message.contains("have "), "{refused:?}");
+    }
+    nothing_was_sent(&world);
+
+    // Its scope does not list the update.
+    let world = world_of_pulumi(false, true);
+    for refused in [
+        plan(&world, json!({}), "pulumi").await.unwrap_err(),
+        make(&world, json!({}), "pulumi").await.unwrap_err(),
+    ] {
+        assert_eq!(refused.code, "bucket_update_not_allowed", "{refused:?}");
+        for part in [
+            format!("is a delegated key whose scope does not list {url}"),
+            format!(
+                "the scope of a delegated key is fixed when the key is made, so make a new \
+                 delegated key whose scope lists {url}"
+            ),
+            "nothing was signed".to_owned(),
+        ] {
+            assert!(refused.message.contains(&part), "{part}: {refused:?}");
+        }
+        assert!(!refused.message.contains("have "), "{refused:?}");
+        assert!(!refused.message.contains("act with"), "{refused:?}");
+    }
+    nothing_was_sent(&world);
+
+    // It holds no grant of the update from the active key.
+    let world = world_of_pulumi(true, false);
+    for refused in [
+        plan(&world, json!({}), "pulumi").await.unwrap_err(),
+        make(&world, json!({}), "pulumi").await.unwrap_err(),
+    ] {
+        assert_eq!(refused.code, "bucket_update_not_allowed", "{refused:?}");
+        for part in [
+            format!(
+                "is a delegated key that holds no unexpired authz grant of {url} from {manager}"
+            ),
+            format!("have {manager} grant {pulumi} {url} with an authz grant"),
+            "nothing was signed".to_owned(),
+        ] {
+            assert!(refused.message.contains(&part), "{part}: {refused:?}");
+        }
+        assert!(!refused.message.contains("new delegated"), "{refused:?}");
+        assert!(!refused.message.contains("act with"), "{refused:?}");
+    }
+    nothing_was_sent(&world);
+}
+
+#[scenario]
+async fn an_owner_bucket_whose_replicas_are_made_waits_for_its_first_epoch_key() {
+    let world = ExampleWorld::without_buckets();
+
+    let made = make(
+        &world,
+        json!({"max_price": "10uact", "custody": "owner"}),
+        "alice",
+    )
+    .await
+    .unwrap();
+
+    // The bucket, its replicas and its primary are made; the bucket has no first epoch key from
+    // the vault yet and refuses writes (XS-56), and nothing but the step of the first rotation,
+    // not built yet, completes that, so repeating the command does not.
+    assert_eq!(made["failure"], json!(null), "{made}");
+    assert_eq!(made["unfinished"]["code"], json!("bucket_key_missing"));
+    assert_eq!(made["unfinished"]["completed_by"], json!("nothing"));
+    let description = made["unfinished"]["description"].as_str().unwrap();
+    assert!(
+        description.contains("first epoch key") && description.contains("XS-56"),
+        "{description}"
+    );
+    assert_eq!(made["replicas"][0]["replica_state"], json!("voting"));
+    assert_eq!(made["replicas"][0]["primary"], json!(true));
+    // The plan keeps the rotation as the step that is not built yet.
+    let planned = plan(
+        &ExampleWorld::without_buckets(),
+        json!({"custody": "owner"}),
+        "alice",
+    )
+    .await
+    .unwrap();
+    assert!(
+        planned["plan"]["steps"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|step| step
+                .as_str()
+                .unwrap()
+                .starts_with("NOT YET, a later step: finish with the first rotation")),
+        "{planned}"
+    );
+}
+
+#[scenario]
+async fn a_platform_bucket_whose_replicas_are_made_is_whole() {
+    let world = ExampleWorld::without_buckets();
+
+    let made = make(
+        &world,
+        json!({"max_price": "10uact", "custody": "platform"}),
+        "alice",
+    )
+    .await
+    .unwrap();
+
+    assert_eq!(made["unfinished"], json!(null), "{made}");
+}
+
+#[scenario]
+async fn what_is_unfinished_before_the_key_comes_before_the_missing_key_of_an_owner_bucket() {
+    let owner = |extra: Value| {
+        let mut changes = json!({"max_price": "10uact", "custody": "owner"});
+        for (field, value) in extra.as_object().unwrap() {
+            changes[field] = value.clone();
+        }
+        changes
+    };
+
+    // A replica that does not vote.
+    let world = ExampleWorld::without_buckets();
+    world
+        .xs3
+        .script_confirmation(&substitute_public_key("provider-c").address(), None);
+    let made = make(&world, owner(json!({})), "alice").await.unwrap();
+    assert_eq!(made["unfinished"]["code"], json!("replicas_not_voting"));
+
+    // A provider that does not bid.
+    let world = ExampleWorld::without_buckets();
+    bids_of(&world, "provider-a", 9, None);
+    let made = make(&world, owner(json!({})), "alice").await.unwrap();
+    assert_eq!(made["unfinished"]["code"], json!("replica_bid_missing"));
+
+    // A step that fails.
+    let world = ExampleWorld::without_buckets();
+    let [deployments, lease_a, lease_b, declare, _] = bounds_of_two(Path::Direct, Path::Direct);
+    world
+        .node
+        .script_simulated_gas(vec![100_000, deployments, lease_a, lease_b, declare + 1]);
+    let made = make(&world, owner(json!({})), "alice").await.unwrap();
+    assert_eq!(
+        made["unfinished"]["code"],
+        json!("replica_steps_interrupted")
+    );
+}
+
+#[scenario]
+async fn declarations_with_an_unknown_outcome_leave_the_replicas_unknown_not_undeclared() {
+    let world = ExampleWorld::without_buckets();
+    let market = world.market.clone();
+    // From the block that took the second lease, the next transaction, the declarations, is
+    // hidden from every look for it.
+    hide_transactions_when(&world, move || {
+        market
+            .deployments()
+            .iter()
+            .filter(|held| {
+                market.bids_on(held.dseq).iter().any(|bid| {
+                    bid.state == aura_chain_sdk::aura::market::v1beta5::bid::State::Active as i32
+                })
+            })
+            .count()
+            == 2
+    });
+
+    let made = make(&world, json!({"max_price": "10uact"}), "alice")
+        .await
+        .expect("an answer");
+
+    assert_eq!(
+        made["unfinished"]["code"],
+        json!("replica_steps_interrupted"),
+        "{made}"
+    );
+    assert_eq!(made["failure"]["code"], json!("tx_not_included"), "{made}");
+    assert!(names_a_transaction_hash(
+        made["failure"]["message"].as_str().unwrap()
+    ));
+    // The declarations may be on the chain: neither `learning` nor `null`.
+    assert_eq!(made["replicas"][0]["replica_state"], json!("unknown"));
+    assert_eq!(made["replicas"][1]["replica_state"], json!("unknown"));
+    assert_eq!(made["replicas"][0]["primary"], json!(false));
+}
+
+#[scenario]
+async fn an_update_with_an_unknown_outcome_leaves_the_replicas_unknown_too() {
+    let world = ExampleWorld::without_buckets();
+    let seen = world.node.clone();
+    let module = x_core::Address::parse(x_ports_substitute::xs3::MODULE_ACCOUNT).unwrap();
+    // From the block that took the declarations, the next transaction, the update, is hidden.
+    hide_transactions_when(&world, move || seen.account(&module).is_some());
+
+    let made = make(&world, json!({"max_price": "10uact"}), "alice")
+        .await
+        .expect("an answer");
+
+    assert_eq!(
+        made["unfinished"]["code"],
+        json!("replica_steps_interrupted"),
+        "{made}"
+    );
+    assert_eq!(made["failure"]["code"], json!("tx_not_included"), "{made}");
+    assert_eq!(made["replicas"][0]["replica_state"], json!("unknown"));
+    assert_eq!(made["replicas"][1]["replica_state"], json!("unknown"));
+    assert_eq!(made["replicas"][0]["primary"], json!(false));
+}
+
+#[scenario]
+async fn the_update_keeps_every_setting_the_chain_holds_when_it_is_sent() {
+    use aura_chain_sdk::aura::xs3::v1::{ExpiryRule, Retention};
+
+    let world = ExampleWorld::without_buckets();
+    let (xs3, node) = (world.xs3.clone(), world.node.clone());
+    let module = x_core::Address::parse(x_ports_substitute::xs3::MODULE_ACCOUNT).unwrap();
+    // A manager changes the settings between the create and the update: right after the block
+    // that took the declarations.
+    let scripted = Cell::new(false);
+    world.node.on_end_block(move |_height, _bank| {
+        // Once: the update's own block must not put the settings back.
+        if node.account(&module).is_some() && !scripted.replace(true) {
+            xs3.script_settings(1, |bucket| {
+                bucket.retention = Some(Retention {
+                    noncurrent_versions: 3,
+                    noncurrent_days: 30,
+                });
+                bucket.append_only_prefixes = vec!["logs/".to_owned()];
+                bucket.expiry = vec![ExpiryRule {
+                    prefix: "tmp/".to_owned(),
+                    days: 9,
+                }];
+                bucket.notification_prefixes = vec!["events/".to_owned()];
+            });
+        }
+    });
+
+    let made = make(
+        &world,
+        json!({"max_price": "10uact", "min_copies": 2}),
+        "alice",
+    )
+    .await
+    .unwrap();
+
+    assert_eq!(made["failure"], json!(null), "{made}");
+    let held = world.xs3.bucket(1).unwrap();
+    assert_eq!(
+        held.retention,
+        Some(Retention {
+            noncurrent_versions: 3,
+            noncurrent_days: 30,
+        })
+    );
+    assert_eq!(held.append_only_prefixes, ["logs/"]);
+    assert_eq!(
+        held.expiry,
+        [ExpiryRule {
+            prefix: "tmp/".to_owned(),
+            days: 9,
+        }]
+    );
+    assert_eq!(held.notification_prefixes, ["events/"]);
+    assert_eq!(held.min_copies, 2);
+    assert!(held.primary.unwrap().dseq > 0, "and the primary is set");
+}
+
+// Step 13b, gas by path: the bound of each transaction follows how it reaches the chain.
+
+/// The gas a plan asks for a transaction that uses `used` at the localnet's adjustment of 1.5.
+fn asked(used: u64) -> u64 {
+    (used * 3).div_ceil(2)
+}
+
+/// The gas of the plan's transactions of `what` (the first one of each kind), by kind.
+fn plan_gas(planned: &Value) -> Vec<(String, u64)> {
+    let mut seen = Vec::new();
+    for each in planned["transactions"].as_array().unwrap() {
+        let what = each["what"].as_str().unwrap().to_owned();
+        if !seen.iter().any(|(kind, _)| *kind == what) {
+            seen.push((what, gas_of(each)));
+        }
+    }
+
+    seen
+}
+
+/// The gas each step of a default request of two replicas asks, as the plan's bounds say, with the
+/// create left out: the plan simulates it.
+fn asked_by_paths(hosted: Path, updated: Path) -> Vec<(String, u64)> {
+    [
+        ("create_deployments", Step::CreateDeployments, hosted),
+        ("close_deployment", Step::CloseDeployment, hosted),
+        ("create_lease", Step::CreateLease, hosted),
+        ("declare_replicas", Step::DeclareReplicas, hosted),
+        ("update_bucket", Step::UpdateBucket, updated),
+    ]
+    .into_iter()
+    .map(|(kind, step, path)| (kind.to_owned(), asked(step.expected_gas(path, 2, 20))))
+    .collect()
+}
+
+fn without_the_create(mut gas: Vec<(String, u64)>) -> Vec<(String, u64)> {
+    gas.retain(|(kind, _)| kind != "create" && kind != "swap");
+
+    gas
+}
+
+#[scenario]
+async fn the_plan_of_the_active_key_shows_the_direct_bound_of_every_step() {
+    let world = ExampleWorld::new();
+
+    let planned = plan(&world, json!({}), "alice").await.unwrap();
+
+    assert_eq!(
+        without_the_create(plan_gas(&planned)),
+        asked_by_paths(Path::Direct, Path::Direct)
+    );
+    // The adopted numbers, by their words: two replicas, direct.
+    let gas = plan_gas(&planned);
+    assert_eq!(
+        gas[1],
+        (
+            "create_deployments".to_owned(),
+            asked(100_000 + 2 * 165_000)
+        )
+    );
+    assert_eq!(
+        gas[5],
+        ("update_bucket".to_owned(), asked(123_000 + 2 * 1_125))
+    );
+}
+
+#[scenario]
+async fn the_plan_of_a_grantee_shows_the_exec_bound_of_the_hosted_steps_and_the_direct_one_of_its_own_update()
+ {
+    // `bob` holds the hosting grant of `acme` (his `MsgHostingExec` goes inside his `MsgExec`) and
+    // is the active key of `acme/bob`, whose bucket he updates directly.
+    let world = ExampleWorld::new();
+    let (bob, request) = bob_of_acme(&world);
+    world.node.set_grant(
+        &substitute_public_key("alice").address(),
+        &bob,
+        &x_ports::chain::grants::hosting_exec_type_url(),
+        None,
+    );
+
+    let planned = plan(&world, request, "bob").await.unwrap();
+
+    assert_eq!(planned["hosting"]["grant"], json!("present"));
+    assert_eq!(planned["bucket_update"]["via"], json!("direct"));
+    assert_eq!(
+        without_the_create(plan_gas(&planned)),
+        asked_by_paths(Path::Exec, Path::Direct)
+    );
+    // The adopted numbers, by their words: two replicas, the hosted steps through `MsgExec`.
+    let gas = plan_gas(&planned);
+    assert_eq!(
+        gas[1],
+        (
+            "create_deployments".to_owned(),
+            asked(206_000 + 2 * 190_000)
+        )
+    );
+    assert_eq!(
+        gas[5],
+        ("update_bucket".to_owned(), asked(123_000 + 2 * 1_125))
+    );
+}
+
+#[scenario]
+async fn the_plan_of_the_active_key_with_the_update_grant_shows_the_direct_hosted_and_the_exec_update()
+ {
+    // `alice` signs the hosting transactions herself and sends the update of a bucket of
+    // `acme/bob` inside her `MsgExec`, under the grant of `bob`'s key.
+    let world = ExampleWorld::new();
+    let (bob, request) = bob_of_acme(&world);
+    world.node.set_grant(
+        &bob,
+        &substitute_public_key("alice").address(),
+        &update_and_exec().0,
+        None,
+    );
+
+    let planned = plan(&world, request, "alice").await.unwrap();
+
+    assert_eq!(planned["bucket_update"]["via"], json!("grant"));
+    assert_eq!(
+        without_the_create(plan_gas(&planned)),
+        asked_by_paths(Path::Direct, Path::Exec)
+    );
+    // The adopted numbers, by their words: the update through `MsgExec`.
+    let gas = plan_gas(&planned);
+    assert_eq!(
+        gas[1],
+        (
+            "create_deployments".to_owned(),
+            asked(100_000 + 2 * 165_000)
+        )
+    );
+    assert_eq!(
+        gas[5],
+        ("update_bucket".to_owned(), asked(148_000 + 2 * 1_125))
+    );
+}
+
+#[scenario]
+async fn the_create_the_plan_assumes_follows_its_path_the_grantees_exec_and_the_swap_keys_direct() {
+    // The plan of a grantee whose grant is not there yet assumes the create's gas (it cannot
+    // simulate it): the exec bound. The active key's create after a swap is the direct one.
+    let world = ExampleWorld::new();
+    let (bob, request) = bob_of_acme(&world);
+    let missing = plan(&world, request.clone(), "bob").await.unwrap();
+    world.node.set_grant(
+        &substitute_public_key("alice").address(),
+        &bob,
+        &x_ports::chain::grants::hosting_exec_type_url(),
+        None,
+    );
+    let present = plan(&world, request, "bob").await.unwrap();
+
+    let create = |planned: &Value| gas_of(&planned["transactions"][0]);
+    assert_eq!(create(&missing), asked(247_000));
+    assert_ne!(
+        create(&present),
+        create(&missing),
+        "the grant makes it a simulation"
+    );
+
+    let world = ExampleWorld::new();
+    deposit_in_act(&world, 20_000_000, 100_000_000, 0);
+    let swapped = plan(&world, json!({}), "alice").await.unwrap();
+    assert_eq!(gas_of(&swapped["transactions"][1]), asked(170_000));
+}
+
+#[scenario]
+async fn a_simulation_above_the_bound_of_its_path_is_refused_and_one_below_it_passes() {
+    // A deployments batch of the grantee that simulates between the direct and the exec bound
+    // passes, since its path is exec; one above the exec bound is refused. The same simulation
+    // refused for the active key, whose path is direct.
+    let direct = Step::CreateDeployments.expected_gas(Path::Direct, 2, 20);
+    let exec = Step::CreateDeployments.expected_gas(Path::Exec, 2, 20);
+    assert!(direct + 1 < exec);
+    let grantee = |world: &ExampleWorld| {
+        let (bob, request) = bob_of_acme(world);
+        world.node.set_grant(
+            &substitute_public_key("alice").address(),
+            &bob,
+            &x_ports::chain::grants::hosting_exec_type_url(),
+            None,
+        );
+
+        request
+    };
+
+    for (gas, by_bob, refused) in [
+        (direct + 1, false, true),
+        (direct + 1, true, false),
+        (exec, true, false),
+        (exec + 1, true, true),
+    ] {
+        let world = ExampleWorld::new();
+        let (key, request) = if by_bob {
+            ("bob", grantee(&world))
+        } else {
+            ("alice", json!({}))
+        };
+        // The create is simulated by the plan, then the deployments by the command.
+        world.node.script_simulated_gas(vec![100_000, gas]);
+
+        let made = make(&world, request, key).await.unwrap();
+
+        assert_eq!(
+            made["failure"]["code"] == json!("replicas_gas_over_expected"),
+            refused,
+            "{key} at {gas}: {made}"
+        );
+        if refused {
+            let bound = if by_bob { exec } else { direct };
+            let message = made["failure"]["message"].as_str().unwrap();
+            assert!(
+                message.contains(&format!("the {bound} the plan assumed")),
+                "{message}"
+            );
+        }
+    }
 }

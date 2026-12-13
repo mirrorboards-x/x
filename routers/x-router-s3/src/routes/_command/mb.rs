@@ -5,7 +5,7 @@ use aura_chain_sdk::aura::deployment::v1::DeploymentId;
 use aura_chain_sdk::aura::deployment::v1beta4::MsgCloseDeployment;
 use aura_chain_sdk::aura::identity::v1::Identity;
 use aura_chain_sdk::aura::market::v1beta5::{Bid, MsgCreateLease};
-use aura_chain_sdk::aura::xs3::v1::MsgCreateBucketResponse;
+use aura_chain_sdk::aura::xs3::v1::{LeaseId, MsgCreateBucketResponse, MsgUpdateBucket};
 use aura_chain_sdk::cosmos::base::v1beta1::Coin as ChainCoin;
 use korea_core::neutral::{
     CompletedBy, OperationError, OperationRequest, PlanDigest, Refused, Unfinished, UnfinishedCode,
@@ -23,14 +23,15 @@ use x_ports::chain::provider::{attributes, is_xs3};
 use x_ports::chain::xs3::{BUCKET_NAME_TAKEN, BucketRecord, ERRORS, bucket};
 use x_ports::chain::{ChainError, ChainRead, Submitted, TxMessage};
 
-use crate::bucket::{Bucket, BucketState, Custody, coin_of, identity_of};
+use crate::bucket::{Bucket, BucketState, Custody, ReplicaState, coin_of, identity_of};
+use crate::gas::Step;
 use crate::hosting::GrantState;
 use crate::placement::Placement;
 use crate::ports::S3Ports;
 use crate::price::MaxPrice;
-use crate::replica::{Step, Wanted, candidates, creation, dseq};
+use crate::replica::{Wanted, candidates, creation, declaration, dseq, lease_of};
 use crate::routes::_query::mb::{
-    CREATE_GAS_EXPECTED, Planned, ReplicaEstimates, Response as Plan, akt_coin, planned, quote,
+    Planned, ReplicaEstimates, Response as Plan, akt_coin, planned, quote,
 };
 use crate::swap::ACT;
 
@@ -258,6 +259,22 @@ pub enum Error {
         balance: String,
     },
 
+    /// The acting key may not send the `MsgUpdateBucket` that sets the primary: the keeper takes
+    /// its signer as the active key of the bucket's identity (XS-41), and inside a `MsgExec` that
+    /// is the granter. x refuses it before it signs anything, so no swap, bucket or deployment is
+    /// left behind.
+    #[refusal(
+        forbidden,
+        code = "bucket_update_not_allowed",
+        message = "the primary of a bucket of the identity {identity} is set by a MsgUpdateBucket that its active key {manager} signs, and the acting key {key} {reason}; nothing was signed"
+    )]
+    BucketUpdateNotAllowed {
+        identity: String,
+        manager: String,
+        key: String,
+        reason: String,
+    },
+
     /// The oracle's price of AKT cannot be used (the feed is not healthy, or no swap of AKT gives
     /// the ACT the account lacks), so the swap cannot be sized.
     #[refusal(conflict, code = "swap_price_unavailable", message = "{reason}")]
@@ -398,25 +415,31 @@ pub enum Error {
     SwapFellShort { held: String, needed: String },
 }
 
-/// The command made the bucket and the deployments and leases of its replicas, and not the
-/// replicas: those are declared by the step after this one, and no repetition of this command
-/// makes them, for the name is taken.
-const BUCKET_WITHOUT_REPLICAS: UnfinishedCode = UnfinishedCode {
-    code: "bucket_without_replicas",
-    description: "The bucket exists on the chain with a lease for each replica, and the replicas are not declared and its primary is not set yet.",
-};
-
 /// A replica got no usable bid in time, and its deployment was closed.
 const REPLICA_BID_MISSING: UnfinishedCode = UnfinishedCode {
     code: "replica_bid_missing",
-    description: "The bucket exists on the chain, and a replica got no usable bid in time: its deployment was closed and its deposit returned; the replicas are not declared and its primary is not set yet.",
+    description: "The bucket exists on the chain, and a replica got no usable bid in time: its deployment was closed and its deposit returned, and the replicas are not declared and its primary is not set yet.",
 };
 
 /// A step of the replicas failed after the bucket was made, or the result of the create could not
 /// be read, so no step began: what the chain holds stays.
 const REPLICA_STEPS_INTERRUPTED: UnfinishedCode = UnfinishedCode {
     code: "replica_steps_interrupted",
-    description: "The bucket exists on the chain, and a step of its replicas failed or never began (the cause is in `failure`): the deployments and leases listed are on the chain and stay, a deployment whose lease is missing waits with its deposit in escrow, and the replicas are not declared and its primary is not set yet.",
+    description: "The bucket exists on the chain, and a step of its replicas failed or never began (the cause is in `failure`): what the chain holds stays, a deployment whose lease is missing waits with its deposit in escrow, and the steps after the one that failed are not done.",
+};
+
+/// The replicas are declared and the primary is set, and a provider's server has not confirmed one
+/// within the wait.
+const REPLICAS_NOT_VOTING: UnfinishedCode = UnfinishedCode {
+    code: "replicas_not_voting",
+    description: "The replicas are declared on the chain and the primary is set, and at least one replica has not voted within the wait (`replicas` names those still learning).",
+};
+
+/// The replicas of a bucket of custody `owner` are made, and the bucket has no epoch key yet: the
+/// vault's first rotation, which wraps the first key for the recipients, is a later step (XS-56).
+const BUCKET_KEY_MISSING: UnfinishedCode = UnfinishedCode {
+    code: "bucket_key_missing",
+    description: "The bucket, its replicas and its primary are made, and the bucket has no first epoch key from the vault yet, so it refuses writes (XS-56): the first rotation from the vault, a step `x` does not make yet, gives it.",
 };
 
 /// A replica that got no bid, and why: its deployment is closed and its deposit is back.
@@ -441,6 +464,33 @@ pub enum DeploymentState {
     Unknown,
 }
 
+/// What `x` knows of the replica declared at a lease.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, ToSchema)]
+#[schema(as = S3MbReplicaState)]
+#[serde(rename_all = "snake_case")]
+pub enum DeclaredState {
+    /// The chain holds the replica, learning the bucket.
+    Learning,
+    /// The chain holds the replica, and it votes.
+    Voting,
+    /// The chain holds the replica, and it left the bucket.
+    Retained,
+    /// The transaction that declared the replica, or the one that set the primary, ended with an
+    /// outcome `x` does not know, so what the chain holds of the replica is not known: it may be
+    /// declared, and its state is not read.
+    Unknown,
+}
+
+impl From<ReplicaState> for DeclaredState {
+    fn from(state: ReplicaState) -> Self {
+        match state {
+            ReplicaState::Learning => Self::Learning,
+            ReplicaState::Voting => Self::Voting,
+            ReplicaState::Retained => Self::Retained,
+        }
+    }
+}
+
 /// The deployment of a replica, and the lease that took a bid for it.
 #[derive(Debug, Serialize, ToSchema)]
 #[schema(as = S3MbReplica)]
@@ -450,6 +500,13 @@ pub struct MadeReplica {
     pub state: DeploymentState,
     /// The provider whose bid it leased; `null` when no lease was made.
     pub provider: Option<String>,
+    /// What the chain holds of the replica declared at the lease: `learning` until the provider's
+    /// server confirms it, then `voting`; `unknown` when the transaction that declared it, or the
+    /// one that set the primary, has an outcome `x` does not know; `null` when it is not declared.
+    pub replica_state: Option<DeclaredState>,
+    /// Whether the bucket's primary is the lease of this replica: set right after the
+    /// declarations, before the replicas vote.
+    pub primary: bool,
 }
 
 /// Why the answer is not whole once the bucket exists.
@@ -559,14 +616,15 @@ pub struct Response {
     /// answered for it cannot be read, or when its numbers cannot be shown; `failure` then says
     /// which.
     pub transaction: Option<Transaction>,
-    /// The replicas' deployments that are on the chain, the primary first, each with its state and
-    /// the provider of its lease.
+    /// The replicas' deployments that are on the chain, the primary first, each with its state,
+    /// the provider of its lease, the state of its replica and whether it is the bucket's primary.
     pub replicas: Vec<MadeReplica>,
     /// The replicas that got no usable bid in time and whose deployments `x` closed, each listed
     /// once its close went through. A replica whose close failed or is unknown is not listed: its
     /// deployment is in `replicas`, `open` or `unknown`, with no lease, and `failure` says why.
     pub missing_bids: Vec<MissingBid>,
-    /// The transactions of the replicas, in order: the deployments, the closes, the leases.
+    /// The transactions of the replicas, in order: the deployments, the closes, the leases, the
+    /// declarations and the update with the primary.
     pub replica_transactions: Vec<Transaction>,
     /// Why the answer is not whole, when the bucket exists and something failed after it. Only
     /// the first of these that failed is given: a step of the replicas, or the answer for the
@@ -574,7 +632,8 @@ pub struct Response {
     /// height or gas; or a result with no bucket identifier), so that no step began; the read of the bucket; the transaction's numbers
     /// that cannot be shown. `null` otherwise. What the chain holds is in the fields above.
     pub failure: Option<MadeFailure>,
-    /// Set while the command has made the bucket and not its replicas.
+    /// Set while the replicas are not all declared and voting and the primary is not set;
+    /// `null` when the command finished.
     pub unfinished: Option<Unfinished>,
 }
 
@@ -617,8 +676,19 @@ fn refusal_after(error: ChainError, address: &str, swapped: Option<&SwapDone>) -
 /// organization's active key (BU-30), and is waited for until the module settles it: at an epoch
 /// block, possibly many blocks later; a swap no check of the plan refused can still fall short,
 /// which is `swap_fell_short`. A swap the module cancels, a mint below its
-/// minimum for one, is `swap_cancelled`, and the coins are back. The command ends once the
-/// bucket exists, and says it has no replicas yet in `unfinished`.
+/// minimum for one, is `swap_cancelled`, and the coins are back.
+///
+/// Once the bucket exists the command makes its replicas, and whatever stops it is an answer, not
+/// an error: for each replica a deployment of the fixed group, named after its place; the bids,
+/// waited for at most `bid_wait`; a lease for each bid taken, and a close for a deployment that got
+/// none; then, when every replica has its lease, the declarations of all of them in one
+/// `MsgHostingExec`; the primary, set by a `MsgUpdateBucket` that the active key of the bucket's
+/// identity signs, itself or through its `authz` grant, since the keeper takes no other signer
+/// (it has no compare-and-set, so a manager's update that lands between the read of the bucket's
+/// settings and its send is overwritten); and the wait for the votes of the replicas, at most
+/// `vote_wait`. The answer's `unfinished` says what is left: a step that failed, a replica that
+/// got no bid, a replica that has not voted, and for custody `owner` the first epoch key from the
+/// vault, which a later step makes; none of them is completed yet by repeating the command.
 #[operation(summary = "Create a bucket of XS3", identity = "required")]
 pub async fn handler(
     context: &CallContext,
@@ -633,7 +703,6 @@ pub async fn handler(
         message,
         swap,
         swap_estimate,
-        create_estimate,
         create_assumed,
         quota_bytes,
         max_price,
@@ -745,18 +814,23 @@ pub async fn handler(
             .estimate(&signers, std::slice::from_ref(&create))
             .await
             .map_err(|error| refusal_after(error, &plan.address, swapped.as_ref()))?;
-        if simulated.gas_used() > CREATE_GAS_EXPECTED {
+        let expected = replica_estimates.bound(Step::CreateBucket);
+        if simulated.gas_used() > expected {
             return Err(Error::CreateGasOverExpected {
                 address: plan.address.clone(),
                 gas: simulated.gas_used(),
-                expected: CREATE_GAS_EXPECTED,
+                expected,
             }
             .into());
         }
     }
     let submitted = ports
         .chain
-        .submit(&signers, vec![create], &create_estimate)
+        .submit(
+            &signers,
+            vec![create],
+            replica_estimates.of(Step::CreateBucket),
+        )
         .await;
 
     // What fails after a create that a block took is part of the answer, not an error: the bucket
@@ -810,6 +884,7 @@ pub async fn handler(
             missing: Vec::new(),
             transactions: Vec::new(),
             failure: Some(MadeFailure::of(failure)),
+            votes_missing: false,
         },
     };
     // The bucket is read last, so that nothing it fails at can cost the replicas.
@@ -830,11 +905,22 @@ pub async fn handler(
         Ok(transaction) => (Some(transaction), None),
         Err(failure) => (None, Some(MadeFailure::of(failure))),
     };
+    // What is unfinished comes in the order the steps do: a step that failed, a bid that is
+    // missing, a replica that does not vote, and last the key an owner's bucket has not got
+    // from the vault yet (XS-56).
     let steps_failed = replicas.failure.is_some();
-    let unfinished = match (steps_failed, replicas.missing.is_empty()) {
-        (true, _) => REPLICA_STEPS_INTERRUPTED,
-        (false, false) => REPLICA_BID_MISSING,
-        (false, true) => BUCKET_WITHOUT_REPLICAS,
+    let key_missing = plan.custody == Custody::Owner;
+    let unfinished = match (
+        steps_failed,
+        replicas.missing.is_empty(),
+        replicas.votes_missing,
+        key_missing,
+    ) {
+        (true, _, _, _) => Some(REPLICA_STEPS_INTERRUPTED),
+        (false, false, _, _) => Some(REPLICA_BID_MISSING),
+        (false, true, true, _) => Some(REPLICAS_NOT_VOTING),
+        (false, true, false, true) => Some(BUCKET_KEY_MISSING),
+        (false, true, false, false) => None,
     };
 
     Ok(Response {
@@ -842,7 +928,7 @@ pub async fn handler(
         min_copies,
         swap: swapped,
         transaction,
-        unfinished: Some(unfinished.unfinished(CompletedBy::Nothing)),
+        unfinished: unfinished.map(|code| code.unfinished(CompletedBy::Nothing)),
         replicas: replicas.made,
         missing_bids: replicas.missing,
         replica_transactions: replicas.transactions,
@@ -924,6 +1010,8 @@ struct Replicas {
     missing: Vec<MissingBid>,
     transactions: Vec<Transaction>,
     failure: Option<MadeFailure>,
+    /// A declared replica had not voted when the wait ended.
+    votes_missing: bool,
 }
 
 /// What the steps have made so far: the command answers with it whatever stops them.
@@ -938,6 +1026,12 @@ struct Progress {
     /// The replicas whose deployments were closed, for want of a usable bid.
     missing: Vec<MissingBid>,
     transactions: Vec<Transaction>,
+    /// The state of the replica declared at each deployment's lease.
+    replica_states: BTreeMap<u64, DeclaredState>,
+    /// The primary's `MsgUpdateBucket` went through.
+    primary_set: bool,
+    /// A declared replica had not voted when the wait ended.
+    votes_missing: bool,
 }
 
 impl Progress {
@@ -956,6 +1050,8 @@ impl Progress {
                     dseq: DecimalString::from(*dseq),
                     state: *self.states.get(dseq)?,
                     provider: self.leases.get(dseq).cloned(),
+                    replica_state: self.replica_states.get(dseq).copied(),
+                    primary: self.primary_set && self.dseqs.first() == Some(dseq),
                 })
             })
             .collect();
@@ -965,6 +1061,7 @@ impl Progress {
             missing: self.missing,
             transactions: self.transactions,
             failure,
+            votes_missing: self.votes_missing,
         }
     }
 }
@@ -1008,10 +1105,14 @@ fn unknown_with_its_hash(error: ChainError) -> Failure {
 }
 
 impl Sending<'_> {
-    /// One `MsgHostingExec` of `inner`, simulated first: gas above what the plan assumed for the
+    /// One `MsgHostingExec` of `inner`.
+    async fn send_hosted(&self, step: Step, inner: &[TxMessage]) -> Result<Submitted, StepFailure> {
+        self.send(step, self.plan.hosting.exec(inner)).await
+    }
+
+    /// One transaction of one message, simulated first: gas above what the plan assumed for the
     /// step means the fee it showed does not cover it, and the key signs nothing more.
-    async fn send(&self, step: Step, inner: &[TxMessage]) -> Result<Submitted, StepFailure> {
-        let transaction = self.plan.hosting.exec(inner);
+    async fn send(&self, step: Step, transaction: TxMessage) -> Result<Submitted, StepFailure> {
         let simulated = self
             .reading
             .estimate(self.signers, std::slice::from_ref(&transaction))
@@ -1096,10 +1197,12 @@ impl Sending<'_> {
             progress.dseqs.clone_from(&dseqs);
             let creations: Vec<TxMessage> = dseqs
                 .iter()
-                .map(|dseq| {
+                .enumerate()
+                .map(|(place, dseq)| {
                     TxMessage::of(&creation(
                         owner,
                         *dseq,
+                        place,
                         self.bucket_id,
                         self.quota_bytes,
                         self.max_price,
@@ -1107,7 +1210,7 @@ impl Sending<'_> {
                     ))
                 })
                 .collect();
-            match self.send(Step::CreateDeployments, &creations).await {
+            match self.send_hosted(Step::CreateDeployments, &creations).await {
                 Ok(submitted) => {
                     progress.set_all(DeploymentState::Open);
                     progress.transactions.push(submitted.transaction()?);
@@ -1211,7 +1314,7 @@ impl Sending<'_> {
                     dseq,
                 }),
             });
-            match self.send(Step::CloseDeployment, &[close]).await {
+            match self.send_hosted(Step::CloseDeployment, &[close]).await {
                 Ok(submitted) => {
                     // Listed before the transaction's numbers are shown, which can fail: a close
                     // that shows `closed` is always in `missing_bids`.
@@ -1231,7 +1334,7 @@ impl Sending<'_> {
             let lease = TxMessage::of(&MsgCreateLease {
                 bid_id: bid.id.clone(),
             });
-            match self.send(Step::CreateLease, &[lease]).await {
+            match self.send_hosted(Step::CreateLease, &[lease]).await {
                 Ok(submitted) => {
                     if let Some(id) = &bid.id {
                         progress.leases.insert(*dseq, id.provider.clone());
@@ -1245,6 +1348,121 @@ impl Sending<'_> {
                     return Err(*failure.refused);
                 }
             }
+        }
+
+        // The replicas are declared once every one has its lease; with a deployment closed for
+        // want of a bid, a repetition of the command makes it a new one first.
+        if progress.missing.is_empty() {
+            self.declare_and_set_primary(progress, &taken).await?;
+        }
+
+        Ok(())
+    }
+
+    /// The declaration of every replica at its lease, the primary, and the wait for their votes,
+    /// each only when the one before it is done (X-48). The primary comes right after the
+    /// declarations, before the votes, so that the first leader is the primary; a replica that has
+    /// not voted when the wait ends is no failure: the answer says which.
+    async fn declare_and_set_primary(
+        &self,
+        progress: &mut Progress,
+        taken: &[(u64, Bid)],
+    ) -> Result<(), Refused<Error>> {
+        let leases: Vec<(u64, LeaseId)> = taken
+            .iter()
+            .filter_map(|(dseq, bid)| Some((*dseq, lease_of(bid.id.as_ref()?))))
+            .collect();
+        let declarations: Vec<TxMessage> = leases
+            .iter()
+            .map(|(_, lease)| {
+                TxMessage::of(&declaration(
+                    &self.plan.hosting.account,
+                    self.bucket_id,
+                    lease.clone(),
+                ))
+            })
+            .collect();
+        match self.send_hosted(Step::DeclareReplicas, &declarations).await {
+            Ok(submitted) => {
+                for (dseq, _) in &leases {
+                    progress
+                        .replica_states
+                        .insert(*dseq, DeclaredState::Learning);
+                }
+                progress.transactions.push(submitted.transaction()?);
+            }
+            Err(failure) => {
+                // A batch whose outcome is unknown may have declared them all.
+                if failure.outcome_unknown {
+                    for (dseq, _) in &leases {
+                        progress
+                            .replica_states
+                            .insert(*dseq, DeclaredState::Unknown);
+                    }
+                }
+                return Err(*failure.refused);
+            }
+        }
+
+        // `MsgUpdateBucket` replaces every setting of the bucket, so it carries the ones the
+        // chain holds now, and the primary is the lease of the first place. It has no
+        // compare-and-set: a manager's update that lands between this read and the send is
+        // overwritten, which is accepted (X-48). The keeper takes the primary as a replica
+        // LEARNING or VOTING in the mode SYNC, so it need not wait for the votes.
+        let held = bucket(self.reading, self.bucket_id)
+            .await
+            .map_err(Failure::from)?
+            .ok_or_else(|| {
+                NODE_ANSWER_UNREADABLE.failure("the chain has no bucket of the identifier it gave")
+            })?
+            .bucket;
+        let primary = leases.first().map(|(_, lease)| lease.clone());
+        let update = MsgUpdateBucket {
+            signer: self.plan.bucket_update.signer.clone(),
+            bucket_id: self.bucket_id,
+            retention: held.retention,
+            min_copies: held.min_copies,
+            append_only_prefixes: held.append_only_prefixes,
+            expiry: held.expiry,
+            notification_prefixes: held.notification_prefixes,
+            primary,
+        };
+        let message = self.plan.bucket_update.message(&update);
+        match self.send(Step::UpdateBucket, message).await {
+            Ok(submitted) => {
+                progress.primary_set = true;
+                progress.transactions.push(submitted.transaction()?);
+            }
+            Err(failure) => {
+                // The votes are not read after an update of unknown outcome: what the replicas
+                // hold now is not known.
+                if failure.outcome_unknown {
+                    for (dseq, _) in &leases {
+                        progress
+                            .replica_states
+                            .insert(*dseq, DeclaredState::Unknown);
+                    }
+                }
+                return Err(*failure.refused);
+            }
+        }
+
+        let wanted: Vec<LeaseId> = leases.iter().map(|(_, lease)| lease.clone()).collect();
+        let seen = self.reading.wait_for_votes(self.bucket_id, &wanted).await?;
+        for (dseq, lease) in &leases {
+            let found = seen
+                .iter()
+                .find(|replica| replica.lease.as_ref() == Some(lease));
+            if let Some(state) = found.and_then(|replica| ReplicaState::of_chain(replica.state)) {
+                progress.replica_states.insert(*dseq, state.into());
+            }
+        }
+        if progress
+            .replica_states
+            .values()
+            .any(|state| *state != DeclaredState::Voting)
+        {
+            progress.votes_missing = true;
         }
 
         Ok(())

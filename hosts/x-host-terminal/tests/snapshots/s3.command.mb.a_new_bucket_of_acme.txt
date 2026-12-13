@@ -1,6 +1,6 @@
 bucket: id: 5, ref: bxodtd5jfng656gua6yn6pmax, address: logs.acme, identity: acme, custody: owner, require_tee: true, state: new, stale: false
 min_copies: 1
-unfinished: code: bucket_without_replicas, description: The bucket exists on the chain with a lease for each replica, and the replicas are not declared and its primary is not set yet., completed_by: nothing
+unfinished: code: bucket_key_missing, description: The bucket, its replicas and its primary are made, and the bucket has no first epoch key from the vault yet, so it refuses writes (XS-56): the first rotation from the vault, a step `x` does not make yet, gives it., completed_by: nothing
 
 transaction:
   hash: 773CA085851C6E33F6C08BC5F4338DCF345039496B4329F9316BC35AD52A92E2
@@ -10,23 +10,33 @@ transaction:
   fee: denom: uakt, amount: 3750
 
 replicas:
-  DSEQ    STATE  PROVIDER
-  307456  open   aura16vspmhcncw8gqnm7kl9xxve6fezwkpc30g509m
-  307457  open   aura1xaxs2wfap95472x0g7n6ssj00tj8nkh7y2tds3
+  DSEQ    STATE  PROVIDER                                     REPLICA_STATE  PRIMARY
+  307456  open   aura16vspmhcncw8gqnm7kl9xxve6fezwkpc30g509m  voting         true
+  307457  open   aura1xaxs2wfap95472x0g7n6ssj00tj8nkh7y2tds3  voting         false
 
 replica_transactions:
-  - hash: 2A6C4183DCA490538FAE616AF9ED7B3ACA04E25671FA132917BFF831D6AFB1E1
+  - hash: 77886EE66DEBACD34274C21612015D2C0919EBDD9E9256B34AC9E98D2F1AAEC9
     height: 1202
-    gas_wanted: 639000
+    gas_wanted: 645000
     gas_used: 100000
-    fee: denom: uakt, amount: 15975
-  - hash: 16AA6EF09CC8C63AA156BDBFF6054BDDD2022FB3C6A6E9FB0D8549DC5D2411D1
+    fee: denom: uakt, amount: 16125
+  - hash: E48D54F1CC8F5A1937873C7C630EC57524DC28F4F3E4BE12DCD3565DDA3FB06E
     height: 1204
-    gas_wanted: 3575850
+    gas_wanted: 3782850
     gas_used: 100000
-    fee: denom: uakt, amount: 89397
-  - hash: E0E12325154FE97CDEA4AB9FA2D683B69905BBFE15EB039E973A4BB5E6147728
+    fee: denom: uakt, amount: 94572
+  - hash: D83F15D1E00B0134B558229F765E6401F722C60F981C156CE22F5050F14D6897
     height: 1205
-    gas_wanted: 3575850
+    gas_wanted: 3782850
     gas_used: 100000
-    fee: denom: uakt, amount: 89397
+    fee: denom: uakt, amount: 94572
+  - hash: DCE3BB9D8EC7AD3C0947A5426731F4F1F568866A4DBD809CB11B4F117BB389C8
+    height: 1206
+    gas_wanted: 444000
+    gas_used: 100000
+    fee: denom: uakt, amount: 11100
+  - hash: 9AA6DD79970816DFB7CF044C6E52B4ED0E7AB929D75E14BD85224ADB82E3189A
+    height: 1208
+    gas_wanted: 187875
+    gas_used: 100000
+    fee: denom: uakt, amount: 4697

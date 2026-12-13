@@ -266,7 +266,15 @@ pub const TESTS: &[ListedTest] = &[
             },
             Place::Test {
                 file: "hosts/x-host-terminal/tests/command_line.rs",
-                name: "mb_ends_with_1_after_it_made_the_bucket_and_printed_what_is_not_made",
+                name: "mb_ends_with_0_when_the_bucket_its_replicas_and_its_primary_are_made",
+            },
+            Place::Test {
+                file: "hosts/x-host-terminal/tests/command_line.rs",
+                name: "mb_ends_with_1_after_it_made_the_bucket_when_a_replica_does_not_vote",
+            },
+            Place::Test {
+                file: "hosts/x-host-terminal/tests/command_line.rs",
+                name: "mb_of_an_owner_bucket_ends_with_1_while_its_first_epoch_key_is_missing",
             },
             Place::Test {
                 file: "hosts/x-host-terminal/tests/command_line.rs",
@@ -2382,8 +2390,20 @@ pub const TESTS: &[ListedTest] = &[
                    `swap_not_settled`, `swap_price_unavailable`) `x` sprawdza ACT \
                    (`swap_fell_short`), tworzenie ponad założony gaz to `create_gas_over_expected`, \
                    a odmowa łańcucha po zamianie to `create_refused_after_swap`. Nie zostawia \
-                   zamiany po odmowie sprawdzenia planu i kończy się niedokończeniem \
-                   `bucket_without_replicas`.",
+                   zamiany po odmowie sprawdzenia planu. Deklaruje repliki (`MsgDeclareReplica` \
+                   przez `MsgHostingExec`, gaz z pomiaru łańcucha), zaraz potem ustawia głównego \
+                   zwykłą transakcją (`MsgUpdateBucket`, nie przez `MsgHostingExec`), którą \
+                   podpisuje aktywny klucz tożsamości bucketu wprost albo klucz z jej grantem \
+                   `authz` przez `MsgExec` (XS-41); inny klucz plan odmawia przed pierwszą \
+                   transakcją (`bucket_update_not_allowed`), a plan pokazuje, którędy podpis idzie. \
+                   Dopiero po głównym czeka na głosy replik tyle, ile ustawił host (`vote_wait`, \
+                   120 s), więc pierwszym liderem jest główny. Grupa deploymentu nosi nazwę miejsca \
+                   repliki (`primary`, `backup-1`, …), a replika, której deklaracja albo \
+                   aktualizacja ma nieznany wynik, ma stan `unknown`. Replika, która nie \
+                   zagłosowała w czasie, to niedokończenie `replicas_not_voting`; pełne `mb` \
+                   z `custody: platform` nie ma niedokończenia, a z `owner` kończy się \
+                   niedokończeniem `bucket_key_missing`, dopóki krok pierwszej rotacji nie \
+                   powstanie.",
         level: 1,
         decisions: &["X-19", "X-48"],
         places: &[
@@ -2710,6 +2730,98 @@ pub const TESTS: &[ListedTest] = &[
             Place::Scenario {
                 file: "routers/x-router-s3/tests/scenarios.rs",
                 name: "a_simulation_at_the_plans_bound_passes_and_the_bound_counts_every_replica",
+            },
+            Place::Test {
+                file: "routers/x-router-s3/src/gas.rs",
+                name: "every_bound_is_at_least_one_and_a_half_times_every_measured_row",
+            },
+            Place::Scenario {
+                file: "routers/x-router-s3/tests/scenarios.rs",
+                name: "the_plan_of_the_active_key_shows_the_direct_bound_of_every_step",
+            },
+            Place::Scenario {
+                file: "routers/x-router-s3/tests/scenarios.rs",
+                name: "the_plan_of_a_grantee_shows_the_exec_bound_of_the_hosted_steps_and_the_direct_one_of_its_own_update",
+            },
+            Place::Scenario {
+                file: "routers/x-router-s3/tests/scenarios.rs",
+                name: "the_plan_of_the_active_key_with_the_update_grant_shows_the_direct_hosted_and_the_exec_update",
+            },
+            Place::Scenario {
+                file: "routers/x-router-s3/tests/scenarios.rs",
+                name: "the_create_the_plan_assumes_follows_its_path_the_grantees_exec_and_the_swap_keys_direct",
+            },
+            Place::Scenario {
+                file: "routers/x-router-s3/tests/scenarios.rs",
+                name: "a_simulation_above_the_bound_of_its_path_is_refused_and_one_below_it_passes",
+            },
+            Place::Scenario {
+                file: "routers/x-router-s3/tests/scenarios.rs",
+                name: "a_full_mb_declares_the_replicas_waits_for_their_votes_and_sets_the_primary",
+            },
+            Place::Scenario {
+                file: "routers/x-router-s3/tests/scenarios.rs",
+                name: "a_provider_that_never_confirms_leaves_replicas_not_voting_after_the_vote_wait",
+            },
+            Place::Scenario {
+                file: "routers/x-router-s3/tests/scenarios.rs",
+                name: "the_declarations_and_the_update_are_checked_against_the_measured_gas",
+            },
+            Place::Scenario {
+                file: "routers/x-router-s3/tests/scenarios.rs",
+                name: "the_update_is_a_plain_transaction_of_the_acting_key_and_the_declarations_go_through_the_hosting_account",
+            },
+            Place::Scenario {
+                file: "routers/x-router-s3/tests/scenarios.rs",
+                name: "the_primary_is_set_right_after_the_declarations_before_any_replica_votes",
+            },
+            Place::Scenario {
+                file: "routers/x-router-s3/tests/scenarios.rs",
+                name: "a_group_is_named_after_the_place_of_its_replica_in_the_order_of_the_request",
+            },
+            Place::Scenario {
+                file: "routers/x-router-s3/tests/scenarios.rs",
+                name: "the_active_key_of_the_buckets_identity_sends_the_update_itself",
+            },
+            Place::Scenario {
+                file: "routers/x-router-s3/tests/scenarios.rs",
+                name: "a_key_with_the_grant_of_the_buckets_identity_sends_the_update_in_its_msg_exec",
+            },
+            Place::Scenario {
+                file: "routers/x-router-s3/tests/scenarios.rs",
+                name: "a_key_that_may_not_send_the_update_is_refused_before_anything_is_signed",
+            },
+            Place::Scenario {
+                file: "routers/x-router-s3/tests/scenarios.rs",
+                name: "a_delegated_key_with_the_hosting_and_the_update_grants_makes_the_bucket_and_sets_the_primary",
+            },
+            Place::Scenario {
+                file: "routers/x-router-s3/tests/scenarios.rs",
+                name: "a_delegated_key_that_may_not_send_the_update_is_refused_with_the_hint_of_its_cause",
+            },
+            Place::Scenario {
+                file: "routers/x-router-s3/tests/scenarios.rs",
+                name: "an_owner_bucket_whose_replicas_are_made_waits_for_its_first_epoch_key",
+            },
+            Place::Scenario {
+                file: "routers/x-router-s3/tests/scenarios.rs",
+                name: "a_platform_bucket_whose_replicas_are_made_is_whole",
+            },
+            Place::Scenario {
+                file: "routers/x-router-s3/tests/scenarios.rs",
+                name: "what_is_unfinished_before_the_key_comes_before_the_missing_key_of_an_owner_bucket",
+            },
+            Place::Scenario {
+                file: "routers/x-router-s3/tests/scenarios.rs",
+                name: "declarations_with_an_unknown_outcome_leave_the_replicas_unknown_not_undeclared",
+            },
+            Place::Scenario {
+                file: "routers/x-router-s3/tests/scenarios.rs",
+                name: "an_update_with_an_unknown_outcome_leaves_the_replicas_unknown_too",
+            },
+            Place::Scenario {
+                file: "routers/x-router-s3/tests/scenarios.rs",
+                name: "the_update_keeps_every_setting_the_chain_holds_when_it_is_sent",
             },
             Place::Scenario {
                 file: "routers/x-router-s3/tests/scenarios.rs",

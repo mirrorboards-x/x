@@ -35,7 +35,7 @@ use aura_chain_sdk::aura::xs3::v1::{
     QueryEpochKeysResponse, QueryOrganizationFundsRequest, QueryOrganizationFundsResponse,
     QueryParamsRequest, QueryParamsResponse, QueryReplicasByProviderRequest,
     QueryReplicasByProviderResponse, QueryReplicasRequest, QueryReplicasResponse,
-    QueryWrappedKeysRequest, QueryWrappedKeysResponse, Replica, WrappedKeys,
+    QueryWrappedKeysRequest, QueryWrappedKeysResponse, Replica, ReplicaState, WrappedKeys,
 };
 use prost::Message;
 use x_core::{Address, Failure};
@@ -459,6 +459,44 @@ pub async fn params(chain: &ChainRead) -> Result<Params, ChainError> {
         .await?
         .params
         .ok_or_else(|| unreadable(format!("the answer to {} holds no params", PARAMS.path())))
+}
+
+impl ChainRead {
+    /// The replicas of the bucket `bucket_id`, looked at after the host's poll interval until
+    /// every replica of `leases` is `VOTING` or the host's vote wait has passed on the call's
+    /// clock; what was seen last is given either way. A lease the bucket has no replica of is not
+    /// voting. The chain gives a provider's server no time to learn the bucket and confirm, so
+    /// the host gives it this one.
+    pub async fn wait_for_votes(
+        &self,
+        bucket_id: u64,
+        leases: &[LeaseId],
+    ) -> Result<Vec<Replica>, Failure> {
+        let context = self.context();
+        let started = self.clock.monotonic();
+
+        loop {
+            let seen = replicas(self, bucket_id).await.map_err(Failure::from)?;
+            let voting = |lease: &LeaseId| {
+                seen.iter().any(|replica| {
+                    replica.lease.as_ref() == Some(lease)
+                        && replica.state == ReplicaState::Voting as i32
+                })
+            };
+            if leases.iter().all(voting)
+                || self.clock.monotonic().saturating_sub(started) >= self.limits.vote_wait
+            {
+                return Ok(seen);
+            }
+
+            context
+                .until_cancelled(async {
+                    self.network.pause(self.limits.poll_interval).await;
+                    Ok(())
+                })
+                .await?;
+        }
+    }
 }
 
 #[cfg(test)]

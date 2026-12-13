@@ -28,17 +28,19 @@ use xs3_format::{ADDRESS_MAX_LENGTH, BUCKET_NAME_MAX_LENGTH, BucketTarget};
 
 use crate::bucket::{Custody, ReplicaMode, coin_of, identity_of};
 use crate::funding::{Payments, ReplicaCost};
+use crate::gas::{Path, Step};
 use crate::hosting::{GrantState, Hosting, inner_types};
 use crate::placement::{ChosenBy, Placement, parse_backup, provider_of};
 use crate::ports::S3PortsRead;
 use crate::price::MaxPrice;
 use crate::quota;
 use crate::reference::bucket_target;
-use crate::replica::{DeploymentPlan, MAX_REPLICAS, MIN_RECLAMATION_WINDOW, Step};
+use crate::replica::{DeploymentPlan, MAX_REPLICAS, MIN_RECLAMATION_WINDOW};
 /// The plan shares the request and the errors of its command.
 use crate::routes::_command::mb::refusal_of;
 pub use crate::routes::_command::mb::{Error, Request, RequireTee};
 use crate::swap::{ACT, AKT, Burn, PRICE_THRESHOLD_BPS, Rule, parse_price};
+use crate::update::{Allowed, BucketUpdate};
 
 /// What the providers of a bucket see (XS-29), printed by every plan.
 const FILE_NAMES_NOTE: &str = "the storage providers of this bucket see file names, sizes and \
@@ -78,8 +80,7 @@ pub struct Quota {
 #[derive(Debug, Serialize, ToSchema)]
 #[schema(as = S3Warning)]
 pub struct Warning {
-    /// `require_tee_false` (XS-30), `assisted_identity` (XS-30), `no_backups` (XS-75) or
-    /// `bucket_without_replicas`.
+    /// `require_tee_false` (XS-30), `assisted_identity` (XS-30) or `no_backups` (XS-75).
     pub code: String,
     pub text: String,
 }
@@ -144,6 +145,11 @@ pub enum TransactionKind {
     /// The close of the deployment of one replica that got no bid, in a `MsgHostingExec` of its
     /// own.
     CloseDeployment,
+    /// The declarations of every replica, in one `MsgHostingExec`.
+    DeclareReplicas,
+    /// `MsgUpdateBucket` with the primary, a plain transaction that the active key of the bucket's
+    /// identity signs, itself or through its grant; it comes right after the declarations.
+    UpdateBucket,
 }
 
 /// A transaction the command signs: what it does, the gas it asks for and the fee it pays, which
@@ -154,7 +160,7 @@ pub struct PlannedTransaction {
     pub what: TransactionKind,
     pub gas: SafeInteger,
     pub fee: Coin,
-    /// Whether the gas is the plan's assumption (`CREATE_GAS_EXPECTED`, [`Step::expected_gas`])
+    /// Whether the gas is the plan's assumption ([`Step::expected_gas`])
     /// and not a simulation: a create that follows a swap, and the transactions of the replicas,
     /// cannot be simulated before what they follow is in a block.
     pub gas_assumed: bool,
@@ -197,6 +203,9 @@ pub struct Response {
     /// The backups; none for `--no-backups`.
     pub backups: Vec<Placement>,
     pub hosting: Hosting,
+    /// Who signs the `MsgUpdateBucket` that sets the primary, and how it is sent: the active key of
+    /// the bucket's identity signs it, itself or through its `authz` grant (XS-41).
+    pub bucket_update: BucketUpdate,
     /// What the providers see (XS-29).
     pub note: String,
     pub warnings: Vec<Warning>,
@@ -433,55 +442,63 @@ pub(crate) struct Planned {
     pub message: MsgCreateBucket,
     pub swap: Option<MsgMintAct>,
     pub swap_estimate: Option<Estimate>,
-    pub create_estimate: Estimate,
-    /// Whether `create_estimate` is the plan's assumed gas, which the command checks against a
+    /// Whether the create's estimate (`replica_estimates.create`) is the plan's assumed gas, which the command checks against a
     /// simulation once the swap is in a block.
     pub create_assumed: bool,
     pub quota_bytes: u64,
     pub max_price: MaxPrice,
     /// The deposit of each replica's deployment, the chain's least.
     pub replica_deposit: ChainCoin,
-    /// The estimates of the transactions of the replicas, at the gas of [`Step::expected_gas`]
-    /// for the number of replicas.
+    /// The estimates of the create and of the transactions of the replicas, at the gas of
+    /// [`Step::expected_gas`] by each one's path, for the number of replicas.
     pub replica_estimates: ReplicaEstimates,
 }
 
-/// The estimates of the transactions of the replicas, which the command simulates and refuses
-/// above the assumed gas (`replicas_gas_over_expected`): one batch of deployments, and for each
-/// replica a lease and, if it gets no bid, a close, each of the same gas.
+/// The estimates of the create and of the transactions of the replicas, which the command
+/// simulates and refuses above the assumed gas (`create_gas_over_expected`,
+/// `replicas_gas_over_expected`): the create, one batch of deployments, and for each replica a
+/// lease and, if it gets no bid, a close, each of the same gas.
 pub(crate) struct ReplicaEstimates {
+    pub create: Estimate,
     pub create_deployments: Estimate,
     pub lease: Estimate,
     pub close: Estimate,
+    pub declare: Estimate,
+    pub update: Estimate,
     pub replicas: u64,
     pub order_max_bids: u64,
+    /// The path of every `MsgHostingExec`: the create, the deployments, the leases, the closes and
+    /// the declarations.
+    pub hosted: Path,
+    /// The path of the `MsgUpdateBucket`.
+    pub updated: Path,
 }
 
 impl ReplicaEstimates {
     pub fn of(&self, step: Step) -> &Estimate {
         match step {
+            Step::CreateBucket => &self.create,
             Step::CreateDeployments => &self.create_deployments,
             Step::CreateLease => &self.lease,
             Step::CloseDeployment => &self.close,
+            Step::DeclareReplicas => &self.declare,
+            Step::UpdateBucket => &self.update,
+        }
+    }
+
+    /// The path of `step`.
+    pub fn path(&self, step: Step) -> Path {
+        match step {
+            Step::UpdateBucket => self.updated,
+            _ => self.hosted,
         }
     }
 
     /// The gas the plan assumed for `step`, which a simulation must not exceed.
     pub fn bound(&self, step: Step) -> u64 {
-        step.expected_gas(self.replicas, self.order_max_bids)
+        step.expected_gas(self.path(step), self.replicas, self.order_max_bids)
     }
 }
-
-/// The gas the plan assumes for the `MsgHostingExec` of a `MsgCreateBucket` that follows a swap,
-/// which cannot be simulated before the swap settles; a create that the plan can simulate is
-/// simulated. Measured on the full application (aura-node ab48dc4d,
-/// `app/bucket_create_gas_test.go`, simulation / block, after the swap by the same key): a typical
-/// bucket 104 187 / 102 213, the heaviest `mb` can ask for (an identity in a space, labels of 32
-/// characters, two copies, the identity's second bucket) 110 138 / 108 164. This is the heaviest
-/// times 1.5, rounded up to 10 000. The signer after a swap is always the organization's active
-/// key directly (BU-30), never a delegated key's `MsgExec`, so that heavier case does not apply.
-/// `create_gas_over_expected` stops a transaction the plan could not cover.
-pub const CREATE_GAS_EXPECTED: u64 = 170_000;
 
 /// What the oracle and the module `bme` say of a swap now: the burn at the price of this moment,
 /// and the ceiling the plan binds.
@@ -770,6 +787,22 @@ pub(crate) async fn planned(
         }
         .into());
     }
+    // The primary is set by a `MsgUpdateBucket` that the active key of the bucket's identity
+    // signs, itself or through its grant: decided before the oracle is asked and before anything is
+    // signed, since a key that may not would be refused after the swap, the bucket and the
+    // deployments.
+    let bucket_update = match BucketUpdate::read(chain, &identity, key).await? {
+        Allowed::Yes(update) => update,
+        Allowed::No { reason } => {
+            return Err(Error::BucketUpdateNotAllowed {
+                identity: identity.name.clone(),
+                manager: identity.active_key.clone(),
+                key: key.address().to_string(),
+                reason,
+            }
+            .into());
+        }
+    };
     let quoted = match act_shortfall {
         0 => None,
         shortfall => Some(quote(chain, shortfall).await?),
@@ -855,14 +888,6 @@ pub(crate) async fn planned(
         });
     }
 
-    warnings.push(Warning {
-        code: "bucket_without_replicas".to_owned(),
-        text: "this command makes the bucket and the deployments and leases of its replicas, and \
-               not the replicas themselves or its primary: those come with the steps after it, \
-               and the command says so in `unfinished`"
-            .to_owned(),
-    });
-
     let message = MsgCreateBucket {
         signer: hosting.account.clone(),
         identity_id: identity.id,
@@ -908,9 +933,15 @@ pub(crate) async fn planned(
         ),
         None => None,
     };
+    let replicas = u64::try_from(replicas).unwrap_or(u64::MAX);
+    let order_max_bids = market.order_max_bids;
     let create_assumed = swap_transaction.is_some() || hosting.grant == GrantState::Missing;
     let create_estimate = if create_assumed {
-        chain.estimate_of_gas(CREATE_GAS_EXPECTED)?
+        chain.estimate_of_gas(Step::CreateBucket.expected_gas(
+            hosting.path(),
+            replicas,
+            order_max_bids,
+        ))?
     } else {
         chain
             .estimate(&signers, std::slice::from_ref(&create_transaction))
@@ -923,16 +954,23 @@ pub(crate) async fn planned(
     // simulates each before it signs it.
     // A lease and a close close the other bids of an order, up to `OrderMaxBids` of the market's
     // params, so the params are part of the plan; each is a transaction of its own.
-    let replicas = u64::try_from(replicas).unwrap_or(u64::MAX);
-    let order_max_bids = market.order_max_bids;
     let block_max_gas = chain.block_max_gas().await?;
-    let assumed = |step: Step| chain.estimate_of_gas(step.expected_gas(replicas, order_max_bids));
+    let hosted = hosting.path();
+    let updated = bucket_update.path();
+    let assumed = |step: Step, path: Path| {
+        chain.estimate_of_gas(step.expected_gas(path, replicas, order_max_bids))
+    };
     let replica_estimates = ReplicaEstimates {
-        create_deployments: assumed(Step::CreateDeployments)?,
-        lease: assumed(Step::CreateLease)?,
-        close: assumed(Step::CloseDeployment)?,
+        create: create_estimate,
+        create_deployments: assumed(Step::CreateDeployments, hosted)?,
+        lease: assumed(Step::CreateLease, hosted)?,
+        close: assumed(Step::CloseDeployment, hosted)?,
+        declare: assumed(Step::DeclareReplicas, hosted)?,
+        update: assumed(Step::UpdateBucket, updated)?,
         replicas,
         order_max_bids,
+        hosted,
+        updated,
     };
     // A block takes no transaction that asks for more gas than its limit.
     if let Some(limit) = block_max_gas {
@@ -946,6 +984,11 @@ pub(crate) async fn planned(
                 "the conditional close of a deployment",
                 &replica_estimates.close,
             ),
+            (
+                "the declaration of the replicas",
+                &replica_estimates.declare,
+            ),
+            ("the update with the primary", &replica_estimates.update),
         ];
         if let Some((what, estimate)) = asked.iter().find(|(_, each)| each.gas_wanted() > limit) {
             return Err(Error::TransactionOverBlockGas {
@@ -961,12 +1004,14 @@ pub(crate) async fn planned(
     // transaction before it runs it, so a fee the key cannot pay stops the command after the swap.
     // Each replica sends exactly one of its lease and its close, so the worst case counts the
     // dearer of the two for each, not both.
-    let fee_denom = create_estimate.fee().denom.clone();
+    let fee_denom = replica_estimates.create.fee().denom.clone();
     let fee_of = |estimate: &Estimate| estimate.fee().amount.as_str().parse::<u128>().unwrap_or(0);
     let fees: u128 = [
-        Some(&create_estimate),
+        Some(&replica_estimates.create),
         swap_estimate.as_ref(),
         Some(&replica_estimates.create_deployments),
+        Some(&replica_estimates.declare),
+        Some(&replica_estimates.update),
     ]
     .into_iter()
     .flatten()
@@ -997,7 +1042,7 @@ pub(crate) async fn planned(
         ),
         (
             TransactionKind::Create,
-            Some(&create_estimate),
+            Some(&replica_estimates.create),
             create_assumed,
             false,
             None,
@@ -1033,6 +1078,20 @@ pub(crate) async fn planned(
             ));
         }
     }
+    listed_transactions.push((
+        TransactionKind::DeclareReplicas,
+        Some(&replica_estimates.declare),
+        true,
+        false,
+        None,
+    ));
+    listed_transactions.push((
+        TransactionKind::UpdateBucket,
+        Some(&replica_estimates.update),
+        true,
+        false,
+        None,
+    ));
     for (what, estimate, assumed, conditional, replica) in listed_transactions {
         if let Some(estimate) = estimate {
             transactions.push(PlannedTransaction {
@@ -1098,14 +1157,14 @@ pub(crate) async fn planned(
             Custody::Platform => "platform",
             Custody::Owner => "owner",
         },
-        create_estimate.gas_wanted(),
+        replica_estimates.create.gas_wanted(),
         if create_assumed {
             " (the plan's assumption, which the command checks by a simulation after the swap)"
         } else {
             ""
         },
-        create_estimate.fee().amount,
-        create_estimate.fee().denom,
+        replica_estimates.create.fee().amount,
+        replica_estimates.create.fee().denom,
     ));
     let fee_of = |estimate: &Estimate| {
         format!(
@@ -1166,15 +1225,33 @@ pub(crate) async fn planned(
         fee_of(&replica_estimates.lease),
     ));
     steps.push(format!(
-        "NOT YET, a later step: declare each replica with MsgDeclareReplica, which takes its \
-         reserve, at most {} {ACT} (the price of the group times {} blocks, XS-15)",
-        deployment.reserve_ceiling.amount, chain_params.grace_reserve_blocks
+        "declare each replica with MsgDeclareReplica, one MsgHostingExec for all {}, in the mode \
+         sync, at the lease taken for it: each takes its reserve from the hosting account, the \
+         price of its lease times {} blocks, at most {} {ACT} (XS-15); {signer_text}, {} (the \
+         plan's assumption, which the command checks by a simulation)",
+        replicas,
+        chain_params.grace_reserve_blocks,
+        deployment.reserve_ceiling.amount,
+        fee_of(&replica_estimates.declare),
     ));
-    steps.push(
-        "NOT YET, a later step: set the primary with MsgUpdateBucket, a plain transaction of the \
-         acting key (XS-41)"
-            .to_owned(),
-    );
+    steps.push(format!(
+        "set the primary with MsgUpdateBucket, a plain transaction, not of the hosting account \
+         (XS-41): its signer is the active key {} of the identity {}, {}; it carries the lease of the \
+         primary replica and the bucket's other settings as the chain holds them when it is sent \
+         (MsgUpdateBucket replaces them all and has no compare-and-set, so a manager's update that \
+         lands between the read and the send is overwritten); it comes right after the declarations, \
+         so that the first leader is the primary; {signer_text}, {} (the plan's assumption, which \
+         the command checks by a simulation)",
+        bucket_update.signer,
+        identity.name,
+        bucket_update.describe(),
+        fee_of(&replica_estimates.update),
+    ));
+    steps.push(format!(
+        "wait for the votes of the replicas, at most {} s: a replica votes when its provider's \
+         server has learned the bucket and confirmed it",
+        chain.limits().vote_wait.as_secs(),
+    ));
     if custody == Custody::Owner {
         steps.push(
             "NOT YET, a later step: finish with the first rotation from the vault, which wraps \
@@ -1228,6 +1305,7 @@ pub(crate) async fn planned(
         primary,
         backups,
         hosting,
+        bucket_update,
         note: FILE_NAMES_NOTE.to_owned(),
         warnings,
     };
@@ -1237,7 +1315,6 @@ pub(crate) async fn planned(
         message,
         swap,
         swap_estimate,
-        create_estimate,
         create_assumed,
         quota_bytes,
         max_price,

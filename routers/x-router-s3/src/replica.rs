@@ -1,7 +1,6 @@
-//! What `mb` makes for each replica of a new bucket before it is declared (XS-8, XS-12, XS-13):
-//! the deployment of the fixed group, the hash that names it a replica's, the lease that takes a
-//! provider's bid, and the choice of that bid. The declaration of the replica (`MsgDeclareReplica`,
-//! with its reserve) is the next step.
+//! What `mb` makes for each replica of a bucket (XS-8, XS-12, XS-13): the deployment of the fixed
+//! group, the hash that names it a replica's, the lease that takes a provider's bid, the choice of
+//! that bid, and the declaration of the replica (`MsgDeclareReplica`, with its reserve, XS-15).
 
 use std::time::Duration;
 
@@ -12,7 +11,9 @@ use aura_chain_sdk::aura::base::resources::v1beta4::{
 };
 use aura_chain_sdk::aura::deployment::v1::DeploymentId;
 use aura_chain_sdk::aura::deployment::v1beta4::{GroupSpec, MsgCreateDeployment, ResourceUnit};
+use aura_chain_sdk::aura::market::v1::BidId;
 use aura_chain_sdk::aura::market::v1beta5::Bid;
+use aura_chain_sdk::aura::xs3::v1::{LeaseId, MsgDeclareReplica, ReplicaMode};
 use aura_chain_sdk::cosmos::base::v1beta1::{Coin as ChainCoin, DecCoin};
 use serde::Serialize;
 use sha2::{Digest, Sha256};
@@ -42,66 +43,6 @@ pub const CPU_MILLICORES: u32 = 10;
 pub const MEMORY_BYTES: u64 = 1 << 20;
 
 const DOMAIN: &[u8] = b"aura/xs3/replica/v1";
-
-/// A transaction of the replicas, whose gas the plan assumes because it comes after the swap and
-/// the create, and which the command simulates before it signs (`replicas_gas_over_expected`).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Step {
-    /// One `MsgHostingExec` for the deployments of all the replicas: its gas follows their
-    /// number, not the bids.
-    CreateDeployments,
-    /// One `MsgHostingExec` for the lease of one replica: it closes every losing open bid of the
-    /// order and refunds its deposit.
-    CreateLease,
-    /// One `MsgHostingExec` for the close of the deployment of one replica that got no bid: it
-    /// closes every open bid of the order and refunds its deposit.
-    CloseDeployment,
-}
-
-/// The gas the chain measured for the steps, on the whole application (aura-node 316250d9,
-/// `app/xs3_replica_steps_gas_test.go`, after 78a30611, where an order takes exactly
-/// `OrderMaxBids` bids), and what `x` assumes: each constant is the measured row times 1.5,
-/// rounded up. They are the one place to change.
-///
-/// - the deployments, one batch of n replicas, a volume of 32 TiB: 173 532 at n = 1, 281 952 at
-///   n = 2, 932 490 at n = 8, so `100_000 + 163_000 n`;
-/// - one lease: 213 422 with 0 losing bids, 285 457 with 1, 1 570 567 with 19, so
-///   `330_000 + 108_100` for each of the `OrderMaxBids - 1` losing bids;
-/// - one close of a deployment: 160 698 with 0 open bids, 234 093 with 1, 1 617 006 with 20, so
-///   `250_000 + 110_100` for each of the `OrderMaxBids` open bids.
-mod measured {
-    pub const DEPLOYMENTS_BASE: u64 = 100_000;
-    pub const PER_DEPLOYMENT: u64 = 163_000;
-    pub const LEASE_BASE: u64 = 330_000;
-    pub const PER_LOSING_BID: u64 = 108_100;
-    pub const CLOSE_BASE: u64 = 250_000;
-    pub const PER_OPEN_BID: u64 = 110_100;
-}
-
-impl Step {
-    /// What the step does, for a message.
-    pub fn text(self) -> &'static str {
-        match self {
-            Self::CreateDeployments => "creating the deployments",
-            Self::CreateLease => "creating a lease",
-            Self::CloseDeployment => "closing the deployment of a replica without a bid",
-        }
-    }
-
-    /// The gas the plan assumes for the step's `MsgHostingExec`, for `replicas` replicas and the
-    /// market's `OrderMaxBids`. An order takes at most `order_max_bids` bids (aura-node 78a30611
-    /// refuses a bid when the order has that many already): a lease has the winner and at most
-    /// `order_max_bids - 1` losing bids to close, a close up to `order_max_bids` open ones.
-    pub fn expected_gas(self, replicas: u64, order_max_bids: u64) -> u64 {
-        use measured::*;
-
-        match self {
-            Self::CreateDeployments => DEPLOYMENTS_BASE + PER_DEPLOYMENT * replicas,
-            Self::CreateLease => LEASE_BASE + PER_LOSING_BID * order_max_bids.saturating_sub(1),
-            Self::CloseDeployment => CLOSE_BASE + PER_OPEN_BID * order_max_bids,
-        }
-    }
-}
 
 /// The hash of the deployment of a replica of bucket `bucket_id` (XS-8): SHA-256 of
 /// `aura/xs3/replica/v1` and the identifier as 8 bytes, big-endian.
@@ -149,13 +90,24 @@ fn attribute((key, value): (&str, &str)) -> Attribute {
     }
 }
 
-/// The group of a replica (XS-12): it requires the capability of XS3 and nothing else, and has one
-/// unit of count 1 at the chain's minimum of CPU and memory, with one persistent volume of class
-/// `xs3` of the quota's size, at the price. The GPU is there with no units, which the chain's
-/// validation wants.
-fn group(quota_bytes: u64, price: MaxPrice) -> GroupSpec {
+/// The name of the group of the replica at `place`, 0 for the primary and then the backups in the
+/// order of the request: `primary`, `backup-1`, `backup-2`, … The chain keeps no more of a
+/// replica's place than this name, so a repeated `mb` matches the deployments of a bucket to the
+/// places of its request by it.
+pub fn place_name(place: usize) -> String {
+    match place {
+        0 => "primary".to_owned(),
+        backup => format!("backup-{backup}"),
+    }
+}
+
+/// The group of a replica (XS-12), named after its `place`: it requires the capability of XS3 and
+/// nothing else, and has one unit of count 1 at the chain's minimum of CPU and memory, with one
+/// persistent volume of class `xs3` of the quota's size, at the price. The GPU is there with no
+/// units, which the chain's validation wants.
+fn group(place: usize, quota_bytes: u64, price: MaxPrice) -> GroupSpec {
     GroupSpec {
-        name: "xs3".to_owned(),
+        name: place_name(place),
         requirements: Some(PlacementRequirements {
             signed_by: None,
             attributes: vec![attribute(XS3_CAPABILITY)],
@@ -191,11 +143,12 @@ fn group(quota_bytes: u64, price: MaxPrice) -> GroupSpec {
     }
 }
 
-/// The `MsgCreateDeployment` of a replica of bucket `bucket_id`, owned by the hosting account,
-/// with the deposit paid from its balance and the reclamation window XS-12 asks for.
+/// The `MsgCreateDeployment` of the replica at `place` of bucket `bucket_id`, owned by the hosting
+/// account, with the deposit paid from its balance and the reclamation window XS-12 asks for.
 pub fn creation(
     owner: &str,
     dseq: u64,
+    place: usize,
     bucket_id: u64,
     quota_bytes: u64,
     price: MaxPrice,
@@ -206,13 +159,38 @@ pub fn creation(
             owner: owner.to_owned(),
             dseq,
         }),
-        groups: vec![group(quota_bytes, price)],
+        groups: vec![group(place, quota_bytes, price)],
         hash: deployment_hash(bucket_id).into(),
         deposit: Some(Deposit {
             amount: Some(deposit.clone()),
             sources: vec![Source::Balance as i32],
         }),
         reclamation: Some(reclamation_of(MIN_RECLAMATION_WINDOW)),
+    }
+}
+
+/// The lease of a bid, as the module `xs3` writes it in a replica and in a bucket's primary.
+pub fn lease_of(bid: &BidId) -> LeaseId {
+    LeaseId {
+        owner: bid.owner.clone(),
+        dseq: bid.dseq,
+        gseq: bid.gseq,
+        oseq: bid.oseq,
+        provider: bid.provider.clone(),
+        bseq: bid.bseq,
+    }
+}
+
+/// The `MsgDeclareReplica` of the lease `lease` as a replica of bucket `bucket_id`, signed by the
+/// hosting account `signer` through `MsgHostingExec` (ID-74): the mode `SYNC`, the only one of
+/// stage 1a, and no replica it replaces.
+pub fn declaration(signer: &str, bucket_id: u64, lease: LeaseId) -> MsgDeclareReplica {
+    MsgDeclareReplica {
+        signer: signer.to_owned(),
+        bucket_id,
+        lease: Some(lease),
+        replaces: Some(LeaseId::default()),
+        mode: ReplicaMode::Sync as i32,
     }
 }
 
@@ -361,33 +339,6 @@ mod tests {
                 reclamation_of(Duration::from_secs(days.unsigned_abs() * 24 * 60 * 60)).min_window
             }),
             ..Default::default()
-        }
-    }
-
-    /// The rows the chain measured (aura-node 316250d9, `app/xs3_replica_steps_gas_test.go`, after
-    /// 78a30611): each constant is the row times 1.5, rounded up.
-    #[test]
-    fn the_gas_of_the_steps_is_the_chains_measured_rows_times_one_and_a_half() {
-        // Deployments, one batch of n, volume 32 TiB: 173 532 at n = 1, 281 952 at 2, 932 490 at 8.
-        for (replicas, measured) in [(1, 173_532), (2, 281_952), (8, 932_490)] {
-            let assumed = Step::CreateDeployments.expected_gas(replicas, 20);
-
-            assert_eq!(assumed, 100_000 + 163_000 * replicas);
-            assert!(assumed * 2 >= measured * 3, "n = {replicas}");
-        }
-        // A lease: 213 422 with 0 losing bids, 285 457 with 1, 1 570 567 with 19.
-        for (losing, measured) in [(0, 213_422), (1, 285_457), (19, 1_570_567)] {
-            let assumed = Step::CreateLease.expected_gas(2, losing + 1);
-
-            assert_eq!(assumed, 330_000 + 108_100 * losing);
-            assert!(assumed * 2 >= measured * 3, "{losing} losing bids");
-        }
-        // A close: 160 698 with 0 open bids, 234 093 with 1, 1 617 006 with 20.
-        for (open, measured) in [(0, 160_698), (1, 234_093), (20, 1_617_006)] {
-            let assumed = Step::CloseDeployment.expected_gas(2, open);
-
-            assert_eq!(assumed, 250_000 + 110_100 * open);
-            assert!(assumed * 2 >= measured * 3, "{open} open bids");
         }
     }
 

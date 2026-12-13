@@ -9,7 +9,7 @@ use aura_chain_sdk::aura::identity::v1::{
     HostingExecAuthorization, Identity, MsgHostingExec, MsgHostingExecResponse,
 };
 use aura_chain_sdk::aura::market::v1beta5::MsgCreateLease;
-use aura_chain_sdk::aura::xs3::v1::MsgCreateBucket;
+use aura_chain_sdk::aura::xs3::v1::{MsgCreateBucket, MsgDeclareReplica};
 use aura_chain_sdk::cosmos::authz::v1beta1::{MsgExec, MsgExecResponse};
 use prost::{Message, Name};
 use serde::Serialize;
@@ -20,17 +20,22 @@ use x_ports::chain::grants::hosting_exec_type_url;
 use x_ports::chain::identity::hosting_account;
 use x_ports::chain::{ChainRead, Submitted, TxMessage};
 
+use crate::gas::Path;
+
 /// The types of messages `mb` runs inside `MsgHostingExec` through a grant (XS-39, ID-74): the
-/// bucket, and the deployment and lease of each replica, with the close of a deployment that got
-/// no bid. The swap of AKT for ACT is not among them: a swap through a grant or a delegated key is
-/// reverted by the chain (BU-30), so only the organization's active key swaps, directly. The
-/// declaration of a replica comes with the step that makes them.
+/// bucket, and the deployment, the lease and the declaration of each replica, with the close of a
+/// deployment that got no bid. The swap of AKT for ACT is not among them: a swap through a grant
+/// or a delegated key is reverted by the chain (BU-30), so only the organization's active key
+/// swaps, directly. `MsgUpdateBucket` is not among them either: it is no message of the hosting
+/// account (ID-74), but a plain transaction that the active key of the bucket's identity signs
+/// (see [`crate::update`]).
 pub fn inner_types() -> Vec<String> {
     vec![
         MsgCreateBucket::type_url(),
         MsgCreateDeployment::type_url(),
         MsgCreateLease::type_url(),
         MsgCloseDeployment::type_url(),
+        MsgDeclareReplica::type_url(),
     ]
 }
 
@@ -179,6 +184,17 @@ impl Hosting {
             grantee: self.key.to_string(),
             msgs: vec![hosting.as_any().clone()],
         })
+    }
+
+    /// The path of the transactions `exec` makes: direct when the organization's active key
+    /// signs them, through a `MsgExec` of the acting key otherwise (its own, or the one the chain
+    /// port wraps for a delegated key). The gas of every `MsgHostingExec` of `mb` follows it.
+    pub fn path(&self) -> Path {
+        if self.grant == GrantState::NotNeeded && !self.delegated {
+            Path::Direct
+        } else {
+            Path::Exec
+        }
     }
 
     /// The responses of the messages `exec` carried, each as its protobuf bytes, from the
