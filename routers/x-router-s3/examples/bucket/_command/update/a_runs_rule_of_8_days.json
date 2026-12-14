@@ -1,0 +1,46 @@
+{
+  "request": {
+    "bucket": "xs3://docs.acme",
+    "expiry": [
+      "runs/:8"
+    ],
+    "noncurrent_days": 30
+  },
+  "response": {
+    "address": "docs.acme",
+    "failure": null,
+    "settings": {
+      "append_only_prefixes": [],
+      "expiry": [
+        {
+          "days": 8,
+          "prefix": "runs/"
+        }
+      ],
+      "min_copies": 1,
+      "notification_prefixes": [],
+      "primary": {
+        "bseq": 0,
+        "dseq": "11",
+        "gseq": 1,
+        "oseq": 1,
+        "owner": "aura1h7466yaq0a7jktaucsh4943wtxgs5ped2y5qv5p4y02lne9dun4su6ed4x",
+        "provider": "aura16vspmhcncw8gqnm7kl9xxve6fezwkpc30g509m"
+      },
+      "retention": {
+        "noncurrent_days": 30,
+        "noncurrent_versions": 0
+      }
+    },
+    "transaction": {
+      "fee": {
+        "amount": "3750",
+        "denom": "uakt"
+      },
+      "gas_used": 100000,
+      "gas_wanted": 150000,
+      "hash": "E672640C51440FEDFB8F608B8F4515FA58AF49CD8E96C97A59CE0F30A4EB9E86",
+      "height": 1201
+    }
+  }
+}

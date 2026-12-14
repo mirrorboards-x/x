@@ -15,28 +15,28 @@ replicas:
   307457  open   aura1xaxs2wfap95472x0g7n6ssj00tj8nkh7y2tds3  voting         false
 
 replica_transactions:
-  - hash: 77886EE66DEBACD34274C21612015D2C0919EBDD9E9256B34AC9E98D2F1AAEC9
+  - hash: 88AEA576D776CDED1C8481AED814A2FCD846D5457CB8511A069FD9D4040D0BAE
     height: 1202
-    gas_wanted: 645000
+    gas_wanted: 150000
     gas_used: 100000
-    fee: denom: uakt, amount: 16125
-  - hash: E48D54F1CC8F5A1937873C7C630EC57524DC28F4F3E4BE12DCD3565DDA3FB06E
+    fee: denom: uakt, amount: 3750
+  - hash: 3CE3A14E099529F1994A42C28CD036076AA30EB7695D268A582CF1952C5F7585
     height: 1204
-    gas_wanted: 3782850
+    gas_wanted: 150000
     gas_used: 100000
-    fee: denom: uakt, amount: 94572
-  - hash: D83F15D1E00B0134B558229F765E6401F722C60F981C156CE22F5050F14D6897
+    fee: denom: uakt, amount: 3750
+  - hash: 6196AB564F5624B588721AEA2EB8C0BA8C3E20C05A9F5DB36937BC63CD7633E1
     height: 1205
-    gas_wanted: 3782850
+    gas_wanted: 150000
     gas_used: 100000
-    fee: denom: uakt, amount: 94572
-  - hash: DCE3BB9D8EC7AD3C0947A5426731F4F1F568866A4DBD809CB11B4F117BB389C8
+    fee: denom: uakt, amount: 3750
+  - hash: 4934A238A0DEB155FA0222541D866E489BA8437E0F3C144FA77CE1072FFC938D
     height: 1206
-    gas_wanted: 444000
+    gas_wanted: 150000
     gas_used: 100000
-    fee: denom: uakt, amount: 11100
-  - hash: 9AA6DD79970816DFB7CF044C6E52B4ED0E7AB929D75E14BD85224ADB82E3189A
+    fee: denom: uakt, amount: 3750
+  - hash: 1A9748D434F83C15170AA41A8654A5F6FA15D6349754F7C7E689B06E4066104F
     height: 1208
-    gas_wanted: 187875
+    gas_wanted: 125250
     gas_used: 100000
-    fee: denom: uakt, amount: 4697
+    fee: denom: uakt, amount: 3132

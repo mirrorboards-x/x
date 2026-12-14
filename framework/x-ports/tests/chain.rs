@@ -184,6 +184,29 @@ fn shown_fee(ports: &CallPorts) -> Estimate {
     estimate
 }
 
+/// An estimate of a gas wanted is that gas as it is, with the fee of it at the localnet's price,
+/// and an estimate cut at a limit keeps its gas below it and takes the limit above it.
+#[scenario]
+async fn an_estimate_of_a_gas_wanted_and_a_cut_estimate_take_no_adjustment() {
+    let world = ExampleWorld::new();
+    let call = localnet_call(&world);
+    let reading = call.ports.chain.reading();
+
+    let asked = reading.estimate_of_gas_wanted(100_000).unwrap();
+    assert_eq!(
+        (asked.gas_wanted(), asked.fee().amount.as_str()),
+        (100_000, "2500")
+    );
+    let adjusted = reading.estimate_of_gas(100_000).unwrap();
+    let cut = reading.estimate_at_most(adjusted.clone(), 120_000).unwrap();
+    assert_eq!(
+        (cut.gas_wanted(), cut.fee().amount.as_str()),
+        (120_000, "3000")
+    );
+    let kept = reading.estimate_at_most(adjusted.clone(), 150_000).unwrap();
+    assert_eq!(kept, adjusted);
+}
+
 fn localnet_rpc() -> String {
     Network::built_in(LOCALNET).unwrap().rpc
 }

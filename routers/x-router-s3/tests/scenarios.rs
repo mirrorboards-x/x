@@ -106,8 +106,8 @@ async fn every_example_gives_its_response() {
     let operations = flow_on(&ExampleWorld::new()).operations();
     assert_eq!(
         operations.len(),
-        6,
-        "ls, show, replicas, keys, and mb with its plan"
+        10,
+        "ls, show, replicas, keys, mb, rb and bucket update, each with its plan"
     );
 
     for example in example_calls(&operations) {
@@ -2600,7 +2600,7 @@ fn bob_of_acme(world: &ExampleWorld) -> (x_core::Address, Value) {
 }
 
 #[scenario]
-async fn mb_shows_the_gas_and_fee_of_each_transaction_and_the_key_pays_exactly_that() {
+async fn mb_shows_the_most_each_transaction_costs_and_the_key_pays_the_fee_of_the_gas_it_signs() {
     let world = ExampleWorld::new();
     world.node.set_blocks_with_time(true);
     deposit_in_act(&world, 20_000_000, 100_000_000, 0);
@@ -2659,10 +2659,27 @@ async fn mb_shows_the_gas_and_fee_of_each_transaction_and_the_key_pays_exactly_t
     .await
     .unwrap();
 
+    // The plan shows the most each transaction costs; the key signs the gas of the simulation
+    // of the moment (G2), so it pays the fees that were delivered, which are no more.
+    let paid = before - akt_of(&world, &alice);
+    let delivered: u128 = world
+        .node
+        .delivered_fees()
+        .iter()
+        .flat_map(|fee| fee.amount.iter())
+        .map(|coin| coin.amount.parse::<u128>().unwrap())
+        .sum();
     assert_eq!(
-        before - akt_of(&world, &alice),
-        fees,
-        "the acting key pays the fees the plan showed, and no more"
+        paid, delivered,
+        "the acting key pays the fees that were taken"
+    );
+    assert!(
+        paid <= fees,
+        "{paid} is more than the {fees} the plan showed"
+    );
+    assert!(
+        paid < fees,
+        "a simulation below the bounds signs less than they"
     );
     // Without a swap the create is simulated.
     let world = ExampleWorld::new();
@@ -3833,10 +3850,10 @@ async fn a_plan_over_the_blocks_gas_limit_is_refused_and_no_limit_passes() {
         .unwrap();
     assert_eq!(unlimited["block_max_gas"], json!(null));
 
-    // A limit that takes the lease's expected gas, but not what it asks for.
+    // A limit one below the lease's bound, which is the most it asks (G2).
     world
         .node
-        .set_block_max_gas(i64::try_from(lease_bound).unwrap());
+        .set_block_max_gas(i64::try_from(lease_bound - 1).unwrap());
     let refused = plan(&world, json!({"max_price": "10uact"}), "alice")
         .await
         .unwrap_err();
@@ -6555,9 +6572,10 @@ async fn the_update_keeps_every_setting_the_chain_holds_when_it_is_sent() {
 
 // Step 13b, gas by path: the bound of each transaction follows how it reaches the chain.
 
-/// The gas a plan asks for a transaction that uses `used` at the localnet's adjustment of 1.5.
-fn asked(used: u64) -> u64 {
-    (used * 3).div_ceil(2)
+/// The gas a plan asks for a transaction whose bound is `bound`: the bound itself, the most the
+/// command signs (decision G2), whatever the network's adjustment is.
+fn asked(bound: u64) -> u64 {
+    bound
 }
 
 /// The gas of the plan's transactions of `what` (the first one of each kind), by kind.
@@ -9475,6 +9493,2505 @@ async fn a_pending_swap_that_the_chain_cancels_or_cuts_short_while_the_repeat_wa
                 "{refused:?}"
             );
             assert_eq!(akt_of(&world, &account_of_hosting()), 100_000_000);
+        }
+    }
+}
+
+// `rb` and `bucket update` (step 14a, x-spec X-48, XS-39, XS-79, XS-9).
+
+fn managed_call(operation: &str, request: Value, key: &str) -> CallOptions {
+    CallOptions {
+        person: PersonAtHost {
+            show_who_acts: None,
+            consent: Consent::GivenInAdvance,
+        },
+        ..call(operation, request, Some(key))
+    }
+}
+
+async fn rb_plan(world: &ExampleWorld, key: &str) -> Result<Value, korea_core::neutral::CallError> {
+    flow_on(world)
+        .call(call(
+            "s3.query.rb",
+            json!({"bucket": "xs3://logs.acme"}),
+            Some(key),
+        ))
+        .await
+}
+
+async fn rb(world: &ExampleWorld, key: &str) -> Result<Value, korea_core::neutral::CallError> {
+    rb_of(world, "xs3://logs.acme", key).await
+}
+
+async fn rb_of(
+    world: &ExampleWorld,
+    target: &str,
+    key: &str,
+) -> Result<Value, korea_core::neutral::CallError> {
+    flow_on(world)
+        .call(managed_call(
+            "s3.command.rb",
+            json!({"bucket": target}),
+            key,
+        ))
+        .await
+}
+
+fn update_request(changes: Value) -> Value {
+    let mut request = json!({"bucket": "xs3://logs.acme"});
+    for (field, value) in changes.as_object().unwrap() {
+        request[field] = value.clone();
+    }
+
+    request
+}
+
+async fn update_plan(
+    world: &ExampleWorld,
+    changes: Value,
+    key: &str,
+) -> Result<Value, korea_core::neutral::CallError> {
+    flow_on(world)
+        .call(call(
+            "s3.bucket.query.update",
+            update_request(changes),
+            Some(key),
+        ))
+        .await
+}
+
+async fn update(
+    world: &ExampleWorld,
+    changes: Value,
+    key: &str,
+) -> Result<Value, korea_core::neutral::CallError> {
+    flow_on(world)
+        .call(managed_call(
+            "s3.bucket.command.update",
+            update_request(changes),
+            key,
+        ))
+        .await
+}
+
+/// The world after a whole `mb` of `logs.acme`: the bucket 1 with two voting replicas.
+async fn world_with_logs() -> ExampleWorld {
+    let world = ExampleWorld::without_buckets();
+    let made = make(&world, json!({}), "alice").await.unwrap();
+    assert_eq!(made["unfinished"], json!(null), "{made}");
+
+    world
+}
+
+fn fixed_settings(world: &ExampleWorld) {
+    use aura_chain_sdk::aura::xs3::v1::{ExpiryRule, Retention};
+
+    world.xs3.script_settings(1, |bucket| {
+        bucket.retention = Some(Retention {
+            noncurrent_versions: 3,
+            noncurrent_days: 9,
+        });
+        bucket.append_only_prefixes = vec!["logs/".to_owned()];
+        bucket.expiry = vec![ExpiryRule {
+            prefix: "tmp/".to_owned(),
+            days: 4,
+        }];
+        bucket.notification_prefixes = vec!["events/".to_owned()];
+    });
+}
+
+#[scenario]
+async fn an_expiry_rule_of_runs_under_8_days_is_expiry_too_short_before_anything_is_signed() {
+    let world = world_with_logs().await;
+    let before = broadcast(&world);
+
+    for refused in [
+        update_plan(&world, json!({"expiry": ["runs/:7"]}), "alice")
+            .await
+            .unwrap_err(),
+        update(&world, json!({"expiry": ["tmp/:3", "runs/:7"]}), "alice")
+            .await
+            .unwrap_err(),
+        // Every rule under `runs/` is held to it, not only the rule of the prefix itself.
+        update(&world, json!({"expiry": ["runs/x/:7"]}), "alice")
+            .await
+            .unwrap_err(),
+    ] {
+        assert_eq!(refused.code, "expiry_too_short", "{refused:?}");
+    }
+    // A rule that only resembles the prefix is none of its business.
+    update(&world, json!({"expiry": ["runs-old/:2"]}), "alice")
+        .await
+        .unwrap();
+    assert_eq!(
+        broadcast(&world),
+        before + 1,
+        "only the rule of runs-old/ was sent"
+    );
+
+    let updated = update(&world, json!({"expiry": ["runs/:8", "runs/x/:9"]}), "alice")
+        .await
+        .unwrap();
+    assert_eq!(
+        updated["settings"]["expiry"],
+        json!([{"prefix": "runs/", "days": 8}, {"prefix": "runs/x/", "days": 9}])
+    );
+    assert_eq!(
+        world.xs3.bucket(1).unwrap().expiry[0].days,
+        8,
+        "the chain holds the rule"
+    );
+}
+
+#[scenario]
+async fn an_update_keeps_every_setting_it_is_not_given_and_the_primary() {
+    let world = world_with_logs().await;
+    fixed_settings(&world);
+    let primary = world.xs3.bucket(1).unwrap().primary;
+    assert!(primary.as_ref().is_some_and(|lease| lease.dseq > 0));
+
+    let planned = update_plan(&world, json!({"noncurrent_days": 5}), "alice")
+        .await
+        .unwrap();
+    assert_eq!(
+        planned["changes"],
+        json!([{"field": "noncurrent_days", "from": "9", "to": "5"}]),
+        "{planned}"
+    );
+    let updated = update(&world, json!({"noncurrent_days": 5}), "alice")
+        .await
+        .unwrap();
+
+    let held = world.xs3.bucket(1).unwrap();
+    assert_eq!(
+        held.retention,
+        Some(aura_chain_sdk::aura::xs3::v1::Retention {
+            noncurrent_versions: 3,
+            noncurrent_days: 5
+        })
+    );
+    assert_eq!(held.append_only_prefixes, ["logs/"]);
+    assert_eq!(held.expiry.len(), 1);
+    assert_eq!(held.notification_prefixes, ["events/"]);
+    assert_eq!(held.min_copies, 1);
+    assert_eq!(held.primary, primary, "the primary stays");
+    assert_eq!(
+        updated["settings"]["retention"]["noncurrent_days"],
+        json!(5)
+    );
+    assert_eq!(updated["failure"], json!(null));
+}
+
+#[scenario]
+async fn an_update_that_gives_nothing_or_what_the_chain_refuses_is_refused_before_anything_is_signed()
+ {
+    let world = world_with_logs().await;
+    let before = broadcast(&world);
+    let refused = |changes: Value, code: &'static str| {
+        let world = &world;
+        async move {
+            let error = update(world, changes, "alice").await.unwrap_err();
+            assert_eq!(error.code, code, "{error:?}");
+        }
+    };
+
+    refused(json!({}), "nothing_to_update").await;
+    refused(json!({"expiry": ["runs"]}), "expiry_invalid").await;
+    refused(json!({"expiry": ["tmp/:x"]}), "expiry_invalid").await;
+    refused(json!({"expiry": ["tmp/:0"]}), "settings_invalid").await;
+    refused(
+        json!({"expiry": ["tmp"]})
+            .as_object()
+            .map(|_| json!({"expiry": ["tmp:3"]}))
+            .unwrap(),
+        "settings_invalid",
+    )
+    .await;
+    refused(json!({"min_copies": 3}), "settings_invalid").await;
+    refused(json!({"noncurrent_versions": 10001}), "settings_invalid").await;
+    refused(
+        json!({"append_only_prefix": ["a/"], "expiry": ["a/b/:3"]}),
+        "settings_invalid",
+    )
+    .await;
+    assert_eq!(broadcast(&world), before);
+}
+
+#[scenario]
+async fn raising_min_copies_from_1_to_2_says_the_guarantee_covers_the_writes_after_30_seconds() {
+    let world = world_with_logs().await;
+
+    let planned = update_plan(&world, json!({"min_copies": 2}), "alice")
+        .await
+        .unwrap();
+
+    assert_eq!(
+        planned["changes"],
+        json!([{"field": "min_copies", "from": "1", "to": "2"}])
+    );
+    let warnings = planned["warnings"].as_array().unwrap();
+    assert_eq!(warnings.len(), 1, "{planned}");
+    assert_eq!(warnings[0]["code"], json!("min_copies_raised"));
+    assert!(
+        warnings[0]["text"].as_str().unwrap().contains("30 seconds"),
+        "{planned}"
+    );
+}
+
+#[scenario]
+async fn lowering_min_copies_from_2_to_1_warns_of_recovered_writes_and_nothing_else_does() {
+    let world = world_with_logs().await;
+    world.xs3.script_settings(1, |bucket| bucket.min_copies = 2);
+
+    let lowered = update_plan(&world, json!({"min_copies": 1}), "alice")
+        .await
+        .unwrap();
+
+    let warnings = lowered["warnings"].as_array().unwrap();
+    assert_eq!(warnings.len(), 1, "{lowered}");
+    assert_eq!(warnings[0]["code"], json!("min_copies_lowered"));
+    let text = warnings[0]["text"].as_str().unwrap();
+    assert!(text.contains(".xs3-recovered/"), "{lowered}");
+    assert!(text.contains("change of leader"), "{lowered}");
+    assert!(text.contains("restore by the manager"), "{lowered}");
+
+    // Raised, it shows the XS-9 note and not this one.
+    world.xs3.script_settings(1, |bucket| bucket.min_copies = 1);
+    let raised = update_plan(&world, json!({"min_copies": 2}), "alice")
+        .await
+        .unwrap();
+    let codes: Vec<_> = raised["warnings"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|warning| warning["code"].clone())
+        .collect();
+    assert_eq!(codes, [json!("min_copies_raised")]);
+
+    // Unchanged, it shows neither.
+    let same = update_plan(
+        &world,
+        json!({"min_copies": 1, "noncurrent_days": 5}),
+        "alice",
+    )
+    .await
+    .unwrap();
+    assert_eq!(same["warnings"], json!([]), "{same}");
+}
+
+#[scenario]
+async fn min_copies_that_would_leave_a_bucket_with_a_leader_without_a_leading_replica_is_refused() {
+    let world = world_with_logs().await;
+    world.xs3.script_settings(1, |bucket| bucket.term = 1);
+    // Both replicas vote in the mode sync, so two copies keep a leader.
+    update_plan(&world, json!({"min_copies": 2}), "alice")
+        .await
+        .unwrap();
+    world.xs3.script_replicas(1, vec![]);
+    let before = broadcast(&world);
+
+    let refused = update(&world, json!({"min_copies": 2}), "alice")
+        .await
+        .unwrap_err();
+
+    assert_eq!(refused.code, "bucket_would_be_read_only", "{refused:?}");
+    assert_eq!(broadcast(&world), before);
+}
+
+#[scenario]
+async fn the_update_signer_is_the_active_key_of_the_buckets_identity_itself_or_by_its_grant() {
+    use prost::Name;
+
+    let world = ExampleWorld::without_buckets();
+    let bob = substitute_public_key("bob").address();
+    world.aura.add_owned_identity("acme/bob", "acme", &bob);
+    let update_url = aura_chain_sdk::aura::xs3::v1::MsgUpdateBucket::type_url();
+    world.node.set_grant(
+        &bob,
+        &substitute_public_key("alice").address(),
+        &update_url,
+        None,
+    );
+    make(
+        &world,
+        json!({"identity": "acme/bob", "primary": provider("provider-a")}),
+        "alice",
+    )
+    .await
+    .unwrap();
+
+    // `alice` holds the grant of `bob`'s `MsgUpdateBucket`, and so sends it inside her `MsgExec`.
+    let planned = update_plan(&world, json!({"noncurrent_days": 5}), "alice")
+        .await
+        .unwrap();
+    assert_eq!(
+        planned["signer"],
+        json!({"signer": bob.to_string(), "via": "grant"})
+    );
+    update(&world, json!({"noncurrent_days": 5}), "alice")
+        .await
+        .unwrap();
+    assert_eq!(
+        world
+            .xs3
+            .bucket(1)
+            .unwrap()
+            .retention
+            .unwrap()
+            .noncurrent_days,
+        5
+    );
+
+    // `bob` himself sends it directly.
+    let planned = update_plan(&world, json!({"noncurrent_days": 6}), "bob")
+        .await
+        .unwrap();
+    assert_eq!(
+        planned["signer"],
+        json!({"signer": bob.to_string(), "via": "direct"})
+    );
+
+    // A key with no grant of it is refused before anything is signed: `bob` has none for a bucket
+    // of `acme`'s own identity.
+    let world = ExampleWorld::without_buckets();
+    world.aura.add_owned_identity("acme/bob", "acme", &bob);
+    make(&world, json!({}), "alice").await.unwrap();
+    let before = broadcast(&world);
+    let refused = update(&world, json!({"noncurrent_days": 7}), "bob")
+        .await
+        .unwrap_err();
+    assert_eq!(refused.code, "bucket_manager_not_allowed", "{refused:?}");
+    assert_eq!(broadcast(&world), before);
+}
+
+#[scenario]
+async fn an_update_of_a_bucket_of_another_organization_is_refused() {
+    let world = world_with_logs().await;
+    world
+        .xs3
+        .script_settings(1, |bucket| bucket.identity_id = 2);
+    let before = broadcast(&world);
+
+    let refused = update(&world, json!({"noncurrent_days": 5}), "alice")
+        .await
+        .unwrap_err();
+
+    assert_eq!(refused.code, "bucket_organization_mismatch", "{refused:?}");
+    assert_eq!(broadcast(&world), before);
+}
+
+#[scenario]
+async fn an_update_over_the_gas_the_plan_assumed_is_refused_and_signs_nothing() {
+    let world = world_with_logs().await;
+    let before = broadcast(&world);
+    world.node.script_simulated_gas(vec![90_000_000]);
+
+    let refused = update(&world, json!({"noncurrent_days": 5}), "alice")
+        .await
+        .unwrap_err();
+
+    assert_eq!(refused.code, "gas_over_expected", "{refused:?}");
+    assert_eq!(broadcast(&world), before);
+}
+
+#[scenario]
+async fn rb_deletes_the_bucket_and_closes_every_replicas_deployment_in_one_hosting_exec() {
+    use prost::Name;
+
+    let world = ExampleWorld::without_buckets();
+    let (uact, uakt) = (hosting_holds(&world, "uact"), hosting_holds(&world, "uakt"));
+    let made = make(&world, json!({}), "alice").await.unwrap();
+    assert_eq!(made["unfinished"], json!(null), "{made}");
+    let before = broadcast(&world);
+    let close = aura_chain_sdk::aura::deployment::v1beta4::MsgCloseDeployment::type_url();
+    let delete = aura_chain_sdk::aura::xs3::v1::MsgDeleteBucket::type_url();
+
+    let removed = rb(&world, "alice").await.unwrap();
+
+    assert_eq!(removed["failure"], json!(null), "{removed}");
+    assert_eq!(removed["unfinished"], json!(null));
+    assert_eq!(removed["state"], json!("destroyed"));
+    assert_eq!(
+        broadcast(&world),
+        before + 2,
+        "the delete and one hosting exec"
+    );
+    assert_eq!(removed["closed"].as_array().unwrap().len(), 2);
+    // The one hosting exec carries both closes, and the delete none: it is simulated before the
+    // delete, which it is valid against, and again before it is signed.
+    let with_closes = simulations_with(&world, &close, &[close.clone(), delete.clone()]);
+    assert_eq!(with_closes, [[close.clone()], [close.clone()]]);
+    assert!(world.market.deployments().iter().all(|held| !held.open));
+    assert!(world.xs3.bucket(1).unwrap().destroyed);
+    // The deposits and the reserves of the bucket without a leader came back, and the name is free.
+    assert_eq!(hosting_holds(&world, "uact"), uact);
+    assert_eq!(hosting_holds(&world, "uakt"), uakt);
+    assert!(
+        flow_on(&world)
+            .call(bucket_call("show", "logs.acme"))
+            .await
+            .is_err(),
+        "no bucket carries the name"
+    );
+}
+
+#[scenario]
+async fn the_plan_of_rb_tells_where_the_reserves_and_the_deposits_go_by_the_chains_rules() {
+    let world = world_with_logs().await;
+
+    let planned = rb_plan(&world, "alice").await.unwrap();
+
+    // No leader: the replicas disappear at once, the reserves come back with the deposits.
+    assert_eq!(planned["term"], json!("0"));
+    assert_eq!(planned["state_after"], json!("destroyed"));
+    assert_eq!(
+        planned["money"]["reserves_back"]["amount"],
+        json!(((9 + 7) * 432_000).to_string())
+    );
+    assert_eq!(
+        planned["money"]["reserves_to_providers"]["amount"],
+        json!("0")
+    );
+    assert_eq!(
+        planned["money"]["deployment_deposits_back"]["amount"],
+        json!("10000000")
+    );
+    assert_eq!(planned["money"]["bucket_deposit_returns"], json!("at_once"));
+    assert_eq!(planned["name_returns"], json!("at_once"));
+    assert_eq!(planned["grace_from_delete_seconds"], json!(null));
+    assert_eq!(planned["retained_until"], json!(null));
+    assert_eq!(
+        planned["replicas"][0]["reserve_fate"],
+        json!("returns_at_once")
+    );
+
+    // A leader: the reserves go to the providers after the grace and do not come back; the
+    // deposit and the name return after it.
+    world.xs3.script_settings(1, |bucket| bucket.term = 1);
+    let planned = rb_plan(&world, "alice").await.unwrap();
+    assert_eq!(planned["state_after"], json!("deleted"));
+    assert_eq!(planned["money"]["reserves_back"]["amount"], json!("0"));
+    assert_eq!(
+        planned["money"]["reserves_to_providers"]["amount"],
+        json!("6912000")
+    );
+    assert_eq!(
+        planned["money"]["bucket_deposit_returns"],
+        json!("after_grace")
+    );
+    assert_eq!(planned["name_returns"], json!("after_grace"));
+    assert_eq!(planned["grace_from_delete_seconds"], json!(2_592_000));
+    assert_eq!(
+        planned["replicas"][0]["reserve_fate"],
+        json!("to_provider_after_grace")
+    );
+    let text = planned["plan"]["steps"].to_string();
+    assert!(
+        text.contains("does not come back") || text.contains("do not come back"),
+        "{text}"
+    );
+}
+
+#[scenario]
+async fn rb_of_a_bucket_of_another_organization_is_refused() {
+    let world = world_with_logs().await;
+    world
+        .xs3
+        .script_settings(1, |bucket| bucket.identity_id = 2);
+    let before = broadcast(&world);
+
+    for refused in [
+        rb_plan(&world, "alice").await.unwrap_err(),
+        rb(&world, "alice").await.unwrap_err(),
+    ] {
+        assert_eq!(refused.code, "bucket_organization_mismatch", "{refused:?}");
+    }
+    assert_eq!(broadcast(&world), before);
+}
+
+#[scenario]
+async fn rb_by_a_key_that_may_not_sign_the_delete_is_refused_before_anything_is_signed() {
+    let world = ExampleWorld::without_buckets();
+    let bob = substitute_public_key("bob").address();
+    world.aura.add_owned_identity("acme/bob", "acme", &bob);
+    world.node.set_grant(
+        &substitute_public_key("alice").address(),
+        &bob,
+        &x_ports::chain::grants::hosting_exec_type_url(),
+        None,
+    );
+    make(&world, json!({}), "alice").await.unwrap();
+    let before = broadcast(&world);
+
+    // `bob` holds the hosting grant for the closes but is not the active key of the bucket's
+    // identity, and holds no grant of its `MsgDeleteBucket`.
+    let refused = rb(&world, "bob").await.unwrap_err();
+
+    assert_eq!(refused.code, "bucket_manager_not_allowed", "{refused:?}");
+    assert_eq!(broadcast(&world), before);
+    assert!(!world.xs3.bucket(1).unwrap().deleted);
+}
+
+#[scenario]
+async fn rb_without_the_hosting_grant_for_the_closes_signs_nothing() {
+    use prost::Name;
+
+    let world = ExampleWorld::without_buckets();
+    let bob = substitute_public_key("bob").address();
+    world.aura.add_owned_identity("acme/bob", "acme", &bob);
+    make(&world, json!({}), "alice").await.unwrap();
+    // `bob` may delete the bucket, but holds no grant of `MsgHostingExec` for the closes.
+    world.node.set_grant(
+        &substitute_public_key("alice").address(),
+        &bob,
+        &aura_chain_sdk::aura::xs3::v1::MsgDeleteBucket::type_url(),
+        None,
+    );
+    let before = broadcast(&world);
+
+    let refused = rb(&world, "bob").await.unwrap_err();
+
+    assert_eq!(refused.code, "hosting_grant_missing", "{refused:?}");
+    assert_eq!(broadcast(&world), before);
+    assert!(!world.xs3.bucket(1).unwrap().deleted);
+}
+
+#[scenario]
+async fn an_interrupted_rb_answers_that_the_bucket_is_deleted_and_names_the_deployments_still_open()
+{
+    let world = ExampleWorld::without_buckets();
+    make(&world, json!({}), "alice").await.unwrap();
+    world.xs3.script_settings(1, |bucket| bucket.term = 1);
+    // The first batch is simulated before the delete, which passes, and then the close asks for
+    // more gas than the plan assumed.
+    world
+        .node
+        .script_simulated_gas(vec![100_000, 100_000, 90_000_000]);
+
+    let answer = rb(&world, "alice").await.expect("an answer, not an error");
+
+    assert_eq!(answer["state"], json!("deleted"), "{answer}");
+    assert_eq!(answer["failure"]["code"], json!("gas_over_expected"));
+    assert_eq!(
+        answer["unfinished"]["code"],
+        json!("deployments_still_open")
+    );
+    assert_eq!(answer["closed"], json!([]));
+    assert_eq!(answer["still_open"].as_array().unwrap().len(), 2);
+    assert_eq!(answer["close_transactions"], json!([]));
+    assert!(world.xs3.bucket(1).unwrap().deleted);
+    assert!(world.market.deployments().iter().all(|held| held.open));
+
+    // Repeating the command closes what is left open and deletes nothing again.
+    let before = broadcast(&world);
+    let repeated = rb(&world, "alice").await.unwrap();
+    assert_eq!(repeated["transaction"], json!(null), "{repeated}");
+    assert_eq!(repeated["failure"], json!(null), "{repeated}");
+    assert_eq!(repeated["unfinished"], json!(null));
+    assert_eq!(repeated["closed"].as_array().unwrap().len(), 2);
+    assert_eq!(broadcast(&world), before + 1, "one hosting exec, no delete");
+    assert!(world.market.deployments().iter().all(|held| !held.open));
+
+    // A deleted bucket with nothing left open is finished: nothing is sent.
+    let before = broadcast(&world);
+    let finished = rb(&world, "alice").await.unwrap();
+    assert_eq!(finished["transaction"], json!(null));
+    assert_eq!(finished["closed"], json!([]));
+    assert_eq!(finished["unfinished"], json!(null));
+    assert_eq!(broadcast(&world), before);
+}
+
+#[scenario]
+async fn the_unfinished_answer_of_an_interrupted_rb_is_completed_by_repeating_the_command() {
+    let world = ExampleWorld::without_buckets();
+    make(&world, json!({}), "alice").await.unwrap();
+    world
+        .node
+        .script_simulated_gas(vec![100_000, 100_000, 90_000_000]);
+
+    let answer = rb(&world, "alice").await.unwrap();
+
+    assert_eq!(
+        answer["unfinished"]["completed_by"],
+        json!("repeating_the_command")
+    );
+}
+
+#[scenario]
+async fn rb_repeated_on_a_destroyed_bucket_closes_the_deployments_left_open() {
+    let world = ExampleWorld::without_buckets();
+    make(&world, json!({}), "alice").await.unwrap();
+    // The bucket had no leader: the delete destroys it. The close fails.
+    world
+        .node
+        .script_simulated_gas(vec![100_000, 100_000, 90_000_000]);
+    let answer = rb(&world, "alice").await.unwrap();
+    assert_eq!(answer["state"], json!("destroyed"), "{answer}");
+    assert_eq!(answer["still_open"].as_array().unwrap().len(), 2);
+    // The name is free, so the repeat names the bucket by its ref, which the answer gives.
+    let target = format!("xs3://{}", answer["bucket_ref"].as_str().unwrap());
+    assert!(
+        rb(&world, "alice").await.is_err(),
+        "the name names no bucket"
+    );
+
+    let repeated = rb_of(&world, &target, "alice").await.unwrap();
+
+    assert_eq!(
+        repeated["closed"].as_array().unwrap().len(),
+        2,
+        "{repeated}"
+    );
+    assert!(world.market.deployments().iter().all(|held| !held.open));
+}
+
+/// The world after an `mb` of `logs.acme` with 18 more open deployments of the bucket beside its
+/// two, as a chain of replacements leaves them: 20 in all, which take two `MsgHostingExec`.
+async fn world_with_twenty_deployments() -> ExampleWorld {
+    let world = ExampleWorld::without_buckets();
+    make(&world, json!({}), "alice").await.unwrap();
+    let held = world.market.deployments();
+    for each in 1..=18 {
+        world.market.add_deployment_of(
+            &held[0].owner,
+            held[0].dseq + 4096 * each,
+            9,
+            held[0].hash.clone(),
+            held[0].group.clone(),
+        );
+    }
+    assert_eq!(world.market.deployments().len(), 20);
+
+    world
+}
+
+/// How many times `name` occurs in each transaction the node simulated that carries it.
+fn counts_of_in_simulations(world: &ExampleWorld, name: &str) -> Vec<usize> {
+    world
+        .node
+        .simulated_tx_bytes()
+        .iter()
+        .map(|bytes| {
+            bytes
+                .windows(name.len())
+                .filter(|window| *window == name.as_bytes())
+                .count()
+        })
+        .filter(|count| *count > 0)
+        .collect()
+}
+
+#[scenario]
+async fn rb_closes_more_than_sixteen_deployments_in_hosting_execs_of_at_most_sixteen() {
+    use prost::Name;
+
+    let world = world_with_twenty_deployments().await;
+    let close = aura_chain_sdk::aura::deployment::v1beta4::MsgCloseDeployment::type_url();
+
+    let planned = rb_plan(&world, "alice").await.unwrap();
+    assert_eq!(
+        planned["deployments"].as_array().unwrap().len(),
+        20,
+        "{planned}"
+    );
+    let steps: Vec<_> = planned["transactions"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|each| each["what"].as_str().unwrap())
+        .collect();
+    assert_eq!(
+        steps,
+        ["delete_bucket", "close_deployments", "close_deployments"],
+        "{planned}"
+    );
+    let before = broadcast(&world);
+
+    let removed = rb(&world, "alice").await.unwrap();
+
+    assert_eq!(removed["failure"], json!(null), "{removed}");
+    assert_eq!(removed["unfinished"], json!(null));
+    assert_eq!(
+        broadcast(&world),
+        before + 3,
+        "the delete and two hosting execs"
+    );
+    assert_eq!(removed["closed"].as_array().unwrap().len(), 20);
+    assert_eq!(removed["close_transactions"].as_array().unwrap().len(), 2);
+    // The first batch is simulated before the delete and again before it is signed.
+    assert_eq!(counts_of_in_simulations(&world, &close), [16, 16, 4]);
+    assert!(world.market.deployments().iter().all(|held| !held.open));
+}
+
+#[scenario]
+async fn a_failed_second_batch_of_closes_leaves_its_deployments_open_and_repeating_closes_them() {
+    let world = world_with_twenty_deployments().await;
+    // The first batch before the delete, the delete and the first batch pass (a hosting exec of 16
+    // closes uses 740 000 gas), the second asks for more gas than the plan assumed.
+    world
+        .node
+        .script_simulated_gas(vec![800_000, 100_000, 800_000, 90_000_000]);
+
+    let answer = rb(&world, "alice").await.unwrap();
+
+    assert_eq!(
+        answer["failure"]["code"],
+        json!("gas_over_expected"),
+        "{answer}"
+    );
+    assert_eq!(
+        answer["unfinished"]["code"],
+        json!("deployments_still_open")
+    );
+    assert_eq!(answer["closed"].as_array().unwrap().len(), 16);
+    assert_eq!(answer["still_open"].as_array().unwrap().len(), 4);
+    assert_eq!(answer["close_transactions"].as_array().unwrap().len(), 1);
+    assert_eq!(
+        world
+            .market
+            .deployments()
+            .iter()
+            .filter(|held| held.open)
+            .count(),
+        4
+    );
+
+    let before = broadcast(&world);
+    // The bucket had no leader, so it is destroyed and only its ref names it.
+    let target = format!("xs3://{}", answer["bucket_ref"].as_str().unwrap());
+    let repeated = rb_of(&world, &target, "alice").await.unwrap();
+
+    assert_eq!(repeated["transaction"], json!(null), "{repeated}");
+    assert_eq!(
+        repeated["closed"].as_array().unwrap().len(),
+        4,
+        "{repeated}"
+    );
+    assert_eq!(broadcast(&world), before + 1, "one hosting exec, no delete");
+    assert!(world.market.deployments().iter().all(|held| !held.open));
+}
+
+#[scenario]
+async fn clear_flags_empty_a_list_and_a_list_given_and_cleared_is_refused_before_any_query() {
+    let world = world_with_logs().await;
+    fixed_settings(&world);
+
+    let refused = update_plan(
+        &world,
+        json!({"expiry": ["tmp/:3"], "clear_expiry": true}),
+        "alice",
+    )
+    .await
+    .unwrap_err();
+    assert_eq!(refused.code, "list_given_and_cleared", "{refused:?}");
+
+    let planned = update_plan(&world, json!({"clear_expiry": true}), "alice")
+        .await
+        .unwrap();
+    assert_eq!(
+        planned["before"]["expiry"],
+        json!([{"prefix": "tmp/", "days": 4}])
+    );
+    assert_eq!(planned["after"]["expiry"], json!([]));
+    update(
+        &world,
+        json!({"clear_expiry": true, "clear_notification_prefixes": true}),
+        "alice",
+    )
+    .await
+    .unwrap();
+    let held = world.xs3.bucket(1).unwrap();
+    assert!(held.expiry.is_empty() && held.notification_prefixes.is_empty());
+    assert_eq!(
+        held.append_only_prefixes,
+        ["logs/"],
+        "the list not cleared stays"
+    );
+}
+
+#[scenario]
+async fn a_primary_that_is_no_active_sync_replica_is_refused_before_anything_is_signed() {
+    let world = world_with_logs().await;
+    let mut other = world.xs3.bucket(1).unwrap().primary.unwrap();
+    other.dseq += 1000;
+    world
+        .xs3
+        .script_settings(1, |bucket| bucket.primary = Some(other.clone()));
+    let before = broadcast(&world);
+
+    let refused = update(&world, json!({"noncurrent_days": 5}), "alice")
+        .await
+        .unwrap_err();
+
+    assert_eq!(refused.code, "primary_unusable", "{refused:?}");
+    assert_eq!(broadcast(&world), before);
+}
+
+// What the first mutation run of step 14a left alive.
+
+#[scenario]
+async fn an_expiry_prefix_that_overlaps_an_append_only_prefix_in_either_direction_is_refused() {
+    let world = world_with_logs().await;
+    fixed_settings(&world);
+    let before = broadcast(&world);
+
+    // An expiry prefix under an append-only prefix and one above it both overlap it.
+    for (append_only, rule) in [("logs/", "logs/old/:5"), ("l/a/", "l/:5")] {
+        let refused = update_plan(
+            &world,
+            json!({"append_only_prefix": [append_only], "expiry": [rule]}),
+            "alice",
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(refused.code, "settings_invalid", "{rule}: {refused:?}");
+        assert!(refused.message.contains("overlaps"), "{refused:?}");
+    }
+    assert_eq!(broadcast(&world), before);
+}
+
+#[scenario]
+async fn min_copies_of_a_bucket_that_is_read_only_is_refused_though_a_replica_leads() {
+    let world = world_with_logs().await;
+    world.xs3.script_settings(1, |bucket| {
+        bucket.term = 1;
+        bucket.read_only_since = Some(Default::default());
+    });
+    let before = broadcast(&world);
+
+    let refused = update(&world, json!({"min_copies": 2}), "alice")
+        .await
+        .unwrap_err();
+
+    assert_eq!(refused.code, "bucket_would_be_read_only", "{refused:?}");
+    assert_eq!(broadcast(&world), before);
+}
+
+#[scenario]
+async fn a_primary_in_the_mode_async_is_refused_before_anything_is_signed() {
+    use aura_chain_sdk::aura::xs3::v1::{Replica, ReplicaMode, ReplicaState};
+
+    let world = world_with_logs().await;
+    let primary = world.xs3.bucket(1).unwrap().primary.unwrap();
+    world.xs3.script_replicas(
+        1,
+        vec![Replica {
+            lease: Some(primary),
+            state: ReplicaState::Voting as i32,
+            mode: ReplicaMode::Async as i32,
+            ..Default::default()
+        }],
+    );
+    let before = broadcast(&world);
+
+    let refused = update(&world, json!({"noncurrent_days": 5}), "alice")
+        .await
+        .unwrap_err();
+
+    assert_eq!(refused.code, "primary_unusable", "{refused:?}");
+    assert!(refused.message.contains("async"), "{refused:?}");
+    assert_eq!(broadcast(&world), before);
+}
+
+#[scenario]
+async fn a_bucket_that_had_a_leader_and_has_no_replica_is_destroyed_by_the_delete_itself() {
+    let world = world_with_logs().await;
+    world.xs3.script_settings(1, |bucket| bucket.term = 3);
+    world.xs3.script_replicas(1, vec![]);
+
+    let planned = rb_plan(&world, "alice").await.unwrap();
+
+    assert_eq!(planned["state_after"], json!("destroyed"), "{planned}");
+    assert_eq!(planned["name_returns"], json!("at_once"));
+    assert_eq!(planned["money"]["bucket_deposit_returns"], json!("at_once"));
+}
+
+#[scenario]
+async fn rb_closes_only_the_deployments_that_carry_the_hash_of_its_bucket() {
+    let world = world_with_logs().await;
+    let held = world.market.deployments();
+    // Another bucket's deployment under the same hosting account is none of this bucket's.
+    world.market.add_deployment_of(
+        &held[0].owner,
+        held[0].dseq + 4096,
+        9,
+        x_router_s3::replica::deployment_hash(2),
+        held[0].group.clone(),
+    );
+
+    let planned = rb_plan(&world, "alice").await.unwrap();
+    assert_eq!(
+        planned["deployments"].as_array().unwrap().len(),
+        2,
+        "{planned}"
+    );
+    rb(&world, "alice").await.unwrap();
+
+    let open: Vec<_> = world
+        .market
+        .deployments()
+        .into_iter()
+        .filter(|each| each.open)
+        .collect();
+    assert_eq!(open.len(), 1);
+    assert_eq!(open[0].hash, x_router_s3::replica::deployment_hash(2));
+}
+
+#[scenario]
+async fn the_plan_of_rb_refuses_a_missing_hosting_grant_and_a_grant_that_ends_inside_the_run() {
+    let alice = substitute_public_key("alice").address();
+    let hosting = x_ports::chain::grants::hosting_exec_type_url();
+
+    // `bob` is the manager of `acme/bob`, which holds the bucket, and holds no hosting grant.
+    let world = ExampleWorld::new();
+    let (bob, request) = bob_of_acme(&world);
+    let update = <aura_chain_sdk::aura::xs3::v1::MsgUpdateBucket as prost::Name>::type_url();
+    world.node.set_grant(&bob, &alice, &update, None);
+    make(&world, request, "alice").await.unwrap();
+    let target = json!({"bucket": "xs3://bobs.acme"});
+    let before = broadcast(&world);
+    let refused = flow_on(&world)
+        .call(call("s3.query.rb", target.clone(), Some("bob")))
+        .await
+        .unwrap_err();
+    assert_eq!(refused.code, "hosting_grant_missing", "{refused:?}");
+
+    // A hosting grant that ends within the two blocks the command may take is refused too.
+    let now = world.node.block_time();
+    let until = UnixTime {
+        seconds: now.seconds + 100,
+        nanoseconds: now.nanoseconds,
+    };
+    world.node.set_grant(&alice, &bob, &hosting, Some(until));
+    let refused = flow_on(&world)
+        .call(call("s3.query.rb", target, Some("bob")))
+        .await
+        .unwrap_err();
+    assert_eq!(refused.code, "grant_expires_too_soon", "{refused:?}");
+    assert_eq!(broadcast(&world), before);
+}
+
+#[scenario]
+async fn a_failed_first_batch_of_closes_sends_no_second_batch() {
+    let world = world_with_twenty_deployments().await;
+    // The first batch before the delete and the delete pass, the first batch then asks for more
+    // gas than the plan assumed.
+    world
+        .node
+        .script_simulated_gas(vec![800_000, 100_000, 90_000_000, 100_000]);
+    let before = broadcast(&world);
+
+    let answer = rb(&world, "alice").await.unwrap();
+
+    assert_eq!(
+        answer["failure"]["code"],
+        json!("gas_over_expected"),
+        "{answer}"
+    );
+    assert_eq!(answer["closed"], json!([]));
+    assert_eq!(answer["still_open"].as_array().unwrap().len(), 20);
+    assert_eq!(broadcast(&world), before + 1, "only the delete");
+    assert!(world.market.deployments().iter().all(|held| held.open));
+}
+
+#[scenario]
+async fn rb_refuses_a_plan_that_changed_since_the_person_saw_it_before_anything_is_signed() {
+    let world = world_with_logs().await;
+    let seen = rb_plan(&world, "alice").await.unwrap();
+    let digest = serde_json::to_value(x_core::PlanDigest::of_plan(&seen)).unwrap();
+    // A third deployment of the bucket opens after the person saw the plan.
+    let held = world.market.deployments();
+    world.market.add_deployment_of(
+        &held[0].owner,
+        held[0].dseq + 4096,
+        9,
+        held[0].hash.clone(),
+        held[0].group.clone(),
+    );
+    let before = broadcast(&world);
+
+    let refused = flow_on(&world)
+        .call(managed_call(
+            "s3.command.rb",
+            json!({"bucket": "xs3://logs.acme", "plan_digest": digest}),
+            "alice",
+        ))
+        .await
+        .unwrap_err();
+
+    assert_eq!(refused.code, "plan_changed", "{refused:?}");
+    assert_eq!(broadcast(&world), before);
+}
+
+#[scenario]
+async fn a_stale_bucket_is_refused_by_rb_and_by_update_before_anything_is_signed() {
+    let world = world_with_logs().await;
+    world.aura.set_control_epoch("acme", 5);
+    let before = broadcast(&world);
+
+    let removal = rb(&world, "alice").await.unwrap_err();
+    let update = update(&world, json!({"noncurrent_days": 5}), "alice")
+        .await
+        .unwrap_err();
+
+    assert_eq!(removal.code, "bucket_stale", "{removal:?}");
+    assert_eq!(update.code, "bucket_stale", "{update:?}");
+    assert_eq!(broadcast(&world), before);
+}
+
+#[scenario]
+async fn an_update_of_a_destroyed_bucket_is_refused_by_its_ref() {
+    let world = world_with_logs().await;
+    let removed = rb(&world, "alice").await.unwrap();
+    assert_eq!(removed["state"], json!("destroyed"), "{removed}");
+    let target = format!("xs3://{}", removed["bucket_ref"].as_str().unwrap());
+    let before = broadcast(&world);
+
+    let refused = flow_on(&world)
+        .call(managed_call(
+            "s3.bucket.command.update",
+            json!({"bucket": target, "noncurrent_days": 5}),
+            "alice",
+        ))
+        .await
+        .unwrap_err();
+
+    assert_eq!(refused.code, "bucket_destroyed", "{refused:?}");
+    assert_eq!(broadcast(&world), before);
+}
+
+// The fix round of step 14a (the review of Opus; decision G2 of `lead`: the gas at signing).
+
+use x_router_s3::gas::ManagerStep;
+
+const GRACE_SECONDS: u64 = 30 * 24 * 60 * 60;
+
+fn digest_of(plan: &Value) -> Value {
+    serde_json::to_value(x_core::PlanDigest::of_plan(plan)).unwrap()
+}
+
+/// `blocks` empty blocks, six seconds apart, as a live chain makes them while a person reads.
+fn empty_blocks(world: &ExampleWorld, blocks: i64) {
+    for _ in 0..blocks {
+        let now = world.node.block_time();
+        world.node.commit_block_at(UnixTime {
+            seconds: now.seconds + 6,
+            nanoseconds: now.nanoseconds,
+        });
+    }
+}
+
+async fn rb_with_digest(
+    world: &ExampleWorld,
+    digest: Value,
+    key: &str,
+) -> Result<Value, korea_core::neutral::CallError> {
+    flow_on(world)
+        .call(managed_call(
+            "s3.command.rb",
+            json!({"bucket": "xs3://logs.acme", "plan_digest": digest}),
+            key,
+        ))
+        .await
+}
+
+/// Which of `of` each simulation after the first `skip` carries, in order.
+fn simulations_after(world: &ExampleWorld, skip: usize, of: &[String]) -> Vec<Vec<String>> {
+    world
+        .node
+        .simulated_tx_bytes()
+        .iter()
+        .skip(skip)
+        .map(|bytes| {
+            of.iter()
+                .filter(|type_url| {
+                    bytes
+                        .windows(type_url.len())
+                        .any(|window| window == type_url.as_bytes())
+                })
+                .cloned()
+                .collect()
+        })
+        .collect()
+}
+
+/// The gas the plan shows for the transaction at `index`: the step's bound.
+fn shown_gas(planned: &Value, index: usize) -> u64 {
+    gas_of(&planned["transactions"][index])
+}
+
+/// The most a step signs: its bound (decision G2), which the adjustment does not raise.
+fn the_most(bound: u64) -> u64 {
+    bound
+}
+
+/// `bob_of_acme` with the grant that lets `alice` set the primary of his bucket, which `mb` needs.
+fn bob_manages_a_bucket_alice_makes(world: &ExampleWorld) -> (x_core::Address, Value) {
+    use prost::Name;
+
+    let (bob, request) = bob_of_acme(world);
+    world.node.set_grant(
+        &bob,
+        &substitute_public_key("alice").address(),
+        &aura_chain_sdk::aura::xs3::v1::MsgUpdateBucket::type_url(),
+        None,
+    );
+
+    (bob, request)
+}
+
+#[scenario]
+async fn the_plan_of_rb_and_of_update_does_not_change_while_blocks_go_by() {
+    for term in [0_u64, 1] {
+        let world = world_with_logs().await;
+        world
+            .xs3
+            .script_settings(1, move |bucket| bucket.term = term);
+        let seen = rb_plan(&world, "alice").await.unwrap();
+        let update_seen = update_plan(&world, json!({"min_copies": 2}), "alice")
+            .await
+            .unwrap();
+        // A person reads the plan while blocks go by, as they do on a live chain.
+        empty_blocks(&world, 3);
+
+        assert_eq!(rb_plan(&world, "alice").await.unwrap(), seen, "term {term}");
+        assert_eq!(
+            update_plan(&world, json!({"min_copies": 2}), "alice")
+                .await
+                .unwrap(),
+            update_seen,
+            "term {term}"
+        );
+        let before = broadcast(&world);
+        let removed = rb_with_digest(&world, digest_of(&seen), "alice")
+            .await
+            .unwrap_or_else(|refused| panic!("term {term}: {refused:?}"));
+        assert_eq!(removed["failure"], json!(null), "{removed}");
+        assert_eq!(broadcast(&world), before + 2, "the delete and the closes");
+    }
+}
+
+#[scenario]
+async fn the_plan_of_rb_shows_the_grace_as_a_duration_from_the_delete_and_keeps_a_retained_end() {
+    let world = world_with_logs().await;
+    world.xs3.script_settings(1, |bucket| bucket.term = 1);
+
+    // Active replicas of a bucket with a leader are retained from the block of the delete.
+    let planned = rb_plan(&world, "alice").await.unwrap();
+    assert_eq!(planned["grace_from_delete_seconds"], json!(GRACE_SECONDS));
+    assert_eq!(planned["retained_until"], json!(null), "{planned}");
+    for replica in planned["replicas"].as_array().unwrap() {
+        assert_eq!(replica["grace_from_delete_seconds"], json!(GRACE_SECONDS));
+        assert_eq!(replica["retained_until"], json!(null));
+        assert_eq!(replica["reserve_fate"], json!("to_provider_after_grace"));
+    }
+    assert!(planned.get("grace_ends_at").is_none(), "{planned}");
+
+    // A replica that is retained already keeps the end the chain stored, whatever the time is.
+    let until = world.node.block_time().seconds + 1000;
+    world.xs3.script_replicas(
+        1,
+        vec![
+            replica_of(1, 5001, ReplicaState::Voting, ReplicaMode::Sync, None),
+            replica_of(
+                1,
+                5002,
+                ReplicaState::Retained,
+                ReplicaMode::Sync,
+                Some(until),
+            ),
+        ],
+    );
+    let stored = UnixTime {
+        seconds: until,
+        nanoseconds: 0,
+    }
+    .to_string();
+    empty_blocks(&world, 2);
+    let planned = rb_plan(&world, "alice").await.unwrap();
+    assert_eq!(planned["replicas"][0]["retained_until"], json!(null));
+    assert_eq!(
+        planned["replicas"][0]["grace_from_delete_seconds"],
+        json!(GRACE_SECONDS)
+    );
+    assert_eq!(planned["replicas"][1]["retained_until"], json!(stored));
+    assert_eq!(
+        planned["replicas"][1]["grace_from_delete_seconds"],
+        json!(null)
+    );
+    assert_eq!(planned["retained_until"], json!(stored));
+    assert_eq!(
+        planned["replicas"][1]["reserve_fate"],
+        json!("to_provider_after_grace")
+    );
+    let text = planned["plan"]["steps"].to_string();
+    assert!(text.contains(&stored), "{text}");
+    assert!(text.contains("after the block of the deletion"), "{text}");
+}
+
+#[scenario]
+async fn the_gas_of_the_delete_counts_the_replicas_that_leave_and_the_closes_count_the_batch() {
+    let world = world_with_logs().await;
+    world.xs3.script_settings(1, |bucket| bucket.term = 1);
+    world.xs3.script_replicas(
+        1,
+        vec![
+            replica_of(1, 5001, ReplicaState::Voting, ReplicaMode::Sync, None),
+            replica_of(1, 5002, ReplicaState::Retained, ReplicaMode::Sync, Some(1)),
+            replica_of(1, 5003, ReplicaState::Retained, ReplicaMode::Sync, Some(1)),
+        ],
+    );
+
+    // One replica leaves; the two that are retained leave nothing.
+    let planned = rb_plan(&world, "alice").await.unwrap();
+    assert_eq!(
+        shown_gas(&planned, 0),
+        the_most(ManagerStep::DeleteBucket.expected_gas(Path::Direct, 1)),
+        "{planned}"
+    );
+    assert_eq!(
+        shown_gas(&planned, 1),
+        the_most(ManagerStep::CloseDeployments.expected_gas(Path::Direct, 2)),
+        "the close is of the 2 deployments of the batch"
+    );
+
+    // Sixteen and four deployments are two batches, each with the gas of its own size.
+    let world = world_with_twenty_deployments().await;
+    let planned = rb_plan(&world, "alice").await.unwrap();
+    assert_eq!(
+        shown_gas(&planned, 1),
+        the_most(ManagerStep::CloseDeployments.expected_gas(Path::Direct, 16))
+    );
+    assert_eq!(
+        shown_gas(&planned, 2),
+        the_most(ManagerStep::CloseDeployments.expected_gas(Path::Direct, 4))
+    );
+}
+
+#[scenario]
+async fn the_gas_of_rb_follows_the_path_of_each_transaction_and_a_delete_grant_must_outlast_it() {
+    use prost::Name;
+
+    let delete = aura_chain_sdk::aura::xs3::v1::MsgDeleteBucket::type_url();
+    let hosting = x_ports::chain::grants::hosting_exec_type_url();
+    let alice = substitute_public_key("alice").address();
+    let target = json!({"bucket": "xs3://bobs.acme"});
+
+    // `alice` deletes through the grant of `bob`, who manages the bucket's identity, and closes
+    // directly, as the active key of the organization.
+    let world = ExampleWorld::new();
+    let (bob, request) = bob_manages_a_bucket_alice_makes(&world);
+    make(&world, request, "alice").await.unwrap();
+    world.node.set_grant(&bob, &alice, &delete, None);
+    let planned = flow_on(&world)
+        .call(call("s3.query.rb", target.clone(), Some("alice")))
+        .await
+        .unwrap();
+    assert_eq!(
+        shown_gas(&planned, 0),
+        the_most(ManagerStep::DeleteBucket.expected_gas(Path::Exec, 2)),
+        "{planned}"
+    );
+    assert_eq!(
+        shown_gas(&planned, 1),
+        the_most(ManagerStep::CloseDeployments.expected_gas(Path::Direct, 2)),
+        "{planned}"
+    );
+
+    // A delete grant that ends inside the run is refused, before anything is signed.
+    let now = world.node.block_time();
+    let soon = UnixTime {
+        seconds: now.seconds + 100,
+        nanoseconds: now.nanoseconds,
+    };
+    world.node.set_grant(&bob, &alice, &delete, Some(soon));
+    let before = broadcast(&world);
+    let refused = flow_on(&world)
+        .call(call("s3.query.rb", target.clone(), Some("alice")))
+        .await
+        .unwrap_err();
+    assert_eq!(refused.code, "grant_expires_too_soon", "{refused:?}");
+    assert!(refused.message.contains(&delete), "{refused:?}");
+    assert_eq!(broadcast(&world), before);
+
+    // `bob` deletes directly, and closes through the hosting grant of `alice`.
+    let world = ExampleWorld::new();
+    let (bob, request) = bob_manages_a_bucket_alice_makes(&world);
+    make(&world, request, "alice").await.unwrap();
+    world.node.set_grant(&alice, &bob, &hosting, None);
+    let planned = flow_on(&world)
+        .call(call("s3.query.rb", target, Some("bob")))
+        .await
+        .unwrap();
+    assert_eq!(
+        shown_gas(&planned, 0),
+        the_most(ManagerStep::DeleteBucket.expected_gas(Path::Direct, 2)),
+        "{planned}"
+    );
+    assert_eq!(
+        shown_gas(&planned, 1),
+        the_most(ManagerStep::CloseDeployments.expected_gas(Path::Exec, 2)),
+        "{planned}"
+    );
+}
+
+#[scenario]
+async fn the_deposits_of_every_depositor_of_an_escrow_come_back() {
+    let world = world_with_logs().await;
+    let held = world.market.deployments();
+    world
+        .market
+        .top_up_deployment(&held[0].owner, held[0].dseq, 3_000_000);
+
+    let planned = rb_plan(&world, "alice").await.unwrap();
+
+    assert_eq!(
+        planned["money"]["deployment_deposits_back"]["amount"],
+        json!("13000000"),
+        "{planned}"
+    );
+    let deposits: Vec<_> = planned["deployments"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|each| each["deposit"]["amount"].clone())
+        .collect();
+    assert!(deposits.contains(&json!("8000000")), "{deposits:?}");
+}
+
+#[scenario]
+async fn the_repeat_of_rb_on_a_destroyed_bucket_shows_no_deposit_and_no_name_coming_back_again() {
+    let world = world_with_logs().await;
+    world
+        .node
+        .script_simulated_gas(vec![100_000, 100_000, 90_000_000]);
+    let answer = rb(&world, "alice").await.unwrap();
+    assert_eq!(answer["state"], json!("destroyed"), "{answer}");
+    let target = format!("xs3://{}", answer["bucket_ref"].as_str().unwrap());
+
+    let planned = flow_on(&world)
+        .call(call(
+            "s3.query.rb",
+            json!({"bucket": target}),
+            Some("alice"),
+        ))
+        .await
+        .unwrap();
+
+    assert_eq!(planned["money"]["bucket_deposit"]["amount"], json!("0"));
+    assert_eq!(
+        planned["money"]["bucket_deposit_returns"],
+        json!("already_returned")
+    );
+    assert_eq!(planned["name_returns"], json!("already_returned"));
+    assert_eq!(planned["retained_until"], json!(null));
+    assert_eq!(planned["grace_from_delete_seconds"], json!(null));
+    // What is still to come back is the deployments' deposits.
+    assert_eq!(
+        planned["money"]["deployment_deposits_back"]["amount"],
+        json!("10000000")
+    );
+    let text = planned["plan"]["steps"].to_string();
+    assert!(text.contains("returned already"), "{text}");
+    assert!(!text.contains("name is free at once"), "{text}");
+}
+
+#[scenario]
+async fn the_repeat_of_rb_on_a_deleted_bucket_still_shows_its_deposit_and_name_after_the_grace() {
+    let world = world_with_logs().await;
+    world.xs3.script_settings(1, |bucket| bucket.term = 1);
+    world
+        .node
+        .script_simulated_gas(vec![100_000, 100_000, 90_000_000]);
+    let answer = rb(&world, "alice").await.unwrap();
+    assert_eq!(answer["state"], json!("deleted"), "{answer}");
+    empty_blocks(&world, 2);
+
+    let planned = rb_plan(&world, "alice").await.unwrap();
+
+    assert_eq!(
+        planned["money"]["bucket_deposit"]["amount"],
+        json!("1000000")
+    );
+    assert_eq!(
+        planned["money"]["bucket_deposit_returns"],
+        json!("after_grace")
+    );
+    assert_eq!(planned["name_returns"], json!("after_grace"));
+    // The end of the grace is what the delete stored, not a time of the plan's.
+    let ends = planned["retained_until"].as_str().unwrap().to_owned();
+    for replica in planned["replicas"].as_array().unwrap() {
+        assert_eq!(replica["retained_until"], json!(ends));
+        assert_eq!(replica["replica_state"], json!("retained"));
+    }
+    assert!(ends.starts_with("20"), "{ends}");
+    empty_blocks(&world, 3);
+    assert_eq!(rb_plan(&world, "alice").await.unwrap(), planned);
+}
+
+#[scenario]
+async fn the_plan_of_update_tells_the_xs_9_window_as_the_first_30_seconds_after_the_change() {
+    let world = world_with_logs().await;
+
+    let planned = update_plan(&world, json!({"min_copies": 2}), "alice")
+        .await
+        .unwrap();
+
+    let text = planned["warnings"][0]["text"].as_str().unwrap();
+    assert!(
+        text.contains("a write confirmed in the first 30 seconds after the change"),
+        "{text}"
+    );
+    assert!(
+        text.contains("confirmed more than 30 seconds after the change"),
+        "{text}"
+    );
+    assert!(!text.contains("before the change"), "{text}");
+}
+
+#[scenario]
+async fn an_update_that_changes_nothing_is_nothing_to_update_before_anything_is_signed() {
+    let world = world_with_logs().await;
+    fixed_settings(&world);
+    let before = broadcast(&world);
+
+    for same in [
+        json!({"min_copies": 1}),
+        json!({"noncurrent_days": 9, "noncurrent_versions": 3}),
+        json!({"append_only_prefix": ["logs/"]}),
+        json!({"expiry": ["tmp/:4"]}),
+        json!({"notification_prefix": ["events/"]}),
+    ] {
+        for refused in [
+            update_plan(&world, same.clone(), "alice")
+                .await
+                .unwrap_err(),
+            update(&world, same.clone(), "alice").await.unwrap_err(),
+        ] {
+            assert_eq!(refused.code, "nothing_to_update", "{same}: {refused:?}");
+        }
+    }
+    // A list cleared that is empty already changes nothing either.
+    let empty = ExampleWorld::without_buckets();
+    make(&empty, json!({}), "alice").await.unwrap();
+    let refused = update(&empty, json!({"clear_expiry": true}), "alice")
+        .await
+        .unwrap_err();
+    assert_eq!(refused.code, "nothing_to_update", "{refused:?}");
+    assert_eq!(broadcast(&world), before);
+
+    // One setting that differs is enough.
+    update_plan(
+        &world,
+        json!({"min_copies": 1, "noncurrent_days": 5}),
+        "alice",
+    )
+    .await
+    .unwrap();
+}
+
+#[scenario]
+async fn the_update_signs_the_gas_of_its_simulation_and_the_plan_and_its_digest_do_not_depend_on_it()
+ {
+    let world = world_with_logs().await;
+    let bound = ManagerStep::UpdateSettings.expected_gas(Path::Direct, 2);
+    let planned = update_plan(&world, json!({"noncurrent_days": 5}), "alice")
+        .await
+        .unwrap();
+    let digest = digest_of(&planned);
+    assert_eq!(
+        gas_of(&planned["transaction"]),
+        the_most(bound),
+        "{planned}"
+    );
+    let at_most = amount_of(&planned["transaction"]["fee"]);
+
+    // The simulation of the moment is lower than the bound: the plan is the same, so is its
+    // digest, and the transaction signs the simulated gas and the fee of that gas.
+    world.node.script_simulated_gas(vec![200_000]);
+    assert_eq!(
+        update_plan(&world, json!({"noncurrent_days": 5}), "alice")
+            .await
+            .unwrap(),
+        planned
+    );
+    let mut request = update_request(json!({"noncurrent_days": 5}));
+    request["plan_digest"] = digest;
+    let updated = flow_on(&world)
+        .call(managed_call("s3.bucket.command.update", request, "alice"))
+        .await
+        .unwrap();
+
+    assert_eq!(updated["failure"], json!(null), "{updated}");
+    assert_eq!(updated["transaction"]["gas_wanted"], json!(300_000));
+    let signed = amount_of(&updated["transaction"]["fee"]);
+    assert_eq!(signed, 7_500, "0.025 per gas on 300 000");
+    assert!(signed < at_most);
+    let fees = world.node.delivered_fees();
+    assert_eq!(fees.last().unwrap().gas_limit, 300_000);
+}
+
+#[scenario]
+async fn the_update_signs_at_most_the_plans_gas_and_fee_and_a_simulation_above_the_bound_is_refused()
+ {
+    let bound = ManagerStep::UpdateSettings.expected_gas(Path::Direct, 2);
+
+    // A simulation at the bound signs exactly what the plan showed.
+    let world = world_with_logs().await;
+    let planned = update_plan(&world, json!({"noncurrent_days": 5}), "alice")
+        .await
+        .unwrap();
+    world.node.script_simulated_gas(vec![bound]);
+    let updated = update(&world, json!({"noncurrent_days": 5}), "alice")
+        .await
+        .unwrap();
+    assert_eq!(
+        updated["transaction"]["gas_wanted"],
+        planned["transaction"]["gas"]
+    );
+    assert_eq!(updated["transaction"]["fee"], planned["transaction"]["fee"]);
+
+    // One above it signs nothing.
+    let world = world_with_logs().await;
+    let before = broadcast(&world);
+    world.node.script_simulated_gas(vec![bound + 1]);
+    let refused = update(&world, json!({"noncurrent_days": 5}), "alice")
+        .await
+        .unwrap_err();
+    assert_eq!(refused.code, "gas_over_expected", "{refused:?}");
+    assert_eq!(broadcast(&world), before);
+}
+
+#[scenario]
+async fn a_step_signs_the_gas_of_its_simulation_times_the_adjustment_and_never_more_than_its_bound()
+{
+    let bound = ManagerStep::UpdateSettings.expected_gas(Path::Direct, 2);
+    let request = json!({"noncurrent_days": 5});
+
+    // The plan shows the bound itself, and the fee of the bound at 0.025 per gas, rounded up.
+    let world = world_with_logs().await;
+    let planned = update_plan(&world, request.clone(), "alice").await.unwrap();
+    assert_eq!(gas_of(&planned["transaction"]), bound, "{planned}");
+    assert_eq!(
+        amount_of(&planned["transaction"]["fee"]),
+        u128::from(bound.div_ceil(40)),
+        "{planned}"
+    );
+
+    // A simulation whose adjusted gas is above the bound, though the simulation is not: the
+    // step signs exactly the bound and the fee of the bound.
+    let used = bound * 4 / 5;
+    assert!(used <= bound && bound < (used * 3).div_ceil(2));
+    world.node.script_simulated_gas(vec![used]);
+    let mut signed = update_request(request.clone());
+    signed["plan_digest"] = digest_of(&planned);
+    let updated = flow_on(&world)
+        .call(managed_call("s3.bucket.command.update", signed, "alice"))
+        .await
+        .unwrap();
+    assert_eq!(updated["failure"], json!(null), "{updated}");
+    assert_eq!(
+        updated["transaction"]["gas_wanted"],
+        json!(bound),
+        "{updated}"
+    );
+    assert_eq!(
+        amount_of(&updated["transaction"]["fee"]),
+        u128::from(bound.div_ceil(40)),
+        "{updated}"
+    );
+    assert_eq!(world.node.delivered_fees().last().unwrap().gas_limit, bound);
+}
+
+#[scenario]
+async fn the_blocks_gas_limit_is_checked_against_the_bound_of_update_and_rb_and_not_above_it() {
+    let update_bound = ManagerStep::UpdateSettings.expected_gas(Path::Direct, 2);
+    let delete_bound = ManagerStep::DeleteBucket.expected_gas(Path::Direct, 2);
+    let world = world_with_logs().await;
+    let limit = |gas: u64| world.node.set_block_max_gas(i64::try_from(gas).unwrap());
+
+    // A limit equal to the bound takes the step; one below it refuses (G2: the bound is the most
+    // the step asks, so the adjustment does not raise it again).
+    limit(update_bound);
+    update_plan(&world, json!({"noncurrent_days": 5}), "alice")
+        .await
+        .unwrap();
+    limit(update_bound - 1);
+    let refused = update_plan(&world, json!({"noncurrent_days": 5}), "alice")
+        .await
+        .unwrap_err();
+    assert_eq!(refused.code, "transaction_over_block_gas", "{refused:?}");
+
+    limit(delete_bound);
+    rb_plan(&world, "alice").await.unwrap();
+    limit(delete_bound - 1);
+    let refused = rb_plan(&world, "alice").await.unwrap_err();
+    assert_eq!(refused.code, "transaction_over_block_gas", "{refused:?}");
+}
+
+#[scenario]
+async fn the_plan_shows_each_fee_as_the_most_it_takes() {
+    let world = world_with_logs().await;
+    world.xs3.script_settings(1, |bucket| bucket.term = 1);
+
+    let rb = rb_plan(&world, "alice").await.unwrap();
+    let update = update_plan(&world, json!({"noncurrent_days": 5}), "alice")
+        .await
+        .unwrap();
+
+    for (name, planned) in [("rb", &rb), ("update", &update)] {
+        let steps = planned["plan"]["steps"].as_array().unwrap();
+        let signing: Vec<_> = steps
+            .iter()
+            .map(|step| step.as_str().unwrap())
+            .filter(|step| step.contains("fee of"))
+            .collect();
+        assert!(!signing.is_empty(), "{name}: {planned}");
+        for step in signing {
+            assert!(step.contains("asking at most "), "{name}: {step}");
+            assert!(step.contains("fee of at most "), "{name}: {step}");
+        }
+    }
+}
+
+#[scenario]
+async fn rb_simulates_its_first_close_before_the_delete_and_signs_the_gas_of_each_simulation() {
+    use prost::Name;
+
+    let world = world_with_logs().await;
+    let close = aura_chain_sdk::aura::deployment::v1beta4::MsgCloseDeployment::type_url();
+    let delete = aura_chain_sdk::aura::xs3::v1::MsgDeleteBucket::type_url();
+    let planned = rb_plan(&world, "alice").await.unwrap();
+    let digest = digest_of(&planned);
+    let seen = world.node.simulated_tx_bytes().len();
+    // The first batch before the delete, the delete, the first batch again: a hosting exec of two
+    // closes uses 180 000 gas, the delete 100 000.
+    world
+        .node
+        .script_simulated_gas(vec![200_000, 120_000, 200_000]);
+
+    let removed = rb_with_digest(&world, digest, "alice").await.unwrap();
+
+    assert_eq!(removed["failure"], json!(null), "{removed}");
+    assert_eq!(
+        simulations_after(&world, seen, &[close.clone(), delete.clone()]),
+        [
+            vec![close.clone()],
+            vec![delete.clone()],
+            vec![close.clone()]
+        ]
+    );
+    assert_eq!(removed["transaction"]["gas_wanted"], json!(180_000));
+    assert_eq!(
+        removed["close_transactions"][0]["gas_wanted"],
+        json!(300_000)
+    );
+    // The fee of each is that of the gas signed, at most the plan's.
+    assert_eq!(amount_of(&removed["transaction"]["fee"]), 4_500);
+    assert_eq!(amount_of(&removed["close_transactions"][0]["fee"]), 7_500);
+    for (signed, shown) in [
+        (&removed["transaction"], &planned["transactions"][0]),
+        (
+            &removed["close_transactions"][0],
+            &planned["transactions"][1],
+        ),
+    ] {
+        assert!(amount_of(&signed["fee"]) < amount_of(&shown["fee"]));
+        assert!(signed["gas_wanted"].as_u64().unwrap() < gas_of(shown));
+    }
+}
+
+#[scenario]
+async fn rb_refuses_before_the_delete_what_its_first_close_would_be_refused_for() {
+    let world = world_with_logs().await;
+    let before = broadcast(&world);
+    // The first close asks for more gas than the plan assumed.
+    world.node.script_simulated_gas(vec![90_000_000]);
+
+    let refused = rb(&world, "alice").await.unwrap_err();
+
+    assert_eq!(refused.code, "gas_over_expected", "{refused:?}");
+    assert_eq!(broadcast(&world), before);
+    assert!(!world.xs3.bucket(1).unwrap().deleted);
+    assert!(world.market.deployments().iter().all(|held| held.open));
+}
+
+#[scenario]
+async fn a_delegated_key_whose_scope_lacks_the_hosting_exec_is_refused_before_the_delete() {
+    use prost::Name;
+    use x_core::Delegation;
+    use x_ports_substitute::signer::SubstituteSigner;
+
+    let delete = aura_chain_sdk::aura::xs3::v1::MsgDeleteBucket::type_url();
+    let closes = x_router_s3::closing::inner_types();
+    let mut world = ExampleWorld::without_buckets();
+    // The scope of `pulumi` lists the delete and no `MsgHostingExec`.
+    world.signer = Rc::new(SubstituteSigner::with_keys(&["alice", "bob"]).delegating(
+        "pulumi",
+        Delegation {
+            identity: "acme".to_owned(),
+            messages: vec![delete.clone()],
+            hosting_exec_messages: closes.clone(),
+        },
+    ));
+    let alice = substitute_public_key("alice").address();
+    let pulumi = substitute_public_key("pulumi").address();
+    world.node.set_grant(&alice, &pulumi, &delete, None);
+    world
+        .node
+        .set_hosting_exec_grant(&alice, &pulumi, &closes, None);
+    world.node.set_allowance(
+        &alice,
+        &pulumi,
+        &[],
+        None,
+        &[x_ports::chain::grants::exec_type_url()],
+    );
+    make(&world, json!({}), "alice").await.unwrap();
+    let before = broadcast(&world);
+
+    let refused = rb(&world, "pulumi").await.unwrap_err();
+
+    assert_eq!(refused.code, "approval_out_of_scope", "{refused:?}");
+    assert_eq!(broadcast(&world), before, "nothing was signed");
+    assert!(!world.xs3.bucket(1).unwrap().deleted, "the bucket is whole");
+    assert!(world.market.deployments().iter().all(|held| held.open));
+}
+
+/// The node answers nothing for the first broadcast, which it takes all the same (the transaction
+/// is in a block, and `x` never learns it), and for every read of the module `xs3` after it.
+struct DeliveredAndBlind {
+    node: Rc<x_ports_substitute::SubstituteNode>,
+    delivered: Cell<bool>,
+}
+
+impl x_ports_substitute::SubstituteServer for DeliveredAndBlind {
+    fn answer(
+        &self,
+        call: &x_ports_substitute::network::ReceivedCall,
+    ) -> x_ports_substitute::network::ServerAnswer {
+        let parsed: Value = serde_json::from_slice(&call.body).unwrap_or(Value::Null);
+        if parsed["method"] == json!("broadcast_tx_sync") && !self.delivered.get() {
+            self.delivered.set(true);
+            let _ = self.node.answer(call);
+
+            return x_ports_substitute::network::ServerAnswer::Silent;
+        }
+        if self.delivered.get()
+            && parsed["method"] == json!("abci_query")
+            && parsed["params"]["path"]
+                .as_str()
+                .is_some_and(|path| path.contains("xs3"))
+        {
+            return x_ports_substitute::network::ServerAnswer::Silent;
+        }
+
+        self.node.answer(call)
+    }
+}
+
+/// Hides the first transaction a block takes from every look for it and shows the later ones:
+/// the delete's answer is lost, the closes' are not.
+fn hide_the_delete_only(world: &ExampleWorld) {
+    let (node, xs3) = (world.node.clone(), world.xs3.clone());
+    node.set_looks_before_inclusion(u32::MAX);
+    world.node.on_end_block(move |_height, _bank| {
+        if xs3
+            .bucket(1)
+            .is_some_and(|bucket| bucket.deleted || bucket.destroyed)
+        {
+            node.set_looks_before_inclusion(0);
+        }
+    });
+}
+
+#[scenario]
+async fn a_delete_whose_answer_is_lost_but_which_landed_goes_on_with_the_closes() {
+    for (term, state) in [(0_u64, "destroyed"), (1, "deleted")] {
+        let world = world_with_logs().await;
+        world
+            .xs3
+            .script_settings(1, move |bucket| bucket.term = term);
+        hide_the_delete_only(&world);
+
+        let answer = rb(&world, "alice")
+            .await
+            .unwrap_or_else(|refused| panic!("term {term}: an answer, not {refused:?}"));
+
+        assert_eq!(answer["state"], json!(state), "{answer}");
+        assert_eq!(answer["transaction"], json!(null), "{answer}");
+        assert_eq!(answer["failure"]["code"], json!("tx_not_included"));
+        assert_eq!(answer["closed"].as_array().unwrap().len(), 2, "{answer}");
+        assert_eq!(answer["still_open"], json!([]));
+        assert_eq!(answer["may_still_be_open"], json!([]));
+        assert_eq!(answer["unfinished"], json!(null));
+        assert!(world.market.deployments().iter().all(|held| !held.open));
+    }
+}
+
+#[scenario]
+async fn a_delete_that_did_not_land_and_has_no_answer_is_an_error_and_the_deployments_stay_whole() {
+    let world = world_with_logs().await;
+    let rpc = world.networks()[0].rpc.clone();
+    world
+        .network
+        .place(&rpc, Rc::new(BroadcastNeverAnswered(world.node.clone())));
+
+    let refused = rb(&world, "alice")
+        .await
+        .expect_err("the delete is not on the chain, so there is nothing to answer for");
+
+    assert_eq!(refused.code, "request_timed_out", "{refused:?}");
+    assert!(names_a_transaction_hash(&refused.message), "{refused:?}");
+    assert!(!world.xs3.bucket(1).unwrap().deleted);
+    assert!(world.market.deployments().iter().all(|held| held.open));
+}
+
+#[scenario]
+async fn a_delete_whose_answer_is_lost_and_whose_read_fails_leaves_the_closes_to_the_repeat() {
+    let world = world_with_logs().await;
+    let rpc = world.networks()[0].rpc.clone();
+    world.network.place(
+        &rpc,
+        Rc::new(DeliveredAndBlind {
+            node: world.node.clone(),
+            delivered: Cell::new(false),
+        }),
+    );
+
+    let answer = rb(&world, "alice").await.expect("an answer, not an error");
+
+    // x does not know whether the delete landed, so it closes nothing and says what to do.
+    assert_eq!(answer["transaction"], json!(null), "{answer}");
+    assert_eq!(answer["closed"], json!([]));
+    assert_eq!(
+        answer["still_open"].as_array().unwrap().len(),
+        2,
+        "{answer}"
+    );
+    assert_eq!(
+        answer["unfinished"]["code"],
+        json!("deployments_still_open")
+    );
+    assert_eq!(
+        answer["unfinished"]["completed_by"],
+        json!("repeating_the_command")
+    );
+    let message = answer["failure"]["message"].as_str().unwrap();
+    assert!(names_a_transaction_hash(message), "{message}");
+    assert!(message.contains("the read of the bucket"), "{message}");
+    assert!(world.xs3.bucket(1).unwrap().destroyed, "it did land");
+    assert!(world.market.deployments().iter().all(|held| held.open));
+}
+
+#[scenario]
+async fn a_close_whose_answer_is_lost_is_listed_as_maybe_still_open_and_not_as_open() {
+    let world = world_with_logs().await;
+    let xs3 = world.xs3.clone();
+    hide_transactions_when(&world, move || {
+        xs3.bucket(1)
+            .is_some_and(|bucket| bucket.deleted || bucket.destroyed)
+    });
+
+    let answer = rb(&world, "alice").await.expect("an answer");
+
+    assert_eq!(
+        answer["failure"]["code"],
+        json!("tx_not_included"),
+        "{answer}"
+    );
+    assert_eq!(answer["closed"], json!([]));
+    assert_eq!(answer["still_open"], json!([]), "{answer}");
+    assert_eq!(
+        answer["may_still_be_open"].as_array().unwrap().len(),
+        2,
+        "{answer}"
+    );
+    assert_eq!(
+        answer["unfinished"]["code"],
+        json!("deployments_still_open")
+    );
+    // They are closed, which the repeat finds out by reading the chain: nothing is left to send.
+    assert!(world.market.deployments().iter().all(|held| !held.open));
+    let target = format!("xs3://{}", answer["bucket_ref"].as_str().unwrap());
+    let before = broadcast(&world);
+    let repeated = rb_of(&world, &target, "alice").await.unwrap();
+    assert_eq!(repeated["closed"], json!([]));
+    assert_eq!(repeated["unfinished"], json!(null));
+    assert_eq!(broadcast(&world), before);
+}
+
+#[scenario]
+async fn a_close_a_block_took_whose_answer_cannot_be_read_is_closed_and_the_failure_says_so() {
+    let world = world_with_logs().await;
+    let (node, xs3) = (world.node.clone(), world.xs3.clone());
+    world.node.on_end_block(move |_height, _bank| {
+        if xs3.bucket(1).is_some_and(|bucket| bucket.destroyed) {
+            node.set_inclusions_garbled(true);
+        }
+    });
+
+    let answer = rb(&world, "alice").await.expect("an answer");
+
+    assert_eq!(answer["closed"].as_array().unwrap().len(), 2, "{answer}");
+    assert_eq!(answer["still_open"], json!([]));
+    assert_eq!(answer["may_still_be_open"], json!([]));
+    assert_eq!(answer["failure"]["code"], json!("node_answer_unreadable"));
+    assert_eq!(answer["unfinished"], json!(null));
+    assert!(world.market.deployments().iter().all(|held| !held.open));
+}
+
+#[scenario]
+async fn a_close_that_the_chain_refuses_is_not_counted_as_closed() {
+    let world = world_with_twenty_deployments().await;
+    // A hosting exec uses 100 000 gas whatever it carries. The simulation of the first batch says
+    // 800 000, so it is taken; that of the second says 60 000, so the gas it signs, 90 000, is
+    // short of what it uses and a block refuses it: the transaction took its fee and closed
+    // nothing.
+    world
+        .node
+        .script_simulated_gas(vec![800_000, 100_000, 800_000, 60_000]);
+
+    let answer = rb(&world, "alice").await.expect("an answer");
+
+    assert_eq!(answer["closed"].as_array().unwrap().len(), 16, "{answer}");
+    assert_eq!(
+        answer["still_open"].as_array().unwrap().len(),
+        4,
+        "{answer}"
+    );
+    assert_eq!(answer["may_still_be_open"], json!([]));
+    assert_eq!(answer["close_transactions"].as_array().unwrap().len(), 1);
+    assert_eq!(
+        answer["failure"]["code"],
+        json!("chain_refused"),
+        "{answer}"
+    );
+    assert_eq!(
+        answer["unfinished"]["code"],
+        json!("deployments_still_open")
+    );
+    assert_eq!(
+        world
+            .market
+            .deployments()
+            .iter()
+            .filter(|held| held.open)
+            .count(),
+        4
+    );
+}
+
+#[scenario]
+async fn a_delete_a_block_took_whose_answer_cannot_be_read_is_answered_and_closes_go_on() {
+    let world = world_with_logs().await;
+    world.node.set_inclusions_garbled(true);
+
+    let answer = rb(&world, "alice").await.expect("an answer, not an error");
+
+    assert_eq!(answer["state"], json!("destroyed"), "{answer}");
+    assert_eq!(answer["transaction"], json!(null), "{answer}");
+    assert_eq!(answer["failure"]["code"], json!("node_answer_unreadable"));
+    assert_eq!(answer["closed"].as_array().unwrap().len(), 2, "{answer}");
+    assert!(world.market.deployments().iter().all(|held| !held.open));
+}
+
+#[scenario]
+async fn an_update_a_block_took_whose_answer_cannot_be_read_is_answered_with_the_chains_settings() {
+    let world = world_with_logs().await;
+    world.node.set_inclusions_garbled(true);
+
+    let updated = update(&world, json!({"noncurrent_days": 5}), "alice")
+        .await
+        .expect("an answer, not an error");
+
+    assert_eq!(updated["transaction"], json!(null), "{updated}");
+    assert_eq!(updated["failure"]["code"], json!("node_answer_unreadable"));
+    assert_eq!(
+        updated["settings"]["retention"]["noncurrent_days"],
+        json!(5)
+    );
+    assert_eq!(
+        world
+            .xs3
+            .bucket(1)
+            .unwrap()
+            .retention
+            .unwrap()
+            .noncurrent_days,
+        5
+    );
+}
+
+/// A call of `rb` of `logs.acme` whose person is asked for consent, as in a terminal without
+/// `--yes`: the flow plans, shows the plan, and `between` runs while the person reads it.
+async fn rb_asked(
+    world: &ExampleWorld,
+    between: impl FnOnce() + 'static,
+) -> Result<Value, korea_core::neutral::CallError> {
+    flow_on(world)
+        .call(CallOptions {
+            person: PersonAtHost {
+                show_who_acts: None,
+                consent: Consent::Ask(Box::new(move |_question| {
+                    Box::pin(async move {
+                        between();
+                        ConsentAnswer::Given
+                    })
+                })),
+            },
+            ..call(
+                "s3.command.rb",
+                json!({"bucket": "xs3://logs.acme"}),
+                Some("alice"),
+            )
+        })
+        .await
+}
+
+#[scenario]
+async fn rb_goes_through_while_the_person_reads_its_plan_and_refuses_a_plan_that_changed() {
+    // Blocks go by while the person reads the plan, and the plan is the same: it goes through.
+    for term in [0_u64, 1] {
+        let world = world_with_logs().await;
+        world
+            .xs3
+            .script_settings(1, move |bucket| bucket.term = term);
+        let node = world.node.clone();
+        let removed = rb_asked(&world, move || {
+            for _ in 0..4 {
+                let now = node.block_time();
+                node.commit_block_at(UnixTime {
+                    seconds: now.seconds + 6,
+                    nanoseconds: now.nanoseconds,
+                });
+            }
+        })
+        .await
+        .unwrap_or_else(|refused| panic!("term {term}: {refused:?}"));
+        assert_eq!(removed["failure"], json!(null), "{removed}");
+        assert!(world.xs3.bucket(1).unwrap().deleted);
+    }
+
+    // A deployment of the bucket opens while the person reads it: the plan the command makes
+    // again is another, so nothing is signed.
+    let world = world_with_logs().await;
+    let held = world.market.deployments();
+    let market = world.market.clone();
+    let before = broadcast(&world);
+    let refused = rb_asked(&world, move || {
+        market.add_deployment_of(
+            &held[0].owner,
+            held[0].dseq + 4096,
+            9,
+            held[0].hash.clone(),
+            held[0].group.clone(),
+        );
+    })
+    .await
+    .unwrap_err();
+
+    assert_eq!(refused.code, "plan_changed", "{refused:?}");
+    assert_eq!(broadcast(&world), before);
+    assert!(!world.xs3.bucket(1).unwrap().deleted);
+}
+
+fn prefix_of_bytes(length: usize) -> String {
+    format!("{}/", "a".repeat(length - 1))
+}
+
+#[scenario]
+async fn the_update_checks_each_limit_of_the_keepers_settings_at_its_edge() {
+    let world = world_with_logs().await;
+    world
+        .xs3
+        .script_settings(1, |bucket| bucket.append_only_prefixes.clear());
+    let many = |prefix: &str, count: usize| -> Vec<String> {
+        (0..count)
+            .map(|index| format!("{prefix}{index}/"))
+            .collect()
+    };
+    // (the changes that are the last the chain takes, and those that are one over it)
+    let edges = [
+        (
+            "an append-only prefix of 1024 bytes",
+            json!({"append_only_prefix": [prefix_of_bytes(1024)]}),
+            json!({"append_only_prefix": [prefix_of_bytes(1025)]}),
+        ),
+        (
+            "a notification prefix of 1024 bytes",
+            json!({"notification_prefix": [prefix_of_bytes(1024)]}),
+            json!({"notification_prefix": [prefix_of_bytes(1025)]}),
+        ),
+        (
+            "an expiry prefix of 1024 bytes",
+            json!({"expiry": [format!("{}:3", prefix_of_bytes(1024))]}),
+            json!({"expiry": [format!("{}:3", prefix_of_bytes(1025))]}),
+        ),
+        (
+            "16 append-only prefixes",
+            json!({"append_only_prefix": many("p", 16)}),
+            json!({"append_only_prefix": many("p", 17)}),
+        ),
+        (
+            "16 notification prefixes",
+            json!({"notification_prefix": many("n", 16)}),
+            json!({"notification_prefix": many("n", 17)}),
+        ),
+        (
+            "16 expiry rules",
+            json!({"expiry": many("e", 16).iter().map(|prefix| format!("{prefix}:3")).collect::<Vec<_>>()}),
+            json!({"expiry": many("e", 17).iter().map(|prefix| format!("{prefix}:3")).collect::<Vec<_>>()}),
+        ),
+        (
+            "3650 days of noncurrent versions",
+            json!({"noncurrent_days": 3650}),
+            json!({"noncurrent_days": 3651}),
+        ),
+        (
+            "10000 noncurrent versions",
+            json!({"noncurrent_versions": 10_000}),
+            json!({"noncurrent_versions": 10_001}),
+        ),
+        (
+            "an expiry of 3650 days",
+            json!({"expiry": ["e/:3650"]}),
+            json!({"expiry": ["e/:3651"]}),
+        ),
+        (
+            "a min_copies of 2",
+            json!({"min_copies": 2}),
+            json!({"min_copies": 3}),
+        ),
+    ];
+    for (what, last, over) in edges {
+        update_plan(&world, last, "alice")
+            .await
+            .unwrap_or_else(|refused| panic!("{what}: {refused:?}"));
+        let refused = update_plan(&world, over, "alice").await.unwrap_err();
+        assert_eq!(refused.code, "settings_invalid", "{what}: {refused:?}");
+    }
+    // An expiry of 0 days, a prefix that does not end with a slash and one that is empty are
+    // the chain's refusals too, in each of the three lists.
+    for changes in [
+        json!({"expiry": ["e/:0"]}),
+        json!({"append_only_prefix": ["logs"]}),
+        json!({"notification_prefix": ["events"]}),
+        json!({"notification_prefix": [""]}),
+        json!({"expiry": ["tmp:3"]}),
+    ] {
+        let refused = update_plan(&world, changes.clone(), "alice")
+            .await
+            .unwrap_err();
+        assert_eq!(refused.code, "settings_invalid", "{changes}: {refused:?}");
+    }
+}
+
+#[scenario]
+async fn a_too_short_runs_rule_the_chain_holds_is_refused_again_when_another_setting_changes() {
+    use aura_chain_sdk::aura::xs3::v1::ExpiryRule;
+
+    let world = world_with_logs().await;
+    world.xs3.script_settings(1, |bucket| {
+        bucket.expiry = vec![ExpiryRule {
+            prefix: "runs/".to_owned(),
+            days: 3,
+        }];
+    });
+    let before = broadcast(&world);
+
+    for refused in [
+        update_plan(&world, json!({"noncurrent_days": 5}), "alice")
+            .await
+            .unwrap_err(),
+        update(&world, json!({"noncurrent_days": 5}), "alice")
+            .await
+            .unwrap_err(),
+    ] {
+        assert_eq!(refused.code, "expiry_too_short", "{refused:?}");
+    }
+    assert_eq!(broadcast(&world), before);
+}
+
+#[scenario]
+async fn an_update_sends_every_field_it_is_not_given_exactly_as_the_chain_holds_it() {
+    use aura_chain_sdk::aura::xs3::v1::{ExpiryRule, Retention};
+
+    let world = world_with_logs().await;
+    fixed_settings(&world);
+    world.xs3.script_settings(1, |bucket| {
+        bucket.expiry = vec![
+            ExpiryRule {
+                prefix: "tmp/".to_owned(),
+                days: 4,
+            },
+            ExpiryRule {
+                prefix: "cache/".to_owned(),
+                days: 30,
+            },
+        ];
+        bucket.append_only_prefixes = vec!["logs/".to_owned(), "audit/".to_owned()];
+        bucket.notification_prefixes = vec!["events/".to_owned(), "hooks/".to_owned()];
+    });
+    let before = world.xs3.bucket(1).unwrap();
+
+    let planned = update_plan(&world, json!({"noncurrent_versions": 7}), "alice")
+        .await
+        .unwrap();
+    assert_eq!(planned["before"]["expiry"], planned["after"]["expiry"]);
+    update(&world, json!({"noncurrent_versions": 7}), "alice")
+        .await
+        .unwrap();
+
+    // Every field of the bucket is what it was, the retention's versions excepted.
+    assert_eq!(
+        world.xs3.bucket(1).unwrap(),
+        Bucket {
+            retention: Some(Retention {
+                noncurrent_versions: 7,
+                noncurrent_days: 9,
+            }),
+            ..before
+        }
+    );
+}
+
+#[scenario]
+async fn a_list_given_replaces_the_chains_list_and_does_not_extend_it() {
+    let world = world_with_logs().await;
+    fixed_settings(&world);
+
+    let planned = update_plan(
+        &world,
+        json!({"append_only_prefix": ["b/"], "notification_prefix": ["n/"]}),
+        "alice",
+    )
+    .await
+    .unwrap();
+    assert_eq!(planned["after"]["append_only_prefixes"], json!(["b/"]));
+    assert_eq!(planned["after"]["notification_prefixes"], json!(["n/"]));
+    update(
+        &world,
+        json!({"append_only_prefix": ["b/"], "notification_prefix": ["n/"]}),
+        "alice",
+    )
+    .await
+    .unwrap();
+
+    let held = world.xs3.bucket(1).unwrap();
+    assert_eq!(held.append_only_prefixes, ["b/"]);
+    assert_eq!(held.notification_prefixes, ["n/"]);
+    assert_eq!(held.expiry.len(), 1, "a list not given stays");
+}
+
+#[scenario]
+async fn the_leading_replica_after_a_change_of_min_copies_is_a_voting_replica_in_the_mode_sync() {
+    let with = |term: u64, replicas: Vec<(ReplicaState, ReplicaMode)>| async move {
+        let world = world_with_logs().await;
+        world.xs3.script_settings(1, move |bucket| {
+            bucket.term = term;
+            bucket.primary = None;
+        });
+        world.xs3.script_replicas(
+            1,
+            replicas
+                .into_iter()
+                .enumerate()
+                .map(|(index, (state, mode))| {
+                    replica_of(1, 9000 + u64::try_from(index).unwrap(), state, mode, None)
+                })
+                .collect(),
+        );
+
+        world
+    };
+
+    // Voting in the mode async leads only at min_copies 1: raising to 2 leaves none.
+    let world = with(1, vec![(ReplicaState::Voting, ReplicaMode::Async)]).await;
+    let refused = update_plan(&world, json!({"min_copies": 2}), "alice")
+        .await
+        .unwrap_err();
+    assert_eq!(refused.code, "bucket_would_be_read_only", "{refused:?}");
+
+    // Learning in the mode sync does not lead, as no replica that is not voting does.
+    let world = with(1, vec![(ReplicaState::Learning, ReplicaMode::Sync)]).await;
+    let refused = update_plan(&world, json!({"min_copies": 2}), "alice")
+        .await
+        .unwrap_err();
+    assert_eq!(refused.code, "bucket_would_be_read_only", "{refused:?}");
+    let world = with(1, vec![(ReplicaState::Retained, ReplicaMode::Sync)]).await;
+    let refused = update_plan(&world, json!({"min_copies": 2}), "alice")
+        .await
+        .unwrap_err();
+    assert_eq!(refused.code, "bucket_would_be_read_only", "{refused:?}");
+
+    // Voting in the mode sync does.
+    let world = with(1, vec![(ReplicaState::Voting, ReplicaMode::Sync)]).await;
+    update_plan(&world, json!({"min_copies": 2}), "alice")
+        .await
+        .unwrap();
+
+    // A bucket that never had a leader needs none: term 0 has no leading replica to lose.
+    let world = with(0, vec![]).await;
+    update_plan(&world, json!({"min_copies": 2}), "alice")
+        .await
+        .unwrap();
+}
+
+#[scenario]
+async fn a_retained_primary_is_refused_as_no_replica_the_chain_takes() {
+    let world = world_with_logs().await;
+    let primary = world.xs3.bucket(1).unwrap().primary.unwrap();
+    let mut retained = replica_of(1, 1, ReplicaState::Retained, ReplicaMode::Sync, Some(1));
+    retained.lease = Some(primary);
+    world.xs3.script_replicas(1, vec![retained]);
+    let before = broadcast(&world);
+
+    let refused = update(&world, json!({"noncurrent_days": 5}), "alice")
+        .await
+        .unwrap_err();
+
+    assert_eq!(refused.code, "primary_unusable", "{refused:?}");
+    assert!(
+        refused.message.contains("neither learning nor voting"),
+        "{refused:?}"
+    );
+    assert_eq!(broadcast(&world), before);
+}
+
+#[scenario]
+async fn a_disabled_identity_of_the_bucket_or_of_the_acting_key_is_refused_by_rb_and_update() {
+    // The bucket's identity.
+    let world = ExampleWorld::new();
+    let (_, request) = bob_manages_a_bucket_alice_makes(&world);
+    make(&world, request, "alice").await.unwrap();
+    world.aura.disable_identity("acme/bob");
+    let before = broadcast(&world);
+    for refused in [
+        flow_on(&world)
+            .call(call(
+                "s3.query.rb",
+                json!({"bucket": "xs3://bobs.acme"}),
+                Some("alice"),
+            ))
+            .await
+            .unwrap_err(),
+        rb_of(&world, "xs3://bobs.acme", "alice").await.unwrap_err(),
+        flow_on(&world)
+            .call(managed_call(
+                "s3.bucket.command.update",
+                json!({"bucket": "xs3://bobs.acme", "noncurrent_days": 5}),
+                "alice",
+            ))
+            .await
+            .unwrap_err(),
+    ] {
+        assert_eq!(refused.code, "identity_disabled", "{refused:?}");
+        assert!(refused.message.contains("acme/bob"), "{refused:?}");
+    }
+    assert_eq!(broadcast(&world), before);
+
+    // The identity of the acting key.
+    let world = world_with_logs().await;
+    world.aura.disable_identity("acme");
+    let before = broadcast(&world);
+    for refused in [
+        rb_plan(&world, "alice").await.unwrap_err(),
+        update(&world, json!({"noncurrent_days": 5}), "alice")
+            .await
+            .unwrap_err(),
+    ] {
+        assert_eq!(refused.code, "identity_disabled", "{refused:?}");
+    }
+    assert_eq!(broadcast(&world), before);
+}
+
+fn signed_transactions(value: &Value, found: &mut Vec<Value>) {
+    match value {
+        Value::Object(fields) => {
+            if fields.contains_key("gas_wanted") && fields.contains_key("gas_used") {
+                found.push(value.clone());
+            }
+            for each in fields.values() {
+                signed_transactions(each, found);
+            }
+        }
+        Value::Array(items) => {
+            for each in items {
+                signed_transactions(each, found);
+            }
+        }
+        _ => {}
+    }
+}
+
+#[scenario]
+async fn mb_signs_the_gas_of_each_simulation_and_the_fee_of_that_gas_never_above_the_plan() {
+    let world = ExampleWorld::new();
+    world.node.set_blocks_with_time(true);
+    deposit_in_act(&world, 20_000_000, 100_000_000, 0);
+    let request = json!({"max_price": "10uact"});
+    let planned = plan(&world, request.clone(), "alice").await.unwrap();
+    let digest = digest_of(&planned);
+    // The simulation of each step is lower than its bound, which changes neither the plan nor the
+    // digest: the command is no `plan_changed`.
+    let made = make(
+        &world,
+        json!({"max_price": "10uact", "plan_digest": digest}),
+        "alice",
+    )
+    .await
+    .unwrap();
+
+    let mut signed = Vec::new();
+    signed_transactions(&made, &mut signed);
+    assert!(signed.len() >= 6, "{made}");
+    let shown: Vec<u64> = planned["transactions"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(gas_of)
+        .collect();
+    let most_shown = shown.iter().copied().max().unwrap();
+    for transaction in &signed {
+        let used = transaction["gas_used"].as_u64().unwrap();
+        let wanted = transaction["gas_wanted"].as_u64().unwrap();
+        // The gas of the simulation times the adjustment of 1.5, rounded up, but not more than
+        // the step's bound, which the plan shows; and the fee of that gas at 0.025, rounded up.
+        let adjusted = (used * 3).div_ceil(2);
+        assert!(
+            wanted == adjusted || (wanted < adjusted && shown.contains(&wanted)),
+            "{transaction}"
+        );
+        assert_eq!(
+            amount_of(&transaction["fee"]),
+            u128::from(wanted.div_ceil(40)),
+            "{transaction}"
+        );
+        assert!(wanted <= most_shown, "{transaction}");
+    }
+}
+
+/// `rb` answers a bucket that is deleted or destroyed already by closing what is left open, so it
+/// declares no refusal for either (`bucket_deleted`, `bucket_destroyed`): a refusal it can never
+/// return is a promise its contract does not keep.
+#[scenario]
+async fn rb_declares_no_refusal_it_can_never_return() {
+    let operations = flow_on(&ExampleWorld::new()).operations();
+    let of_rb: Vec<_> = operations
+        .iter()
+        .filter(|operation| operation.operation_id.ends_with(".rb"))
+        .collect();
+    assert_eq!(of_rb.len(), 2, "the plan of rb and the command");
+
+    for operation in of_rb {
+        for error in operation.description.errors {
+            assert!(
+                !["bucket_deleted", "bucket_destroyed"].contains(&error.code),
+                "{} declares {}, which rb never returns",
+                operation.operation_id,
+                error.code
+            );
         }
     }
 }

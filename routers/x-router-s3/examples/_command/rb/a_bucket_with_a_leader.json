@@ -1,0 +1,26 @@
+{
+  "request": {
+    "bucket": "xs3://docs.acme"
+  },
+  "response": {
+    "address": "docs.acme",
+    "bucket_ref": "bdocsdocsdocsdocsdocsdocs",
+    "close_transactions": [],
+    "closed": [],
+    "failure": null,
+    "may_still_be_open": [],
+    "state": "deleted",
+    "still_open": [],
+    "transaction": {
+      "fee": {
+        "amount": "3750",
+        "denom": "uakt"
+      },
+      "gas_used": 100000,
+      "gas_wanted": 150000,
+      "hash": "26D96D85D125F5E892D8C2C77086F12EADC66AA85583C86D19ABF54A73D54EC1",
+      "height": 1201
+    },
+    "unfinished": null
+  }
+}

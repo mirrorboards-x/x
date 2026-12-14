@@ -2346,7 +2346,8 @@ pub const TESTS: &[ListedTest] = &[
     },
     ListedTest {
         number: 30,
-        sentence: "Router `s3` czyta łańcuch, a podpisuje tylko `mb`: `ls` daje buckety organizacji \
+        sentence: "Router `s3` czyta łańcuch, a podpisują `mb`, `rb` i `bucket update`: `ls` daje \
+                   buckety organizacji \
                    tożsamości klucza działającego, także tożsamości w jej przestrzeni, z ich \
                    stanami i bez nagrobków, bez flagi tożsamości, \
                    `bucket show` stan (`new`, `active`, `read_only`, `deleted`, `destroyed`), \
@@ -2428,7 +2429,14 @@ pub const TESTS: &[ListedTest] = &[
                    zamyka taki deployment i robi miejsce od nowa, a gdy na tym lease'ie siedziała \
                    replika (RETAINED), to `replica_lease_unusable`; zamiana wysłana wcześniej i \
                    jeszcze nie rozliczona jest czekana, jej ACT liczy się jako posiadane, więc \
-                   powtórzenie nie spala AKT drugi raz.",
+                   powtórzenie nie spala AKT drugi raz. `rb` usuwa bucket i zamyka deploymenty \
+                   replik paczkami najwyżej 16 `MsgCloseDeployment` przez `MsgHostingExec`, \
+                   a nieznany wynik usunięcia odczytuje albo odpowiada `deployments_still_open`; \
+                   `bucket update` wysyła pełny zestaw ustawień, także z czyszczeniem list, \
+                   i odmawia `nothing_to_update`, `list_given_and_cleared`, `expiry_too_short` \
+                   i `primary_unusable`, zanim cokolwiek zostanie podpisane. Krok z pułapem gazu \
+                   podpisuje symulację razy mnożnik sieci, najwyżej pułap, a plan pokazuje \
+                   pułap jako górną granicę opłaty.",
         level: 1,
         decisions: &["X-19", "X-48"],
         places: &[
@@ -2586,7 +2594,7 @@ pub const TESTS: &[ListedTest] = &[
             },
             Place::Scenario {
                 file: "routers/x-router-s3/tests/scenarios.rs",
-                name: "mb_shows_the_gas_and_fee_of_each_transaction_and_the_key_pays_exactly_that",
+                name: "mb_shows_the_most_each_transaction_costs_and_the_key_pays_the_fee_of_the_gas_it_signs",
             },
             Place::Scenario {
                 file: "routers/x-router-s3/tests/scenarios.rs",
@@ -3211,6 +3219,290 @@ pub const TESTS: &[ListedTest] = &[
             Place::Scenario {
                 file: "framework/x-ports-substitute/tests/bme.rs",
                 name: "a_swap_whose_coins_another_transaction_took_first_is_refused_in_its_block_with_the_fee_paid",
+            },
+            Place::Scenario {
+                file: "routers/x-router-s3/tests/scenarios.rs",
+                name: "an_expiry_rule_of_runs_under_8_days_is_expiry_too_short_before_anything_is_signed",
+            },
+            Place::Scenario {
+                file: "routers/x-router-s3/tests/scenarios.rs",
+                name: "an_update_keeps_every_setting_it_is_not_given_and_the_primary",
+            },
+            Place::Scenario {
+                file: "routers/x-router-s3/tests/scenarios.rs",
+                name: "an_update_that_gives_nothing_or_what_the_chain_refuses_is_refused_before_anything_is_signed",
+            },
+            Place::Scenario {
+                file: "routers/x-router-s3/tests/scenarios.rs",
+                name: "raising_min_copies_from_1_to_2_says_the_guarantee_covers_the_writes_after_30_seconds",
+            },
+            Place::Scenario {
+                file: "routers/x-router-s3/tests/scenarios.rs",
+                name: "lowering_min_copies_from_2_to_1_warns_of_recovered_writes_and_nothing_else_does",
+            },
+            Place::Scenario {
+                file: "routers/x-router-s3/tests/scenarios.rs",
+                name: "min_copies_that_would_leave_a_bucket_with_a_leader_without_a_leading_replica_is_refused",
+            },
+            Place::Scenario {
+                file: "routers/x-router-s3/tests/scenarios.rs",
+                name: "the_update_signer_is_the_active_key_of_the_buckets_identity_itself_or_by_its_grant",
+            },
+            Place::Scenario {
+                file: "routers/x-router-s3/tests/scenarios.rs",
+                name: "an_update_of_a_bucket_of_another_organization_is_refused",
+            },
+            Place::Scenario {
+                file: "routers/x-router-s3/tests/scenarios.rs",
+                name: "an_update_over_the_gas_the_plan_assumed_is_refused_and_signs_nothing",
+            },
+            Place::Scenario {
+                file: "routers/x-router-s3/tests/scenarios.rs",
+                name: "rb_deletes_the_bucket_and_closes_every_replicas_deployment_in_one_hosting_exec",
+            },
+            Place::Scenario {
+                file: "routers/x-router-s3/tests/scenarios.rs",
+                name: "the_plan_of_rb_tells_where_the_reserves_and_the_deposits_go_by_the_chains_rules",
+            },
+            Place::Scenario {
+                file: "routers/x-router-s3/tests/scenarios.rs",
+                name: "rb_of_a_bucket_of_another_organization_is_refused",
+            },
+            Place::Scenario {
+                file: "routers/x-router-s3/tests/scenarios.rs",
+                name: "rb_by_a_key_that_may_not_sign_the_delete_is_refused_before_anything_is_signed",
+            },
+            Place::Scenario {
+                file: "routers/x-router-s3/tests/scenarios.rs",
+                name: "rb_without_the_hosting_grant_for_the_closes_signs_nothing",
+            },
+            Place::Scenario {
+                file: "routers/x-router-s3/tests/scenarios.rs",
+                name: "an_interrupted_rb_answers_that_the_bucket_is_deleted_and_names_the_deployments_still_open",
+            },
+            Place::Scenario {
+                file: "routers/x-router-s3/tests/scenarios.rs",
+                name: "the_unfinished_answer_of_an_interrupted_rb_is_completed_by_repeating_the_command",
+            },
+            Place::Scenario {
+                file: "routers/x-router-s3/tests/scenarios.rs",
+                name: "rb_repeated_on_a_destroyed_bucket_closes_the_deployments_left_open",
+            },
+            Place::Scenario {
+                file: "routers/x-router-s3/tests/scenarios.rs",
+                name: "rb_closes_more_than_sixteen_deployments_in_hosting_execs_of_at_most_sixteen",
+            },
+            Place::Scenario {
+                file: "routers/x-router-s3/tests/scenarios.rs",
+                name: "a_failed_second_batch_of_closes_leaves_its_deployments_open_and_repeating_closes_them",
+            },
+            Place::Scenario {
+                file: "routers/x-router-s3/tests/scenarios.rs",
+                name: "clear_flags_empty_a_list_and_a_list_given_and_cleared_is_refused_before_any_query",
+            },
+            Place::Scenario {
+                file: "routers/x-router-s3/tests/scenarios.rs",
+                name: "a_primary_that_is_no_active_sync_replica_is_refused_before_anything_is_signed",
+            },
+            Place::Scenario {
+                file: "routers/x-router-s3/tests/scenarios.rs",
+                name: "an_expiry_prefix_that_overlaps_an_append_only_prefix_in_either_direction_is_refused",
+            },
+            Place::Scenario {
+                file: "routers/x-router-s3/tests/scenarios.rs",
+                name: "min_copies_of_a_bucket_that_is_read_only_is_refused_though_a_replica_leads",
+            },
+            Place::Scenario {
+                file: "routers/x-router-s3/tests/scenarios.rs",
+                name: "a_primary_in_the_mode_async_is_refused_before_anything_is_signed",
+            },
+            Place::Scenario {
+                file: "routers/x-router-s3/tests/scenarios.rs",
+                name: "a_bucket_that_had_a_leader_and_has_no_replica_is_destroyed_by_the_delete_itself",
+            },
+            Place::Scenario {
+                file: "routers/x-router-s3/tests/scenarios.rs",
+                name: "rb_closes_only_the_deployments_that_carry_the_hash_of_its_bucket",
+            },
+            Place::Scenario {
+                file: "routers/x-router-s3/tests/scenarios.rs",
+                name: "the_plan_of_rb_refuses_a_missing_hosting_grant_and_a_grant_that_ends_inside_the_run",
+            },
+            Place::Scenario {
+                file: "routers/x-router-s3/tests/scenarios.rs",
+                name: "a_failed_first_batch_of_closes_sends_no_second_batch",
+            },
+            Place::Scenario {
+                file: "routers/x-router-s3/tests/scenarios.rs",
+                name: "rb_refuses_a_plan_that_changed_since_the_person_saw_it_before_anything_is_signed",
+            },
+            Place::Scenario {
+                file: "routers/x-router-s3/tests/scenarios.rs",
+                name: "a_stale_bucket_is_refused_by_rb_and_by_update_before_anything_is_signed",
+            },
+            Place::Scenario {
+                file: "routers/x-router-s3/tests/scenarios.rs",
+                name: "an_update_of_a_destroyed_bucket_is_refused_by_its_ref",
+            },
+            Place::Scenario {
+                file: "routers/x-router-s3/tests/scenarios.rs",
+                name: "the_plan_of_rb_and_of_update_does_not_change_while_blocks_go_by",
+            },
+            Place::Scenario {
+                file: "routers/x-router-s3/tests/scenarios.rs",
+                name: "the_plan_of_rb_shows_the_grace_as_a_duration_from_the_delete_and_keeps_a_retained_end",
+            },
+            Place::Scenario {
+                file: "routers/x-router-s3/tests/scenarios.rs",
+                name: "the_gas_of_the_delete_counts_the_replicas_that_leave_and_the_closes_count_the_batch",
+            },
+            Place::Scenario {
+                file: "routers/x-router-s3/tests/scenarios.rs",
+                name: "the_gas_of_rb_follows_the_path_of_each_transaction_and_a_delete_grant_must_outlast_it",
+            },
+            Place::Scenario {
+                file: "routers/x-router-s3/tests/scenarios.rs",
+                name: "the_deposits_of_every_depositor_of_an_escrow_come_back",
+            },
+            Place::Scenario {
+                file: "routers/x-router-s3/tests/scenarios.rs",
+                name: "the_repeat_of_rb_on_a_destroyed_bucket_shows_no_deposit_and_no_name_coming_back_again",
+            },
+            Place::Scenario {
+                file: "routers/x-router-s3/tests/scenarios.rs",
+                name: "the_repeat_of_rb_on_a_deleted_bucket_still_shows_its_deposit_and_name_after_the_grace",
+            },
+            Place::Scenario {
+                file: "routers/x-router-s3/tests/scenarios.rs",
+                name: "the_plan_of_update_tells_the_xs_9_window_as_the_first_30_seconds_after_the_change",
+            },
+            Place::Scenario {
+                file: "routers/x-router-s3/tests/scenarios.rs",
+                name: "an_update_that_changes_nothing_is_nothing_to_update_before_anything_is_signed",
+            },
+            Place::Scenario {
+                file: "routers/x-router-s3/tests/scenarios.rs",
+                name: "the_update_signs_the_gas_of_its_simulation_and_the_plan_and_its_digest_do_not_depend_on_it",
+            },
+            Place::Scenario {
+                file: "routers/x-router-s3/tests/scenarios.rs",
+                name: "the_update_signs_at_most_the_plans_gas_and_fee_and_a_simulation_above_the_bound_is_refused",
+            },
+            Place::Scenario {
+                file: "routers/x-router-s3/tests/scenarios.rs",
+                name: "a_step_signs_the_gas_of_its_simulation_times_the_adjustment_and_never_more_than_its_bound",
+            },
+            Place::Scenario {
+                file: "framework/x-ports/tests/chain.rs",
+                name: "an_estimate_of_a_gas_wanted_and_a_cut_estimate_take_no_adjustment",
+            },
+            Place::Scenario {
+                file: "routers/x-router-s3/tests/scenarios.rs",
+                name: "the_blocks_gas_limit_is_checked_against_the_bound_of_update_and_rb_and_not_above_it",
+            },
+            Place::Scenario {
+                file: "routers/x-router-s3/tests/scenarios.rs",
+                name: "the_plan_shows_each_fee_as_the_most_it_takes",
+            },
+            Place::Scenario {
+                file: "routers/x-router-s3/tests/scenarios.rs",
+                name: "mb_signs_the_gas_of_each_simulation_and_the_fee_of_that_gas_never_above_the_plan",
+            },
+            Place::Scenario {
+                file: "routers/x-router-s3/tests/scenarios.rs",
+                name: "rb_simulates_its_first_close_before_the_delete_and_signs_the_gas_of_each_simulation",
+            },
+            Place::Scenario {
+                file: "routers/x-router-s3/tests/scenarios.rs",
+                name: "rb_refuses_before_the_delete_what_its_first_close_would_be_refused_for",
+            },
+            Place::Scenario {
+                file: "routers/x-router-s3/tests/scenarios.rs",
+                name: "a_delegated_key_whose_scope_lacks_the_hosting_exec_is_refused_before_the_delete",
+            },
+            Place::Scenario {
+                file: "routers/x-router-s3/tests/scenarios.rs",
+                name: "a_delete_whose_answer_is_lost_but_which_landed_goes_on_with_the_closes",
+            },
+            Place::Scenario {
+                file: "routers/x-router-s3/tests/scenarios.rs",
+                name: "a_delete_that_did_not_land_and_has_no_answer_is_an_error_and_the_deployments_stay_whole",
+            },
+            Place::Scenario {
+                file: "routers/x-router-s3/tests/scenarios.rs",
+                name: "a_delete_whose_answer_is_lost_and_whose_read_fails_leaves_the_closes_to_the_repeat",
+            },
+            Place::Scenario {
+                file: "routers/x-router-s3/tests/scenarios.rs",
+                name: "a_close_whose_answer_is_lost_is_listed_as_maybe_still_open_and_not_as_open",
+            },
+            Place::Scenario {
+                file: "routers/x-router-s3/tests/scenarios.rs",
+                name: "a_close_a_block_took_whose_answer_cannot_be_read_is_closed_and_the_failure_says_so",
+            },
+            Place::Scenario {
+                file: "routers/x-router-s3/tests/scenarios.rs",
+                name: "a_close_that_the_chain_refuses_is_not_counted_as_closed",
+            },
+            Place::Scenario {
+                file: "routers/x-router-s3/tests/scenarios.rs",
+                name: "a_delete_a_block_took_whose_answer_cannot_be_read_is_answered_and_closes_go_on",
+            },
+            Place::Scenario {
+                file: "routers/x-router-s3/tests/scenarios.rs",
+                name: "an_update_a_block_took_whose_answer_cannot_be_read_is_answered_with_the_chains_settings",
+            },
+            Place::Scenario {
+                file: "routers/x-router-s3/tests/scenarios.rs",
+                name: "rb_goes_through_while_the_person_reads_its_plan_and_refuses_a_plan_that_changed",
+            },
+            Place::Scenario {
+                file: "routers/x-router-s3/tests/scenarios.rs",
+                name: "the_update_checks_each_limit_of_the_keepers_settings_at_its_edge",
+            },
+            Place::Scenario {
+                file: "routers/x-router-s3/tests/scenarios.rs",
+                name: "a_too_short_runs_rule_the_chain_holds_is_refused_again_when_another_setting_changes",
+            },
+            Place::Scenario {
+                file: "routers/x-router-s3/tests/scenarios.rs",
+                name: "an_update_sends_every_field_it_is_not_given_exactly_as_the_chain_holds_it",
+            },
+            Place::Scenario {
+                file: "routers/x-router-s3/tests/scenarios.rs",
+                name: "a_list_given_replaces_the_chains_list_and_does_not_extend_it",
+            },
+            Place::Scenario {
+                file: "routers/x-router-s3/tests/scenarios.rs",
+                name: "the_leading_replica_after_a_change_of_min_copies_is_a_voting_replica_in_the_mode_sync",
+            },
+            Place::Scenario {
+                file: "routers/x-router-s3/tests/scenarios.rs",
+                name: "a_retained_primary_is_refused_as_no_replica_the_chain_takes",
+            },
+            Place::Scenario {
+                file: "routers/x-router-s3/tests/scenarios.rs",
+                name: "a_disabled_identity_of_the_bucket_or_of_the_acting_key_is_refused_by_rb_and_update",
+            },
+            Place::Scenario {
+                file: "framework/x-ports-substitute/tests/replicas.rs",
+                name: "deleting_a_bucket_with_a_leader_whose_last_leading_replica_leaves_makes_it_read_only",
+            },
+            Place::Scenario {
+                file: "framework/x-ports-substitute/tests/replicas.rs",
+                name: "deleting_a_bucket_that_had_a_leader_and_has_no_replica_left_destroys_it_at_once",
+            },
+            Place::Scenario {
+                file: "framework/x-ports-substitute/tests/replicas.rs",
+                name: "the_close_of_a_lease_by_its_provider_retains_the_replica_of_a_bucket_with_a_leader",
+            },
+            Place::Scenario {
+                file: "framework/x-ports-substitute/tests/replicas.rs",
+                name: "the_escrow_that_runs_out_retains_the_replica_of_a_bucket_with_a_leader",
+            },
+            Place::Scenario {
+                file: "routers/x-router-s3/tests/scenarios.rs",
+                name: "rb_declares_no_refusal_it_can_never_return",
             },
             Place::Test {
                 file: "framework/x-ports-substitute/src/xs3.rs",

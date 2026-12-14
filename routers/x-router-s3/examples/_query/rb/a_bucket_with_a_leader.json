@@ -1,0 +1,104 @@
+{
+  "request": {
+    "bucket": "xs3://docs.acme"
+  },
+  "response": {
+    "address": "docs.acme",
+    "bucket_id": "1",
+    "delete_signer": {
+      "signer": "aura1dp3qa77cvdc6rzytlu96aftw7exzp0ekrzz07u",
+      "via": "direct"
+    },
+    "deployments": [],
+    "grace_from_delete_seconds": 2592000,
+    "hosting": {
+      "account": "aura1h7466yaq0a7jktaucsh4943wtxgs5ped2y5qv5p4y02lne9dun4su6ed4x",
+      "grant": "not_needed",
+      "lacking": [],
+      "signer": "aura1dp3qa77cvdc6rzytlu96aftw7exzp0ekrzz07u"
+    },
+    "identity": "acme",
+    "money": {
+      "bucket_deposit": {
+        "amount": "1000000",
+        "denom": "uakt"
+      },
+      "bucket_deposit_returns": "after_grace",
+      "deployment_deposits_back": {
+        "amount": "0",
+        "denom": "uact"
+      },
+      "reserves_back": {
+        "amount": "0",
+        "denom": "uact"
+      },
+      "reserves_to_providers": {
+        "amount": "0",
+        "denom": "uact"
+      }
+    },
+    "name_returns": "after_grace",
+    "plan": {
+      "consent": "required",
+      "digest": "eaed03fa56e46ebc326fcb5cd14f7ee982bf3687caaf9366d4fc3b52ce783384",
+      "steps": [
+        "delete the bucket docs.acme of the identity acme with MsgDeleteBucket, a plain transaction, not of the hosting account (XS-41): its signer is the active key aura1dp3qa77cvdc6rzytlu96aftw7exzp0ekrzz07u of the identity, which is the acting key, so it sends the message itself; the acting key `alice` (aura1dp3qa77cvdc6rzytlu96aftw7exzp0ekrzz07u) signs it through the call's signer, asking at most 2710000 gas (the step's bound, the chain's measurement times 1.5: the command simulates the transaction right before it signs, and signs the gas of that simulation times the network's adjustment, not more than the bound) for a fee of at most 67750 uakt",
+        "no deployment of the bucket's replicas is open, so no close is sent",
+        "the bucket has a leader (term 3), so each replica keeps the data until the grace period ends, and then its reserve goes to the provider of its lease and does not come back: 0 uact in all (XS-59, XS-7); the bucket's deposit and its name return only after the grace period, when the last replica has left, 2592000 s after the block of the deletion (XS-5)"
+      ]
+    },
+    "replicas": [
+      {
+        "grace_from_delete_seconds": 2592000,
+        "lease": {
+          "bseq": 0,
+          "dseq": "11",
+          "gseq": 1,
+          "oseq": 1,
+          "owner": "aura1h7466yaq0a7jktaucsh4943wtxgs5ped2y5qv5p4y02lne9dun4su6ed4x",
+          "provider": "aura16vspmhcncw8gqnm7kl9xxve6fezwkpc30g509m"
+        },
+        "replica_state": "voting",
+        "reserve": {
+          "amount": "0",
+          "denom": "uact"
+        },
+        "reserve_fate": "to_provider_after_grace",
+        "retained_until": null
+      },
+      {
+        "grace_from_delete_seconds": 2592000,
+        "lease": {
+          "bseq": 0,
+          "dseq": "12",
+          "gseq": 1,
+          "oseq": 1,
+          "owner": "aura1h7466yaq0a7jktaucsh4943wtxgs5ped2y5qv5p4y02lne9dun4su6ed4x",
+          "provider": "aura1xaxs2wfap95472x0g7n6ssj00tj8nkh7y2tds3"
+        },
+        "replica_state": "voting",
+        "reserve": {
+          "amount": "0",
+          "denom": "uact"
+        },
+        "reserve_fate": "to_provider_after_grace",
+        "retained_until": null
+      }
+    ],
+    "retained_until": null,
+    "state": "active",
+    "state_after": "deleted",
+    "term": "3",
+    "transactions": [
+      {
+        "fee": {
+          "amount": "67750",
+          "denom": "uakt"
+        },
+        "gas": 2710000,
+        "gas_assumed": true,
+        "what": "delete_bucket"
+      }
+    ]
+  }
+}

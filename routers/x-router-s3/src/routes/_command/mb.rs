@@ -33,6 +33,7 @@ use crate::replica::{Wanted, candidates, creation, declaration, dseq, lease_of};
 use crate::routes::_query::mb::{
     Planned, ReplicaEstimates, Response as Plan, akt_coin, planned, quote,
 };
+use crate::steps::{Unsigned, estimate_to_sign};
 use crate::swap::ACT;
 
 /// `--require-tee true|false`: written out in the request, true when it is absent, and always
@@ -576,6 +577,10 @@ pub struct MadeFailure {
 }
 
 impl MadeFailure {
+    pub(crate) fn of_failure(failure: Failure) -> Self {
+        Self::of(failure)
+    }
+
     fn of(refused: impl Into<Refused<Error>>) -> Self {
         let error = refused.into().into_call_error();
 
@@ -1198,29 +1203,31 @@ async fn make_bucket(
         swapped,
     } = make;
     // A create the plan could not simulate is simulated now, after the swap: gas above what the
-    // plan assumed means the fee it showed does not cover it, and the key signs nothing more.
-    if *create_assumed {
-        let simulated = reading
-            .estimate(signers, std::slice::from_ref(create))
-            .await
-            .map_err(|error| refusal_after(error, &plan.address, *swapped))?;
+    // plan assumed means the fee it showed does not cover it, and the key signs nothing more; it
+    // signs the gas of that simulation (G2, `steps::estimate_to_sign`). A create the plan did
+    // simulate signs the plan's own estimate.
+    let to_sign = if *create_assumed {
         let expected = estimates.bound(Step::CreateBucket);
-        if simulated.gas_used() > expected {
-            return Err(Error::CreateGasOverExpected {
-                address: plan.address.clone(),
-                gas: simulated.gas_used(),
-                expected,
+        match estimate_to_sign(reading, signers, expected, create).await {
+            Ok(estimate) => estimate,
+            Err(Unsigned::Refused(error)) => {
+                return Err(refusal_after(error, &plan.address, *swapped));
             }
-            .into());
+            Err(Unsigned::OverExpected { gas, expected }) => {
+                return Err(Error::CreateGasOverExpected {
+                    address: plan.address.clone(),
+                    gas,
+                    expected,
+                }
+                .into());
+            }
         }
-    }
+    } else {
+        estimates.of(Step::CreateBucket).clone()
+    };
     let submitted = ports
         .chain
-        .submit(
-            signers,
-            vec![create.clone()],
-            estimates.of(Step::CreateBucket),
-        )
+        .submit(signers, vec![create.clone()], &to_sign)
         .await;
 
     Ok(match submitted {
@@ -1447,7 +1454,7 @@ impl<E: Into<Refused<Error>>> From<E> for StepFailure {
 /// The failure of a transaction, and for one whose outcome is unknown the hash of the transaction
 /// that may be in a block, which a person needs to look it up: some failures carry it in their
 /// message already.
-fn unknown_with_its_hash(error: ChainError) -> Failure {
+pub(crate) fn unknown_with_its_hash(error: ChainError) -> Failure {
     match error {
         ChainError::OutcomeUnknown { hash, failure, .. } if !failure.message.contains(&hash) => {
             Failure {
@@ -1471,31 +1478,33 @@ impl Sending<'_> {
     /// One transaction of one message, simulated first: gas above what the plan assumed for the
     /// step means the fee it showed does not cover it, and the key signs nothing more.
     async fn send(&self, step: Step, transaction: TxMessage) -> Result<Submitted, StepFailure> {
-        let simulated = self
-            .reading
-            .estimate(self.signers, std::slice::from_ref(&transaction))
-            .await
-            .map_err(|error| StepFailure {
-                deployment_exists: error
-                    .refusal()
-                    .is_some_and(|refusal| refusal.registered_in(&[DEPLOYMENT_EXISTS]).is_some()),
-                outcome_unknown: false,
-                refused: Box::new(Failure::from(error).into()),
-            })?;
         let expected = self.estimates.bound(step);
-        if simulated.gas_used() > expected {
-            return Err(Error::ReplicasGasOverExpected {
-                step: step.text().to_owned(),
-                address: self.plan.address.clone(),
-                gas: simulated.gas_used(),
-                expected,
-            }
-            .into());
-        }
+        let to_sign =
+            match estimate_to_sign(self.reading, self.signers, expected, &transaction).await {
+                Ok(estimate) => estimate,
+                Err(Unsigned::Refused(error)) => {
+                    return Err(StepFailure {
+                        deployment_exists: error.refusal().is_some_and(|refusal| {
+                            refusal.registered_in(&[DEPLOYMENT_EXISTS]).is_some()
+                        }),
+                        outcome_unknown: false,
+                        refused: Box::new(Failure::from(error).into()),
+                    });
+                }
+                Err(Unsigned::OverExpected { gas, expected }) => {
+                    return Err(Error::ReplicasGasOverExpected {
+                        step: step.text().to_owned(),
+                        address: self.plan.address.clone(),
+                        gas,
+                        expected,
+                    }
+                    .into());
+                }
+            };
 
         self.ports
             .chain
-            .submit(self.signers, vec![transaction], self.estimates.of(step))
+            .submit(self.signers, vec![transaction], &to_sign)
             .await
             .map_err(|error| StepFailure {
                 outcome_unknown: matches!(error, ChainError::OutcomeUnknown { .. }),
@@ -1896,7 +1905,7 @@ impl Sending<'_> {
             notification_prefixes: held.notification_prefixes,
             primary: progress.lease_ids.first().cloned().flatten(),
         };
-        let message = signer.message(&update);
+        let message = signer.message(TxMessage::of(&update));
         match self.send(Step::UpdateBucket, message).await {
             Ok(submitted) => {
                 progress.primary_at = Some(0);

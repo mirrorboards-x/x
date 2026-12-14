@@ -524,10 +524,19 @@ impl Estimate {
     fn of_gas_used(network: &Network, gas_used: u64) -> Result<Self, Failure> {
         let not_computable = |problem: String| FEE_NOT_COMPUTABLE.failure(problem);
         let adjustment = network.gas_adjustment().map_err(not_computable)?;
-        let price = network.gas_price().map_err(not_computable)?;
         let gas_wanted = adjustment
             .times_rounded_up(gas_used)
             .ok_or_else(|| not_computable("the gas wanted is too large".to_owned()))?;
+
+        Self::of_gas_wanted(network, gas_used, gas_wanted)
+    }
+
+    /// The estimate of a transaction that asks for `gas_wanted` as it is, with no adjustment: the
+    /// fee is that gas times the network's price, rounded up. `gas_used` is what the transaction
+    /// is known to use, which is never above `gas_wanted`.
+    fn of_gas_wanted(network: &Network, gas_used: u64, gas_wanted: u64) -> Result<Self, Failure> {
+        let not_computable = |problem: String| FEE_NOT_COMPUTABLE.failure(problem);
+        let price = network.gas_price().map_err(not_computable)?;
         let fee_amount = price
             .times_rounded_up(gas_wanted)
             .ok_or_else(|| not_computable("the fee is too large".to_owned()))?;
@@ -999,6 +1008,23 @@ impl ChainRead {
     /// from the gas the plan assumes it uses, with the bound network's adjustment and price.
     pub fn estimate_of_gas(&self, gas_used: u64) -> Result<Estimate, Failure> {
         Estimate::of_gas_used(self.network()?, gas_used)
+    }
+
+    /// The estimate of a transaction that asks for exactly `gas_wanted`, with no adjustment: the
+    /// most a step may ask (its bound), and the fee of that gas at the bound network's price.
+    pub fn estimate_of_gas_wanted(&self, gas_wanted: u64) -> Result<Estimate, Failure> {
+        Estimate::of_gas_wanted(self.network()?, gas_wanted, gas_wanted)
+    }
+
+    /// `estimate` with its gas wanted cut to `limit` if it is above it, and the fee of the cut
+    /// gas: the gas a simulation asks for with the network's adjustment, but not more than a
+    /// bound.
+    pub fn estimate_at_most(&self, estimate: Estimate, limit: u64) -> Result<Estimate, Failure> {
+        if estimate.gas_wanted() <= limit {
+            return Ok(estimate);
+        }
+
+        Estimate::of_gas_wanted(self.network()?, estimate.gas_used(), limit)
     }
 
     /// Looks for the transaction `hash` after short pauses until a block took it or the

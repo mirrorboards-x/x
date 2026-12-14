@@ -1,6 +1,7 @@
-//! Who signs the `MsgUpdateBucket` of `mb`, which sets the bucket's primary (XS-41, X-48).
+//! Who signs a message of the bucket's manager: the `MsgUpdateBucket` of `mb`, which sets the
+//! bucket's primary, and of `bucket update`, and the `MsgDeleteBucket` of `rb` (XS-41, X-48).
 //!
-//! The keeper's `checkManager` takes the signer of the message as the active key of an identity
+//! The keeper's `checkManager` takes the signer of these messages as the active key of an identity
 //! (`IdentityByActiveKey`) and wants that identity to be the bucket's. Inside a `MsgExec` the
 //! signer of the message is the granter, so the message is the active key of the bucket's
 //! identity's own, sent by it, or sent by a key that holds an `authz` grant of
@@ -12,9 +13,7 @@
 //! accepts the message; a `GenericAuthorization` accepts every message of its type.
 
 use aura_chain_sdk::aura::identity::v1::Identity;
-use aura_chain_sdk::aura::xs3::v1::MsgUpdateBucket;
 use aura_chain_sdk::cosmos::authz::v1beta1::MsgExec;
-use prost::Name;
 use serde::Serialize;
 use utoipa::ToSchema;
 use x_core::{Address, Failure, NamedKey};
@@ -23,39 +22,42 @@ use x_ports::clock::UnixTime;
 
 use crate::gas::Path;
 
-/// How the update reaches the chain.
+/// How the message reaches the chain.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, ToSchema)]
-#[schema(as = S3BucketUpdateVia)]
+#[schema(as = S3ManagerVia)]
 #[serde(rename_all = "snake_case")]
 pub enum Via {
     /// The acting key is the active key of the bucket's identity: it sends the message itself.
     Direct,
-    /// The acting key holds the active key's `authz` grant of `MsgUpdateBucket`: the message is
+    /// The acting key holds the active key's `authz` grant of the message's type: the message is
     /// the active key's, inside the acting key's `MsgExec`.
     Grant,
 }
 
-/// The signer of the update and the way it is sent.
+/// The signer of a message of the bucket's manager and the way it is sent.
 #[derive(Debug, Clone, Serialize, ToSchema)]
-#[schema(as = S3BucketUpdate)]
-pub struct BucketUpdate {
-    /// The active key of the bucket's identity, `aura1…`: the signer of `MsgUpdateBucket`.
+#[schema(as = S3Manager)]
+pub struct Manager {
+    /// The active key of the bucket's identity, `aura1…`: the signer of the message.
     pub signer: String,
     pub via: Via,
     /// The acting key's own address, whose `MsgExec` carries the message, when `x` wraps it
     /// itself: not for a delegated key, whose transaction the chain port wraps (decision X-29).
+    /// The type URL of the message.
+    #[serde(skip)]
+    url: String,
     #[serde(skip)]
     wrapper: Option<Address>,
-    /// When the grant the update goes through ends; `None` for one that does not, and for a key
+    /// When the grant the message goes through ends; `None` for one that does not, and for a key
     /// that needs none.
     #[serde(skip)]
     expires: Option<UnixTime>,
 }
 
-/// What lets the acting key send the update, or what it lacks.
+/// What lets the acting key send the message, or what it lacks.
 #[derive(Debug)]
 pub enum Allowed {
-    Yes(BucketUpdate),
+    Yes(Manager),
     /// What the acting key lacks, in words, and what to do about it, by the cause: a missing
     /// grant, a scope without the message, a key that acts for another identity.
     No {
@@ -63,15 +65,15 @@ pub enum Allowed {
     },
 }
 
-impl BucketUpdate {
-    /// Whether the acting key `key` may send `MsgUpdateBucket` for a bucket of `identity`, from the
-    /// chain's grants at the time of its last block.
+impl Manager {
+    /// Whether the acting key `key` may send the message of the type `url` for a bucket of
+    /// `identity`, from the chain's grants at the time of its last block.
     pub async fn read(
         chain: &ChainRead,
         identity: &Identity,
         key: &NamedKey,
+        url: String,
     ) -> Result<Allowed, Failure> {
-        let url = MsgUpdateBucket::type_url();
         let manager = Address::parse(&identity.active_key).map_err(|problem| {
             x_ports::chain::failures::NODE_ANSWER_UNREADABLE.failure(format!(
                 "the active key of the identity {}: {problem}",
@@ -90,6 +92,7 @@ impl BucketUpdate {
         let yes = |via, wrapper, expires| {
             Ok(Allowed::Yes(Self {
                 signer: manager.to_string(),
+                url: url.clone(),
                 via,
                 wrapper,
                 expires,
@@ -132,9 +135,8 @@ impl BucketUpdate {
         }
     }
 
-    /// The message of the update, as the acting key sends it.
-    pub fn message(&self, update: &MsgUpdateBucket) -> TxMessage {
-        let message = TxMessage::of(update);
+    /// The message, as the acting key sends it.
+    pub fn message(&self, message: TxMessage) -> TxMessage {
         match &self.wrapper {
             None => message,
             Some(grantee) => TxMessage::of(&MsgExec {
@@ -144,13 +146,13 @@ impl BucketUpdate {
         }
     }
 
-    /// When the grant the update goes through ends, for an update that goes through one and whose
+    /// When the grant the message goes through ends, for a message that goes through one and whose
     /// grant ends; the chain's `authz` refuses the message once the block's time reaches it.
     pub fn grant_expires(&self) -> Option<UnixTime> {
         self.expires
     }
 
-    /// The path of the update's gas: direct when the active key sends it, through a `MsgExec`
+    /// The path of the message's gas: direct when the active key sends it, through a `MsgExec`
     /// of the acting key under a grant otherwise (wrapped by `x` or, for a delegated key, by the
     /// chain port).
     pub fn path(&self) -> Path {
@@ -160,13 +162,20 @@ impl BucketUpdate {
         }
     }
 
-    /// How the plan says the update is sent.
+    /// The name of the message, e.g. `MsgUpdateBucket`.
+    pub fn name(&self) -> &str {
+        self.url.rsplit('.').next().unwrap_or(&self.url)
+    }
+
+    /// How the plan says the message is sent.
     pub fn describe(&self) -> String {
         match self.via {
             Via::Direct => "which is the acting key, so it sends the message itself".to_owned(),
-            Via::Grant => "sent inside a MsgExec of the acting key, under the authz grant of \
-                           MsgUpdateBucket it holds from that key"
-                .to_owned(),
+            Via::Grant => format!(
+                "sent inside a MsgExec of the acting key, under the authz grant of {} it holds \
+                 from that key",
+                self.name()
+            ),
         }
     }
 }

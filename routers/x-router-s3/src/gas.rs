@@ -4,6 +4,9 @@
 //! block-gas check and the command's simulation bound all call [`Step::expected_gas`]; nothing
 //! else holds a number of gas.
 
+use serde::Serialize;
+use utoipa::ToSchema;
+
 /// How the transaction reaches the chain, which the chain measured apart: a message inside a
 /// `MsgExec` costs more than the same message sent by the key that signs it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -85,6 +88,85 @@ mod measured {
     pub const PER_DECLARATION: (u64, u64) = (108_000, 133_000);
     pub const PRIMARY_BASE: (u64, u64) = (123_000, 148_000);
     pub const PER_REPLICA_IN_PRIMARY: (u64, u64) = (1_125, 1_125);
+}
+
+/// The bounds of the steps of `rb` and `bucket update`, from the limits the chain measured:
+/// aura-node 3f49b06f (`teardownGasLimits` in `app/xs3_bucket_teardown_gas_test.go`), each row on
+/// the heaviest state the command can meet (the bucket with 32 replica records, the largest
+/// settings and a primary, the escrows topped up, a delegated key's first transaction). The chain's
+/// limit of a row is 1.5 times the heaviest gas measured in it, so each constant below is at least
+/// that limit in every row of its step and path (`(direct, through MsgExec)`, as above).
+///
+/// | Step | n | direct | through `MsgExec` |
+/// |---|---|---|---|
+/// | `MsgUpdateBucket`, largest settings, `min_copies` 1 to 2 | 1 / 2 / 8 | 3 370 000 / 3 370 000 / 3 360 000 | 3 410 000 at each |
+/// | `MsgDeleteBucket`, VOTING replicas, a leader | 1 / 2 / 8 | 2 660 000 / 2 700 000 / 2 940 000 | 2 710 000 / 2 750 000 / 2 990 000 |
+/// | `MsgDeleteBucket`, LEARNING replicas, term 0 | 1 / 2 / 8 | 2 640 000 / 2 690 000 / 2 950 000 | 2 690 000 / 2 730 000 / 3 000 000 |
+/// | `MsgCloseDeployment` of n deployments | 1 / 2 / 8 / 16 | 750 000 / 1 410 000 / 5 360 000 / 10 630 000 | 820 000 / 1 510 000 / 5 610 000 / 11 090 000 |
+///
+/// The close is measured with 31 to 24 RETAINED replicas beside the active ones, and 16 closes
+/// (8 active, 8 RETAINED) are the most one `MsgHostingExec` carries (`MaxHostingMsgs`). Its gas
+/// follows the number of closes by about 660 000 each directly and 690 000 through `MsgExec`.
+mod measured_teardown {
+    pub const UPDATE_SETTINGS: (u64, u64) = (3_370_000, 3_410_000);
+    pub const DELETE_BASE: (u64, u64) = (2_620_000, 2_670_000);
+    pub const PER_REPLICA_LEAVING: (u64, u64) = (45_000, 45_000);
+    pub const CLOSE_DEPLOYMENTS_BASE: (u64, u64) = (90_000, 130_000);
+    pub const PER_DEPLOYMENT_CLOSED: (u64, u64) = (660_000, 690_000);
+}
+
+/// The most messages one `MsgHostingExec` carries (identity `MaxHostingMsgs`): `rb` closes the
+/// deployments of a bucket in batches of at most this many.
+pub const MAX_HOSTING_MESSAGES: usize = 16;
+
+/// A transaction of `rb` or `bucket update` whose gas the plan assumes and the command checks by a
+/// simulation before it signs, as for [`Step`]. The bounds are the chain's (see
+/// [`measured_teardown`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, ToSchema)]
+#[schema(as = S3ManagerStep)]
+#[serde(rename_all = "snake_case")]
+pub enum ManagerStep {
+    /// One `MsgUpdateBucket` of `bucket update`, which replaces the whole set of settings: its gas
+    /// follows the bytes it stores, so the bound is the heaviest settings.
+    UpdateSettings,
+    /// One `MsgDeleteBucket` of `rb`: every active replica leaves (XS-7), and a bucket with no
+    /// replica of data is destroyed at once. Its gas follows the number of replicas.
+    DeleteBucket,
+    /// One `MsgHostingExec` of `rb` that closes the deployments of a batch of at most
+    /// [`MAX_HOSTING_MESSAGES`]: each closes its lease and bid, returns its escrow and, through
+    /// the hook of the lease, moves its replica out of the bucket. Its gas follows the number of
+    /// deployments in the batch.
+    CloseDeployments,
+}
+
+impl ManagerStep {
+    /// What the step does, for a message.
+    pub fn text(self) -> &'static str {
+        match self {
+            Self::UpdateSettings => "updating the settings of the bucket",
+            Self::DeleteBucket => "deleting the bucket",
+            Self::CloseDeployments => "closing the deployments of the replicas",
+        }
+    }
+
+    /// The gas the plan assumes for the step by `path`: for `count` replicas in the bucket for
+    /// the deletion, and for `count` deployments in the batch for the close. An update's gas does
+    /// not grow with the replicas by more than the chain's limit already allows.
+    pub fn expected_gas(self, path: Path, count: u64) -> u64 {
+        use measured_teardown::*;
+
+        let (base, each) = match self {
+            Self::UpdateSettings => (UPDATE_SETTINGS, (0, 0)),
+            Self::DeleteBucket => (DELETE_BASE, PER_REPLICA_LEAVING),
+            Self::CloseDeployments => (CLOSE_DEPLOYMENTS_BASE, PER_DEPLOYMENT_CLOSED),
+        };
+        let pick = |(direct, exec): (u64, u64)| match path {
+            Path::Direct => direct,
+            Path::Exec => exec,
+        };
+
+        pick(base) + pick(each) * count
+    }
 }
 
 impl Step {
@@ -192,5 +274,69 @@ mod tests {
             under.len(),
             under.join("\n")
         );
+    }
+
+    /// Every row of `teardownGasLimits` (aura-node 3f49b06f): `(step, path, count, limit)`. The
+    /// chain's limit is 1.5 times its heaviest measured gas, so a bound under it is under what
+    /// the chain measured with its margin.
+    const TEARDOWN_ROWS: &[(ManagerStep, Path, u64, u64)] = &[
+        (ManagerStep::UpdateSettings, Path::Direct, 1, 3_370_000),
+        (ManagerStep::UpdateSettings, Path::Direct, 2, 3_370_000),
+        (ManagerStep::UpdateSettings, Path::Direct, 8, 3_360_000),
+        (ManagerStep::UpdateSettings, Path::Exec, 1, 3_410_000),
+        (ManagerStep::UpdateSettings, Path::Exec, 2, 3_410_000),
+        (ManagerStep::UpdateSettings, Path::Exec, 8, 3_410_000),
+        // The deletion of a bucket with a leader, VOTING replicas.
+        (ManagerStep::DeleteBucket, Path::Direct, 1, 2_660_000),
+        (ManagerStep::DeleteBucket, Path::Direct, 2, 2_700_000),
+        (ManagerStep::DeleteBucket, Path::Direct, 8, 2_940_000),
+        (ManagerStep::DeleteBucket, Path::Exec, 1, 2_710_000),
+        (ManagerStep::DeleteBucket, Path::Exec, 2, 2_750_000),
+        (ManagerStep::DeleteBucket, Path::Exec, 8, 2_990_000),
+        // The deletion of a bucket without a leader, LEARNING replicas.
+        (ManagerStep::DeleteBucket, Path::Direct, 1, 2_640_000),
+        (ManagerStep::DeleteBucket, Path::Direct, 2, 2_690_000),
+        (ManagerStep::DeleteBucket, Path::Direct, 8, 2_950_000),
+        (ManagerStep::DeleteBucket, Path::Exec, 1, 2_690_000),
+        (ManagerStep::DeleteBucket, Path::Exec, 2, 2_730_000),
+        (ManagerStep::DeleteBucket, Path::Exec, 8, 3_000_000),
+        // The close of the deployments after the deletion, 16 being 8 active and 8 RETAINED.
+        (ManagerStep::CloseDeployments, Path::Direct, 1, 750_000),
+        (ManagerStep::CloseDeployments, Path::Direct, 2, 1_410_000),
+        (ManagerStep::CloseDeployments, Path::Direct, 8, 5_360_000),
+        (ManagerStep::CloseDeployments, Path::Direct, 16, 10_630_000),
+        (ManagerStep::CloseDeployments, Path::Exec, 1, 820_000),
+        (ManagerStep::CloseDeployments, Path::Exec, 2, 1_510_000),
+        (ManagerStep::CloseDeployments, Path::Exec, 8, 5_610_000),
+        (ManagerStep::CloseDeployments, Path::Exec, 16, 11_090_000),
+    ];
+
+    #[test]
+    fn every_bound_of_a_manager_step_is_at_least_the_chains_limit_of_every_row() {
+        let under: Vec<String> = TEARDOWN_ROWS
+            .iter()
+            .filter_map(|&(step, path, count, limit)| {
+                let bound = step.expected_gas(path, count);
+
+                (bound < limit).then(|| {
+                    format!(
+                        "{step:?} by {path:?}, count {count}: {bound} is under the chain's \
+                         limit {limit}"
+                    )
+                })
+            })
+            .collect();
+
+        assert!(
+            under.is_empty(),
+            "{} rows:\n{}",
+            under.len(),
+            under.join("\n")
+        );
+    }
+
+    #[test]
+    fn the_most_one_hosting_exec_carries_is_the_most_the_close_was_measured_with() {
+        assert_eq!(MAX_HOSTING_MESSAGES, 16);
     }
 }

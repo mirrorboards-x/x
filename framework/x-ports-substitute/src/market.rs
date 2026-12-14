@@ -38,8 +38,7 @@
 //! closed lease and no order. The escrow of a deployment that runs out
 //! ([`SubstituteMarket::run_out_escrow`]) closes the lease as `insufficient_funds`, then the
 //! deployment and its group; what the escrow held is spent (no payment is modelled, so the
-//! provider is not paid it). The escrow's hook tells the module `xs3` of each lease that closes with its
-//! payment, in both cases (`xs3PaymentHook`), and the replica at it leaves there.
+//! provider is not paid it).
 //!
 //! Drift from `aura-node`: no payment per block, so a lease costs nothing and the whole deposit
 //! comes back on a close (the chain pays the provider what the lease ran first); no escrow
@@ -73,6 +72,7 @@ use aura_chain_sdk::aura::market::v1beta5::{
     QueryParamsResponse as MarketParamsResponse, bid,
 };
 use aura_chain_sdk::aura::provider::v1beta4::{Provider, QueryProviderResponse};
+use aura_chain_sdk::aura::xs3::v1::LeaseId as XsLeaseId;
 use aura_chain_sdk::cosmos::base::v1beta1::{Coin, DecCoin};
 use pbjson_types::Duration as ChainDuration;
 use x_core::Address;
@@ -263,6 +263,9 @@ pub struct StoredDeployment {
     pub reclamation_min_window: Option<Duration>,
     /// What its escrow holds in `uact`: 0 once it is closed.
     pub escrow: u128,
+    /// The top-ups the escrow holds, each as a depositor of its own beside the owner's first
+    /// deposit (`MsgDepositDeployment`); `escrow` holds their sum too.
+    pub top_ups: Vec<u128>,
     pub open: bool,
     /// The height of the block that made it.
     pub created_at: u64,
@@ -299,13 +302,13 @@ struct State {
     bid_deposit: u128,
     /// The deposit each bid holds, by owner, sequence and provider.
     held_deposits: BTreeMap<(String, u64, String), u128>,
-    /// What the node's escrow hook gives `xs3` when a lease closes with its payment: the lease as
-    /// `xs3` writes it, with no `bseq` (`xs3PaymentHook` of `app/types/xs3.go`).
-    lease_closed: Option<LeaseClosedHook>,
+    /// What runs when a lease closes, whatever closes it (`OnEscrowPaymentClosed` calls the hook of
+    /// the `xs3` module through the application's adapter).
+    lease_hooks: Rc<RefCell<Vec<LeaseClosedHook>>>,
 }
 
-/// The hook of a closed payment, as `xs3` registers it.
-type LeaseClosedHook = Rc<dyn for<'a> Fn(&aura_chain_sdk::aura::xs3::v1::LeaseId, &Bank<'a>)>;
+/// A hook of a closed lease: it gets the bank and the lease in the form of `xs3`, whose `bseq` is 0.
+pub(crate) type LeaseClosedHook = Rc<dyn Fn(&Bank<'_>, &XsLeaseId)>;
 
 /// The modules `deployment`, `market` and `provider`, mounted on one node.
 #[derive(Clone)]
@@ -330,7 +333,7 @@ impl SubstituteMarket {
                 max_window: MAX_WINDOW,
                 bid_deposit: 0,
                 held_deposits: BTreeMap::new(),
-                lease_closed: None,
+                lease_hooks: Rc::new(RefCell::new(Vec::new())),
             })),
         };
 
@@ -557,14 +560,15 @@ impl SubstituteMarket {
         market
     }
 
-    /// Registers the hook that the escrow calls when the payment of a lease closes, as the node
-    /// registers `xs3PaymentHook`: the lease is closed by its provider (`MsgCloseBid`) or its
-    /// escrow ran out. The hook runs once the market has written its state.
-    pub(crate) fn on_lease_closed(
-        &self,
-        hook: impl for<'a> Fn(&aura_chain_sdk::aura::xs3::v1::LeaseId, &Bank<'a>) + 'static,
-    ) {
-        self.state.borrow_mut().lease_closed = Some(Rc::new(hook));
+    /// Runs `hook` for every lease that closes, in the block's message that closes it, as the
+    /// application's payment hook calls the `xs3` module (`OnLeaseClosed`): a deployment's close,
+    /// a provider's close of a lease after its reclamation, and the escrow running out.
+    pub(crate) fn on_lease_closed(&self, hook: impl Fn(&Bank<'_>, &XsLeaseId) + 'static) {
+        self.state
+            .borrow()
+            .lease_hooks
+            .borrow_mut()
+            .push(Rc::new(hook));
     }
 
     /// Registers `provider` in `x/provider` with `attributes`.
@@ -714,11 +718,27 @@ impl SubstituteMarket {
             group,
             reclamation_min_window: None,
             escrow: 0,
+            top_ups: Vec::new(),
             open: true,
             created_at: height,
             order: OrderState::Closed,
             group_state: group::State::Open,
         });
+    }
+
+    /// A top-up of the escrow of the open deployment `dseq` of `owner` by `amount` in `uact`, as
+    /// `MsgDepositDeployment` leaves it: one more depositor in the escrow account, whose balance
+    /// the close of the deployment returns with the first deposit. A test makes it without a
+    /// transaction.
+    pub fn top_up_deployment(&self, owner: &str, dseq: u64, amount: u128) {
+        let mut state = self.state.borrow_mut();
+        let held = state
+            .deployments
+            .iter_mut()
+            .find(|held| held.owner == owner && held.dseq == dseq && held.open)
+            .expect("a top-up is for an open deployment");
+        held.escrow += amount;
+        held.top_ups.push(amount);
     }
 
     /// A lease as a test writes it, which no handler made: a state of the store the chain's own
@@ -844,6 +864,63 @@ impl SubstituteMarket {
 
 /// A stored deployment as `Query/Deployments` gives it: the deployment, its one group and no
 /// escrow account (drift).
+/// The lease of a bid, in the form of the market.
+fn lease_id_of(id: &BidId) -> LeaseId {
+    LeaseId {
+        owner: id.owner.clone(),
+        dseq: id.dseq,
+        gseq: id.gseq,
+        oseq: id.oseq,
+        provider: id.provider.clone(),
+        bseq: id.bseq,
+    }
+}
+
+/// Calls the hooks of the leases that closed, each with the lease as `xs3` writes it.
+fn lease_closed(hooks: &Rc<RefCell<Vec<LeaseClosedHook>>>, bank: &Bank<'_>, closed: &[LeaseId]) {
+    let hooks: Vec<LeaseClosedHook> = hooks.borrow().clone();
+    for lease in closed {
+        let lease = XsLeaseId {
+            owner: lease.owner.clone(),
+            dseq: lease.dseq,
+            gseq: lease.gseq,
+            oseq: lease.oseq,
+            provider: lease.provider.clone(),
+            bseq: 0,
+        };
+        for hook in &hooks {
+            hook(bank, &lease);
+        }
+    }
+}
+
+/// The escrow account of an open deployment as the chain's query shows it: the deposit its owner
+/// made, in atoms of a `DecCoin` (18 places).
+fn escrow_of(held: &StoredDeployment) -> Option<aura_chain_sdk::aura::escrow::types::v1::Account> {
+    use aura_chain_sdk::aura::escrow::types::v1::{Account, AccountState, Depositor, State};
+
+    held.open.then(|| Account {
+        id: None,
+        state: Some(AccountState {
+            owner: held.owner.clone(),
+            state: State::Open as i32,
+            deposits: std::iter::once(held.escrow - held.top_ups.iter().sum::<u128>())
+                .chain(held.top_ups.iter().copied())
+                .map(|amount| Depositor {
+                    owner: held.owner.clone(),
+                    height: i64::try_from(held.created_at).unwrap_or(i64::MAX),
+                    source: aura_chain_sdk::aura::base::deposit::v1::Source::Balance as i32,
+                    balance: Some(DecCoin {
+                        denom: SETTLEMENT_DENOM.to_owned(),
+                        amount: (amount * ATOMS).to_string(),
+                    }),
+                })
+                .collect(),
+            ..Default::default()
+        }),
+    })
+}
+
 fn deployment_response(held: &StoredDeployment) -> QueryDeploymentResponse {
     QueryDeploymentResponse {
         deployment: Some(Deployment {
@@ -874,7 +951,7 @@ fn deployment_response(held: &StoredDeployment) -> QueryDeploymentResponse {
             group_spec: Some(held.group.clone()),
             created_at: i64::try_from(held.created_at).unwrap_or(i64::MAX),
         }],
-        escrow_account: None,
+        escrow_account: escrow_of(held),
     }
 }
 
@@ -1089,6 +1166,7 @@ fn create_deployment(
         group: message.groups[0].clone(),
         reclamation_min_window: reclamation.flatten(),
         escrow: amount,
+        top_ups: Vec::new(),
         open: true,
         created_at: bank.height(),
         order: OrderState::Open,
@@ -1115,6 +1193,7 @@ fn close_deployment(
     message: MsgCloseDeployment,
 ) -> Result<MsgCloseDeploymentResponse, NodeRefusal> {
     let id = message.id.unwrap_or_default();
+    let hooks = state.borrow().lease_hooks.clone();
     let mut state = state.borrow_mut();
     let held = state
         .deployments
@@ -1135,6 +1214,7 @@ fn close_deployment(
         leases,
         ..
     } = &mut *state;
+    let mut closed = Vec::new();
     for each in leases.iter_mut().filter(|each| {
         (each.state == lease::State::Active as i32 || each.state == lease::State::Reclaiming as i32)
             && each
@@ -1145,6 +1225,7 @@ fn close_deployment(
         each.state = lease::State::Closed as i32;
         each.closed_on = i64::try_from(bank.height()).unwrap_or(i64::MAX);
         each.reason = aura_chain_sdk::aura::market::v1::LeaseClosedReason::LeaseClosedOwner as i32;
+        closed.push(each.id.clone().unwrap_or_default());
     }
     for each in bids.iter_mut().filter(|each| {
         each.id
@@ -1157,6 +1238,9 @@ fn close_deployment(
             each.state = bid::State::Closed as i32;
         }
     }
+
+    drop(state);
+    lease_closed(&hooks, bank, &closed);
 
     Ok(MsgCloseDeploymentResponse {})
 }
@@ -1253,45 +1337,12 @@ fn validate_close_bid(message: &MsgCloseBid) -> Result<(), NodeRefusal> {
 /// deployment active with no order (`Deployment.OnBidClosed`).
 fn close_bid(
     state: &Rc<RefCell<State>>,
-    signer: &Address,
-    bank: &Bank<'_>,
-    message: MsgCloseBid,
-) -> Result<MsgCloseBidResponse, NodeRefusal> {
-    let (response, closed) = close_bid_of(state, signer, bank, message)?;
-    notify_lease_closed(state, bank, &closed);
-
-    Ok(response)
-}
-
-/// The hook of the escrow for each lease whose payment closed (`PaymentClose`, then the payment
-/// hook of `xs3`), called once the market's state is written and not borrowed.
-fn notify_lease_closed(state: &Rc<RefCell<State>>, bank: &Bank<'_>, closed: &[Lease]) {
-    let hook = state.borrow().lease_closed.clone();
-    let Some(hook) = hook else { return };
-    for lease in closed {
-        let id = lease.id.clone().unwrap_or_default();
-        hook(
-            &aura_chain_sdk::aura::xs3::v1::LeaseId {
-                owner: id.owner,
-                dseq: id.dseq,
-                gseq: id.gseq,
-                oseq: id.oseq,
-                provider: id.provider,
-                bseq: 0,
-            },
-            bank,
-        );
-    }
-}
-
-/// `msgServer.CloseBid` itself, with the lease it closed, if it closed one.
-fn close_bid_of(
-    state: &Rc<RefCell<State>>,
     _signer: &Address,
     bank: &Bank<'_>,
     message: MsgCloseBid,
-) -> Result<(MsgCloseBidResponse, Vec<Lease>), NodeRefusal> {
+) -> Result<MsgCloseBidResponse, NodeRefusal> {
     let id = message.id.unwrap_or_default();
+    let hooks = state.borrow().lease_hooks.clone();
     let mut state = state.borrow_mut();
     let found = state
         .bids
@@ -1316,7 +1367,7 @@ fn close_bid_of(
         refund(held_deposits, bank, &bids[found]);
         bids[found].state = bid::State::Closed as i32;
 
-        return Ok((MsgCloseBidResponse {}, Vec::new()));
+        return Ok(MsgCloseBidResponse {});
     }
 
     let lease = leases
@@ -1368,8 +1419,11 @@ fn close_bid_of(
     lease.reason = message.reason;
     refund(held_deposits, bank, &bids[found]);
     bids[found].state = bid::State::Closed as i32;
+    let closed = lease_id_of(&id);
+    drop(state);
+    lease_closed(&hooks, bank, &[closed]);
 
-    Ok((MsgCloseBidResponse {}, vec![lease.clone()]))
+    Ok(MsgCloseBidResponse {})
 }
 
 /// `msgServer.LeaseStartReclaim`, the provider's: the lease of its bid, active and with a window,
@@ -1430,19 +1484,7 @@ fn run_out(
     owner: &str,
     dseq: u64,
 ) -> Result<(), NodeRefusal> {
-    let closed = run_out_of(state, bank, owner, dseq)?;
-    notify_lease_closed(state, bank, &closed);
-
-    Ok(())
-}
-
-/// The market's part of [`run_out`], with the leases whose payment closed.
-fn run_out_of(
-    state: &Rc<RefCell<State>>,
-    bank: &Bank<'_>,
-    owner: &str,
-    dseq: u64,
-) -> Result<Vec<Lease>, NodeRefusal> {
+    let hooks = state.borrow().lease_hooks.clone();
     let mut state = state.borrow_mut();
     let State {
         bids,
@@ -1478,10 +1520,10 @@ fn run_out_of(
     }
     let mut closed = Vec::new();
     for index in mine {
+        closed.push(leases[index].id.clone().unwrap_or_default());
         leases[index].state = lease::State::InsufficientFunds as i32;
         leases[index].closed_on = i64::try_from(bank.height()).unwrap_or(i64::MAX);
         leases[index].reason = LeaseClosedReason::InsufficientFunds as i32;
-        closed.push(leases[index].clone());
     }
     for each in bids.iter_mut().filter(|each| {
         each.id
@@ -1497,8 +1539,10 @@ fn run_out_of(
     held.open = false;
     held.order = OrderState::Closed;
     held.group_state = group::State::InsufficientFunds;
+    drop(state);
+    lease_closed(&hooks, bank, &closed);
 
-    Ok(closed)
+    Ok(())
 }
 
 /// Whether the attributes of a provider fit a group: every required attribute is the

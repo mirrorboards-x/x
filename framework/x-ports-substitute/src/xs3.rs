@@ -24,11 +24,20 @@
 //! - a bucket is stale when its `control_epoch` is not the counter of its organization now
 //!   (XS-57); the node refuses the `IDENTITY` takeover that raises the counter, so a test
 //!   raises it ([`SubstituteAura::set_control_epoch`]);
-//! - a bucket with no replica is destroyed at once by `MsgDeleteBucket` (XS-10): its deposit goes
-//!   back to the hosting account, its name is free, and it is queued for the cleanup; the end of
-//!   the block removes its epoch records and its wrapped keys, at most 100 records a block in the
-//!   order of the queue (`cleanUp`), so a bucket with more keys than that keeps the rest for the
-//!   blocks after; the tombstone stays for the queries by identifier, ref and identity;
+//! - `MsgDeleteBucket` makes every replica LEARNING or VOTING leave (`leave`, XS-7, XS-10): at
+//!   term 0 it disappears and its reserve goes back to the hosting account, above it is RETAINED
+//!   until the grace period from the block ends. A bucket with no replica with data (a leader once
+//!   and a replica left, `bucketHasData`) is destroyed at once: its deposit goes back to the
+//!   hosting account, its name is free, and it is queued for the cleanup; any other is `deleted`
+//!   until the end of the grace period of its last replica. The end of a block runs the retention
+//!   (a replica RETAINED whose time has come is removed and its reserve goes to the provider of its
+//!   lease, `destroyReady` destroys a bucket with a leader that is left without a replica) and then
+//!   removes the epoch records and wrapped keys of the destroyed, at most 100 records a block in
+//!   the order of the queue (`cleanUp`), so a bucket with more keys than that keeps the rest for
+//!   the blocks after; the tombstone stays for the queries by identifier, ref and identity. The
+//!   close of a lease of the market, by whatever means, runs the same `leave` (`OnLeaseClosed`).
+//!   A bucket at term 0 has no leader to keep the data, so a test that wants a leader scripts the
+//!   term ([`SubstituteXs3::script_settings`], [`SubstituteXs3::script_replicas`]);
 //! - an identity holds what a bucket that is not a tombstone is (ID-35): `MsgDeleteIdentity`
 //!   refuses it with `ErrIdentityHoldsObjects`.
 //!
@@ -51,25 +60,21 @@
 //!   lease that lasts is VOTING in the block that is the scripted number of blocks above the
 //!   block that declared it, or never;
 //! - `MsgUpdateBucket` sets a `primary` that is a replica of the bucket LEARNING or VOTING in
-//!   the mode SYNC;
-//! - the lease of a replica closes with its payment, by its provider or because its escrow runs
-//!   out ([`SubstituteMarket::run_out_escrow`]), and the replica leaves as the keeper's
-//!   `OnLeaseClosed` has it: RETAINED for the grace period in a bucket whose term is above 0,
-//!   removed with its reserve paid back to the hosting account at term 0, and the primary cleared
-//!   when it was the replica. The close of a deployment by its owner is not wired to it here (a
-//!   drift: its replica stays LEARNING).
+//!   the mode SYNC.
 //!
 //! Not modelled, and so a drift from the chain: the leader's election and the term (a bucket
-//! stays at term 0, whose confirmation needs no certificate, and it has no leader, no read-only
-//! state, no leader queue), the certificate of a confirmation and the checks of `MsgConfirmReplica`
+//! stays at term 0 unless a test scripts a term, whose confirmation needs no certificate, and
+//! the leader queue: the retention clears the leader of a replica it removes, and the read-only
+//! state follows `settleReadOnly`, but nothing elects a leader), the certificate of a confirmation and the checks of `MsgConfirmReplica`
 //! on the bucket (`existingBucket`), its `replaces` (the replica that is replaced leaves) and its
-//! statuses; `MsgSetReplicaMode`, `MsgSuspendReplica` and `MsgRemoveReplica`; the deletion of a
-//! bucket with replicas (the keeper's `leave()` at term 0 pays their reserves back and the
-//! retention of a bucket with a leader; here `MsgDeleteBucket` destroys the bucket on the spot
-//! and leaves its replicas and their reserves); `BlockedAddr` of a provider; the revival of a
+//! statuses; `MsgSetReplicaMode`, `MsgSuspendReplica` and `MsgRemoveReplica`; the
+//! refund address of a stale bucket (`refundAddress`: the substitute pays the hosting account, and
+//! the deletion of a stale bucket is refused before); the counters of the keeper (`uncountDeleted`,
+//! `lowerReserve`) and its events; `BlockedAddr` of a provider; the revival of a
 //! deleted bucket by a declaration (XS-10); the canonical form of a lease (`Lease.Canonical()`),
 //! which the substitute reads as it is given; `bme`'s `act_dest`, which on the chain lets a
-//! reserve of `uact` go to the module's account; the retention queue and the grace period. A
+//! reserve of `uact` go to the module's account; the retention queue's order for replicas with
+//! equal times beyond (time, bucket, lease path), and its limit of 100 a block. A
 //! test can script what the messages cannot make, for the reads of a router
 //! ([`SubstituteXs3::script_bucket`], [`SubstituteXs3::script_keys`],
 //! [`SubstituteXs3::script_replicas`]); `MsgUpdateParams`, which the governance module sends (a
@@ -100,6 +105,7 @@ use sha2::{Digest, Sha256};
 use x_core::Address;
 use x_ports::chain::identity::{hosting_account, is_label, is_top_level_name};
 use x_ports::chain::xs3 as chain;
+use x_ports::clock::UnixTime;
 
 use crate::aura::{DENOM, IDENTITY_DISABLED, IDENTITY_NOT_FOUND, Registry, SubstituteAura};
 use crate::chain_node::{
@@ -120,6 +126,7 @@ pub const INVALID_BUCKET: NodeError = error(chain::INVALID_BUCKET, GrpcCode::Inv
 pub const ADDRESS_TOO_LONG: NodeError = error(chain::ADDRESS_TOO_LONG, GrpcCode::InvalidArgument);
 pub const BUCKET_DESTROYED: NodeError =
     error(chain::BUCKET_DESTROYED, GrpcCode::FailedPrecondition);
+pub const BUCKET_DELETED: NodeError = error(chain::BUCKET_DELETED, GrpcCode::FailedPrecondition);
 pub const REPLICA_NOT_FOUND: NodeError = error(chain::REPLICA_NOT_FOUND, GrpcCode::NotFound);
 pub const REPLICA_STATE: NodeError = error(chain::REPLICA_STATE, GrpcCode::FailedPrecondition);
 pub const LEASE_TAKEN: NodeError = error(chain::LEASE_TAKEN, GrpcCode::AlreadyExists);
@@ -328,6 +335,11 @@ impl SubstituteXs3 {
 
             Box::new(move || *state.borrow_mut() = saved)
         });
+        // The `EndBlocker`'s steps in the keeper's order: the retention of the replicas that left
+        // (step 2) and the buckets left without a replica of data (step 3), then the cleanup of the
+        // keys of the destroyed (step 4).
+        let module = xs3.module.clone();
+        node.on_end_block(move |_height, bank| module.retention_due(bank));
         let state = xs3.module.state.clone();
         node.on_end_block(move |_height, _bank| clean_up(&mut state.borrow_mut(), 100));
         // The XS3 servers of the providers learn the replicas declared at their leases and
@@ -336,10 +348,9 @@ impl SubstituteXs3 {
         node.on_end_block(move |height, _bank| module.confirm_due(height));
         let module = xs3.module.clone();
         node.commit_blocks_while(move |height| module.confirmation_waits(height));
-        // The escrow calls the module when the payment of a lease closes: its provider closed
-        // the lease, or its escrow ran out (`xs3PaymentHook` of `app/types/xs3.go`).
+        // The payment hook of the application: a closed lease takes its replica out of the bucket.
         let module = xs3.module.clone();
-        market.on_lease_closed(move |lease, bank| module.lease_closed(lease, bank));
+        market.on_lease_closed(move |bank, lease| module.on_lease_closed(bank, lease));
         xs3.mount_queries(node);
         xs3.mount_messages(node, aura);
 
@@ -1254,73 +1265,6 @@ impl Module {
         Ok(MsgDeclareReplicaResponse {})
     }
 
-    /// `OnLeaseClosed` of the keeper (XS-7, XS-10, XS-59): the replica LEARNING or VOTING at the
-    /// lease leaves (`leave`): of a bucket that had a leader (term above 0) it is RETAINED until
-    /// the end of the grace period, and of one without a leader it disappears and its reserve
-    /// goes back to the hosting account; the primary is cleared when it was this replica. A lease
-    /// of no such replica is skipped, so the hook is idempotent. Not modelled: the leader queue
-    /// and the read-only state that follow.
-    fn lease_closed(&self, lease: &LeaseId, bank: &Bank<'_>) {
-        let same = |held: &LeaseId| {
-            (&held.owner, held.dseq, held.gseq, held.oseq, &held.provider)
-                == (
-                    &lease.owner,
-                    lease.dseq,
-                    lease.gseq,
-                    lease.oseq,
-                    &lease.provider,
-                )
-        };
-        let mut state = self.state.borrow_mut();
-        let found = state.replicas.iter().find_map(|(id, replicas)| {
-            replicas
-                .iter()
-                .position(|replica| is_active(replica) && replica.lease.as_ref().is_some_and(same))
-                .map(|index| (*id, index))
-        });
-        let Some((bucket_id, index)) = found else {
-            return;
-        };
-        let grace = state
-            .params
-            .grace_period
-            .as_ref()
-            .map_or(0, |period| period.seconds);
-        let Some(bucket) = state.buckets.get_mut(&bucket_id) else {
-            return;
-        };
-        if bucket.primary.as_ref().is_some_and(same) {
-            bucket.primary = Some(LeaseId::default());
-        }
-        let (term, held_bucket) = (bucket.term, bucket.clone());
-        if term > 0 {
-            let replica = &mut state
-                .replicas
-                .get_mut(&bucket_id)
-                .expect("the replica was found there")[index];
-            replica.state = ReplicaState::Retained as i32;
-            replica.retained_until = Some(Timestamp {
-                seconds: bank.block_time().seconds + grace,
-                nanos: 0,
-            });
-            replica.replaced_by = Some(LeaseId::default());
-
-            return;
-        }
-        let replica = state
-            .replicas
-            .get_mut(&bucket_id)
-            .expect("the replica was found there")
-            .remove(index);
-        state.declared_at.remove(&(bucket_id, lease_path(lease)));
-        drop(state);
-        let reserve = replica.reserve.unwrap_or_default();
-        let amount = reserve.amount.parse::<u128>().unwrap_or(0);
-        if let (Ok(hosting), true) = (self.hosting_account_of(&held_bucket), amount > 0) {
-            bank.pay(hosting.as_str(), &reserve.denom, amount);
-        }
-    }
-
     /// The hosting account of the organization of `bucket`.
     fn hosting_account_of(&self, bucket: &Bucket) -> Result<Address, NodeRefusal> {
         let registry = self.registry.borrow();
@@ -1396,10 +1340,12 @@ impl Module {
         })
     }
 
-    /// `DeleteBucket` (XS-10, XS-57): a bucket with no replica with data is destroyed at once, so
-    /// its deposit goes back to the hosting account of its organization, its name is free and its
-    /// keys are cleaned up (`destroyBucket`, and the `EndBlocker`'s step 4, which the same block
-    /// runs).
+    /// `DeleteBucket` (XS-10, XS-57): every replica LEARNING or VOTING leaves (`leave`): at term 0
+    /// it disappears with its reserve paid back to the hosting account, above it is RETAINED until
+    /// the grace period from this block ends. A bucket with no replica with data (`bucketHasData`:
+    /// a leader once and a replica left) is destroyed at once (`destroyBucket`): its deposit goes
+    /// back to the hosting account, its name is free and its keys are cleaned up; any other is
+    /// `deleted` and the grace period of its replicas ends it.
     fn delete_bucket(
         &self,
         signer: &Address,
@@ -1408,7 +1354,86 @@ impl Module {
     ) -> Result<MsgDeleteBucketResponse, NodeRefusal> {
         let mut bucket = self.existing_bucket(message.bucket_id)?;
         self.check_manager(&bucket, signer)?;
+        if bucket.deleted {
+            return Err(BUCKET_DELETED.wrap(format!("bucket {}", bucket.id)));
+        }
 
+        let refund = self.hosting_account_of(&bucket)?;
+        let params = self.state.borrow().params.clone();
+        let mut replicas = self
+            .state
+            .borrow()
+            .replicas
+            .get(&bucket.id)
+            .cloned()
+            .unwrap_or_default();
+        let had_leading = replicas.iter().any(|replica| is_leading(&bucket, replica));
+        for i in (0..replicas.len()).rev() {
+            if is_active(&replicas[i]) {
+                self.leave(bank, &params, &refund, &mut bucket, &mut replicas, i);
+            }
+        }
+        self.state
+            .borrow_mut()
+            .replicas
+            .insert(bucket.id, replicas.clone());
+        if !(bucket.term > 0 && !replicas.is_empty()) {
+            self.destroy_bucket(bank, bucket, true)?;
+
+            return Ok(MsgDeleteBucketResponse {});
+        }
+
+        bucket.deleted = true;
+        settle_read_only(&mut bucket, &replicas, had_leading, bank.block_time());
+        self.state.borrow_mut().buckets.insert(bucket.id, bucket);
+
+        Ok(MsgDeleteBucketResponse {})
+    }
+
+    /// `leave` (XS-7, XS-10): the replica at `i`, LEARNING or VOTING, leaves the bucket. The
+    /// primary is cleared when it was this replica. A replica of a bucket that had a leader (term
+    /// above 0) goes to RETAINED until the end of the grace period from this block; one of a bucket
+    /// without a leader disappears and its reserve goes back to `refund` (XS-59).
+    fn leave(
+        &self,
+        bank: &Bank<'_>,
+        params: &Params,
+        refund: &Address,
+        bucket: &mut Bucket,
+        replicas: &mut Vec<Replica>,
+        i: usize,
+    ) {
+        if bucket.primary.is_some() && bucket.primary == replicas[i].lease {
+            bucket.primary = Some(LeaseId::default());
+        }
+        if bucket.term > 0 {
+            let now = bank.block_time();
+            let grace = params
+                .grace_period
+                .as_ref()
+                .map_or(0, |grace| grace.seconds);
+            replicas[i].state = ReplicaState::Retained as i32;
+            replicas[i].retained_until = Some(Timestamp {
+                seconds: now.seconds.saturating_add(grace),
+                nanos: i32::try_from(now.nanoseconds).unwrap_or(0),
+            });
+            replicas[i].replaced_by = Some(LeaseId::default());
+
+            return;
+        }
+        pay_reserve(bank, refund.as_str(), &replicas[i]);
+        replicas.remove(i);
+    }
+
+    /// `destroyBucket`: the deposit goes back to the hosting account, the name is free, the keys
+    /// are queued for the cleanup and the record is a tombstone (`deleting` for `MsgDeleteBucket`,
+    /// which marks it deleted too).
+    fn destroy_bucket(
+        &self,
+        bank: &Bank<'_>,
+        mut bucket: Bucket,
+        deleting: bool,
+    ) -> Result<(), NodeRefusal> {
         let registry = self.registry.borrow();
         let organization = registry
             .identity_by_id(bucket.identity_id)
@@ -1426,17 +1451,111 @@ impl Module {
                 bank.pay(refund.as_str(), &deposit.denom, amount);
             }
         }
-
         bucket.destroyed = true;
-        bucket.deleted = true;
+        bucket.deleted = bucket.deleted || deleting;
         bucket.leader = Some(LeaseId::default());
         bucket.primary = Some(LeaseId::default());
+        bucket.read_only_since = None;
         let mut state = self.state.borrow_mut();
         state.names.remove(&(organization_id, bucket.name.clone()));
         state.cleanup.insert(bucket.id);
         state.buckets.insert(bucket.id, bucket);
 
-        Ok(MsgDeleteBucketResponse {})
+        Ok(())
+    }
+
+    /// `OnLeaseClosed`, the hook of the application's payment close: a replica LEARNING or VOTING
+    /// at the lease leaves its bucket (`leave`) and the bucket may become read-only; any other lease
+    /// is skipped, so the hook is idempotent. A drift: the node runs it where the market closes the
+    /// lease, and `x`'s reads see the same state.
+    fn on_lease_closed(&self, bank: &Bank<'_>, lease: &LeaseId) {
+        let Some(bucket_id) = self.bucket_of_lease(lease) else {
+            return;
+        };
+        let (mut bucket, mut replicas, params) = {
+            let state = self.state.borrow();
+            (
+                state.buckets[&bucket_id].clone(),
+                state.replicas.get(&bucket_id).cloned().unwrap_or_default(),
+                state.params.clone(),
+            )
+        };
+        let Some(i) = replicas
+            .iter()
+            .position(|replica| replica.lease.as_ref() == Some(lease))
+        else {
+            return;
+        };
+        if !is_active(&replicas[i]) {
+            return;
+        }
+        let refund = self
+            .hosting_account_of(&bucket)
+            .expect("a bucket of a replica has an organization");
+        let had_leading = replicas.iter().any(|replica| is_leading(&bucket, replica));
+
+        self.leave(bank, &params, &refund, &mut bucket, &mut replicas, i);
+        settle_read_only(&mut bucket, &replicas, had_leading, bank.block_time());
+        let mut state = self.state.borrow_mut();
+        state.buckets.insert(bucket_id, bucket);
+        state.replicas.insert(bucket_id, replicas);
+    }
+
+    /// The `EndBlocker`'s retention (step 2) and destruction (step 3): a replica RETAINED whose
+    /// time has come is removed and its reserve goes to the provider of its lease, and does not
+    /// come back; a bucket with a leader that is left without a replica is destroyed (`destroyReady`).
+    fn retention_due(&self, bank: &Bank<'_>) {
+        let now = bank.block_time();
+        let mut due: Vec<((i64, i32), u64, String)> = Vec::new();
+        for (bucket_id, replicas) in &self.state.borrow().replicas {
+            for replica in replicas {
+                if let (true, Some(until)) = (
+                    replica.state == ReplicaState::Retained as i32,
+                    &replica.retained_until,
+                ) && (until.seconds, i64::from(until.nanos))
+                    <= (now.seconds, i64::from(now.nanoseconds))
+                {
+                    due.push((
+                        (until.seconds, until.nanos),
+                        *bucket_id,
+                        lease_path(&replica.lease.clone().unwrap_or_default()),
+                    ));
+                }
+            }
+        }
+        due.sort();
+        let mut ready: Vec<u64> = Vec::new();
+        for (_, bucket_id, path) in due {
+            let mut state = self.state.borrow_mut();
+            let Some(replicas) = state.replicas.get_mut(&bucket_id) else {
+                continue;
+            };
+            let Some(i) = replicas
+                .iter()
+                .position(|replica| lease_path(&replica.lease.clone().unwrap_or_default()) == path)
+            else {
+                continue;
+            };
+            let replica = replicas.remove(i);
+            let empty = replicas.is_empty();
+            let provider = replica.lease.clone().unwrap_or_default().provider;
+            pay_reserve(bank, &provider, &replica);
+            let bucket = state
+                .buckets
+                .get_mut(&bucket_id)
+                .expect("the replica's bucket");
+            if bucket.leader == replica.lease {
+                bucket.leader = Some(LeaseId::default());
+            }
+            if bucket.term > 0 && empty && !ready.contains(&bucket_id) {
+                ready.push(bucket_id);
+            }
+        }
+        for bucket_id in ready {
+            let bucket = self.state.borrow().buckets[&bucket_id].clone();
+            self.destroy_bucket(bank, bucket, false)
+                .expect("a bucket of a replica has an organization");
+        }
     }
 
     /// `RotateBucketKey` (XS-31, XS-54, XS-55, XS-56): with custody `platform` the manager rotates
@@ -1562,6 +1681,35 @@ impl Module {
 }
 
 /// Whether a replica is LEARNING or VOTING (`isActiveState`).
+/// A reserve out of the module's account: to the account `to` (`refundReserve`, or the provider
+/// at the end of the retention).
+fn pay_reserve(bank: &Bank<'_>, to: &str, replica: &Replica) {
+    let Some(reserve) = &replica.reserve else {
+        return;
+    };
+    let amount = reserve.amount.parse::<u128>().unwrap_or(0);
+    if amount > 0 {
+        let module = Address::parse(MODULE_ACCOUNT).expect("the module account is an address");
+        bank.send(&module, to, &reserve.denom, amount)
+            .expect("the module's account holds the reserves it was paid");
+    }
+}
+
+/// `settleReadOnly`: a bucket with a leader that lost its last leading replica in this message
+/// takes reads only from now.
+fn settle_read_only(bucket: &mut Bucket, replicas: &[Replica], had_leading: bool, now: UnixTime) {
+    if bucket.term > 0
+        && !bucket.destroyed
+        && had_leading
+        && !replicas.iter().any(|replica| is_leading(bucket, replica))
+    {
+        bucket.read_only_since = Some(Timestamp {
+            seconds: now.seconds,
+            nanos: i32::try_from(now.nanoseconds).unwrap_or(0),
+        });
+    }
+}
+
 fn is_active(replica: &Replica) -> bool {
     replica.state == ReplicaState::Learning as i32 || replica.state == ReplicaState::Voting as i32
 }

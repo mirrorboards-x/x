@@ -97,15 +97,15 @@
     "order_max_bids": 20,
     "plan": {
       "consent": "required",
-      "digest": "03786781f2a0681e8186f3410d3c1f70e8786fca420d0470e1e6a7cf3b34bbc5",
+      "digest": "56dbd8b2cc3660ef32ca4e909d9b48e348ee78d09c450466290646689aad8934",
       "steps": [
         "create the bucket logs.acme of the identity acme with MsgCreateBucket through MsgHostingExec, the hosting account paying the deposit of 1000000 uakt (ID-74, XS-59): custody owner, require_tee true, min_copies 1; the acting key `alice` (aura1dp3qa77cvdc6rzytlu96aftw7exzp0ekrzz07u) signs it through the call's signer, asking 150000 gas for a fee of 3750 uakt",
-        "create the deployments of the replicas with MsgCreateDeployment, one MsgHostingExec for all 2: the primary replica, sync at the provider aura16vspmhcncw8gqnm7kl9xxve6fezwkpc30g509m; the backup replica, sync at the provider aura1xaxs2wfap95472x0g7n6ssj00tj8nkh7y2tds3; each of the fixed group of XS-12, requiring capabilities/aura/xs3=true, with a volume of 10 GiB, a price of 10uact, a deposit of 5000000 uact and a reclamation window of 7 days; the acting key `alice` (aura1dp3qa77cvdc6rzytlu96aftw7exzp0ekrzz07u) signs it through the call's signer, asking 645000 gas for a fee of 16125 uakt (the plan's assumption, which the command checks by a simulation)",
+        "create the deployments of the replicas with MsgCreateDeployment, one MsgHostingExec for all 2: the primary replica, sync at the provider aura16vspmhcncw8gqnm7kl9xxve6fezwkpc30g509m; the backup replica, sync at the provider aura1xaxs2wfap95472x0g7n6ssj00tj8nkh7y2tds3; each of the fixed group of XS-12, requiring capabilities/aura/xs3=true, with a volume of 10 GiB, a price of 10uact, a deposit of 5000000 uact and a reclamation window of 7 days; the acting key `alice` (aura1dp3qa77cvdc6rzytlu96aftw7exzp0ekrzz07u) signs it through the call's signer, asking at most 430000 gas for a fee of at most 10750 uakt (the step's bound, the chain's measurement times 1.5: the command simulates it right before it signs, and signs the gas of that simulation times the network's adjustment, not more than the bound)",
         "wait for the bids on them, at most 60 s: with a default backup the whole 60 s, since it takes the cheapest bid collected over the window, and otherwise until every named provider has a usable bid",
-        "ONLY IF a named provider does not bid in that time, or the default backup finds no bid: close the deployment of that replica with MsgCloseDeployment, a MsgHostingExec for each, which closes its open bids and returns its deposit, before any lease; the acting key `alice` (aura1dp3qa77cvdc6rzytlu96aftw7exzp0ekrzz07u) signs it through the call's signer, each asking 3891000 gas for a fee of 97275 uakt (the plan's assumption; the key's fee check counts the dearer of a replica's close and lease)",
-        "lease the bid of each replica that has one with MsgCreateLease, without a manifest (XS-13), a MsgHostingExec for each, since a lease closes the other open bids of its order, up to 20 (OrderMaxBids): the named provider's, or for the default backup the cheapest of a provider other than the primary's with capabilities/aura/xs3=true, a reclamation window of 7 days at least; the acting key `alice` (aura1dp3qa77cvdc6rzytlu96aftw7exzp0ekrzz07u) signs it through the call's signer, each asking 3782850 gas for a fee of 94572 uakt (the plan's assumption); if a step fails the answer says what is on the chain and why the steps stopped",
-        "declare each replica with MsgDeclareReplica, one MsgHostingExec for all 2, in the mode sync, at the lease taken for it: each takes its reserve from the hosting account, the price of its lease times 432000 blocks, at most 4320000 uact (XS-15); the acting key `alice` (aura1dp3qa77cvdc6rzytlu96aftw7exzp0ekrzz07u) signs it through the call's signer, asking 444000 gas for a fee of 11100 uakt (the plan's assumption, which the command checks by a simulation)",
-        "set the primary with MsgUpdateBucket, a plain transaction, not of the hosting account (XS-41): its signer is the active key aura1dp3qa77cvdc6rzytlu96aftw7exzp0ekrzz07u of the identity acme, which is the acting key, so it sends the message itself; it carries the lease of the primary replica and the bucket's other settings as the chain holds them when it is sent (MsgUpdateBucket replaces them all and has no compare-and-set, so a manager's update that lands between the read and the send is overwritten); it comes right after the declarations, so that the first leader is the primary; the acting key `alice` (aura1dp3qa77cvdc6rzytlu96aftw7exzp0ekrzz07u) signs it through the call's signer, asking 187875 gas for a fee of 4697 uakt (the plan's assumption, which the command checks by a simulation)",
+        "ONLY IF a named provider does not bid in that time, or the default backup finds no bid: close the deployment of that replica with MsgCloseDeployment, a MsgHostingExec for each, which closes its open bids and returns its deposit, before any lease; the acting key `alice` (aura1dp3qa77cvdc6rzytlu96aftw7exzp0ekrzz07u) signs it through the call's signer, each asking at most 2594000 gas for a fee of at most 64850 uakt (the step's bound, the chain's measurement times 1.5: the command simulates it right before it signs, and signs the gas of that simulation times the network's adjustment, not more than the bound; the key's fee check counts the dearer of a replica's close and lease)",
+        "lease the bid of each replica that has one with MsgCreateLease, without a manifest (XS-13), a MsgHostingExec for each, since a lease closes the other open bids of its order, up to 20 (OrderMaxBids): the named provider's, or for the default backup the cheapest of a provider other than the primary's with capabilities/aura/xs3=true, a reclamation window of 7 days at least; the acting key `alice` (aura1dp3qa77cvdc6rzytlu96aftw7exzp0ekrzz07u) signs it through the call's signer, each asking at most 2521900 gas for a fee of at most 63048 uakt (the step's bound, the chain's measurement times 1.5: the command simulates it right before it signs, and signs the gas of that simulation times the network's adjustment, not more than the bound); if a step fails the answer says what is on the chain and why the steps stopped",
+        "declare each replica with MsgDeclareReplica, one MsgHostingExec for all 2, in the mode sync, at the lease taken for it: each takes its reserve from the hosting account, the price of its lease times 432000 blocks, at most 4320000 uact (XS-15); the acting key `alice` (aura1dp3qa77cvdc6rzytlu96aftw7exzp0ekrzz07u) signs it through the call's signer, asking at most 296000 gas for a fee of at most 7400 uakt (the step's bound, the chain's measurement times 1.5: the command simulates it right before it signs, and signs the gas of that simulation times the network's adjustment, not more than the bound)",
+        "set the primary with MsgUpdateBucket, a plain transaction, not of the hosting account (XS-41): its signer is the active key aura1dp3qa77cvdc6rzytlu96aftw7exzp0ekrzz07u of the identity acme, which is the acting key, so it sends the message itself; it carries the lease of the primary replica and the bucket's other settings as the chain holds them when it is sent (MsgUpdateBucket replaces them all and has no compare-and-set, so a manager's update that lands between the read and the send is overwritten); it comes right after the declarations, so that the first leader is the primary; the acting key `alice` (aura1dp3qa77cvdc6rzytlu96aftw7exzp0ekrzz07u) signs it through the call's signer, asking at most 125250 gas for a fee of at most 3132 uakt (the step's bound, the chain's measurement times 1.5: the command simulates it right before it signs, and signs the gas of that simulation times the network's adjustment, not more than the bound)",
         "wait for the votes of the replicas, at most 120 s: a replica votes when its provider's server has learned the bucket and confirmed it",
         "NOT YET, a later step: finish with the first rotation from the vault, which wraps the first epoch key for the recipients (XS-56)"
       ]
@@ -156,10 +156,10 @@
       {
         "conditional": false,
         "fee": {
-          "amount": "16125",
+          "amount": "10750",
           "denom": "uakt"
         },
-        "gas": 645000,
+        "gas": 430000,
         "gas_assumed": true,
         "replica": null,
         "what": "create_deployments"
@@ -167,10 +167,10 @@
       {
         "conditional": true,
         "fee": {
-          "amount": "97275",
+          "amount": "64850",
           "denom": "uakt"
         },
-        "gas": 3891000,
+        "gas": 2594000,
         "gas_assumed": true,
         "replica": 0,
         "what": "close_deployment"
@@ -178,10 +178,10 @@
       {
         "conditional": true,
         "fee": {
-          "amount": "97275",
+          "amount": "64850",
           "denom": "uakt"
         },
-        "gas": 3891000,
+        "gas": 2594000,
         "gas_assumed": true,
         "replica": 1,
         "what": "close_deployment"
@@ -189,10 +189,10 @@
       {
         "conditional": false,
         "fee": {
-          "amount": "94572",
+          "amount": "63048",
           "denom": "uakt"
         },
-        "gas": 3782850,
+        "gas": 2521900,
         "gas_assumed": true,
         "replica": 0,
         "what": "create_lease"
@@ -200,10 +200,10 @@
       {
         "conditional": false,
         "fee": {
-          "amount": "94572",
+          "amount": "63048",
           "denom": "uakt"
         },
-        "gas": 3782850,
+        "gas": 2521900,
         "gas_assumed": true,
         "replica": 1,
         "what": "create_lease"
@@ -211,10 +211,10 @@
       {
         "conditional": false,
         "fee": {
-          "amount": "11100",
+          "amount": "7400",
           "denom": "uakt"
         },
-        "gas": 444000,
+        "gas": 296000,
         "gas_assumed": true,
         "replica": null,
         "what": "declare_replicas"
@@ -222,10 +222,10 @@
       {
         "conditional": false,
         "fee": {
-          "amount": "4697",
+          "amount": "3132",
           "denom": "uakt"
         },
-        "gas": 187875,
+        "gas": 125250,
         "gas_assumed": true,
         "replica": null,
         "what": "update_bucket"

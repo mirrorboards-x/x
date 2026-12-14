@@ -846,7 +846,8 @@ async fn a_bucket_has_at_most_eight_active_replicas() {
 }
 
 #[scenario]
-async fn a_replica_on_a_closed_lease_is_not_confirmed() {
+async fn a_replica_on_a_lease_that_closes_leaves_and_the_replica_of_the_lease_that_lasts_is_confirmed()
+ {
     let (world, signer) = with_a_bucket().await;
     let provider_a = x_ports_substitute::signer::substitute_public_key("provider-a").address();
     for provider in ["provider-a", "provider-b"] {
@@ -894,17 +895,17 @@ async fn a_replica_on_a_closed_lease_is_not_confirmed() {
 
     next_blocks(&world, 12);
 
-    // The server of the lease that lasts confirms, and the one of the closed lease cannot: the
-    // keeper refuses `MsgConfirmReplica` on a lease that is closed (`ErrLeaseClosed`).
+    // The close of the deployment took its replica out of the bucket (`OnLeaseClosed`, which the
+    // keeper runs in the message that closes the lease), so no server has anything to confirm
+    // there; the server of the lease that lasts confirms its own.
     let held = replicas(&world, &signer).await;
-    assert_eq!(held.len(), 2);
     assert_eq!(
-        held[0].state,
-        ReplicaState::Learning as i32,
-        "the closed lease"
+        held.len(),
+        1,
+        "the replica of the closed lease left the bucket"
     );
     assert_eq!(
-        held[1].state,
+        held[0].state,
         ReplicaState::Voting as i32,
         "the lease that lasts"
     );
@@ -1153,4 +1154,388 @@ async fn a_declaration_at_a_lease_in_its_reclamation_is_refused() {
 
     assert_eq!((refused.0.as_str(), refused.1), ("xs3", 19), "{refused:?}");
     assert!(replicas(&world, &signer).await.is_empty());
+}
+
+// The end of a bucket and of its replicas (`MsgDeleteBucket`, the closing of a lease, the grace
+// period; aura-node-modules `xs3/keeper`: `DeleteBucket`, `leave`, `OnLeaseClosed`, the
+// `EndBlocker`'s retention and `destroyBucket`).
+
+const GRACE_SECONDS: i64 = 30 * 24 * 60 * 60;
+
+fn provider_address(label: &str) -> x_core::Address {
+    x_ports_substitute::signer::substitute_public_key(label).address()
+}
+
+/// A bucket 1 with the replicas of provider-b (dseq 5) and provider-c (dseq 6), both leased and
+/// declared; `term` is the term the chain holds (0 until a leader is elected, which the substitute
+/// does not do, so a scenario scripts it).
+async fn with_two_replicas(term: u64) -> (ExampleWorld, Rc<SubstituteSigner>) {
+    let (world, signer) = with_a_bucket().await;
+    for (dseq, label) in [(5, "provider-b"), (6, "provider-c")] {
+        world
+            .xs3
+            .script_confirmation(&provider_address(label), Some(1));
+        let lease = leased(
+            &world,
+            &signer,
+            dseq,
+            label,
+            deployment(dseq, HASH_OF_BUCKET_1, replica_group(10), 7),
+        )
+        .await;
+        declare(&world, &signer, declaration(lease)).await.unwrap();
+    }
+    next_blocks(&world, 3);
+    world.xs3.script_settings(1, |bucket| bucket.term = term);
+
+    (world, signer)
+}
+
+async fn close_deployments(world: &ExampleWorld, signer: &Rc<SubstituteSigner>, dseqs: &[u64]) {
+    let closes = dseqs
+        .iter()
+        .map(|dseq| {
+            any_of(
+                &aura_chain_sdk::aura::deployment::v1beta4::MsgCloseDeployment {
+                    id: Some(DeploymentId {
+                        owner: hosting_account(1).to_string(),
+                        dseq: *dseq,
+                    }),
+                },
+            )
+        })
+        .collect();
+    hosted(world, signer, "alice", 1, closes).await.unwrap();
+}
+
+async fn delete_bucket(
+    world: &ExampleWorld,
+    signer: &Rc<SubstituteSigner>,
+) -> Result<(), (String, u32, String)> {
+    let message = x_ports::chain::TxMessage::of(&aura_chain_sdk::aura::xs3::v1::MsgDeleteBucket {
+        signer: address("alice"),
+        bucket_id: 1,
+    });
+    match common::send(world, signer, "alice", vec![message]).await {
+        Ok(_) => Ok(()),
+        Err(error) => Err(refusal(Err(error))),
+    }
+}
+
+fn jump_to(world: &ExampleWorld, seconds: i64) {
+    world.node.commit_block_at(x_ports::clock::UnixTime {
+        seconds,
+        nanoseconds: 0,
+    });
+}
+
+#[scenario]
+async fn a_closed_deployment_removes_the_replica_of_a_bucket_without_a_leader_and_pays_everything_back()
+ {
+    let (world, signer) = with_two_replicas(0).await;
+    let hosting = hosting_account(1);
+    let uact = balance_of(&world, &hosting, "uact");
+    let module = x_core::Address::parse(XS3_MODULE_ACCOUNT).unwrap();
+    assert_eq!(balance_of(&world, &module, "uact"), (8 + 7) * GRACE);
+
+    close_deployments(&world, &signer, &[5]).await;
+
+    // The replica is gone with its reserve paid back to the hosting account (`leave` at term 0),
+    // beside the deposit of the deployment, which the close of the deployment returns.
+    let held = replicas(&world, &signer).await;
+    assert_eq!(held.len(), 1);
+    assert_eq!(held[0].lease, Some(lease_of(6, "provider-c")));
+    assert_eq!(
+        balance_of(&world, &hosting, "uact") - uact,
+        8 * GRACE + 5_000_000
+    );
+    assert_eq!(balance_of(&world, &module, "uact"), 7 * GRACE);
+    assert!(!world.market.deployments()[0].open);
+    // The bucket stays; only the end of its replicas does not destroy it.
+    assert!(!world.xs3.bucket(1).unwrap().destroyed);
+}
+
+#[scenario]
+async fn a_closed_deployment_retains_the_replica_of_a_bucket_with_a_leader_and_the_grace_pays_its_provider()
+ {
+    let (world, signer) = with_two_replicas(1).await;
+    let hosting = hosting_account(1);
+    let uact = balance_of(&world, &hosting, "uact");
+    let module = x_core::Address::parse(XS3_MODULE_ACCOUNT).unwrap();
+    let provider = provider_address("provider-b");
+    let paid = balance_of(&world, &provider, "uact");
+
+    close_deployments(&world, &signer, &[5]).await;
+    let left = world.node.block_time().seconds;
+
+    // RETAINED until the block time plus the grace period; the reserve stays with the module.
+    let held = replicas(&world, &signer).await;
+    assert_eq!(held[0].state, ReplicaState::Retained as i32);
+    assert_eq!(
+        held[0].retained_until.as_ref().unwrap().seconds,
+        left + GRACE_SECONDS
+    );
+    assert_eq!(balance_of(&world, &hosting, "uact") - uact, 5_000_000);
+    assert_eq!(balance_of(&world, &module, "uact"), (8 + 7) * GRACE);
+
+    jump_to(&world, left + GRACE_SECONDS - 1);
+    assert_eq!(replicas(&world, &signer).await.len(), 2);
+    jump_to(&world, left + GRACE_SECONDS);
+
+    // The reserve goes to the provider of the lease and does not come back; the other replica
+    // is still there, so the bucket is too.
+    let held = replicas(&world, &signer).await;
+    assert_eq!(held.len(), 1);
+    assert_eq!(balance_of(&world, &provider, "uact") - paid, 8 * GRACE);
+    assert_eq!(balance_of(&world, &hosting, "uact") - uact, 5_000_000);
+    assert!(!world.xs3.bucket(1).unwrap().destroyed);
+}
+
+#[scenario]
+async fn the_last_replica_that_leaves_a_bucket_with_a_leader_destroys_it_after_the_grace() {
+    let (world, signer) = with_two_replicas(1).await;
+    let uakt = balance_of(&world, &hosting_account(1), "uakt");
+
+    close_deployments(&world, &signer, &[5, 6]).await;
+    let left = world.node.block_time().seconds;
+    assert!(!world.xs3.bucket(1).unwrap().destroyed);
+    jump_to(&world, left + GRACE_SECONDS);
+
+    // `destroyReady`: the deposit goes back to the hosting account and the name is free.
+    let bucket = world.xs3.bucket(1).unwrap();
+    assert!(bucket.destroyed);
+    assert!(!bucket.deleted);
+    assert_eq!(
+        balance_of(&world, &hosting_account(1), "uakt") - uakt,
+        DEPOSIT
+    );
+    assert!(replicas(&world, &signer).await.is_empty());
+}
+
+const DEPOSIT: u128 = 1_000_000;
+
+#[scenario]
+async fn deleting_a_bucket_without_a_leader_removes_its_replicas_pays_back_and_destroys_it() {
+    let (world, signer) = with_two_replicas(0).await;
+    let hosting = hosting_account(1);
+    let (uact, uakt) = (
+        balance_of(&world, &hosting, "uact"),
+        balance_of(&world, &hosting, "uakt"),
+    );
+
+    delete_bucket(&world, &signer).await.unwrap();
+
+    let bucket = world.xs3.bucket(1).unwrap();
+    assert!(bucket.destroyed && bucket.deleted);
+    assert!(replicas(&world, &signer).await.is_empty());
+    assert_eq!(balance_of(&world, &hosting, "uact") - uact, (8 + 7) * GRACE);
+    assert_eq!(balance_of(&world, &hosting, "uakt") - uakt, DEPOSIT);
+    // The deletion closes no lease: the deployments stay open until the owner closes them.
+    assert!(world.market.deployments().iter().all(|held| held.open));
+}
+
+#[scenario]
+async fn deleting_a_bucket_with_a_leader_retains_its_replicas_and_the_grace_ends_it() {
+    let (world, signer) = with_two_replicas(1).await;
+    let hosting = hosting_account(1);
+    let (uact, uakt) = (
+        balance_of(&world, &hosting, "uact"),
+        balance_of(&world, &hosting, "uakt"),
+    );
+
+    delete_bucket(&world, &signer).await.unwrap();
+    let left = world.node.block_time().seconds;
+
+    let bucket = world.xs3.bucket(1).unwrap();
+    assert!(bucket.deleted && !bucket.destroyed);
+    for replica in replicas(&world, &signer).await {
+        assert_eq!(replica.state, ReplicaState::Retained as i32);
+        assert_eq!(
+            replica.retained_until.unwrap().seconds,
+            left + GRACE_SECONDS
+        );
+    }
+    // Nothing is paid back yet and the name is still taken.
+    assert_eq!(balance_of(&world, &hosting, "uact"), uact);
+    assert_eq!(balance_of(&world, &hosting, "uakt"), uakt);
+    let again = delete_bucket(&world, &signer).await.unwrap_err();
+    assert_eq!(
+        (again.0.as_str(), again.1),
+        ("xs3", x_ports::chain::xs3::BUCKET_DELETED.code),
+        "{again:?}"
+    );
+
+    jump_to(&world, left + GRACE_SECONDS);
+
+    assert!(world.xs3.bucket(1).unwrap().destroyed);
+    assert!(replicas(&world, &signer).await.is_empty());
+    assert_eq!(balance_of(&world, &hosting, "uakt") - uakt, DEPOSIT);
+    assert_eq!(balance_of(&world, &hosting, "uact"), uact);
+    assert_eq!(
+        balance_of(&world, &provider_address("provider-b"), "uact"),
+        8 * GRACE
+    );
+    assert_eq!(
+        balance_of(&world, &provider_address("provider-c"), "uact"),
+        7 * GRACE
+    );
+}
+
+#[scenario]
+async fn closing_the_deployments_after_the_deletion_does_not_move_the_end_of_the_grace() {
+    let (world, signer) = with_two_replicas(1).await;
+    delete_bucket(&world, &signer).await.unwrap();
+    let left = world.node.block_time().seconds;
+    next_blocks(&world, 5);
+
+    close_deployments(&world, &signer, &[5, 6]).await;
+
+    for replica in replicas(&world, &signer).await {
+        assert_eq!(
+            replica.retained_until.unwrap().seconds,
+            left + GRACE_SECONDS
+        );
+    }
+}
+
+#[scenario]
+async fn closing_the_deployments_before_the_deletion_starts_the_grace_at_the_close() {
+    let (world, signer) = with_two_replicas(1).await;
+    close_deployments(&world, &signer, &[5, 6]).await;
+    let closed = world.node.block_time().seconds;
+    next_blocks(&world, 5);
+
+    delete_bucket(&world, &signer).await.unwrap();
+
+    let bucket = world.xs3.bucket(1).unwrap();
+    assert!(bucket.deleted && !bucket.destroyed);
+    for replica in replicas(&world, &signer).await {
+        assert_eq!(
+            replica.retained_until.unwrap().seconds,
+            closed + GRACE_SECONDS
+        );
+    }
+}
+
+#[scenario]
+async fn the_lease_of_the_primary_that_closes_clears_the_primary_and_the_last_leader_makes_the_bucket_read_only()
+ {
+    let (world, signer) = with_two_replicas(1).await;
+    let send = |message: MsgUpdateBucket| {
+        let (world, signer) = (&world, &signer);
+        async move {
+            common::send(
+                world,
+                signer,
+                "alice",
+                vec![x_ports::chain::TxMessage::of(&message)],
+            )
+            .await
+            .unwrap()
+        }
+    };
+    send(update(lease_of(5, "provider-b"))).await;
+    assert_eq!(
+        world.xs3.bucket(1).unwrap().primary,
+        Some(lease_of(5, "provider-b"))
+    );
+
+    close_deployments(&world, &signer, &[5]).await;
+    let bucket = world.xs3.bucket(1).unwrap();
+    assert_eq!(bucket.primary, Some(LeaseId::default()));
+    assert!(bucket.read_only_since.is_none(), "provider-c still leads");
+
+    close_deployments(&world, &signer, &[6]).await;
+    assert!(world.xs3.bucket(1).unwrap().read_only_since.is_some());
+}
+
+#[scenario]
+async fn deleting_a_bucket_with_a_leader_whose_last_leading_replica_leaves_makes_it_read_only() {
+    let (world, signer) = with_two_replicas(1).await;
+    assert!(world.xs3.bucket(1).unwrap().read_only_since.is_none());
+
+    delete_bucket(&world, &signer).await.unwrap();
+
+    // `settleReadOnly` of the delete: it is deleted, and reads only from this block.
+    let bucket = world.xs3.bucket(1).unwrap();
+    assert!(bucket.deleted && !bucket.destroyed);
+    assert!(bucket.read_only_since.is_some());
+}
+
+#[scenario]
+async fn deleting_a_bucket_that_had_a_leader_and_has_no_replica_left_destroys_it_at_once() {
+    let (world, signer) = with_two_replicas(3).await;
+    world.xs3.script_replicas(1, vec![]);
+    let hosting = hosting_account(1);
+    let uakt = balance_of(&world, &hosting, "uakt");
+
+    delete_bucket(&world, &signer).await.unwrap();
+
+    // `bucketHasData` is false without a replica: the delete destroys the bucket itself.
+    let bucket = world.xs3.bucket(1).unwrap();
+    assert!(bucket.destroyed && bucket.deleted);
+    assert_eq!(balance_of(&world, &hosting, "uakt") - uakt, DEPOSIT);
+}
+
+#[scenario]
+async fn the_close_of_a_lease_by_its_provider_retains_the_replica_of_a_bucket_with_a_leader() {
+    let (world, signer) = with_two_replicas(1).await;
+    let (market, owner) = (world.market.clone(), hosting_account(1).to_string());
+    let provider = provider_address("provider-b");
+    let phase = std::rc::Rc::new(std::cell::Cell::new(0_u8));
+    let seen = phase.clone();
+    world
+        .node
+        .on_end_block(move |_height, bank| match seen.get() {
+            0 => {
+                market.start_reclaim(bank, &provider, &owner, 5).unwrap();
+                seen.set(1);
+            }
+            1 => {
+                market.withdraw_bid(bank, &provider, &owner, 5).unwrap();
+                seen.set(2);
+            }
+            _ => {}
+        });
+    next_blocks(&world, 1);
+    // The window of the reclamation is 7 days.
+    let started = world.node.block_time().seconds;
+    jump_to(&world, started + 7 * 24 * 60 * 60 + 1);
+    let left = world.node.block_time().seconds;
+
+    // `OnLeaseClosed` ran for the provider's close: the replica is retained from this block.
+    assert_eq!(phase.get(), 2);
+    let held = replicas(&world, &signer).await;
+    assert_eq!(held[0].state, ReplicaState::Retained as i32);
+    assert_eq!(
+        held[0].retained_until.as_ref().unwrap().seconds,
+        left + GRACE_SECONDS
+    );
+    assert_eq!(held[1].state, ReplicaState::Voting as i32);
+}
+
+#[scenario]
+async fn the_escrow_that_runs_out_retains_the_replica_of_a_bucket_with_a_leader() {
+    let (world, signer) = with_two_replicas(1).await;
+    let (market, owner) = (world.market.clone(), hosting_account(1).to_string());
+    let done = std::rc::Rc::new(std::cell::Cell::new(false));
+    let seen = done.clone();
+    world.node.on_end_block(move |_height, bank| {
+        if !seen.get() {
+            market.run_out_escrow(bank, &owner, 5).unwrap();
+            seen.set(true);
+        }
+    });
+    next_blocks(&world, 1);
+    let left = world.node.block_time().seconds;
+
+    // `OnLeaseClosed` ran for the lease the escrow closed.
+    assert!(done.get());
+    let held = replicas(&world, &signer).await;
+    assert_eq!(held[0].state, ReplicaState::Retained as i32);
+    assert_eq!(
+        held[0].retained_until.as_ref().unwrap().seconds,
+        left + GRACE_SECONDS
+    );
+    assert_eq!(held[1].state, ReplicaState::Voting as i32);
 }
