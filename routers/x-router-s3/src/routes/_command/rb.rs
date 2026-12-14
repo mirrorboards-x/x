@@ -331,6 +331,7 @@ pub async fn handler(
                 Err(StepFailure::Unknown {
                     failure: unknown,
                     included,
+                    ..
                 }) => {
                     // The delete may be on the chain, and the closes are the reason to know: a
                     // block that took it with code 0 says so, otherwise one read of the bucket.
@@ -406,6 +407,7 @@ pub async fn handler(
             Err(StepFailure::Unknown {
                 failure,
                 included: true,
+                ..
             }) => {
                 closed_count += batch.messages.len();
                 Some(MadeFailure::of_failure(failure))
@@ -413,6 +415,7 @@ pub async fn handler(
             Err(StepFailure::Unknown {
                 failure,
                 included: false,
+                ..
             }) => {
                 unknown_count = batch.messages.len();
                 Some(MadeFailure::of_failure(failure))

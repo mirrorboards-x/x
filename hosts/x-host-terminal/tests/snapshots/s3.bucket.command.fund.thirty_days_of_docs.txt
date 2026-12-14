@@ -1,0 +1,13 @@
+address: docs.acme
+
+funded:
+  PLACE     DSEQ  AMOUNT
+  primary   11    denom: uact, amount: 3888000
+  backup-1  12    denom: uact, amount: 3456000
+
+transactions:
+  - hash: 50933935EA3725C1BD3551814155426A15D329EA5C82F9CAE188885710C3C236
+    height: 1201
+    gas_wanted: 150000
+    gas_used: 100000
+    fee: denom: uakt, amount: 3750

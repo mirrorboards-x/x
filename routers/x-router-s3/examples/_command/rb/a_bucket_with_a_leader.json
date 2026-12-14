@@ -5,8 +5,28 @@
   "response": {
     "address": "docs.acme",
     "bucket_ref": "bdocsdocsdocsdocsdocsdocs",
-    "close_transactions": [],
-    "closed": [],
+    "close_transactions": [
+      {
+        "fee": {
+          "amount": "3750",
+          "denom": "uakt"
+        },
+        "gas_used": 100000,
+        "gas_wanted": 150000,
+        "hash": "ADEC34452F40CAC38EECCED2018F8F010DA5FC05C6092FEC4031C805CD698E61",
+        "height": 1202
+      }
+    ],
+    "closed": [
+      {
+        "dseq": "11",
+        "provider": "aura16vspmhcncw8gqnm7kl9xxve6fezwkpc30g509m"
+      },
+      {
+        "dseq": "12",
+        "provider": "aura1xaxs2wfap95472x0g7n6ssj00tj8nkh7y2tds3"
+      }
+    ],
     "failure": null,
     "may_still_be_open": [],
     "state": "deleted",

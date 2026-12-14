@@ -1,0 +1,33 @@
+plan:
+  1. deposit into the escrow of 2 replica(s) with MsgAccountDeposit from the hosting account aura1h7466yaq0a7jktaucsh4943wtxgs5ped2y5qv5p4y02lne9dun4su6ed4x's balance, one MsgHostingExec of the hosting account (ID-74), batch 1 of 1: primary (deployment 11, at 9uact a block) 3888000 uact; backup-1 (deployment 12, at 8uact a block) 3456000 uact; each deposit is the price of the replica's lease times the 432000 blocks of 30d at 6 s a block, so that the escrow lasts that long at that price; asking at most 220000 gas
+
+address: docs.acme
+identity: acme
+bucket_id: 1
+period: 30d
+blocks: 432000
+hosting: account: aura1h7466yaq0a7jktaucsh4943wtxgs5ped2y5qv5p4y02lne9dun4su6ed4x, signer: aura1dp3qa77cvdc6rzytlu96aftw7exzp0ekrzz07u, grant: not_needed
+total: denom: uact, amount: 7344000
+funding: act_needed: 7344000, act_held: 20000000, act_incoming: 0, act_shortfall: 0
+
+replicas:
+  - place: primary
+    dseq: 11
+    provider: aura16vspmhcncw8gqnm7kl9xxve6fezwkpc30g509m
+    price_per_block: 9uact
+    deposit: denom: uact, amount: 3888000
+    state: open
+    ran_dry: false
+    entries: 1
+  - place: backup-1
+    dseq: 12
+    provider: aura1xaxs2wfap95472x0g7n6ssj00tj8nkh7y2tds3
+    price_per_block: 8uact
+    deposit: denom: uact, amount: 3456000
+    state: open
+    ran_dry: false
+    entries: 1
+
+transactions:
+  WHAT             GAS     FEE                        GAS_ASSUMED
+  deposit_escrows  220000  denom: uakt, amount: 5500  true

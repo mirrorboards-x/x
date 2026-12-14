@@ -207,6 +207,441 @@
         ],
         "type": "object"
       },
+      "S3BucketFundDeposit": {
+        "description": "What a deposit of the command put into the escrow of a replica.",
+        "properties": {
+          "place": {
+            "type": "string"
+          },
+          "dseq": {
+            "$ref": "#/components/schemas/KoreaDecimalString"
+          },
+          "amount": {
+            "$ref": "#/components/schemas/Coin"
+          }
+        },
+        "required": [
+          "place",
+          "dseq",
+          "amount"
+        ],
+        "type": "object"
+      },
+      "S3BucketFundError": {
+        "description": "An error of `s3.bucket.command.fund`.",
+        "properties": {
+          "error_type": {
+            "$ref": "#/components/schemas/KoreaErrorKind"
+          },
+          "code": {
+            "anyOf": [
+              {
+                "description": "`period_invalid` (bad_request): A period flag is no whole number of days or hours, or its amount does not fit: `--prepay` of `mb` and `--for` of `bucket fund` are refused with this one code, and the message names the flag.\n`key_without_identity` (not_found): The acting key is the active key of no identity.\n`bucket_organization_mismatch` (bad_request): The bucket is of another organization than the acting key's.\n`bucket_stale` (conflict): The bucket belongs to the seller of its organization after a takeover (XS-57).\n`bucket_destroyed` (conflict): The bucket is a tombstone.\n`identity_disabled` (conflict): The identity of the bucket or the acting key's is disabled.\n`replica_escrow_unusable` (conflict): The escrow of a replica's deployment is stored by the chain as overdrawn or closed: a deposit into an overdrawn one pays its debt and closes it (`AccountDeposit`, `x/escrow`), and a closed one takes none, so it cannot be saved.\n`hosting_grant_missing` (forbidden): No grant of `MsgHostingExec` from the organization's active key lets the acting key send the deposits (aura-spec ID-74, ID-80).\n`grant_expires_too_soon` (forbidden): A grant the command needs ends before the command's longest run.\n`swap_needs_active_key` (forbidden): A swap is needed and the signer is not the organization's active key signing directly (BU-30).\n`hosting_account_funds_insufficient` (bad_request): The hosting account lacks the AKT the swap may burn.\n`swap_price_unavailable` (conflict): The oracle's price of AKT cannot be used, so the swap cannot be sized.\n`swap_price_moved` (conflict): The oracle's price fell below what the plan binds.\n`swap_cancelled` (conflict): The chain cancelled the swap and gave the coins back: nothing else was done.\n`swap_fell_short` (conflict): The swap settled and the account still holds less ACT than the deposits take.\n`swap_gas_over_expected` (conflict): The simulation of the swap uses more gas than its bound.\n`signer_funds_insufficient` (bad_request): The key whose fee the transactions take cannot pay them.\n`transaction_over_block_gas` (conflict): A transaction asks for more gas than a block of the chain takes.\n`gas_over_expected` (conflict): The simulation of a deposit uses more gas than the plan assumed.",
+                "enum": [
+                  "period_invalid",
+                  "key_without_identity",
+                  "bucket_organization_mismatch",
+                  "bucket_stale",
+                  "bucket_destroyed",
+                  "identity_disabled",
+                  "replica_escrow_unusable",
+                  "hosting_grant_missing",
+                  "grant_expires_too_soon",
+                  "swap_needs_active_key",
+                  "hosting_account_funds_insufficient",
+                  "swap_price_unavailable",
+                  "swap_price_moved",
+                  "swap_cancelled",
+                  "swap_fell_short",
+                  "swap_gas_over_expected",
+                  "signer_funds_insufficient",
+                  "transaction_over_block_gas",
+                  "gas_over_expected"
+                ],
+                "type": "string"
+              },
+              {
+                "description": "A code of the framework or of a port, e.g. `invalid_request` or `unavailable`.",
+                "type": "string"
+              }
+            ],
+            "description": "The operation's own code, or a code from outside the operation."
+          },
+          "message": {
+            "type": "string"
+          },
+          "effects": {
+            "description": "What happened before the operation failed.",
+            "items": {},
+            "type": "array"
+          }
+        },
+        "required": [
+          "error_type",
+          "code",
+          "message",
+          "effects"
+        ],
+        "type": "object"
+      },
+      "S3BucketFundPlan": {
+        "properties": {
+          "plan": {
+            "$ref": "#/components/schemas/KoreaPlanWithConsent",
+            "description": "A deposit moves money, so it asks the person first."
+          },
+          "address": {
+            "description": "`<name>.<organization>` of the bucket.",
+            "type": "string"
+          },
+          "identity": {
+            "type": "string"
+          },
+          "bucket_id": {
+            "$ref": "#/components/schemas/KoreaDecimalString"
+          },
+          "period": {
+            "description": "The period as written, e.g. `30d`, and its blocks at 6 s a block.",
+            "type": "string"
+          },
+          "blocks": {
+            "$ref": "#/components/schemas/KoreaDecimalString"
+          },
+          "hosting": {
+            "$ref": "#/components/schemas/S3Hosting",
+            "description": "The hosting account that pays, and the grant that opens it to the acting key."
+          },
+          "replicas": {
+            "description": "The replicas that get a deposit, in the order of their places.",
+            "items": {
+              "$ref": "#/components/schemas/S3BucketFundReplica"
+            },
+            "type": "array"
+          },
+          "skipped": {
+            "description": "The replicas that get none.",
+            "items": {
+              "$ref": "#/components/schemas/S3BucketFundSkipped"
+            },
+            "type": "array"
+          },
+          "total": {
+            "$ref": "#/components/schemas/Coin",
+            "description": "All the deposits together, in `uact`."
+          },
+          "funding": {
+            "$ref": "#/components/schemas/S3Funding",
+            "description": "What the hosting account holds of the ACT the deposits take and the swap that makes up\nwhat it lacks."
+          },
+          "transactions": {
+            "description": "The transactions in order: the swap, then the deposits, a batch each.",
+            "items": {
+              "$ref": "#/components/schemas/S3ManagedTransaction"
+            },
+            "type": "array"
+          },
+          "block_max_gas": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/KoreaDecimalString",
+                "description": "The block's gas limit of the consensus params; `null` when there is none (-1)."
+              }
+            ]
+          },
+          "warnings": {
+            "items": {
+              "$ref": "#/components/schemas/S3BucketFundWarning"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "plan",
+          "address",
+          "identity",
+          "bucket_id",
+          "period",
+          "blocks",
+          "hosting",
+          "replicas",
+          "skipped",
+          "total",
+          "funding",
+          "transactions",
+          "block_max_gas",
+          "warnings"
+        ],
+        "type": "object",
+        "x-korea-presentation": {}
+      },
+      "S3BucketFundPlanError": {
+        "description": "An error of `s3.bucket.query.fund`.",
+        "properties": {
+          "error_type": {
+            "$ref": "#/components/schemas/KoreaErrorKind"
+          },
+          "code": {
+            "anyOf": [
+              {
+                "description": "`period_invalid` (bad_request): A period flag is no whole number of days or hours, or its amount does not fit: `--prepay` of `mb` and `--for` of `bucket fund` are refused with this one code, and the message names the flag.\n`key_without_identity` (not_found): The acting key is the active key of no identity.\n`bucket_organization_mismatch` (bad_request): The bucket is of another organization than the acting key's.\n`bucket_stale` (conflict): The bucket belongs to the seller of its organization after a takeover (XS-57).\n`bucket_destroyed` (conflict): The bucket is a tombstone.\n`identity_disabled` (conflict): The identity of the bucket or the acting key's is disabled.\n`replica_escrow_unusable` (conflict): The escrow of a replica's deployment is stored by the chain as overdrawn or closed: a deposit into an overdrawn one pays its debt and closes it (`AccountDeposit`, `x/escrow`), and a closed one takes none, so it cannot be saved.\n`hosting_grant_missing` (forbidden): No grant of `MsgHostingExec` from the organization's active key lets the acting key send the deposits (aura-spec ID-74, ID-80).\n`grant_expires_too_soon` (forbidden): A grant the command needs ends before the command's longest run.\n`swap_needs_active_key` (forbidden): A swap is needed and the signer is not the organization's active key signing directly (BU-30).\n`hosting_account_funds_insufficient` (bad_request): The hosting account lacks the AKT the swap may burn.\n`swap_price_unavailable` (conflict): The oracle's price of AKT cannot be used, so the swap cannot be sized.\n`swap_price_moved` (conflict): The oracle's price fell below what the plan binds.\n`swap_cancelled` (conflict): The chain cancelled the swap and gave the coins back: nothing else was done.\n`swap_fell_short` (conflict): The swap settled and the account still holds less ACT than the deposits take.\n`swap_gas_over_expected` (conflict): The simulation of the swap uses more gas than its bound.\n`signer_funds_insufficient` (bad_request): The key whose fee the transactions take cannot pay them.\n`transaction_over_block_gas` (conflict): A transaction asks for more gas than a block of the chain takes.\n`gas_over_expected` (conflict): The simulation of a deposit uses more gas than the plan assumed.",
+                "enum": [
+                  "period_invalid",
+                  "key_without_identity",
+                  "bucket_organization_mismatch",
+                  "bucket_stale",
+                  "bucket_destroyed",
+                  "identity_disabled",
+                  "replica_escrow_unusable",
+                  "hosting_grant_missing",
+                  "grant_expires_too_soon",
+                  "swap_needs_active_key",
+                  "hosting_account_funds_insufficient",
+                  "swap_price_unavailable",
+                  "swap_price_moved",
+                  "swap_cancelled",
+                  "swap_fell_short",
+                  "swap_gas_over_expected",
+                  "signer_funds_insufficient",
+                  "transaction_over_block_gas",
+                  "gas_over_expected"
+                ],
+                "type": "string"
+              },
+              {
+                "description": "A code of the framework or of a port, e.g. `invalid_request` or `unavailable`.",
+                "type": "string"
+              }
+            ],
+            "description": "The operation's own code, or a code from outside the operation."
+          },
+          "message": {
+            "type": "string"
+          },
+          "effects": {
+            "description": "What happened before the operation failed.",
+            "items": {},
+            "type": "array"
+          }
+        },
+        "required": [
+          "error_type",
+          "code",
+          "message",
+          "effects"
+        ],
+        "type": "object"
+      },
+      "S3BucketFundReplica": {
+        "description": "What the command deposits into the escrow of one replica.",
+        "properties": {
+          "place": {
+            "description": "`primary`, `backup-1`, …: the name of the deployment's group.",
+            "type": "string"
+          },
+          "dseq": {
+            "$ref": "#/components/schemas/KoreaDecimalString"
+          },
+          "provider": {
+            "description": "The provider of the lease that draws the escrow.",
+            "type": "string"
+          },
+          "price_per_block": {
+            "description": "What the lease draws a block, as the chain writes it.",
+            "type": "string"
+          },
+          "deposit": {
+            "$ref": "#/components/schemas/Coin",
+            "description": "The price times the blocks of the period, rounded up to a whole unit."
+          },
+          "state": {
+            "$ref": "#/components/schemas/S3EscrowState",
+            "description": "The state the chain stored: always `open`, since the others are refused."
+          },
+          "ran_dry": {
+            "description": "Whether the escrow holds nothing at the chain's last block though it is stored as open:\nthe chain settles only when something touches it, and a withdraw of the provider before\nthis deposit closes the deployment.",
+            "type": "boolean"
+          },
+          "entries": {
+            "$ref": "#/components/schemas/KoreaSafeInteger",
+            "description": "How many entries the escrow holds, which the gas follows."
+          }
+        },
+        "required": [
+          "place",
+          "dseq",
+          "provider",
+          "price_per_block",
+          "deposit",
+          "state",
+          "ran_dry",
+          "entries"
+        ],
+        "type": "object"
+      },
+      "S3BucketFundRequest": {
+        "additionalProperties": false,
+        "description": "The command and its plan take this request.",
+        "properties": {
+          "bucket": {
+            "description": "The bucket as `xs3://<target>`: its address `<name>.<organization>`, e.g. `xs3://docs.acme`\n(XS-5), or its ref (XS-68). The bare address or ref is refused (lead, C40).",
+            "type": "string"
+          },
+          "for": {
+            "description": "How long the deposits pay the replicas' leases: whole days or hours, `30d` or `12h`, at the\nprice of each lease and 6 s a block (the owner's decision E1). It is money, so it has no\ndefault, and no longest period: the plan shows the amount and asks for consent.",
+            "type": "string"
+          },
+          "plan_digest": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/KoreaPlanDigest",
+                "description": "The digest of the plan the person saw; the host fills it."
+              }
+            ]
+          }
+        },
+        "required": [
+          "bucket",
+          "for"
+        ],
+        "type": "object",
+        "x-korea-words": [
+          "bucket"
+        ]
+      },
+      "S3BucketFundResponse": {
+        "description": "What the command made.",
+        "properties": {
+          "address": {
+            "description": "`<name>.<organization>` of the bucket.",
+            "type": "string"
+          },
+          "swap": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/S3MbSwapDone",
+                "description": "The swap of AKT for ACT that came first; `null` when the hosting account held the ACT."
+              }
+            ]
+          },
+          "funded": {
+            "description": "The deposits the transactions made, in order.",
+            "items": {
+              "$ref": "#/components/schemas/S3BucketFundDeposit"
+            },
+            "type": "array"
+          },
+          "outcome_unknown": {
+            "description": "The deposits of a transaction that was sent and whose outcome is unknown, with its hash:\nthey may be on the chain, so repeating the command may pay them twice. Look the\ntransaction up first (`x s3 bucket show` gives each escrow's balance).",
+            "items": {
+              "$ref": "#/components/schemas/S3BucketFundUnknown"
+            },
+            "type": "array"
+          },
+          "not_funded": {
+            "description": "The deposits no transaction was sent for, because one failed before them or with them:\nnothing of them is on the chain. Repeating the command would deposit into every escrow\nagain, funded ones too, so it is no way to finish them.",
+            "items": {
+              "$ref": "#/components/schemas/S3BucketFundDeposit"
+            },
+            "type": "array"
+          },
+          "transactions": {
+            "description": "The transactions that made the deposits, a `MsgHostingExec` of at most 16 each.",
+            "items": {
+              "$ref": "#/components/schemas/Transaction"
+            },
+            "type": "array"
+          },
+          "failure": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/S3MbFailure",
+                "description": "Why the answer is not whole, once something is on the chain."
+              }
+            ]
+          }
+        },
+        "required": [
+          "address",
+          "swap",
+          "funded",
+          "outcome_unknown",
+          "not_funded",
+          "transactions",
+          "failure"
+        ],
+        "type": "object",
+        "x-korea-presentation": {}
+      },
+      "S3BucketFundSkipped": {
+        "description": "A replica the command leaves out.",
+        "properties": {
+          "place": {
+            "type": "string"
+          },
+          "dseq": {
+            "$ref": "#/components/schemas/KoreaDecimalString"
+          },
+          "reason": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "place",
+          "dseq",
+          "reason"
+        ],
+        "type": "object"
+      },
+      "S3BucketFundUnknown": {
+        "description": "A batch of deposits whose transaction was sent and whose outcome is not known: a block may\nhave taken it.",
+        "properties": {
+          "transaction": {
+            "description": "The hash of the transaction that may be on the chain, to look it up.",
+            "type": "string"
+          },
+          "deposits": {
+            "description": "The deposits it carries.",
+            "items": {
+              "$ref": "#/components/schemas/S3BucketFundDeposit"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "transaction",
+          "deposits"
+        ],
+        "type": "object"
+      },
+      "S3BucketFundWarning": {
+        "description": "A warning the person confirms by confirming the plan.",
+        "properties": {
+          "code": {
+            "description": "`escrow_ran_dry`.",
+            "type": "string"
+          },
+          "text": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "code",
+          "text"
+        ],
+        "type": "object"
+      },
       "S3BucketKeysError": {
         "description": "An error of `s3.bucket.query.keys`.",
         "properties": {
@@ -460,6 +895,70 @@
         ],
         "type": "object"
       },
+      "S3BucketShowEscrow": {
+        "description": "The escrow of one replica's deployment, as the chain would settle it at its last block: what\nthe lease has drawn since the last settlement is taken off the funds, since the escrow settles\nonly when something touches it (x-spec X-48, the owner's decision E1).",
+        "properties": {
+          "dseq": {
+            "$ref": "#/components/schemas/KoreaDecimalString",
+            "description": "The sequence of the deployment."
+          },
+          "place": {
+            "description": "`primary`, `backup-1`, …: the name of the deployment's group.",
+            "type": "string"
+          },
+          "provider": {
+            "description": "The provider of the lease that draws it; `null` while the deployment has none.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "state": {
+            "$ref": "#/components/schemas/S3EscrowState",
+            "description": "The state the chain stored: `open` also for an escrow that holds nothing now."
+          },
+          "balance": {
+            "$ref": "#/components/schemas/Coin",
+            "description": "`funds - rate x (height - settled_at)`, whole `uact`, 0 when that is not above zero."
+          },
+          "price_per_block": {
+            "description": "What the lease draws a block; `null` without a lease.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "runway_blocks": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/KoreaDecimalString",
+                "description": "How many blocks the balance lasts at that price, 0 when it is spent; `null` without a\nlease."
+              }
+            ]
+          },
+          "runway_days": {
+            "description": "The same at 6 s a block (14 400 a day), rounded down to a tenth of a day; `0.0` when the\nbalance is spent.",
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "dseq",
+          "place",
+          "provider",
+          "state",
+          "balance",
+          "price_per_block",
+          "runway_blocks",
+          "runway_days"
+        ],
+        "type": "object"
+      },
       "S3BucketShowRequest": {
         "additionalProperties": false,
         "description": "`s3 bucket show <BUCKET>`.",
@@ -565,6 +1064,13 @@
               "$ref": "#/components/schemas/S3Replica"
             },
             "type": "array"
+          },
+          "escrows": {
+            "description": "The escrow of each replica's open deployment, in the order of their places, with its\nrunway at the price of its lease.",
+            "items": {
+              "$ref": "#/components/schemas/S3BucketShowEscrow"
+            },
+            "type": "array"
           }
         },
         "required": [
@@ -581,7 +1087,8 @@
           "expiry",
           "append_only_prefixes",
           "notification_prefixes",
-          "replicas"
+          "replicas",
+          "escrows"
         ],
         "type": "object",
         "x-korea-presentation": {}
@@ -936,6 +1443,15 @@
         ],
         "type": "object"
       },
+      "S3EscrowState": {
+        "description": "The state of an escrow account as the chain stored it (`x/escrow`, `AccountState.state`): an\naccount is settled only when something touches it, so a stored `open` may hold no funds\nalready.",
+        "enum": [
+          "open",
+          "overdrawn",
+          "closed"
+        ],
+        "type": "string"
+      },
       "S3ExpiryRule": {
         "description": "A rule that expires the objects under a prefix (XS-79).",
         "properties": {
@@ -1199,7 +1715,8 @@
           "update_settings",
           "delete_bucket",
           "close_deployments",
-          "deposit_escrows"
+          "deposit_escrows",
+          "mint_act"
         ],
         "type": "string"
       },
@@ -1339,11 +1856,12 @@
           "code": {
             "anyOf": [
               {
-                "description": "`bucket_name_required` (bad_request): The target is a ref: a new bucket has a name, and a ref names a bucket that exists.\n`quota_invalid` (bad_request): The quota is no whole number with a unit, is under 5 MiB, the least volume the chain takes, or is over 32 TiB (XS-37).\n`max_price_invalid` (bad_request): `--max-price` is no price in `uact` the chain takes, or is zero: no bid of zero is taken.\n`replicas_too_many` (bad_request): The bucket would have more replicas than XS-9's `MaxActiveReplicas`.\n`backup_mode_unsupported` (bad_request): A backup is not `sync`: the chain takes only `sync` replicas in stage 1a.\n`min_copies_invalid` (bad_request): `--min-copies` is neither 1 nor 2.\n`min_copies_without_backup` (bad_request): Two copies and no backup: the bucket would not confirm a single write (XS-75, W-12).\n`backups_and_no_backups` (bad_request): `--no-backups` and `--backup` together.\n`primary_and_near` (bad_request): `--primary` and `--near` together: both choose the primary.\n`provider_invalid` (bad_request): A provider is no account address, or a backup is no `<provider>:sync|async`.\n`provider_repeated` (bad_request): One provider holds two replicas: the chain keeps the replicas of a bucket at different providers (XS-9).\n`provider_not_xs3` (bad_request): A provider the plan names, by a flag or by a service, is none the market would match a replica's group to, so it can never bid on its order: it lacks the attribute of XS3 or the persistent volume of class `xs3` (`CreateBid` checks both).\n`reclamation_window_not_allowed` (conflict): The market's params allow no reclamation window of 7 days, the one a replica's deployment asks (XS-9, XS-12): the chain would refuse the deployments after the swap and the bucket.\n`key_without_identity` (not_found): The acting key is the active key of no identity.\n`identity_not_found` (not_found): No identity has the name given with `--identity`.\n`bucket_organization_mismatch` (bad_request): The address, the identity of the bucket and the acting key are not of one organization (XS-5): the address is computed from the identity's organization.\n`bucket_name_taken` (conflict): A bucket that is no tombstone has the name (XS-5).\n`bucket_settings_differ` (conflict): The bucket of the name is of the organization and was made with other identity, custody, `require_tee` or `min_copies` than the request asks, or its deployments are of another volume (`--quota`) or price (`--max-price`): a repeat continues the bucket of the same request only.\n`bucket_placement_differs` (conflict): The chain holds a lease or a replica at a place the request does not put it, or a replica that is retained: a repeat continues a bucket only at the places of the same request.\n`replica_lease_unusable` (conflict): The lease of a place is `reclaiming`, or `insufficient_funds` (closed by the market when the escrow ran out): a replica is neither made nor kept at such a lease, and a repeat would not make it good.\n`grant_expires_too_soon` (forbidden): A grant the command needs ends before the command's longest run: the chain would refuse a step the command signs after it (lead G1).\n`service_not_found` (not_found): No service has the address of `--near`.\n`near_unknown` (bad_request): The primary is not named and no service tells where it runs (XS-16, XS-75).\n`hosting_account_funds_insufficient` (bad_request): The hosting account lacks AKT: for the deposit of the bucket, which the module takes in AKT alone (C-3), and for the most the swap that makes up the ACT it lacks may burn. The same code and shape as the refusal of `service create` (aura-spec SV-9), with the amount and what it is for.\n`bucket_update_not_allowed` (forbidden): The acting key may not send the `MsgUpdateBucket` that sets the primary: the keeper takes its signer as the active key of the bucket's identity (XS-41), and inside a `MsgExec` that is the granter. x refuses it before it signs anything, so no swap, bucket or deployment is left behind.\n`swap_price_unavailable` (conflict): The oracle's price of AKT cannot be used (the feed is not healthy, or no swap of AKT gives the ACT the account lacks), so the swap cannot be sized.\n`hosting_grant_missing` (forbidden): No grant of `MsgHostingExec` from the organization's active key lets the acting key send what `mb` runs (aura-spec ID-74, ID-80). x refuses it before it signs anything, so no swap is left behind; the chain would refuse the same transaction.\n`swap_cancelled` (conflict): The chain cancelled the swap and gave the coins back: nothing else was done.\n`identity_disabled` (conflict): The identity of the bucket or the acting key's is disabled (`ErrIdentityDisabled`).\n`swap_needs_active_key` (forbidden): A swap is needed and the signer is not the organization's active key signing directly: the chain reverts a swap through a grant or a delegated key (BU-30).\n`signer_funds_insufficient` (bad_request): The key whose fee the transactions take cannot pay both.\n`replica_block_missing` (conflict): A deployment of the hosting account took the sequence x chose, and no block above the one that collided came within the block wait: the same batch would collide again, so it is not simulated again.\n`create_gas_over_expected` (conflict): The simulation of the create, after the swap, uses more gas than the plan assumed.\n`replicas_gas_over_expected` (conflict): The simulation of a transaction of the replicas uses more gas than the plan assumed: the key signs nothing more, and what was made before it stays.\n`transaction_over_block_gas` (conflict): A transaction of the replicas asks for more gas than a block of the chain takes.\n`create_refused_after_swap` (conflict): The chain refused the creation of the bucket after the swap settled: the swap stays.\n`swap_price_moved` (conflict): The oracle's price fell below what the plan binds: the swap would burn more AKT than its ceiling.\n`swap_fell_short` (conflict): The swap settled and the account still holds less ACT than the steps take (the price fell before the epoch block).",
+                "description": "`bucket_name_required` (bad_request): The target is a ref: a new bucket has a name, and a ref names a bucket that exists.\n`quota_invalid` (bad_request): The quota is no whole number with a unit, is under 5 MiB, the least volume the chain takes, or is over 32 TiB (XS-37).\n`max_price_invalid` (bad_request): `--max-price` is no price in `uact` the chain takes, or is zero: no bid of zero is taken.\n`period_invalid` (bad_request): A period flag is no whole number of days or hours, or its amount does not fit: `--prepay` of `mb` and `--for` of `bucket fund` are refused with this one code, and the message names the flag.\n`replicas_too_many` (bad_request): The bucket would have more replicas than XS-9's `MaxActiveReplicas`.\n`backup_mode_unsupported` (bad_request): A backup is not `sync`: the chain takes only `sync` replicas in stage 1a.\n`min_copies_invalid` (bad_request): `--min-copies` is neither 1 nor 2.\n`min_copies_without_backup` (bad_request): Two copies and no backup: the bucket would not confirm a single write (XS-75, W-12).\n`backups_and_no_backups` (bad_request): `--no-backups` and `--backup` together.\n`primary_and_near` (bad_request): `--primary` and `--near` together: both choose the primary.\n`provider_invalid` (bad_request): A provider is no account address, or a backup is no `<provider>:sync|async`.\n`provider_repeated` (bad_request): One provider holds two replicas: the chain keeps the replicas of a bucket at different providers (XS-9).\n`provider_not_xs3` (bad_request): A provider the plan names, by a flag or by a service, is none the market would match a replica's group to, so it can never bid on its order: it lacks the attribute of XS3 or the persistent volume of class `xs3` (`CreateBid` checks both).\n`reclamation_window_not_allowed` (conflict): The market's params allow no reclamation window of 7 days, the one a replica's deployment asks (XS-9, XS-12): the chain would refuse the deployments after the swap and the bucket.\n`key_without_identity` (not_found): The acting key is the active key of no identity.\n`identity_not_found` (not_found): No identity has the name given with `--identity`.\n`bucket_organization_mismatch` (bad_request): The address, the identity of the bucket and the acting key are not of one organization (XS-5): the address is computed from the identity's organization.\n`bucket_name_taken` (conflict): A bucket that is no tombstone has the name (XS-5).\n`bucket_settings_differ` (conflict): The bucket of the name is of the organization and was made with other identity, custody, `require_tee` or `min_copies` than the request asks, or its deployments are of another volume (`--quota`) or price (`--max-price`): a repeat continues the bucket of the same request only.\n`bucket_placement_differs` (conflict): The chain holds a lease or a replica at a place the request does not put it, or a replica that is retained: a repeat continues a bucket only at the places of the same request.\n`replica_lease_unusable` (conflict): The lease of a place is `reclaiming`, or `insufficient_funds` (closed by the market when the escrow ran out): a replica is neither made nor kept at such a lease, and a repeat would not make it good.\n`replica_escrow_unusable` (conflict): The escrow of a replica's deployment is stored by the chain as overdrawn or closed: a deposit into an overdrawn one pays its debt and closes it (`AccountDeposit`, `x/escrow`), and a closed one takes none, so the repeat cannot top it up.\n`grant_expires_too_soon` (forbidden): A grant the command needs ends before the command's longest run: the chain would refuse a step the command signs after it (lead G1).\n`service_not_found` (not_found): No service has the address of `--near`.\n`near_unknown` (bad_request): The primary is not named and no service tells where it runs (XS-16, XS-75).\n`hosting_account_funds_insufficient` (bad_request): The hosting account lacks AKT: for the deposit of the bucket, which the module takes in AKT alone (C-3), and for the most the swap that makes up the ACT it lacks may burn. The same code and shape as the refusal of `service create` (aura-spec SV-9), with the amount and what it is for.\n`bucket_update_not_allowed` (forbidden): The acting key may not send the `MsgUpdateBucket` that sets the primary: the keeper takes its signer as the active key of the bucket's identity (XS-41), and inside a `MsgExec` that is the granter. x refuses it before it signs anything, so no swap, bucket or deployment is left behind.\n`swap_gas_over_expected` (conflict): The simulation of the swap uses more gas than its bound, the chain's limit of `MsgHostingExec{MsgMintACT}`: the key signs nothing (G2).\n`swap_price_unavailable` (conflict): The oracle's price of AKT cannot be used (the feed is not healthy, or no swap of AKT gives the ACT the account lacks), so the swap cannot be sized.\n`hosting_grant_missing` (forbidden): No grant of `MsgHostingExec` from the organization's active key lets the acting key send what `mb` runs (aura-spec ID-74, ID-80). x refuses it before it signs anything, so no swap is left behind; the chain would refuse the same transaction.\n`swap_cancelled` (conflict): The chain cancelled the swap and gave the coins back: nothing else was done.\n`identity_disabled` (conflict): The identity of the bucket or the acting key's is disabled (`ErrIdentityDisabled`).\n`swap_needs_active_key` (forbidden): A swap is needed and the signer is not the organization's active key signing directly: the chain reverts a swap through a grant or a delegated key (BU-30).\n`signer_funds_insufficient` (bad_request): The key whose fee the transactions take cannot pay both.\n`replica_block_missing` (conflict): A deployment of the hosting account took the sequence x chose, and no block above the one that collided came within the block wait: the same batch would collide again, so it is not simulated again.\n`create_gas_over_expected` (conflict): The simulation of the create, after the swap, uses more gas than the plan assumed.\n`replicas_gas_over_expected` (conflict): The simulation of a transaction of the replicas uses more gas than the plan assumed: the key signs nothing more, and what was made before it stays.\n`transaction_over_block_gas` (conflict): A transaction of the replicas asks for more gas than a block of the chain takes.\n`create_refused_after_swap` (conflict): The chain refused the creation of the bucket after the swap settled: the swap stays.\n`swap_price_moved` (conflict): The oracle's price fell below what the plan binds: the swap would burn more AKT than its ceiling.\n`swap_fell_short` (conflict): The swap settled and the account still holds less ACT than the steps take (the price fell before the epoch block).",
                 "enum": [
                   "bucket_name_required",
                   "quota_invalid",
                   "max_price_invalid",
+                  "period_invalid",
                   "replicas_too_many",
                   "backup_mode_unsupported",
                   "min_copies_invalid",
@@ -1361,11 +1879,13 @@
                   "bucket_settings_differ",
                   "bucket_placement_differs",
                   "replica_lease_unusable",
+                  "replica_escrow_unusable",
                   "grant_expires_too_soon",
                   "service_not_found",
                   "near_unknown",
                   "hosting_account_funds_insufficient",
                   "bucket_update_not_allowed",
+                  "swap_gas_over_expected",
                   "swap_price_unavailable",
                   "hosting_grant_missing",
                   "swap_cancelled",
@@ -1555,6 +2075,17 @@
             "$ref": "#/components/schemas/S3Funding",
             "description": "What the hosting account pays in ACT and the swap that makes up what it lacks."
           },
+          "prepay": {
+            "$ref": "#/components/schemas/S3MbPrepay",
+            "description": "The prepay of each replica's escrow."
+          },
+          "top_ups": {
+            "description": "The top-up of the escrow of each replica the chain holds a lease for: empty while the\nbucket is to be made.",
+            "items": {
+              "$ref": "#/components/schemas/S3MbTopUp"
+            },
+            "type": "array"
+          },
           "transactions": {
             "description": "The transactions of the command, in order, with their gas and fee.",
             "items": {
@@ -1636,6 +2167,8 @@
           "min_copies",
           "done",
           "funding",
+          "prepay",
+          "top_ups",
           "transactions",
           "deposit",
           "max_price",
@@ -1661,11 +2194,12 @@
           "code": {
             "anyOf": [
               {
-                "description": "`bucket_name_required` (bad_request): The target is a ref: a new bucket has a name, and a ref names a bucket that exists.\n`quota_invalid` (bad_request): The quota is no whole number with a unit, is under 5 MiB, the least volume the chain takes, or is over 32 TiB (XS-37).\n`max_price_invalid` (bad_request): `--max-price` is no price in `uact` the chain takes, or is zero: no bid of zero is taken.\n`replicas_too_many` (bad_request): The bucket would have more replicas than XS-9's `MaxActiveReplicas`.\n`backup_mode_unsupported` (bad_request): A backup is not `sync`: the chain takes only `sync` replicas in stage 1a.\n`min_copies_invalid` (bad_request): `--min-copies` is neither 1 nor 2.\n`min_copies_without_backup` (bad_request): Two copies and no backup: the bucket would not confirm a single write (XS-75, W-12).\n`backups_and_no_backups` (bad_request): `--no-backups` and `--backup` together.\n`primary_and_near` (bad_request): `--primary` and `--near` together: both choose the primary.\n`provider_invalid` (bad_request): A provider is no account address, or a backup is no `<provider>:sync|async`.\n`provider_repeated` (bad_request): One provider holds two replicas: the chain keeps the replicas of a bucket at different providers (XS-9).\n`provider_not_xs3` (bad_request): A provider the plan names, by a flag or by a service, is none the market would match a replica's group to, so it can never bid on its order: it lacks the attribute of XS3 or the persistent volume of class `xs3` (`CreateBid` checks both).\n`reclamation_window_not_allowed` (conflict): The market's params allow no reclamation window of 7 days, the one a replica's deployment asks (XS-9, XS-12): the chain would refuse the deployments after the swap and the bucket.\n`key_without_identity` (not_found): The acting key is the active key of no identity.\n`identity_not_found` (not_found): No identity has the name given with `--identity`.\n`bucket_organization_mismatch` (bad_request): The address, the identity of the bucket and the acting key are not of one organization (XS-5): the address is computed from the identity's organization.\n`bucket_name_taken` (conflict): A bucket that is no tombstone has the name (XS-5).\n`bucket_settings_differ` (conflict): The bucket of the name is of the organization and was made with other identity, custody, `require_tee` or `min_copies` than the request asks, or its deployments are of another volume (`--quota`) or price (`--max-price`): a repeat continues the bucket of the same request only.\n`bucket_placement_differs` (conflict): The chain holds a lease or a replica at a place the request does not put it, or a replica that is retained: a repeat continues a bucket only at the places of the same request.\n`replica_lease_unusable` (conflict): The lease of a place is `reclaiming`, or `insufficient_funds` (closed by the market when the escrow ran out): a replica is neither made nor kept at such a lease, and a repeat would not make it good.\n`grant_expires_too_soon` (forbidden): A grant the command needs ends before the command's longest run: the chain would refuse a step the command signs after it (lead G1).\n`service_not_found` (not_found): No service has the address of `--near`.\n`near_unknown` (bad_request): The primary is not named and no service tells where it runs (XS-16, XS-75).\n`hosting_account_funds_insufficient` (bad_request): The hosting account lacks AKT: for the deposit of the bucket, which the module takes in AKT alone (C-3), and for the most the swap that makes up the ACT it lacks may burn. The same code and shape as the refusal of `service create` (aura-spec SV-9), with the amount and what it is for.\n`bucket_update_not_allowed` (forbidden): The acting key may not send the `MsgUpdateBucket` that sets the primary: the keeper takes its signer as the active key of the bucket's identity (XS-41), and inside a `MsgExec` that is the granter. x refuses it before it signs anything, so no swap, bucket or deployment is left behind.\n`swap_price_unavailable` (conflict): The oracle's price of AKT cannot be used (the feed is not healthy, or no swap of AKT gives the ACT the account lacks), so the swap cannot be sized.\n`hosting_grant_missing` (forbidden): No grant of `MsgHostingExec` from the organization's active key lets the acting key send what `mb` runs (aura-spec ID-74, ID-80). x refuses it before it signs anything, so no swap is left behind; the chain would refuse the same transaction.\n`swap_cancelled` (conflict): The chain cancelled the swap and gave the coins back: nothing else was done.\n`identity_disabled` (conflict): The identity of the bucket or the acting key's is disabled (`ErrIdentityDisabled`).\n`swap_needs_active_key` (forbidden): A swap is needed and the signer is not the organization's active key signing directly: the chain reverts a swap through a grant or a delegated key (BU-30).\n`signer_funds_insufficient` (bad_request): The key whose fee the transactions take cannot pay both.\n`replica_block_missing` (conflict): A deployment of the hosting account took the sequence x chose, and no block above the one that collided came within the block wait: the same batch would collide again, so it is not simulated again.\n`create_gas_over_expected` (conflict): The simulation of the create, after the swap, uses more gas than the plan assumed.\n`replicas_gas_over_expected` (conflict): The simulation of a transaction of the replicas uses more gas than the plan assumed: the key signs nothing more, and what was made before it stays.\n`transaction_over_block_gas` (conflict): A transaction of the replicas asks for more gas than a block of the chain takes.\n`create_refused_after_swap` (conflict): The chain refused the creation of the bucket after the swap settled: the swap stays.\n`swap_price_moved` (conflict): The oracle's price fell below what the plan binds: the swap would burn more AKT than its ceiling.\n`swap_fell_short` (conflict): The swap settled and the account still holds less ACT than the steps take (the price fell before the epoch block).",
+                "description": "`bucket_name_required` (bad_request): The target is a ref: a new bucket has a name, and a ref names a bucket that exists.\n`quota_invalid` (bad_request): The quota is no whole number with a unit, is under 5 MiB, the least volume the chain takes, or is over 32 TiB (XS-37).\n`max_price_invalid` (bad_request): `--max-price` is no price in `uact` the chain takes, or is zero: no bid of zero is taken.\n`period_invalid` (bad_request): A period flag is no whole number of days or hours, or its amount does not fit: `--prepay` of `mb` and `--for` of `bucket fund` are refused with this one code, and the message names the flag.\n`replicas_too_many` (bad_request): The bucket would have more replicas than XS-9's `MaxActiveReplicas`.\n`backup_mode_unsupported` (bad_request): A backup is not `sync`: the chain takes only `sync` replicas in stage 1a.\n`min_copies_invalid` (bad_request): `--min-copies` is neither 1 nor 2.\n`min_copies_without_backup` (bad_request): Two copies and no backup: the bucket would not confirm a single write (XS-75, W-12).\n`backups_and_no_backups` (bad_request): `--no-backups` and `--backup` together.\n`primary_and_near` (bad_request): `--primary` and `--near` together: both choose the primary.\n`provider_invalid` (bad_request): A provider is no account address, or a backup is no `<provider>:sync|async`.\n`provider_repeated` (bad_request): One provider holds two replicas: the chain keeps the replicas of a bucket at different providers (XS-9).\n`provider_not_xs3` (bad_request): A provider the plan names, by a flag or by a service, is none the market would match a replica's group to, so it can never bid on its order: it lacks the attribute of XS3 or the persistent volume of class `xs3` (`CreateBid` checks both).\n`reclamation_window_not_allowed` (conflict): The market's params allow no reclamation window of 7 days, the one a replica's deployment asks (XS-9, XS-12): the chain would refuse the deployments after the swap and the bucket.\n`key_without_identity` (not_found): The acting key is the active key of no identity.\n`identity_not_found` (not_found): No identity has the name given with `--identity`.\n`bucket_organization_mismatch` (bad_request): The address, the identity of the bucket and the acting key are not of one organization (XS-5): the address is computed from the identity's organization.\n`bucket_name_taken` (conflict): A bucket that is no tombstone has the name (XS-5).\n`bucket_settings_differ` (conflict): The bucket of the name is of the organization and was made with other identity, custody, `require_tee` or `min_copies` than the request asks, or its deployments are of another volume (`--quota`) or price (`--max-price`): a repeat continues the bucket of the same request only.\n`bucket_placement_differs` (conflict): The chain holds a lease or a replica at a place the request does not put it, or a replica that is retained: a repeat continues a bucket only at the places of the same request.\n`replica_lease_unusable` (conflict): The lease of a place is `reclaiming`, or `insufficient_funds` (closed by the market when the escrow ran out): a replica is neither made nor kept at such a lease, and a repeat would not make it good.\n`replica_escrow_unusable` (conflict): The escrow of a replica's deployment is stored by the chain as overdrawn or closed: a deposit into an overdrawn one pays its debt and closes it (`AccountDeposit`, `x/escrow`), and a closed one takes none, so the repeat cannot top it up.\n`grant_expires_too_soon` (forbidden): A grant the command needs ends before the command's longest run: the chain would refuse a step the command signs after it (lead G1).\n`service_not_found` (not_found): No service has the address of `--near`.\n`near_unknown` (bad_request): The primary is not named and no service tells where it runs (XS-16, XS-75).\n`hosting_account_funds_insufficient` (bad_request): The hosting account lacks AKT: for the deposit of the bucket, which the module takes in AKT alone (C-3), and for the most the swap that makes up the ACT it lacks may burn. The same code and shape as the refusal of `service create` (aura-spec SV-9), with the amount and what it is for.\n`bucket_update_not_allowed` (forbidden): The acting key may not send the `MsgUpdateBucket` that sets the primary: the keeper takes its signer as the active key of the bucket's identity (XS-41), and inside a `MsgExec` that is the granter. x refuses it before it signs anything, so no swap, bucket or deployment is left behind.\n`swap_gas_over_expected` (conflict): The simulation of the swap uses more gas than its bound, the chain's limit of `MsgHostingExec{MsgMintACT}`: the key signs nothing (G2).\n`swap_price_unavailable` (conflict): The oracle's price of AKT cannot be used (the feed is not healthy, or no swap of AKT gives the ACT the account lacks), so the swap cannot be sized.\n`hosting_grant_missing` (forbidden): No grant of `MsgHostingExec` from the organization's active key lets the acting key send what `mb` runs (aura-spec ID-74, ID-80). x refuses it before it signs anything, so no swap is left behind; the chain would refuse the same transaction.\n`swap_cancelled` (conflict): The chain cancelled the swap and gave the coins back: nothing else was done.\n`identity_disabled` (conflict): The identity of the bucket or the acting key's is disabled (`ErrIdentityDisabled`).\n`swap_needs_active_key` (forbidden): A swap is needed and the signer is not the organization's active key signing directly: the chain reverts a swap through a grant or a delegated key (BU-30).\n`signer_funds_insufficient` (bad_request): The key whose fee the transactions take cannot pay both.\n`replica_block_missing` (conflict): A deployment of the hosting account took the sequence x chose, and no block above the one that collided came within the block wait: the same batch would collide again, so it is not simulated again.\n`create_gas_over_expected` (conflict): The simulation of the create, after the swap, uses more gas than the plan assumed.\n`replicas_gas_over_expected` (conflict): The simulation of a transaction of the replicas uses more gas than the plan assumed: the key signs nothing more, and what was made before it stays.\n`transaction_over_block_gas` (conflict): A transaction of the replicas asks for more gas than a block of the chain takes.\n`create_refused_after_swap` (conflict): The chain refused the creation of the bucket after the swap settled: the swap stays.\n`swap_price_moved` (conflict): The oracle's price fell below what the plan binds: the swap would burn more AKT than its ceiling.\n`swap_fell_short` (conflict): The swap settled and the account still holds less ACT than the steps take (the price fell before the epoch block).",
                 "enum": [
                   "bucket_name_required",
                   "quota_invalid",
                   "max_price_invalid",
+                  "period_invalid",
                   "replicas_too_many",
                   "backup_mode_unsupported",
                   "min_copies_invalid",
@@ -1683,11 +2217,13 @@
                   "bucket_settings_differ",
                   "bucket_placement_differs",
                   "replica_lease_unusable",
+                  "replica_escrow_unusable",
                   "grant_expires_too_soon",
                   "service_not_found",
                   "near_unknown",
                   "hosting_account_funds_insufficient",
                   "bucket_update_not_allowed",
+                  "swap_gas_over_expected",
                   "swap_price_unavailable",
                   "hosting_grant_missing",
                   "swap_cancelled",
@@ -1725,6 +2261,43 @@
           "code",
           "message",
           "effects"
+        ],
+        "type": "object"
+      },
+      "S3MbPrepay": {
+        "description": "The prepay of the escrow of each replica's deployment (the owner's decision E1): its deposit\nat `MsgCreateDeployment` is `--max-price` times the blocks of the period, at least the chain's\nminimum.",
+        "properties": {
+          "period": {
+            "description": "The period as written, e.g. `30d`.",
+            "type": "string"
+          },
+          "blocks": {
+            "$ref": "#/components/schemas/KoreaDecimalString",
+            "description": "Its blocks at 6 s a block (14 400 a day)."
+          },
+          "ceiling": {
+            "$ref": "#/components/schemas/Coin",
+            "description": "`--max-price` times the blocks, rounded up to a whole unit: what the escrow would hold if\nevery block cost the ceiling."
+          },
+          "minimum": {
+            "$ref": "#/components/schemas/Coin",
+            "description": "The least deposit of a deployment, from the params of `x/deployment`."
+          },
+          "deposit": {
+            "$ref": "#/components/schemas/Coin",
+            "description": "What each deployment's escrow is paid: the ceiling, or the minimum when that is more."
+          },
+          "raised_to_minimum": {
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "period",
+          "blocks",
+          "ceiling",
+          "minimum",
+          "deposit",
+          "raised_to_minimum"
         ],
         "type": "object"
       },
@@ -1859,6 +2432,13 @@
             "description": "The explicit choice of a bucket with only the primary, with a warning (XS-75).",
             "type": "boolean"
           },
+          "prepay": {
+            "description": "How long the escrow of each replica's deployment is paid for in advance (the owner's\ndecision E1): whole days or hours, `30d` or `12h`; 30 days without it. The deposit is\n`--max-price` times the blocks of the period, at least the chain's minimum. There is no\nlongest period: the plan shows the amount and asks for consent.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
           "plan_digest": {
             "oneOf": [
               {
@@ -1916,6 +2496,13 @@
               }
             ]
           },
+          "topped_up": {
+            "description": "The deposits a repeat made into the escrows of the replicas it holds, in order: the target\nof `--prepay` less the funds each stored (decision E1); empty when none was needed.",
+            "items": {
+              "$ref": "#/components/schemas/S3MbToppedUp"
+            },
+            "type": "array"
+          },
           "replicas": {
             "description": "The replicas' deployments that are on the chain, the primary first, each with its state,\nthe provider of its lease, the state of its replica and whether it is the bucket's primary.",
             "items": {
@@ -1965,6 +2552,7 @@
           "min_copies",
           "swap",
           "transaction",
+          "topped_up",
           "replicas",
           "missing_bids",
           "replica_transactions",
@@ -2033,6 +2621,83 @@
         ],
         "type": "object"
       },
+      "S3MbTopUp": {
+        "description": "The top-up of the escrow of one replica the chain holds a lease for, which a repeat of `mb`\nmakes (the owner's decision E1, `lead`'s reading): the lease's price times the blocks of\n`--prepay`, less the funds the escrow stores. The stored funds are as the last settlement left\nthem and change only at a settlement, so the digest of the plan stays between settlements; they\nmay not include what the lease has drawn since, and `x s3 bucket fund --for` is the way to a\nfull period from now.",
+        "properties": {
+          "place": {
+            "description": "`primary`, `backup-1`, …",
+            "type": "string"
+          },
+          "dseq": {
+            "$ref": "#/components/schemas/KoreaDecimalString"
+          },
+          "provider": {
+            "description": "The provider of the lease that draws the escrow.",
+            "type": "string"
+          },
+          "price_per_block": {
+            "description": "What the lease draws a block, as the chain writes it.",
+            "type": "string"
+          },
+          "target": {
+            "$ref": "#/components/schemas/Coin",
+            "description": "The price times the blocks of the period, rounded up to a whole unit."
+          },
+          "stored_funds": {
+            "$ref": "#/components/schemas/Coin",
+            "description": "The funds in `uact` the chain stores, as the last settlement left them, whole units."
+          },
+          "top_up": {
+            "$ref": "#/components/schemas/Coin",
+            "description": "What the deposit adds: the target less the stored funds, 0 when they reach it."
+          },
+          "state": {
+            "$ref": "#/components/schemas/S3EscrowState",
+            "description": "The state the chain stored: always `open`, since the others are refused."
+          },
+          "ran_dry": {
+            "description": "Whether the escrow holds nothing at the chain's last block though it is stored as open.",
+            "type": "boolean"
+          },
+          "entries": {
+            "$ref": "#/components/schemas/KoreaSafeInteger",
+            "description": "How many entries the escrow holds, which the gas follows."
+          }
+        },
+        "required": [
+          "place",
+          "dseq",
+          "provider",
+          "price_per_block",
+          "target",
+          "stored_funds",
+          "top_up",
+          "state",
+          "ran_dry",
+          "entries"
+        ],
+        "type": "object"
+      },
+      "S3MbToppedUp": {
+        "description": "What a deposit of a repeat put into the escrow of a replica.",
+        "properties": {
+          "place": {
+            "type": "string"
+          },
+          "dseq": {
+            "$ref": "#/components/schemas/KoreaDecimalString"
+          },
+          "amount": {
+            "$ref": "#/components/schemas/Coin"
+          }
+        },
+        "required": [
+          "place",
+          "dseq",
+          "amount"
+        ],
+        "type": "object"
+      },
       "S3MbTransaction": {
         "description": "A transaction the command signs: what it does, the gas it asks for and the fee it pays, which\nthe command signs as the plan shows (the one function of every plan).",
         "properties": {
@@ -2080,6 +2745,7 @@
         "enum": [
           "swap",
           "create",
+          "deposit_escrows",
           "create_deployments",
           "create_lease",
           "close_deployment",
@@ -2809,7 +3475,7 @@
         "description": "A risk the person confirms by confirming the plan.",
         "properties": {
           "code": {
-            "description": "`require_tee_false` (XS-30), `assisted_identity` (XS-30) or `no_backups` (XS-75).",
+            "description": "`require_tee_false` (XS-30), `assisted_identity` (XS-30), `no_backups` (XS-75) or\n`escrow_ran_dry`.",
             "type": "string"
           },
           "text": {
@@ -2885,6 +3551,99 @@
   },
   "openapi": "3.1.0",
   "paths": {
+    "/bucket/command/fund": {
+      "post": {
+        "description": "Deposits into the escrow of each replica's deployment the price of its lease times the blocks of `--for` (`MsgAccountDeposit` inside `MsgHostingExec`, ID-74, at most 16 in each), after the swap of AKT for ACT when the hosting account lacks the ACT, sent by the active key of the organization directly (BU-30). The plan is the plan query's, and a plan that changed since the person saw it is `plan_changed` before anything is signed. A replica with no lease is skipped, and an escrow the chain stored as overdrawn or closed is refused. Once something is on the chain, whatever stops the rest is an answer that lists what was deposited, what may have been (a transaction whose outcome is unknown, with its hash) and what was not sent (D1).",
+        "operationId": "s3.bucket.command.fund",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "examples": {
+                "thirty_days_of_docs": {
+                  "value": {
+                    "bucket": "xs3://docs.acme",
+                    "for": "30d"
+                  }
+                }
+              },
+              "schema": {
+                "$ref": "#/components/schemas/S3BucketFundRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "examples": {
+                  "thirty_days_of_docs": {
+                    "value": {
+                      "address": "docs.acme",
+                      "failure": null,
+                      "funded": [
+                        {
+                          "amount": {
+                            "amount": "3888000",
+                            "denom": "uact"
+                          },
+                          "dseq": "11",
+                          "place": "primary"
+                        },
+                        {
+                          "amount": {
+                            "amount": "3456000",
+                            "denom": "uact"
+                          },
+                          "dseq": "12",
+                          "place": "backup-1"
+                        }
+                      ],
+                      "not_funded": [],
+                      "outcome_unknown": [],
+                      "swap": null,
+                      "transactions": [
+                        {
+                          "fee": {
+                            "amount": "3750",
+                            "denom": "uakt"
+                          },
+                          "gas_used": 100000,
+                          "gas_wanted": 150000,
+                          "hash": "50933935EA3725C1BD3551814155426A15D329EA5C82F9CAE188885710C3C236",
+                          "height": 1201
+                        }
+                      ]
+                    }
+                  }
+                },
+                "schema": {
+                  "$ref": "#/components/schemas/S3BucketFundResponse"
+                }
+              }
+            },
+            "description": "Successful response"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/S3BucketFundError"
+                }
+              }
+            },
+            "description": "Error response"
+          }
+        },
+        "summary": "Fund the escrow of the replicas of a bucket of XS3",
+        "tags": [
+          "bucket"
+        ],
+        "x-korea-audience": "person",
+        "x-korea-identity": "required"
+      }
+    },
     "/bucket/command/update": {
       "post": {
         "description": "Replaces the settings of a bucket with the chain's own, changed by the fields the request gives (`MsgUpdateBucket`, XS-6): the command reads the bucket, sends the whole set and the primary as the chain holds them, and answers with what the chain holds after. The message has no compare-and-set, so a manager's update that lands between the read of the bucket and the send of the transaction is overwritten by it. The plan is the plan query's, and a plan that changed since the person saw it is `plan_changed` before anything is signed.",
@@ -2974,6 +3733,136 @@
           }
         },
         "summary": "Update the settings of a bucket of XS3",
+        "tags": [
+          "bucket"
+        ],
+        "x-korea-audience": "person",
+        "x-korea-identity": "required"
+      }
+    },
+    "/bucket/query/fund": {
+      "post": {
+        "description": "The plan of `s3 bucket fund`: what the command would deposit, from the chain's reads; the person confirms it, and the command refuses a plan that changed (`plan_changed`).",
+        "operationId": "s3.bucket.query.fund",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "examples": {
+                "thirty_days_of_docs": {
+                  "value": {
+                    "bucket": "xs3://docs.acme",
+                    "for": "30d"
+                  }
+                }
+              },
+              "schema": {
+                "$ref": "#/components/schemas/S3BucketFundRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "examples": {
+                  "thirty_days_of_docs": {
+                    "value": {
+                      "address": "docs.acme",
+                      "block_max_gas": null,
+                      "blocks": "432000",
+                      "bucket_id": "1",
+                      "funding": {
+                        "act_held": "20000000",
+                        "act_incoming": "0",
+                        "act_needed": "7344000",
+                        "act_shortfall": "0",
+                        "pending_swaps": [],
+                        "swap": null
+                      },
+                      "hosting": {
+                        "account": "aura1h7466yaq0a7jktaucsh4943wtxgs5ped2y5qv5p4y02lne9dun4su6ed4x",
+                        "grant": "not_needed",
+                        "lacking": [],
+                        "signer": "aura1dp3qa77cvdc6rzytlu96aftw7exzp0ekrzz07u"
+                      },
+                      "identity": "acme",
+                      "period": "30d",
+                      "plan": {
+                        "consent": "required",
+                        "digest": "5309815b39adc79613d3748274ba665031b1788795c8daf121fd25429a64ad6a",
+                        "steps": [
+                          "deposit into the escrow of 2 replica(s) with MsgAccountDeposit from the hosting account aura1h7466yaq0a7jktaucsh4943wtxgs5ped2y5qv5p4y02lne9dun4su6ed4x's balance, one MsgHostingExec of the hosting account (ID-74), batch 1 of 1: primary (deployment 11, at 9uact a block) 3888000 uact; backup-1 (deployment 12, at 8uact a block) 3456000 uact; each deposit is the price of the replica's lease times the 432000 blocks of 30d at 6 s a block, so that the escrow lasts that long at that price; asking at most 220000 gas"
+                        ]
+                      },
+                      "replicas": [
+                        {
+                          "deposit": {
+                            "amount": "3888000",
+                            "denom": "uact"
+                          },
+                          "dseq": "11",
+                          "entries": 1,
+                          "place": "primary",
+                          "price_per_block": "9uact",
+                          "provider": "aura16vspmhcncw8gqnm7kl9xxve6fezwkpc30g509m",
+                          "ran_dry": false,
+                          "state": "open"
+                        },
+                        {
+                          "deposit": {
+                            "amount": "3456000",
+                            "denom": "uact"
+                          },
+                          "dseq": "12",
+                          "entries": 1,
+                          "place": "backup-1",
+                          "price_per_block": "8uact",
+                          "provider": "aura1xaxs2wfap95472x0g7n6ssj00tj8nkh7y2tds3",
+                          "ran_dry": false,
+                          "state": "open"
+                        }
+                      ],
+                      "skipped": [],
+                      "total": {
+                        "amount": "7344000",
+                        "denom": "uact"
+                      },
+                      "transactions": [
+                        {
+                          "fee": {
+                            "amount": "5500",
+                            "denom": "uakt"
+                          },
+                          "gas": 220000,
+                          "gas_assumed": true,
+                          "what": "deposit_escrows"
+                        }
+                      ],
+                      "warnings": []
+                    }
+                  }
+                },
+                "schema": {
+                  "$ref": "#/components/schemas/S3BucketFundPlan"
+                }
+              }
+            },
+            "description": "Successful response"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/S3BucketFundPlanError"
+                }
+              }
+            },
+            "description": "Error response"
+          }
+        },
+        "summary": "Plan the funding of the escrow of the replicas of a bucket of XS3",
         "tags": [
           "bucket"
         ],
@@ -3219,6 +4108,7 @@
                         "denom": "uakt"
                       },
                       "epoch": "1",
+                      "escrows": [],
                       "expiry": [],
                       "grace_ends_at": "2027-01-07T12:00:00.000000000Z",
                       "leader": null,
@@ -3274,6 +4164,34 @@
                         "denom": "uakt"
                       },
                       "epoch": "1",
+                      "escrows": [
+                        {
+                          "balance": {
+                            "amount": "19989281",
+                            "denom": "uact"
+                          },
+                          "dseq": "11",
+                          "place": "primary",
+                          "price_per_block": "9uact",
+                          "provider": "aura16vspmhcncw8gqnm7kl9xxve6fezwkpc30g509m",
+                          "runway_blocks": "2221031",
+                          "runway_days": "154.2",
+                          "state": "open"
+                        },
+                        {
+                          "balance": {
+                            "amount": "19990472",
+                            "denom": "uact"
+                          },
+                          "dseq": "12",
+                          "place": "backup-1",
+                          "price_per_block": "8uact",
+                          "provider": "aura1xaxs2wfap95472x0g7n6ssj00tj8nkh7y2tds3",
+                          "runway_blocks": "2498809",
+                          "runway_days": "173.5",
+                          "state": "open"
+                        }
+                      ],
                       "expiry": [],
                       "grace_ends_at": null,
                       "leader": {
@@ -3576,7 +4494,7 @@
                           },
                           "gas_used": 100000,
                           "gas_wanted": 150000,
-                          "hash": "7923F34614E65829337602AD706040DDED10A7A09238B8DE3734918A44BBE5EB",
+                          "hash": "A64A27DE994D428E0F323FB66230E7E92BD66B33E3C12AB334B086565AED8DDA",
                           "height": 1202
                         },
                         {
@@ -3637,6 +4555,7 @@
                         }
                       ],
                       "swap": null,
+                      "topped_up": [],
                       "transaction": {
                         "fee": {
                           "amount": "3750",
@@ -3711,8 +4630,28 @@
                     "value": {
                       "address": "docs.acme",
                       "bucket_ref": "bdocsdocsdocsdocsdocsdocs",
-                      "close_transactions": [],
-                      "closed": [],
+                      "close_transactions": [
+                        {
+                          "fee": {
+                            "amount": "3750",
+                            "denom": "uakt"
+                          },
+                          "gas_used": 100000,
+                          "gas_wanted": 150000,
+                          "hash": "ADEC34452F40CAC38EECCED2018F8F010DA5FC05C6092FEC4031C805CD698E61",
+                          "height": 1202
+                        }
+                      ],
+                      "closed": [
+                        {
+                          "dseq": "11",
+                          "provider": "aura16vspmhcncw8gqnm7kl9xxve6fezwkpc30g509m"
+                        },
+                        {
+                          "dseq": "12",
+                          "provider": "aura1xaxs2wfap95472x0g7n6ssj00tj8nkh7y2tds3"
+                        }
+                      ],
                       "failure": null,
                       "may_still_be_open": [],
                       "state": "deleted",
@@ -3903,7 +4842,7 @@
                             "count": 1,
                             "cpu_millicores": 10,
                             "deposit": {
-                              "amount": "500000",
+                              "amount": "4320000",
                               "denom": "uact"
                             },
                             "memory_bytes": "1048576",
@@ -3958,7 +4897,7 @@
                       "funding": {
                         "act_held": "20000000",
                         "act_incoming": "0",
-                        "act_needed": "9640000",
+                        "act_needed": "17280000",
                         "act_shortfall": "0",
                         "pending_swaps": [],
                         "swap": null
@@ -3977,10 +4916,11 @@
                       "order_max_bids": 20,
                       "plan": {
                         "consent": "required",
-                        "digest": "9aa1188a70001b52e0a60dbe787a8eb86a8e3dfa0e49da5ac3d54caeeba1c1bc",
+                        "digest": "a62de40126d30dd5622cb35ace14c2a4c2f86f521054c2474fcebba62893d0b3",
                         "steps": [
-                          "create the bucket logs.acme of the identity acme with MsgCreateBucket through MsgHostingExec, the hosting account paying the bucket's deposit of 1000000 uakt, in AKT, the only denomination the module takes it in (ID-74, XS-59, C-3): custody owner, require_tee true, min_copies 1; the acting key `alice` (aura1dp3qa77cvdc6rzytlu96aftw7exzp0ekrzz07u) signs it through the call's signer, asking 150000 gas for a fee of 3750 uakt",
-                          "create the deployments of the replicas with MsgCreateDeployment, one MsgHostingExec for all 2: the primary replica, sync at the provider aura16vspmhcncw8gqnm7kl9xxve6fezwkpc30g509m; the backup replica, sync at the provider aura1xaxs2wfap95472x0g7n6ssj00tj8nkh7y2tds3; each of the fixed group of XS-12, requiring capabilities/aura/xs3=true, with a volume of 10 GiB, a price of 10uact, a deposit of 500000 uact and a reclamation window of 7 days; the acting key `alice` (aura1dp3qa77cvdc6rzytlu96aftw7exzp0ekrzz07u) signs it through the call's signer, asking at most 430000 gas for a fee of at most 10750 uakt (the step's bound, the chain's measurement times 1.5: the command simulates it right before it signs, and signs the gas of that simulation times the network's adjustment, not more than the bound)",
+                          "create the bucket logs.acme of the identity acme with MsgCreateBucket through MsgHostingExec, the hosting account paying the bucket's deposit of 1000000 uakt, in AKT, the only denomination the module takes it in (ID-74, XS-59, C-3): custody owner, require_tee true, min_copies 1; the acting key `alice` (aura1dp3qa77cvdc6rzytlu96aftw7exzp0ekrzz07u) signs it through the call's signer, asking at most 170000 gas (the step's bound, the chain's measurement times 1.5: the command simulates it right before it signs, and signs the gas of that simulation times the network's adjustment, not more than the bound) for a fee of at most 4250 uakt",
+                          "create the deployments of the replicas with MsgCreateDeployment, one MsgHostingExec for all 2: the primary replica, sync at the provider aura16vspmhcncw8gqnm7kl9xxve6fezwkpc30g509m; the backup replica, sync at the provider aura1xaxs2wfap95472x0g7n6ssj00tj8nkh7y2tds3; each of the fixed group of XS-12, requiring capabilities/aura/xs3=true, with a volume of 10 GiB, a price of 10uact, a deposit of 4320000 uact and a reclamation window of 7 days; the acting key `alice` (aura1dp3qa77cvdc6rzytlu96aftw7exzp0ekrzz07u) signs it through the call's signer, asking at most 430000 gas for a fee of at most 10750 uakt (the step's bound, the chain's measurement times 1.5: the command simulates it right before it signs, and signs the gas of that simulation times the network's adjustment, not more than the bound)",
+                          "the deposit of each deployment is its escrow's prepay for 30d (432000 blocks at 6 s a block), 4320000 uact: 4320000 uact, --max-price times those blocks, a ceiling, so that at a lower lease price the escrow lasts longer, and what is unspent comes back at MsgCloseDeployment; no swap is needed for it",
                           "wait for the bids on them, at most 60 s: with a default backup the whole 60 s, since it takes the cheapest bid collected over the window, and otherwise until every named provider has a usable bid",
                           "ONLY IF a named provider does not bid in that time, or the default backup finds no bid: close the deployment of that replica with MsgCloseDeployment, a MsgHostingExec for each, which closes its open bids and returns its deposit, before any lease; the acting key `alice` (aura1dp3qa77cvdc6rzytlu96aftw7exzp0ekrzz07u) signs it through the call's signer, each asking at most 2594000 gas for a fee of at most 64850 uakt (the step's bound, the chain's measurement times 1.5: the command simulates it right before it signs, and signs the gas of that simulation times the network's adjustment, not more than the bound; the key's fee check counts the dearer of a replica's close and lease)",
                           "lease the bid of each replica that has one with MsgCreateLease, without a manifest (XS-13), a MsgHostingExec for each, since a lease closes the other open bids of its order, up to 20 (OrderMaxBids): the named provider's, or for the default backup the cheapest of a provider other than the primary's with capabilities/aura/xs3=true, a reclamation window of 7 days at least; the acting key `alice` (aura1dp3qa77cvdc6rzytlu96aftw7exzp0ekrzz07u) signs it through the call's signer, each asking at most 2521900 gas for a fee of at most 63048 uakt (the step's bound, the chain's measurement times 1.5: the command simulates it right before it signs, and signs the gas of that simulation times the network's adjustment, not more than the bound); if a step fails the answer says what is on the chain and why the steps stopped",
@@ -3990,13 +4930,30 @@
                           "NOT YET, a later step: finish with the first rotation from the vault, which wraps the first epoch key for the recipients (XS-56)"
                         ]
                       },
+                      "prepay": {
+                        "blocks": "432000",
+                        "ceiling": {
+                          "amount": "4320000",
+                          "denom": "uact"
+                        },
+                        "deposit": {
+                          "amount": "4320000",
+                          "denom": "uact"
+                        },
+                        "minimum": {
+                          "amount": "500000",
+                          "denom": "uact"
+                        },
+                        "period": "30d",
+                        "raised_to_minimum": false
+                      },
                       "primary": {
                         "chosen_by": "service_lease",
                         "deployment": {
                           "count": 1,
                           "cpu_millicores": 10,
                           "deposit": {
-                            "amount": "500000",
+                            "amount": "4320000",
                             "denom": "uact"
                           },
                           "memory_bytes": "1048576",
@@ -4021,15 +4978,16 @@
                         "text": "10 GiB"
                       },
                       "require_tee": true,
+                      "top_ups": [],
                       "transactions": [
                         {
                           "conditional": false,
                           "fee": {
-                            "amount": "3750",
+                            "amount": "4250",
                             "denom": "uakt"
                           },
-                          "gas": 150000,
-                          "gas_assumed": false,
+                          "gas": 170000,
+                          "gas_assumed": true,
                           "replica": null,
                           "what": "create"
                         },
@@ -4175,7 +5133,34 @@
                         "signer": "aura1dp3qa77cvdc6rzytlu96aftw7exzp0ekrzz07u",
                         "via": "direct"
                       },
-                      "deployments": [],
+                      "deployments": [
+                        {
+                          "deposit": {
+                            "amount": "20000000",
+                            "denom": "uact"
+                          },
+                          "deposit_akt": {
+                            "amount": "0",
+                            "denom": "uakt"
+                          },
+                          "dseq": "11",
+                          "entries_of_others": 0,
+                          "provider": "aura16vspmhcncw8gqnm7kl9xxve6fezwkpc30g509m"
+                        },
+                        {
+                          "deposit": {
+                            "amount": "20000000",
+                            "denom": "uact"
+                          },
+                          "deposit_akt": {
+                            "amount": "0",
+                            "denom": "uakt"
+                          },
+                          "dseq": "12",
+                          "entries_of_others": 0,
+                          "provider": "aura1xaxs2wfap95472x0g7n6ssj00tj8nkh7y2tds3"
+                        }
+                      ],
                       "grace_from_delete_seconds": 2592000,
                       "hosting": {
                         "account": "aura1h7466yaq0a7jktaucsh4943wtxgs5ped2y5qv5p4y02lne9dun4su6ed4x",
@@ -4195,7 +5180,7 @@
                           "denom": "uakt"
                         },
                         "deployment_deposits_back": {
-                          "amount": "0",
+                          "amount": "40000000",
                           "denom": "uact"
                         },
                         "reserves_back": {
@@ -4210,10 +5195,10 @@
                       "name_returns": "after_grace",
                       "plan": {
                         "consent": "required",
-                        "digest": "f1ec313a25af67f0e6bc4dcbd7b62b8327202572a116f1d15bf6092a7ae6851e",
+                        "digest": "dbd93a0e1d2921c26a4b95daf4e221ed6e9d7cf8ec7bbf11db78c1ca29b83549",
                         "steps": [
                           "delete the bucket docs.acme of the identity acme with MsgDeleteBucket, a plain transaction, not of the hosting account (XS-41): its signer is the active key aura1dp3qa77cvdc6rzytlu96aftw7exzp0ekrzz07u of the identity, which is the acting key, so it sends the message itself; the acting key `alice` (aura1dp3qa77cvdc6rzytlu96aftw7exzp0ekrzz07u) signs it through the call's signer, asking at most 2710000 gas (the step's bound, the chain's measurement times 1.5: the command simulates the transaction right before it signs, and signs the gas of that simulation times the network's adjustment, not more than the bound) for a fee of at most 67750 uakt",
-                          "no deployment of the bucket's replicas is open, so no close is sent",
+                          "then close 2 of the 2 open deployments that carry the bucket's hash (XS-8) with MsgCloseDeployment, which ends the lease of the replica, closes the deployment's group and returns the deployment's deposit from its escrow to the hosting account, all in one MsgHostingExec of the hosting account aura1h7466yaq0a7jktaucsh4943wtxgs5ped2y5qv5p4y02lne9dun4su6ed4x (ID-74), batch 1 of 1 (a MsgHostingExec carries 16 messages at most); the acting key `alice` (aura1dp3qa77cvdc6rzytlu96aftw7exzp0ekrzz07u) signs it through the call's signer, asking at most 1410000 gas (the step's bound, the chain's measurement times 1.5 plus what each entry of the escrows beyond the measured ones adds, capped as above: simulated right before the command signs it) for a fee of at most 35250 uakt: the deployments' deposits of the hosting account, 40000000 uact at most and 0 uakt in all, return to the hosting account, and the 0 entries of other depositors in the escrows return to their depositors",
                           "the bucket has a leader (term 3), so each replica keeps the data until the grace period ends, and then its reserve goes to the provider of its lease and does not come back: 0 uact in all (XS-59, XS-7); the bucket's deposit and its name return only after the grace period, when the last replica has left, 2592000 s after the block of the deletion (XS-5)"
                         ]
                       },
@@ -4268,6 +5253,15 @@
                           "gas": 2710000,
                           "gas_assumed": true,
                           "what": "delete_bucket"
+                        },
+                        {
+                          "fee": {
+                            "amount": "35250",
+                            "denom": "uakt"
+                          },
+                          "gas": 1410000,
+                          "gas_assumed": true,
+                          "what": "close_deployments"
                         }
                       ]
                     }

@@ -20,3 +20,21 @@ replicas:
     leads: false
     voting_since: 1100
     reserve: denom: uact, amount: 0
+
+escrows:
+  - dseq: 11
+    place: primary
+    provider: aura16vspmhcncw8gqnm7kl9xxve6fezwkpc30g509m
+    state: open
+    balance: denom: uact, amount: 19989281
+    price_per_block: 9uact
+    runway_blocks: 2221031
+    runway_days: 154.2
+  - dseq: 12
+    place: backup-1
+    provider: aura1xaxs2wfap95472x0g7n6ssj00tj8nkh7y2tds3
+    state: open
+    balance: denom: uact, amount: 19990472
+    price_per_block: 8uact
+    runway_blocks: 2498809
+    runway_days: 173.5

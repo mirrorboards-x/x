@@ -8,3 +8,15 @@ transaction:
   gas_wanted: 150000
   gas_used: 100000
   fee: denom: uakt, amount: 3750
+
+close_transactions:
+  - hash: ADEC34452F40CAC38EECCED2018F8F010DA5FC05C6092FEC4031C805CD698E61
+    height: 1202
+    gas_wanted: 150000
+    gas_used: 100000
+    fee: denom: uakt, amount: 3750
+
+closed:
+  DSEQ  PROVIDER
+  11    aura16vspmhcncw8gqnm7kl9xxve6fezwkpc30g509m
+  12    aura1xaxs2wfap95472x0g7n6ssj00tj8nkh7y2tds3

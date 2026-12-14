@@ -141,6 +141,7 @@ impl ExampleWorld {
         aura.add_identity("acme", &alice, &alice);
         if with_buckets {
             script_buckets(&xs3, &localnet.chain_id);
+            script_docs_deployments(&market);
         }
         node.set_account(
             &x_ports::chain::identity::hosting_account(1),
@@ -346,6 +347,61 @@ fn vault_check(chain_id: &str, epoch: u8) -> Vec<u8> {
     StubKeyCheck::of(chain_id, id, &vault_key(epoch))
         .expect("the chain id of the localnet is one of the format")
         .to_vec()
+}
+
+/// The deployments and leases of the two replicas of `docs.acme` (lease 11 at `provider-a`, 12 at
+/// `provider-b`), as the chain holds them for a bucket `mb` made: the deployment of each carries
+/// the hash of the bucket (XS-8) and the name of its place, its lease draws 9 and 8 `uact` a block,
+/// and its escrow holds 20 000 000 `uact` as the last settlement left it.
+fn script_docs_deployments(market: &SubstituteMarket) {
+    use aura_chain_sdk::aura::deployment::v1beta4::GroupSpec;
+    use aura_chain_sdk::aura::market::v1::{Lease, lease};
+    use aura_chain_sdk::cosmos::base::v1beta1::DecCoin;
+    use sha2::{Digest, Sha256};
+
+    let hash = Sha256::new()
+        .chain_update(b"aura/xs3/replica/v1")
+        .chain_update(1_u64.to_be_bytes())
+        .finalize()
+        .to_vec();
+    for (place, dseq, provider, price) in [
+        ("primary", 11, "provider-a", 9),
+        ("backup-1", 12, "provider-b", 8),
+    ] {
+        let id = lease(dseq, provider);
+        market.add_deployment_of(
+            &id.owner,
+            dseq,
+            9,
+            hash.clone(),
+            GroupSpec {
+                name: place.to_owned(),
+                ..GroupSpec::default()
+            },
+        );
+        market.deposit_entry(
+            &id.owner,
+            dseq,
+            crate::escrow::EscrowEntry::of_balance(&id.owner, 20_000_000, 9),
+        );
+        market.script_lease(Lease {
+            id: Some(aura_chain_sdk::aura::market::v1::LeaseId {
+                owner: id.owner,
+                dseq: id.dseq,
+                gseq: id.gseq,
+                oseq: id.oseq,
+                provider: id.provider,
+                bseq: id.bseq,
+            }),
+            state: lease::State::Active as i32,
+            price: Some(DecCoin {
+                denom: "uact".to_owned(),
+                amount: (price * crate::escrow::ATOMS).to_string(),
+            }),
+            created_at: 9,
+            ..Lease::default()
+        });
+    }
 }
 
 fn script_buckets(xs3: &SubstituteXs3, chain_id: &str) {

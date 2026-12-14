@@ -231,6 +231,10 @@ pub enum ManagerStep {
     /// a batch of at most [`MAX_HOSTING_MESSAGES`] replicas' deployments. Its gas follows the
     /// number of escrows and the entries each holds.
     DepositEscrows,
+    /// One `MsgHostingExec{MsgMintACT}` of the organization's active key, which swaps AKT for ACT
+    /// before the deposits of `mb` and `bucket fund`: the bound is the chain's limit of that row
+    /// ([`MINT_ACT_GAS`]), on the only path there is.
+    MintAct,
 }
 
 /// The gas of the swap of AKT to ACT that `mb --prepay` and `bucket fund` send before their
@@ -246,6 +250,7 @@ impl ManagerStep {
             Self::DeleteBucket => "deleting the bucket",
             Self::CloseDeployments => "closing the deployments of the replicas",
             Self::DepositEscrows => "depositing into the escrows of the replicas",
+            Self::MintAct => "swapping AKT for ACT",
         }
     }
 
@@ -263,6 +268,7 @@ impl ManagerStep {
             Self::DeleteBucket => (DELETE_BASE, PER_REPLICA_LEAVING),
             Self::CloseDeployments => (CLOSE_DEPLOYMENTS_BASE, PER_DEPLOYMENT_CLOSED),
             Self::DepositEscrows => (DEPOSIT_BASE, PER_ESCROW_DEPOSITED),
+            Self::MintAct => ((MINT_ACT_GAS, MINT_ACT_GAS), (0, 0)),
         };
         let pick = |(direct, exec): (u64, u64)| match path {
             Path::Direct => direct,
@@ -285,7 +291,9 @@ impl ManagerStep {
         let (measured, slope) = match self {
             Self::CloseDeployments => (ENTRIES_MEASURED, PER_ENTRY_CLOSED),
             Self::DepositEscrows => (1, PER_ENTRY_DEPOSITED),
-            Self::UpdateSettings | Self::DeleteBucket => return self.expected_gas(path, count),
+            Self::UpdateSettings | Self::DeleteBucket | Self::MintAct => {
+                return self.expected_gas(path, count);
+            }
         };
         let beyond: u64 = escrows
             .iter()
@@ -293,6 +301,41 @@ impl ManagerStep {
             .sum();
         self.expected_gas(path, count).saturating_add(beyond)
     }
+}
+
+/// Packs `items`, each with the entries of its escrow, into the batches of `MsgHostingExec` that
+/// `step` (a close or a deposit) is sent in: at most [`MAX_HOSTING_MESSAGES`] each and, when the
+/// block has a gas limit, no more than the bound of the entries of its escrows takes of it (an
+/// escrow a stranger dusted may need a transaction of its own; a lone escrow over the limit stays
+/// alone, and the check of the plan refuses it). Each batch comes with its bound.
+pub fn batches<T>(
+    step: ManagerStep,
+    path: Path,
+    items: Vec<(T, Entries)>,
+    block_limit: Option<u64>,
+) -> Vec<(u64, Vec<T>)> {
+    let mut packed: Vec<(u64, Vec<T>)> = Vec::new();
+    let mut batch: Vec<(T, Entries)> = Vec::new();
+    let mut close = |batch: &mut Vec<(T, Entries)>| {
+        let entries: Vec<Entries> = batch.iter().map(|(_, entries)| *entries).collect();
+        let bound = step.expected_gas_over(path, &entries);
+        packed.push((bound, batch.drain(..).map(|(item, _)| item).collect()));
+    };
+    for (item, entries) in items {
+        let mut with: Vec<Entries> = batch.iter().map(|(_, entries)| *entries).collect();
+        with.push(entries);
+        let fits = batch.len() < MAX_HOSTING_MESSAGES
+            && block_limit.is_none_or(|limit| step.expected_gas_over(path, &with) <= limit);
+        if !fits && !batch.is_empty() {
+            close(&mut batch);
+        }
+        batch.push((item, entries));
+    }
+    if !batch.is_empty() {
+        close(&mut batch);
+    }
+
+    packed
 }
 
 impl Step {
@@ -335,6 +378,55 @@ impl Step {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn deposits_and_closes_are_packed_by_sixteen_and_by_the_gas_of_the_block() {
+        let escrows = |count: usize| vec![(0_u8, Entries::plain(1)); count];
+        let sizes = |packed: &[(u64, Vec<u8>)]| -> Vec<usize> {
+            packed.iter().map(|(_, items)| items.len()).collect()
+        };
+
+        let whole = batches(ManagerStep::DepositEscrows, Path::Direct, escrows(40), None);
+        assert_eq!(sizes(&whole), [16, 16, 8]);
+        for (bound, items) in &whole {
+            assert_eq!(
+                *bound,
+                ManagerStep::DepositEscrows.expected_gas(Path::Direct, items.len() as u64)
+            );
+        }
+        // Exactly the bound of three escrows is a batch of three; one gas less is two and one.
+        let three = ManagerStep::DepositEscrows.expected_gas(Path::Direct, 3);
+        let at = batches(
+            ManagerStep::DepositEscrows,
+            Path::Direct,
+            escrows(3),
+            Some(three),
+        );
+        let under = batches(
+            ManagerStep::DepositEscrows,
+            Path::Direct,
+            escrows(3),
+            Some(three - 1),
+        );
+        assert_eq!((sizes(&at), sizes(&under)), (vec![3], vec![2, 1]));
+        // An escrow over the block's limit alone stays alone.
+        let alone = batches(
+            ManagerStep::DepositEscrows,
+            Path::Direct,
+            escrows(2),
+            Some(1),
+        );
+        assert_eq!(sizes(&alone), [1, 1]);
+        assert!(batches(ManagerStep::DepositEscrows, Path::Direct, escrows(0), None).is_empty());
+    }
+
+    #[test]
+    fn the_swap_is_bound_by_the_chains_limit_whatever_the_path() {
+        for path in [Path::Direct, Path::Exec] {
+            assert_eq!(ManagerStep::MintAct.expected_gas(path, 0), 140_000);
+            assert_eq!(ManagerStep::MintAct.expected_gas_over(path, &[]), 140_000);
+        }
+    }
 
     /// Every row the chain measured (aura-node aa207169): `(step, path, replicas, order_max_bids,
     /// simulated gas)`. The leases and the closes were measured at `order_max_bids - 1` losing

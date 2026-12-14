@@ -316,6 +316,7 @@ pub async fn handler(
             | StepFailure::Unknown {
                 failure,
                 included: false,
+                ..
             },
         ) => {
             return Err(failure.into());
@@ -334,6 +335,7 @@ pub async fn handler(
         Err(StepFailure::Unknown {
             failure,
             included: true,
+            ..
         }) => (None, Some(MadeFailure::of_failure(failure))),
     };
     // The transaction is in a block: whatever fails now is part of the answer.

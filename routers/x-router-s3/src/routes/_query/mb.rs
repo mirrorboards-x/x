@@ -12,7 +12,7 @@ use std::time::Duration;
 use utoipa::ToSchema;
 use x_core::{Address, CallContext, Coin, DecimalString, Failure, SafeInteger};
 use x_ports::chain::bank::spendable_balance;
-use x_ports::chain::bme::{PendingSwap, params as bme_params, pending_swaps};
+use x_ports::chain::bme::PendingSwap;
 use x_ports::chain::deployment::min_deposit;
 use x_ports::chain::failures::NODE_ANSWER_UNREADABLE;
 use x_ports::chain::grants::hosting_exec_type_url;
@@ -21,7 +21,6 @@ use x_ports::chain::identity::{
     valid_attestation_kinds,
 };
 use x_ports::chain::market::params as market_params;
-use x_ports::chain::oracle::akt_twap;
 use x_ports::chain::provider::{attributes, has_capability, has_volume};
 use x_ports::chain::service::{SERVICE_BY_ADDRESS, SERVICE_NOT_FOUND, services_of_identity};
 use x_ports::chain::subject::organization_of;
@@ -34,20 +33,26 @@ use crate::bucket::{Custody, ReplicaMode, coin_of, identity_of};
 use crate::continuation::{
     DeploymentStatus, Done, Held, Places, Request as BucketRequest, ToDo, bucket_of_request,
 };
+use crate::escrow::{self, Entries, Stored};
 use crate::funding::{Payments, ReplicaCost};
-use crate::gas::{Path, Step};
+use crate::gas::{MINT_ACT_GAS, ManagerStep, Path, Step, batches};
 use crate::hosting::{GrantState, Hosting};
 use crate::manager::{Allowed, Manager};
+use crate::period::Period;
 use crate::placement::{ChosenBy, Placement, parse_backup, provider_of};
 use crate::ports::S3PortsRead;
 use crate::price::{MaxPrice, reserve_at};
 use crate::quota;
 use crate::reference::bucket_target;
-use crate::replica::{DeploymentPlan, MAX_REPLICAS, MIN_RECLAMATION_WINDOW};
-/// The plan shares the request and the errors of its command.
-use crate::routes::_command::mb::refusal_of;
+use crate::replica::{DeploymentPlan, MAX_REPLICAS, MIN_RECLAMATION_WINDOW, place_name};
 pub use crate::routes::_command::mb::{Error, Request, RequireTee};
-use crate::swap::{ACT, AKT, Burn, PRICE_THRESHOLD_BPS, Rule, parse_price};
+/// The plan shares the request and the errors of its command.
+use crate::routes::_command::mb::{refusal_of, swap_refusal};
+use crate::routes::bucket::_query::fund::MOST_DEPOSITED;
+use crate::swap::{ACT, AKT, PRICE_THRESHOLD_BPS};
+use crate::swapping::{
+    Covered, Funding, PendingSwapPlan, SwapPlan, akt_coin, cover, decimal_of, quote,
+};
 
 /// What the providers of a bucket see (XS-29), printed by every plan.
 const FILE_NAMES_NOTE: &str = "the storage providers of this bucket see file names, sizes and \
@@ -87,73 +92,80 @@ pub struct Quota {
 #[derive(Debug, Serialize, ToSchema)]
 #[schema(as = S3Warning)]
 pub struct Warning {
-    /// `require_tee_false` (XS-30), `assisted_identity` (XS-30) or `no_backups` (XS-75).
+    /// `require_tee_false` (XS-30), `assisted_identity` (XS-30), `no_backups` (XS-75) or
+    /// `escrow_ran_dry`.
     pub code: String,
     pub text: String,
 }
 
-/// What the hosting account pays in ACT, what it holds, and the swap of AKT that makes up the
-/// shortfall (ID-71, XS-59). The fees of the transactions are the acting key's and are no part of
-/// it.
+/// The prepay of the escrow of each replica's deployment (the owner's decision E1): its deposit
+/// at `MsgCreateDeployment` is `--max-price` times the blocks of the period, at least the chain's
+/// minimum.
 #[derive(Debug, Serialize, ToSchema)]
-#[schema(as = S3Funding)]
-pub struct Funding {
-    /// What the steps take from the hosting account in ACT: the deposit of each replica's
-    /// deployment and the ceiling of each replica's reserve, the price of its group times
-    /// `grace_reserve_blocks` (XS-15). The bucket's deposit is in AKT (C-3) and is no part of it.
-    pub act_needed: DecimalString,
-    /// What the hosting account can spend in ACT now.
-    pub act_held: DecimalString,
-    /// The ACT that swaps already sent and not settled yet will deliver, at the oracle's price of
-    /// the moment: counted as held, so that the plan never swaps again for ACT a swap that waits
-    /// will give. 0 without such a swap.
-    pub act_incoming: DecimalString,
-    /// The swaps of AKT for ACT of the hosting account that wait for the module's epoch block, as
-    /// an earlier call left them, which the command waits for first; empty when the account holds
-    /// the ACT it needs, since none is waited for then.
-    pub pending_swaps: Vec<PendingSwapPlan>,
-    /// What it lacks, after what it holds and what is incoming: the amount the plan binds.
-    pub act_shortfall: DecimalString,
-    /// The swap that closes the shortfall; `null` when the account holds enough ACT.
-    pub swap: Option<SwapPlan>,
+#[schema(as = S3MbPrepay)]
+pub struct Prepay {
+    /// The period as written, e.g. `30d`.
+    pub period: String,
+    /// Its blocks at 6 s a block (14 400 a day).
+    pub blocks: DecimalString,
+    /// `--max-price` times the blocks, rounded up to a whole unit: what the escrow would hold if
+    /// every block cost the ceiling.
+    pub ceiling: Coin,
+    /// The least deposit of a deployment, from the params of `x/deployment`.
+    pub minimum: Coin,
+    /// What each deployment's escrow is paid: the ceiling, or the minimum when that is more.
+    pub deposit: Coin,
+    pub raised_to_minimum: bool,
 }
 
-/// A swap that waits for its epoch block.
-#[derive(Debug, Serialize, ToSchema)]
-#[schema(as = S3MbPendingSwap)]
-pub struct PendingSwapPlan {
-    /// The AKT it burns.
-    pub burn: Coin,
-    /// The ACT it gives the hosting account at the oracle's price of the moment, the module's
-    /// spread taken; 0 for one the module would cancel, a mint below its minimum.
-    pub act_incoming: DecimalString,
+/// The top-up of the escrow of one replica the chain holds a lease for, which a repeat of `mb`
+/// makes (the owner's decision E1, `lead`'s reading): the lease's price times the blocks of
+/// `--prepay`, less the funds the escrow stores. The stored funds are as the last settlement left
+/// them and change only at a settlement, so the digest of the plan stays between settlements; they
+/// may not include what the lease has drawn since, and `x s3 bucket fund --for` is the way to a
+/// full period from now.
+#[derive(Debug, Clone, Serialize, ToSchema)]
+#[schema(as = S3MbTopUp)]
+pub struct TopUp {
+    /// `primary`, `backup-1`, …
+    pub place: String,
+    pub dseq: DecimalString,
+    /// The provider of the lease that draws the escrow.
+    pub provider: String,
+    /// What the lease draws a block, as the chain writes it.
+    pub price_per_block: String,
+    /// The price times the blocks of the period, rounded up to a whole unit.
+    pub target: Coin,
+    /// The funds in `uact` the chain stores, as the last settlement left them, whole units.
+    pub stored_funds: Coin,
+    /// What the deposit adds: the target less the stored funds, 0 when they reach it.
+    pub top_up: Coin,
+    /// The state the chain stored: always `open`, since the others are refused.
+    pub state: Stored,
+    /// Whether the escrow holds nothing at the chain's last block though it is stored as open.
+    pub ran_dry: bool,
+    /// How many entries the escrow holds, which the gas follows.
+    pub entries: SafeInteger,
 }
 
-/// The swap of AKT for ACT as the plan binds it (decision H1 of the owner): the shortfall and the
-/// most AKT the swap may burn, which is the burn at a price lowered by the threshold. The exact
-/// price and the exact burn are not here, since they move with the oracle: the command computes
-/// the burn at the price of its moment and refuses `swap_price_moved` when it would exceed the
-/// ceiling.
-#[derive(Debug, Serialize, ToSchema)]
-#[schema(as = S3MbSwapPlan)]
-pub struct SwapPlan {
-    /// The most AKT the swap burns.
-    pub burn_ceiling: Coin,
-    /// The price of one AKT in dollars the ceiling is computed at: the oracle's price lowered by
-    /// half of `price_threshold_bps` and brought down to a grid whose step is the other half, so
-    /// that it is at most `price_threshold_bps` below the oracle's price and moves only when the
-    /// oracle's price crosses a point of the grid.
-    pub price_bound: String,
-    /// How far the price may fall before the ceiling no longer holds: 1% (owner's decision H1).
-    pub price_threshold_bps: u32,
-    /// The module's spread of a mint, in basis points.
-    pub mint_spread_bps: u32,
-    /// The least ACT the module mints; a smaller mint is cancelled.
-    pub min_mint: DecimalString,
-    /// Whether the shortfall is below the module's minimum, so that the swap is the one that
-    /// mints the minimum and ACT is left over.
-    pub raised_to_min_mint: bool,
+/// A top-up as the plan computes it: the place's index, the amount in whole units, and the
+/// entries the escrow holds.
+struct Row {
+    index: usize,
+    amount: u128,
+    entries: Entries,
+    shown: TopUp,
 }
+
+/// One `MsgHostingExec` of top-ups, and the bound a simulation of it must not exceed.
+pub(crate) struct TopUpBatch {
+    pub messages: Vec<TxMessage>,
+    pub bound: u64,
+    pub deposits: Vec<TopUp>,
+}
+
+/// The code of the warning for an escrow stored as open whose funds ran dry.
+const ESCROW_RAN_DRY: &str = "escrow_ran_dry";
 
 /// What a transaction of the command does.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, ToSchema)]
@@ -164,6 +176,9 @@ pub enum TransactionKind {
     Swap,
     /// The creation of the bucket.
     Create,
+    /// The deposits into the escrows of the replicas a repeat holds, in one `MsgHostingExec` of at
+    /// most 16 (decision E1).
+    DepositEscrows,
     /// The deployments of every replica, in one `MsgHostingExec`.
     CreateDeployments,
     /// The lease of one replica's bid, in a `MsgHostingExec` of its own.
@@ -222,6 +237,11 @@ pub struct Response {
     pub done: Done,
     /// What the hosting account pays in ACT and the swap that makes up what it lacks.
     pub funding: Funding,
+    /// The prepay of each replica's escrow.
+    pub prepay: Prepay,
+    /// The top-up of the escrow of each replica the chain holds a lease for: empty while the
+    /// bucket is to be made.
+    pub top_ups: Vec<TopUp>,
     /// The transactions of the command, in order, with their gas and fee.
     pub transactions: Vec<PlannedTransaction>,
     /// What the hosting account pays for the bucket itself, in AKT (`uakt`), the only
@@ -480,10 +500,10 @@ pub(crate) struct Planned {
     pub plan: Response,
     pub message: MsgCreateBucket,
     pub swap: Option<MsgMintAct>,
-    pub swap_estimate: Option<Estimate>,
-    /// Whether the create's estimate (`replica_estimates.create`) is the plan's assumed gas, which the command checks against a
-    /// simulation once the swap is in a block.
-    pub create_assumed: bool,
+    /// The simulation of the create the plan made when it could (no swap before it, the grant in
+    /// place): the command signs its gas times the adjustment, not more than the bound, as the
+    /// plan and the command are one call (G2).
+    pub create_simulated: Option<Estimate>,
     pub quota_bytes: u64,
     pub max_price: MaxPrice,
     /// The deposit of each replica's deployment, the chain's least.
@@ -491,6 +511,8 @@ pub(crate) struct Planned {
     /// The estimates of the create and of the transactions of the replicas, at the gas of
     /// [`Step::expected_gas`] by each one's path, for the number of replicas.
     pub replica_estimates: ReplicaEstimates,
+    /// The deposits of a repeat into the escrows it holds, batched: sent before the other steps.
+    pub top_up_batches: Vec<TopUpBatch>,
     /// What the chain holds of the bucket's places, and what is left to do.
     pub held: Held,
     pub to_do: ToDo,
@@ -528,17 +550,6 @@ pub(crate) struct ReplicaEstimates {
 }
 
 impl ReplicaEstimates {
-    pub fn of(&self, step: Step) -> &Estimate {
-        match step {
-            Step::CreateBucket => &self.create,
-            Step::CreateDeployments => &self.create_deployments,
-            Step::CreateLease => &self.lease,
-            Step::CloseDeployment => &self.close,
-            Step::DeclareReplicas => &self.declare,
-            Step::UpdateBucket => &self.update,
-        }
-    }
-
     /// The path of `step`.
     pub fn path(&self, step: Step) -> Path {
         match step {
@@ -562,124 +573,23 @@ impl ReplicaEstimates {
     }
 }
 
-/// What the oracle and the module `bme` say of a swap now: the burn at the price of this moment,
-/// and the ceiling the plan binds.
-pub(crate) struct Quote {
-    /// The least burn at the current price.
-    pub burn: Burn,
-    /// The burn at the bound price: the most the plan allows.
-    pub ceiling: Burn,
-    pub rule: Rule,
-    pub bound: Rule,
-}
-
-/// The swap that gives the hosting account the `shortfall` of ACT it lacks, as the chain's `bme`
-/// computes a mint: the module's spread and minimum and the oracle's price of AKT are read from
-/// the chain, the burn is the least that leaves the account at least the shortfall after the
-/// spread with a mint that reaches the minimum, and the ceiling is the same at the price lowered
-/// by [`PRICE_THRESHOLD_BPS`].
-pub(crate) async fn quote(chain: &ChainRead, shortfall: u128) -> Result<Quote, Refused<Error>> {
-    let unavailable = |reason: String| Refused::from(Error::SwapPriceUnavailable { reason });
-    let (rule, twap) = rule_of_the_moment(chain).await?;
-    let sized = |rule: &Rule| {
-        rule.least_burn(shortfall).ok_or_else(|| {
-            unavailable(format!(
-                "no swap of AKT gives {shortfall} {ACT} at the price {twap} and the spread of {} \
-                 basis points",
-                rule.mint_spread_bps
-            ))
-        })
-    };
-    let bound = rule.bound(PRICE_THRESHOLD_BPS).ok_or_else(|| {
-        unavailable(format!(
-            "the price {twap} of AKT is too low to bind a swap to"
-        ))
-    })?;
-
-    Ok(Quote {
-        burn: sized(&rule)?,
-        ceiling: sized(&bound)?,
-        rule,
-        bound,
-    })
-}
-
-/// What the module's parameters and the oracle's price of AKT make of a burn now, and the price as
-/// the oracle writes it.
-async fn rule_of_the_moment(chain: &ChainRead) -> Result<(Rule, String), Refused<Error>> {
-    let unavailable = |reason: String| Refused::from(Error::SwapPriceUnavailable { reason });
-    let bme = bme_params(chain).await.map_err(Failure::from)?;
-    let (twap, healthy) = akt_twap(chain).await.map_err(Failure::from)?;
-    if !healthy {
-        return Err(unavailable(format!(
-            "the oracle's feed of the price of AKT is not healthy (TWAP {twap}), and the module \
-             refuses a swap at such a price"
-        )));
-    }
-    let price = parse_price(&twap).map_err(unavailable)?;
-    let min_mint = match bme.min_mint.iter().find(|coin| coin.denom == ACT) {
-        Some(coin) => coin.amount.parse::<u128>().map_err(|_| {
-            NODE_ANSWER_UNREADABLE.failure(format!(
-                "the chain answered the minimum mint {:?} of {ACT}, which is no amount",
-                coin.amount
-            ))
-        })?,
-        None => 0,
-    };
-
-    Ok((
-        Rule {
-            price,
-            mint_spread_bps: bme.mint_spread_bps,
-            min_mint,
-        },
-        twap,
-    ))
-}
-
-/// The AKT a swap of the ledger that waits burns and the ACT it gives at the price of the moment:
-/// the mint less the spread, or nothing for a mint below the module's minimum, which the module
-/// cancels.
-fn act_of_a_pending_swap(rule: &Rule, swap: &PendingSwap) -> Result<(ChainCoin, u128), Failure> {
-    let burn = swap.record.coins_to_burn.clone().ok_or_else(|| {
-        NODE_ANSWER_UNREADABLE.failure("a pending swap of the ledger burns no coin")
-    })?;
-    let amount = burn.amount.parse::<u128>().map_err(|_| {
-        NODE_ANSWER_UNREADABLE.failure(format!(
-            "a pending swap of the ledger burns {:?}, which is no amount",
-            burn.amount
-        ))
-    })?;
-    let act = match rule.mint_of(amount) {
-        Some(mint) if mint.minted >= rule.min_mint.max(1) => mint.received(),
-        _ => 0,
-    };
-
-    Ok((burn, act))
-}
-
-fn decimal_of(amount: u128) -> Result<DecimalString, Failure> {
-    u64::try_from(amount)
-        .map(DecimalString::from)
-        .map_err(|_| NODE_ANSWER_UNREADABLE.failure(format!("{amount} is too large to show")))
-}
-
-pub(crate) fn akt_coin(amount: u128) -> ChainCoin {
-    ChainCoin {
-        denom: AKT.to_owned(),
-        amount: amount.to_string(),
-    }
-}
-
 /// The longest the command may run, the sum of the host's waits for the steps left: the wait for
-/// the swaps that are pending, the swap and the wait for its epoch, a block for each transaction,
+/// the swaps that are pending, the swap and the wait for its epoch, a block for each transaction
+/// (the batches of top-ups, `deposits`, among them),
 /// the wait for the bids and the wait for the votes.
-fn longest_run(limits: ChainLimits, to_do: &ToDo, swaps: bool, pending: bool) -> Duration {
+fn longest_run(
+    limits: ChainLimits,
+    to_do: &ToDo,
+    deposits: usize,
+    swaps: bool,
+    pending: bool,
+) -> Duration {
     // A place sends a lease or a close, never both. The deployments may collide with another
     // batch of the hosting account, and then the command waits for a block above the height they
     // were made at, at most a block wait (`wait_for_height_above`), before it sends another batch.
     let deploying = u32::from(!to_do.deploy.is_empty());
     let transactions = u32::from(swaps)
+        + u32::try_from(deposits).unwrap_or(u32::MAX)
         + u32::from(to_do.create)
         + u32::try_from(to_do.close.len()).unwrap_or(u32::MAX)
         + 2 * deploying
@@ -755,6 +665,88 @@ async fn refuse_grants_that_end_too_soon(
     Ok(())
 }
 
+/// The top-up of each place the chain holds a lease for (E1): the escrow is read as the chain
+/// stores it, an escrow stored as overdrawn or closed is refused (`replica_escrow_unusable`), and
+/// the rest is the target of the period at the lease's price less the stored funds. A place with no
+/// lease has no price to count, and gets none.
+async fn top_ups_of(
+    chain: &ChainRead,
+    hosting: &Address,
+    address: &str,
+    held: &Held,
+    period: &Period,
+) -> Result<Vec<Row>, Refused<Error>> {
+    let Some(record) = &held.bucket else {
+        return Ok(Vec::new());
+    };
+    let escrows = escrow::read_held(chain, hosting, record.bucket.id).await?;
+    let height = chain.status().await?.height;
+    let mut rows = Vec::new();
+    for (index, place) in held.places.iter().enumerate() {
+        let (Some(dseq), Some(lease), Some(price)) = (place.dseq, &place.lease, place.lease_price)
+        else {
+            continue;
+        };
+        let Some(escrow) = escrows.iter().find(|each| each.dseq == dseq) else {
+            continue;
+        };
+        if escrow.state != Stored::Open {
+            return Err(Error::ReplicaEscrowUnusable {
+                address: address.to_owned(),
+                place: place_name(index),
+                dseq: dseq.to_string(),
+                state: format!("{:?}", escrow.state).to_lowercase(),
+            }
+            .into());
+        }
+        let target = reserve_at(price, period.blocks()).ok_or_else(|| Error::PeriodInvalid {
+            flag: "--prepay".to_owned(),
+            reason: format!(
+                "{} blocks at the price of the lease of the deployment {dseq} do not fit an \
+                 amount: write a shorter period",
+                period.blocks()
+            ),
+        })?;
+        let top_up = escrow.missing_for(target)?;
+        // The chain reads the amount of a deposit as an int64 (`AuthorizeDeposits`).
+        if target > MOST_DEPOSITED || top_up > MOST_DEPOSITED {
+            return Err(Error::PeriodInvalid {
+                flag: "--prepay".to_owned(),
+                reason: format!(
+                    "the target of {target} {ACT} for the escrow of the deployment {dseq} is more \
+                     than the chain takes in one deposit, {MOST_DEPOSITED}: write a shorter period"
+                ),
+            }
+            .into());
+        }
+        let coin = |amount: u128| {
+            coin_of(Some(ChainCoin {
+                denom: ACT.to_owned(),
+                amount: amount.to_string(),
+            }))
+        };
+        rows.push(Row {
+            index,
+            amount: top_up,
+            entries: escrow.entries,
+            shown: TopUp {
+                place: place_name(index),
+                dseq: DecimalString::from(dseq),
+                provider: lease.provider.clone(),
+                price_per_block: MaxPrice::from_atoms(price).text(),
+                target: coin(target)?,
+                stored_funds: coin(escrow.stored_whole())?,
+                top_up: coin(top_up)?,
+                state: escrow.state,
+                ran_dry: escrow.ran_dry(height)?,
+                entries: SafeInteger::try_from(escrow.entries.total())?,
+            },
+        });
+    }
+
+    Ok(rows)
+}
+
 /// The plan of `s3 mb`, the one function of the plan query and of its command: every flag
 /// resolved, the address checked against the limit of S3, what the chain says of the name, the
 /// identity, the organization's hosting account and the grant that opens it to the acting key. It
@@ -800,6 +792,13 @@ pub(crate) async fn planned(
         return Err(Error::PrimaryAndNear.into());
     }
     let named = named(request)?;
+    let period = match &request.prepay {
+        Some(text) => Period::parse(text).map_err(|reason| Error::PeriodInvalid {
+            flag: "--prepay".to_owned(),
+            reason,
+        })?,
+        None => Period::default_prepay(),
+    };
 
     // What the chain says.
     let key = context.required_acting_key()?;
@@ -875,7 +874,42 @@ pub(crate) async fn planned(
     // deployment, and the ceiling of its reserve, which the lease's price decides.
     let chain_params = params(chain).await.map_err(Failure::from)?;
     let market = market_params(chain).await?;
-    let replica_deposit = min_deposit(chain, ACT).await?;
+    let minimum = min_deposit(chain, ACT).await?;
+    let ceiling =
+        max_price
+            .reserve_ceiling(period.blocks())
+            .ok_or_else(|| Error::PeriodInvalid {
+                flag: "--prepay".to_owned(),
+                reason: format!(
+                    "{} blocks at {} a block do not fit an amount: write a shorter period",
+                    period.blocks(),
+                    max_price.text()
+                ),
+            })?;
+    let least: u128 = minimum.amount.parse().map_err(|_| {
+        NODE_ANSWER_UNREADABLE.failure(format!(
+            "the chain answered the minimum deposit {:?}, which is no amount",
+            minimum.amount
+        ))
+    })?;
+    // The chain reads the amount of a deposit as an int64 (`AuthorizeDeposits`), so a larger one
+    // would fail the transaction of the deployments.
+    if ceiling.max(least) > MOST_DEPOSITED {
+        return Err(Error::PeriodInvalid {
+            flag: "--prepay".to_owned(),
+            reason: format!(
+                "the deposit of {} {ACT} for the escrow of each replica is more than the chain \
+                 takes in one deposit, {MOST_DEPOSITED}: write a shorter period",
+                ceiling.max(least)
+            ),
+        }
+        .into());
+    }
+    let raised_to_minimum = least > ceiling;
+    let replica_deposit = ChainCoin {
+        denom: ACT.to_owned(),
+        amount: ceiling.max(least).to_string(),
+    };
     let reserve_ceiling = max_price
         .reserve_ceiling(chain_params.grace_reserve_blocks)
         .ok_or_else(|| NODE_ANSWER_UNREADABLE.failure("the reserve of a replica does not fit"))?;
@@ -963,7 +997,29 @@ pub(crate) async fn planned(
         }
         None => Held::nothing(replicas),
     };
-    let to_do = ToDo::of(&held);
+    let mut to_do = ToDo::of(&held);
+    // The escrows of the replicas a repeat holds are topped up to the target of `--prepay` at
+    // each lease's price, less what each stores.
+    let rows = top_ups_of(
+        chain,
+        &hosting_account,
+        &address.to_string(),
+        &held,
+        &period,
+    )
+    .await?;
+    to_do.top_up = rows
+        .iter()
+        .filter(|row| row.amount > 0)
+        .map(|row| row.index)
+        .collect();
+    let top_up_total: u128 = rows
+        .iter()
+        .try_fold(0_u128, |total, row| total.checked_add(row.amount))
+        .ok_or_else(|| Error::PeriodInvalid {
+            flag: "--prepay".to_owned(),
+            reason: "the top-ups together do not fit an amount: write a shorter period".to_owned(),
+        })?;
     // What only the deployments to make need: the deployments ask a reclamation window of 7 days,
     // and the chain refuses one outside the bounds of the market's params; and a provider the
     // market cannot match to a replica's group never bids, so the wait for its bid would end in a
@@ -1007,31 +1063,28 @@ pub(crate) async fn planned(
         })
         .collect();
     let payments = Payments::of(to_do.create.then_some(&deposit), &costs)?;
-    let act_held = spendable_balance(chain, &hosting_account, ACT).await?;
+    // What the hosting account pays in ACT: the deposits and reserves of the places to make, and
+    // the top-ups of the escrows it holds.
+    let act_needed =
+        payments
+            .act()
+            .checked_add(top_up_total)
+            .ok_or_else(|| Error::PeriodInvalid {
+                flag: "--prepay".to_owned(),
+                reason: "the deposits together do not fit an amount: write a shorter period"
+                    .to_owned(),
+            })?;
     // The swaps an earlier call sent and the module has not settled give the account ACT, which
-    // this plan counts as held and waits for: it never burns AKT twice for it. They matter only
-    // when the account does not hold what the steps take.
-    let pending = if payments.act() > act_held {
-        pending_swaps(chain, &hosting_account, AKT, ACT)
-            .await
-            .map_err(Failure::from)?
-            .into_iter()
-            .filter(|swap| swap.record.to == hosting_account.as_str())
-            .collect()
-    } else {
-        Vec::new()
-    };
-    let mut incoming = Vec::new();
-    if !pending.is_empty() {
-        let (rule, _) = rule_of_the_moment(chain).await?;
-        for swap in &pending {
-            incoming.push(act_of_a_pending_swap(&rule, swap)?);
-        }
-    }
-    let act_incoming: u128 = incoming.iter().map(|(_, act)| *act).sum();
-    let act_shortfall = payments
-        .act()
-        .saturating_sub(act_held.saturating_add(act_incoming));
+    // this plan counts as held and waits for: it never burns AKT twice for it.
+    let Covered {
+        act_held,
+        pending,
+        incoming,
+        act_incoming,
+        shortfall: act_shortfall,
+    } = cover(chain, &hosting_account, act_needed)
+        .await
+        .map_err(swap_refusal)?;
     // BU-30: a swap spends AKT, which no budget governs, so the chain reverts one that goes
     // through a grant or a delegated key; only the organization's active key swaps, directly.
     // The refusal needs no price, so it comes before the oracle is asked.
@@ -1069,7 +1122,7 @@ pub(crate) async fn planned(
     };
     let quoted = match act_shortfall {
         0 => None,
-        shortfall => Some(quote(chain, shortfall).await?),
+        shortfall => Some(quote(chain, shortfall).await.map_err(swap_refusal)?),
     };
 
     let burn_ceiling = quoted.as_ref().map_or(0, |quote| quote.ceiling.amount);
@@ -1115,10 +1168,51 @@ pub(crate) async fn planned(
     )
     .await?;
 
+    // The top-ups go in batches of at most 16 messages, each within the block's gas limit by the
+    // bound of the entries of its escrows.
+    let block_max_gas = chain.block_max_gas().await?;
+    let items: Vec<((TxMessage, TopUp), Entries)> = rows
+        .iter()
+        .filter(|row| row.amount > 0)
+        .map(|row| {
+            let message = escrow::deposit_message(
+                &hosting.account,
+                row.shown.dseq.as_str(),
+                row.shown.top_up.amount.as_str(),
+            );
+
+            ((message, row.shown.clone()), row.entries)
+        })
+        .collect();
+    let mut top_up_batches = Vec::new();
+    for (bound, items) in batches(
+        ManagerStep::DepositEscrows,
+        hosting.path(),
+        items,
+        block_max_gas,
+    ) {
+        let (messages, deposits): (Vec<_>, Vec<_>) = items.into_iter().unzip();
+        top_up_batches.push(TopUpBatch {
+            messages,
+            bound,
+            deposits,
+        });
+    }
+    let deposit_estimates: Vec<Estimate> = top_up_batches
+        .iter()
+        .map(|batch| chain.estimate_of_gas_wanted(batch.bound))
+        .collect::<Result<_, _>>()?;
+
     // The grants the steps left need must outlast the longest the command may run: a step signed
     // after a grant ended is refused by the chain, and the swap and the steps before it stay.
     let swaps = act_shortfall > 0;
-    let longest = longest_run(chain.limits(), &to_do, swaps, !pending.is_empty());
+    let longest = longest_run(
+        chain.limits(),
+        &to_do,
+        top_up_batches.len(),
+        swaps,
+        !pending.is_empty(),
+    );
     refuse_grants_that_end_too_soon(
         chain,
         longest,
@@ -1156,6 +1250,18 @@ pub(crate) async fn planned(
             }
         }
     }
+    if rows.iter().any(|row| row.shown.ran_dry) {
+        warnings.push(Warning {
+            code: ESCROW_RAN_DRY.to_owned(),
+            text: "the escrow of a replica holds nothing now though the chain stored it as open \
+                   (it settles only when something touches it): a provider's next withdraw of its \
+                   lease settles the account, finds it overdrawn and closes the deployment, \
+                   unless a deposit lands first; the top-up here counts the funds the escrow \
+                   stores, which are not what it holds now, so `x s3 bucket fund --for` is the \
+                   way to a full period from now"
+                .to_owned(),
+        });
+    }
     if request.no_backups {
         warnings.push(Warning {
             code: "no_backups".to_owned(),
@@ -1183,60 +1289,50 @@ pub(crate) async fn planned(
         coins_to_burn: Some(akt_coin(quote.burn.amount)),
     });
 
-    // The fees: every transaction is simulated, and its estimate is the one the command signs
-    // (x-spec 05-lancuch, "Plan i opłata"). The create that follows a swap cannot be simulated
-    // before the swap is in a block, so its gas is the plan's named assumption; the command
-    // simulates it after the swap and refuses a transaction that uses more. A create whose grant
-    // is missing cannot be simulated either, since the chain would refuse it.
+    // The fees: a plan shows the bound of each step and the fee of that gas, the most it takes
+    // (G2); the command simulates each step right before it signs it, and signs the gas of the
+    // simulation times the network's adjustment, not more than the bound. So no fee in the plan
+    // follows a simulation, and neither does its digest. The swap is bound by the chain's limit of
+    // `MsgHostingExec{MsgMintACT}`; the create is still simulated here when it can be, so that a
+    // refusal of the chain comes before anything is signed.
     let signers = [key.label.clone()];
     let create_transaction = hosting.exec(&[TxMessage::of(&message)]);
-    // The swap is simulated with the burn ceiling, which holds within a cell of the price grid,
-    // not with the burn of the moment: the gas it shows, and so the fee and the plan's digest,
-    // then do not move with the oracle's price. The command signs the burn of its moment with
-    // this gas.
-    let swap_transaction = quoted.as_ref().map(|quote| {
-        hosting.direct(&[TxMessage::of(&MsgMintAct {
-            owner: hosting.account.clone(),
-            to: hosting.account.clone(),
-            coins_to_burn: Some(akt_coin(quote.ceiling.amount)),
-        })])
-    });
-    let swap_estimate = match &swap_transaction {
-        Some(transaction) => Some(
-            chain
-                .estimate(&signers, std::slice::from_ref(transaction))
-                .await
-                .map_err(Failure::from)?,
-        ),
-        None => None,
-    };
+    let swap_estimate = quoted
+        .as_ref()
+        .map(|_| chain.estimate_of_gas_wanted(MINT_ACT_GAS))
+        .transpose()?;
     let replicas = u64::try_from(replicas).unwrap_or(u64::MAX);
     let order_max_bids = market.order_max_bids;
     // A create that follows a swap, this one's or a pending one, cannot be simulated before the
     // swap has settled: the account lacks the ACT it takes until then.
-    let create_assumed = swap_transaction.is_some()
-        || !pending.is_empty()
-        || hosting.grant == GrantState::Missing
-        || !to_do.create;
-    let create_estimate = if create_assumed {
-        chain.estimate_of_gas_wanted(Step::CreateBucket.expected_gas(
-            hosting.path(),
-            replicas,
-            order_max_bids,
-        ))?
-    } else {
-        chain
+    let create_bound = Step::CreateBucket.expected_gas(hosting.path(), replicas, order_max_bids);
+    let create_estimate = chain.estimate_of_gas_wanted(create_bound)?;
+    let simulable = swap_estimate.is_none()
+        && pending.is_empty()
+        && hosting.grant != GrantState::Missing
+        && to_do.create;
+    let mut create_simulated = None;
+    if simulable {
+        let simulated = chain
             .estimate(&signers, std::slice::from_ref(&create_transaction))
             .await
-            .map_err(|error| refusal_of(error, &address.to_string()))?
-    };
+            .map_err(|error| refusal_of(error, &address.to_string()))?;
+        if simulated.gas_used() > create_bound {
+            return Err(Error::CreateGasOverExpected {
+                address: address.to_string(),
+                gas: simulated.gas_used(),
+                expected: create_bound,
+            }
+            .into());
+        }
+        create_simulated = Some(simulated);
+    }
 
     // The transactions of the replicas come after the swap and the create, so they cannot be
     // simulated: their gas is the measured function of the number of replicas, and the command
     // simulates each before it signs it.
     // A lease and a close close the other bids of an order, up to `OrderMaxBids` of the market's
     // params, so the params are part of the plan; each is a transaction of its own.
-    let block_max_gas = chain.block_max_gas().await?;
     let hosted = hosting.path();
     let updated = bucket_update.as_ref().map_or(Path::Direct, Manager::path);
     let deploying = u64::try_from(to_do.deploy.len()).unwrap_or(u64::MAX);
@@ -1298,10 +1394,15 @@ pub(crate) async fn planned(
                 &replica_estimates.update,
             ),
         ];
-        let asked: Vec<(&str, &Estimate)> = steps
+        let mut asked: Vec<(&str, &Estimate)> = steps
             .into_iter()
             .filter_map(|(left, what, estimate)| left.then_some((what, estimate)))
             .collect();
+        asked.extend(
+            deposit_estimates
+                .iter()
+                .map(|estimate| ("the deposits into the escrows", estimate)),
+        );
         if let Some((what, estimate)) = asked.iter().find(|(_, each)| each.gas_wanted() > limit) {
             return Err(Error::TransactionOverBlockGas {
                 transaction: (*what).to_owned(),
@@ -1329,6 +1430,7 @@ pub(crate) async fn planned(
     .flatten()
     .map(fee_of)
     .sum::<u128>()
+        + deposit_estimates.iter().map(fee_of).sum::<u128>()
         + u128::try_from(to_do.bid.len()).unwrap_or(u128::MAX)
             * fee_of(&replica_estimates.lease).max(fee_of(&replica_estimates.close))
         + u128::try_from(to_do.close.len()).unwrap_or(u128::MAX) * fee_of(&replica_estimates.close);
@@ -1349,18 +1451,28 @@ pub(crate) async fn planned(
         (
             TransactionKind::Swap,
             swap_estimate.as_ref(),
-            false,
+            true,
             false,
             None,
         ),
         (
             TransactionKind::Create,
             to_do.create.then_some(&replica_estimates.create),
-            create_assumed,
+            true,
             false,
             None,
         ),
     ];
+    // The top-ups of the escrows the repeat holds come right after the swap and the create.
+    for estimate in &deposit_estimates {
+        listed_transactions.push((
+            TransactionKind::DepositEscrows,
+            Some(estimate),
+            true,
+            false,
+            None,
+        ));
+    }
     // A paused deployment is closed before the place is deployed again: it returns its deposit.
     for place in &to_do.close {
         listed_transactions.push((
@@ -1499,8 +1611,8 @@ pub(crate) async fn planned(
              organization's active key, never through a grant (BU-30), from the hosting account \
              {}: the least AKT that gives the {act_shortfall} ACT it lacks after the module's \
              spread of {} basis points at the oracle's price of the moment, and never more than \
-             {} {AKT}, the burn at a price at most {}% lower{}; {signer_text}, asking {} gas for \
-             a fee of {} {}; then wait until the module settles it at an epoch block (ID-71)",
+             {} {AKT}, the burn at a price at most {}% lower{}; {signer_text}, asking at most {} gas \
+             for a fee of at most {} {} ({G2_NOTE}); then wait until the module settles it at an epoch block (ID-71)",
             hosting.account,
             quote.rule.mint_spread_bps,
             quote.ceiling.amount,
@@ -1523,8 +1635,8 @@ pub(crate) async fn planned(
             "create the bucket {address} of the identity {} with MsgCreateBucket through \
              MsgHostingExec, the hosting account paying the bucket's deposit of {} {}, in AKT, the \
              only denomination the module takes it in (ID-74, XS-59, C-3): custody \
-             {}, require_tee {require_tee}, min_copies {min_copies}; {signer_text}, asking {}{} gas{} \
-             for a fee of {}{} {}",
+             {}, require_tee {require_tee}, min_copies {min_copies}; {signer_text}, asking at most {} gas ({G2_NOTE}) \
+             for a fee of at most {} {}",
             identity.name,
             deposit.amount,
             deposit.denom,
@@ -1532,18 +1644,61 @@ pub(crate) async fn planned(
                 Custody::Platform => "platform",
                 Custody::Owner => "owner",
             },
-            if create_assumed { "at most " } else { "" },
             replica_estimates.create.gas_wanted(),
-            if create_assumed {
-                " (the step's bound, the chain's measurement times 1.5: the command simulates it \
-                 after the swap, and signs the gas of that simulation times the network's \
-                 adjustment, not more than the bound)"
-            } else {
-                ""
-            },
-            if create_assumed { "at most " } else { "" },
             replica_estimates.create.fee().amount,
             replica_estimates.create.fee().denom,
+        ));
+    }
+    let stored_funds_note = format!(
+        "the funds each escrow stores are as its last settlement left them and may not include \
+         unsettled draws of its lease (an escrow settles only when something touches it): `x s3 \
+         bucket fund <bucket> --for {period}` is the way to a full period from now"
+    );
+    if !rows.is_empty() && top_up_batches.is_empty() {
+        steps.push(format!(
+            "nothing to top up: the escrow of each replica the chain holds stores at least the \
+             price of its lease times the {} blocks of {period} ({}); {stored_funds_note}",
+            period.blocks(),
+            rows.iter()
+                .map(|row| format!(
+                    "{}: {} of {} {ACT}",
+                    row.shown.place,
+                    row.shown.stored_funds.amount.as_str(),
+                    row.shown.target.amount.as_str()
+                ))
+                .collect::<Vec<_>>()
+                .join("; ")
+        ));
+    }
+    for (index, batch) in top_up_batches.iter().enumerate() {
+        steps.push(format!(
+            "top up the escrow of {} replica(s) with MsgAccountDeposit from the hosting account {}'s \
+             balance, one MsgHostingExec of the hosting account (ID-74), batch {} of {}: {}; each \
+             deposit is the price of the replica's lease times the {} blocks of {period} at 6 s a \
+             block, less the funds its escrow stores; {signer_text}, asking at most {} gas for a fee of \
+             at most {} {} ({G2_NOTE}); {stored_funds_note}",
+            batch.deposits.len(),
+            hosting.account,
+            index + 1,
+            top_up_batches.len(),
+            batch
+                .deposits
+                .iter()
+                .map(|each| format!(
+                    "{} (deployment {}, at {} a block): target {}, stored {}, deposit {} {ACT}",
+                    each.place,
+                    each.dseq.as_str(),
+                    each.price_per_block,
+                    each.target.amount.as_str(),
+                    each.stored_funds.amount.as_str(),
+                    each.top_up.amount.as_str()
+                ))
+                .collect::<Vec<_>>()
+                .join("; "),
+            period.blocks(),
+            batch.bound,
+            deposit_estimates[index].fee().amount,
+            deposit_estimates[index].fee().denom,
         ));
     }
     let fee_of = |estimate: &Estimate| {
@@ -1592,6 +1747,25 @@ pub(crate) async fn planned(
             deployment.deposit.amount,
             fee_of(&replica_estimates.create_deployments),
         ));
+        steps.push(format!(
+            "the deposit of each deployment is its escrow's prepay for {period} ({} blocks at 6 s a \
+             block), {} {ACT}: {} {ACT}, --max-price times those blocks, a ceiling, so that at a \
+             lower lease price the escrow lasts longer, and what is unspent comes back at \
+             MsgCloseDeployment; {}",
+            period.blocks(),
+            deployment.deposit.amount,
+            ceiling,
+            if quoted.is_some() {
+                "the swap above covers what the hosting account lacks of it"
+            } else {
+                "no swap is needed for it"
+            },
+        ));
+        if raised_to_minimum {
+            steps.push(format!(
+                "deposit raised to the chain's minimum: {least} {ACT} instead of {ceiling} {ACT}"
+            ));
+        }
     }
     if !to_do.bid.is_empty() {
         steps.push(format!(
@@ -1690,9 +1864,21 @@ pub(crate) async fn planned(
         order_max_bids: SafeInteger::try_from(order_max_bids)?,
         block_max_gas: block_max_gas.map(DecimalString::from),
         done: held.done(),
+        prepay: Prepay {
+            period: period.to_string(),
+            blocks: DecimalString::from(period.blocks()),
+            ceiling: coin_of(Some(ChainCoin {
+                denom: ACT.to_owned(),
+                amount: ceiling.to_string(),
+            }))?,
+            minimum: coin_of(Some(minimum.clone()))?,
+            deposit: coin_of(Some(replica_deposit.clone()))?,
+            raised_to_minimum,
+        },
+        top_ups: rows.iter().map(|row| row.shown.clone()).collect(),
         longest_run_seconds: SafeInteger::try_from(longest.as_secs())?,
         funding: Funding {
-            act_needed: decimal_of(payments.act())?,
+            act_needed: decimal_of(act_needed)?,
             act_held: decimal_of(act_held)?,
             act_incoming: decimal_of(act_incoming)?,
             pending_swaps: incoming
@@ -1732,12 +1918,12 @@ pub(crate) async fn planned(
         plan,
         message,
         swap,
-        swap_estimate,
-        create_assumed,
+        create_simulated,
         quota_bytes,
         max_price,
         replica_deposit,
         replica_estimates,
+        top_up_batches,
         held,
         to_do,
         pending,

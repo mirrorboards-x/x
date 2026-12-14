@@ -2441,7 +2441,12 @@ pub const TESTS: &[ListedTest] = &[
                    każdą paczkę `rb` symuluje przed usunięciem bucketu, a za pieniądze konta \
                    hostingowego liczy tylko jego własne wpisy w uact i uakt. Depozyt bucketu \
                    jest zawsze w uakt, więc do niedoboru ACT nie wchodzi, a escrow zastępczego \
-                   węzła przyjmuje wpłaty według cięcia escrow łańcucha.",
+                   węzła przyjmuje wpłaty według cięcia escrow łańcucha. `mb --prepay` zasila \
+                   escrow replik z góry, co najmniej minimum łańcucha, a powtórzenie dopłaca \
+                   cel minus środki zapisane w escrow albo nie wysyła nic. `bucket fund --for` \
+                   dopłaca escrow replik paczkami, odmawia `replica_escrow_unusable` escrow \
+                   zapisanego jako przekroczone albo zamknięte i podaje paczkę o nieznanym \
+                   wyniku osobno, a `bucket show` pokazuje zapas escrow każdej repliki.",
         level: 1,
         decisions: &["X-19", "X-48"],
         places: &[
@@ -3573,6 +3578,14 @@ pub const TESTS: &[ListedTest] = &[
                 file: "routers/x-router-s3/src/escrow.rs",
                 name: "an_entry_in_uact_or_in_another_denomination_is_of_the_kind_its_denomination_makes_it",
             },
+            Place::Test {
+                file: "routers/x-router-s3/src/escrow.rs",
+                name: "a_lease_at_the_price_zero_has_no_runway_and_is_no_panic",
+            },
+            Place::Test {
+                file: "routers/x-router-s3/src/escrow.rs",
+                name: "the_deposit_that_reaches_a_target_is_the_whole_units_the_stored_funds_lack",
+            },
             Place::Scenario {
                 file: "routers/x-router-s3/tests/scenarios.rs",
                 name: "an_owners_own_grant_entries_are_counted_and_a_close_over_their_bound_is_refused_before_anything_is_signed",
@@ -3667,6 +3680,34 @@ pub const TESTS: &[ListedTest] = &[
             },
             Place::Scenario {
                 file: "framework/x-ports-substitute/tests/market.rs",
+                name: "a_withdraw_pays_the_provider_what_the_lease_has_drawn_and_settles_the_account",
+            },
+            Place::Scenario {
+                file: "framework/x-ports-substitute/tests/market.rs",
+                name: "a_withdraw_of_an_escrow_the_lease_drained_overdraws_it_and_closes_the_deployment",
+            },
+            Place::Scenario {
+                file: "framework/x-ports-substitute/tests/market.rs",
+                name: "a_deposit_before_the_withdraw_saves_an_escrow_stored_as_open_that_ran_dry",
+            },
+            Place::Scenario {
+                file: "framework/x-ports-substitute/tests/market.rs",
+                name: "a_withdraw_of_a_lease_that_is_not_there_or_is_closed_is_refused",
+            },
+            Place::Scenario {
+                file: "framework/x-ports-substitute/tests/market.rs",
+                name: "a_withdraw_of_a_lease_the_chain_closed_for_funds_is_a_payment_closed_not_a_missing_deployment",
+            },
+            Place::Scenario {
+                file: "framework/x-ports-substitute/tests/market.rs",
+                name: "a_withdraw_that_overdraws_gives_back_every_entry_to_its_depositor",
+            },
+            Place::Scenario {
+                file: "framework/x-ports-substitute/tests/market.rs",
+                name: "a_deposit_after_the_providers_close_of_an_escrow_its_settlement_overdrew_pays_the_provider_the_debt",
+            },
+            Place::Scenario {
+                file: "framework/x-ports-substitute/tests/market.rs",
                 name: "the_deployments_query_shows_the_escrow_of_a_closed_deployment_with_every_denomination_and_the_negative_funds_of_an_overdraft",
             },
             Place::Scenario {
@@ -3684,6 +3725,110 @@ pub const TESTS: &[ListedTest] = &[
             Place::Test {
                 file: "framework/x-ports-substitute/src/xs3.rs",
                 name: "a_scripted_bucket_with_a_ref_that_is_none_panics",
+            },
+            Place::Scenario {
+                file: "routers/x-router-s3/tests/scenarios.rs",
+                name: "the_prepay_is_the_ceiling_price_times_the_blocks_of_the_period_in_each_deployment",
+            },
+            Place::Scenario {
+                file: "routers/x-router-s3/tests/scenarios.rs",
+                name: "the_prepay_below_the_chains_minimum_is_raised_to_it_and_the_plan_says_so",
+            },
+            Place::Scenario {
+                file: "routers/x-router-s3/tests/scenarios.rs",
+                name: "the_plan_says_the_prepay_is_a_ceiling_and_the_unspent_rest_comes_back_at_the_close",
+            },
+            Place::Scenario {
+                file: "routers/x-router-s3/tests/scenarios.rs",
+                name: "a_prepay_has_no_longest_period_and_only_one_that_overflows_is_refused",
+            },
+            Place::Scenario {
+                file: "routers/x-router-s3/tests/scenarios.rs",
+                name: "mb_prepays_each_deployment_and_the_swap_covers_the_deposits_and_the_reserves",
+            },
+            Place::Scenario {
+                file: "routers/x-router-s3/tests/scenarios.rs",
+                name: "bucket_show_gives_each_escrow_as_the_chain_would_settle_it_and_its_runway_at_the_leases_price",
+            },
+            Place::Scenario {
+                file: "routers/x-router-s3/tests/scenarios.rs",
+                name: "bucket_show_says_zero_days_for_an_escrow_that_ran_dry_with_its_stored_state_beside",
+            },
+            Place::Scenario {
+                file: "routers/x-router-s3/tests/scenarios.rs",
+                name: "fund_deposits_the_price_times_the_blocks_into_each_escrow_in_one_hosting_exec",
+            },
+            Place::Scenario {
+                file: "routers/x-router-s3/tests/scenarios.rs",
+                name: "fund_refuses_a_period_that_is_none_before_the_chain_is_asked",
+            },
+            Place::Scenario {
+                file: "routers/x-router-s3/tests/scenarios.rs",
+                name: "fund_skips_a_replica_with_no_lease_and_says_so",
+            },
+            Place::Scenario {
+                file: "routers/x-router-s3/tests/scenarios.rs",
+                name: "fund_tops_up_an_escrow_stored_as_open_that_ran_dry_and_warns_that_a_withdraw_comes_first",
+            },
+            Place::Scenario {
+                file: "routers/x-router-s3/tests/scenarios.rs",
+                name: "fund_swaps_the_act_the_hosting_account_lacks_by_the_active_key_only",
+            },
+            Place::Scenario {
+                file: "routers/x-router-s3/tests/scenarios.rs",
+                name: "the_swap_plans_its_bound_and_signs_the_gas_of_its_simulation_up_to_it",
+            },
+            Place::Scenario {
+                file: "routers/x-router-s3/tests/scenarios.rs",
+                name: "the_create_plans_its_bound_signs_the_gas_of_its_simulation_up_to_it_and_the_digest_ignores_it",
+            },
+            Place::Scenario {
+                file: "routers/x-router-s3/tests/scenarios.rs",
+                name: "fund_refuses_a_replica_whose_escrow_the_providers_withdraw_overdrew_and_the_chain_closed",
+            },
+            Place::Scenario {
+                file: "routers/x-router-s3/tests/scenarios.rs",
+                name: "a_failed_batch_of_fund_sends_no_later_one_and_lists_what_it_did_not_send",
+            },
+            Place::Scenario {
+                file: "routers/x-router-s3/tests/scenarios.rs",
+                name: "a_batch_of_fund_whose_outcome_is_unknown_is_listed_apart_with_its_hash_and_not_as_not_funded",
+            },
+            Place::Scenario {
+                file: "routers/x-router-s3/tests/scenarios.rs",
+                name: "a_lease_the_chain_answers_at_the_price_zero_is_node_answer_unreadable_not_a_panic",
+            },
+            Place::Scenario {
+                file: "routers/x-router-s3/tests/scenarios.rs",
+                name: "fund_refuses_a_deposit_the_chain_cannot_take_in_an_int64",
+            },
+            Place::Scenario {
+                file: "routers/x-router-s3/tests/scenarios.rs",
+                name: "mb_refuses_a_prepay_the_chain_cannot_take_in_an_int64",
+            },
+            Place::Scenario {
+                file: "routers/x-router-s3/tests/scenarios.rs",
+                name: "the_plan_of_mb_says_the_swap_covers_the_deposit_only_when_it_plans_one",
+            },
+            Place::Scenario {
+                file: "routers/x-router-s3/tests/scenarios.rs",
+                name: "a_repeat_right_after_a_finished_mb_tops_up_nothing_and_sends_nothing",
+            },
+            Place::Scenario {
+                file: "routers/x-router-s3/tests/scenarios.rs",
+                name: "a_repeat_with_a_longer_prepay_tops_up_the_difference_against_the_stored_funds_exactly",
+            },
+            Place::Scenario {
+                file: "routers/x-router-s3/tests/scenarios.rs",
+                name: "a_repeat_tops_up_an_escrow_stored_as_open_that_ran_dry_and_warns",
+            },
+            Place::Scenario {
+                file: "routers/x-router-s3/tests/scenarios.rs",
+                name: "a_repeat_refuses_an_escrow_the_chain_stored_as_overdrawn_or_closed_and_points_to_replace",
+            },
+            Place::Scenario {
+                file: "routers/x-router-s3/tests/scenarios.rs",
+                name: "a_delegated_key_tops_up_through_the_hosting_grant_that_lists_the_deposit",
             },
         ],
     },

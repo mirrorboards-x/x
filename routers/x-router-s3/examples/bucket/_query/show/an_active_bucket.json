@@ -9,6 +9,34 @@
       "denom": "uakt"
     },
     "epoch": "1",
+    "escrows": [
+      {
+        "balance": {
+          "amount": "19989281",
+          "denom": "uact"
+        },
+        "dseq": "11",
+        "place": "primary",
+        "price_per_block": "9uact",
+        "provider": "aura16vspmhcncw8gqnm7kl9xxve6fezwkpc30g509m",
+        "runway_blocks": "2221031",
+        "runway_days": "154.2",
+        "state": "open"
+      },
+      {
+        "balance": {
+          "amount": "19990472",
+          "denom": "uact"
+        },
+        "dseq": "12",
+        "place": "backup-1",
+        "price_per_block": "8uact",
+        "provider": "aura1xaxs2wfap95472x0g7n6ssj00tj8nkh7y2tds3",
+        "runway_blocks": "2498809",
+        "runway_days": "173.5",
+        "state": "open"
+      }
+    ],
     "expiry": [],
     "grace_ends_at": null,
     "leader": {

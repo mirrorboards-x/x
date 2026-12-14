@@ -23,7 +23,7 @@
           "count": 1,
           "cpu_millicores": 10,
           "deposit": {
-            "amount": "500000",
+            "amount": "4320000",
             "denom": "uact"
           },
           "memory_bytes": "1048576",
@@ -78,7 +78,7 @@
     "funding": {
       "act_held": "20000000",
       "act_incoming": "0",
-      "act_needed": "9640000",
+      "act_needed": "17280000",
       "act_shortfall": "0",
       "pending_swaps": [],
       "swap": null
@@ -97,10 +97,11 @@
     "order_max_bids": 20,
     "plan": {
       "consent": "required",
-      "digest": "9aa1188a70001b52e0a60dbe787a8eb86a8e3dfa0e49da5ac3d54caeeba1c1bc",
+      "digest": "a62de40126d30dd5622cb35ace14c2a4c2f86f521054c2474fcebba62893d0b3",
       "steps": [
-        "create the bucket logs.acme of the identity acme with MsgCreateBucket through MsgHostingExec, the hosting account paying the bucket's deposit of 1000000 uakt, in AKT, the only denomination the module takes it in (ID-74, XS-59, C-3): custody owner, require_tee true, min_copies 1; the acting key `alice` (aura1dp3qa77cvdc6rzytlu96aftw7exzp0ekrzz07u) signs it through the call's signer, asking 150000 gas for a fee of 3750 uakt",
-        "create the deployments of the replicas with MsgCreateDeployment, one MsgHostingExec for all 2: the primary replica, sync at the provider aura16vspmhcncw8gqnm7kl9xxve6fezwkpc30g509m; the backup replica, sync at the provider aura1xaxs2wfap95472x0g7n6ssj00tj8nkh7y2tds3; each of the fixed group of XS-12, requiring capabilities/aura/xs3=true, with a volume of 10 GiB, a price of 10uact, a deposit of 500000 uact and a reclamation window of 7 days; the acting key `alice` (aura1dp3qa77cvdc6rzytlu96aftw7exzp0ekrzz07u) signs it through the call's signer, asking at most 430000 gas for a fee of at most 10750 uakt (the step's bound, the chain's measurement times 1.5: the command simulates it right before it signs, and signs the gas of that simulation times the network's adjustment, not more than the bound)",
+        "create the bucket logs.acme of the identity acme with MsgCreateBucket through MsgHostingExec, the hosting account paying the bucket's deposit of 1000000 uakt, in AKT, the only denomination the module takes it in (ID-74, XS-59, C-3): custody owner, require_tee true, min_copies 1; the acting key `alice` (aura1dp3qa77cvdc6rzytlu96aftw7exzp0ekrzz07u) signs it through the call's signer, asking at most 170000 gas (the step's bound, the chain's measurement times 1.5: the command simulates it right before it signs, and signs the gas of that simulation times the network's adjustment, not more than the bound) for a fee of at most 4250 uakt",
+        "create the deployments of the replicas with MsgCreateDeployment, one MsgHostingExec for all 2: the primary replica, sync at the provider aura16vspmhcncw8gqnm7kl9xxve6fezwkpc30g509m; the backup replica, sync at the provider aura1xaxs2wfap95472x0g7n6ssj00tj8nkh7y2tds3; each of the fixed group of XS-12, requiring capabilities/aura/xs3=true, with a volume of 10 GiB, a price of 10uact, a deposit of 4320000 uact and a reclamation window of 7 days; the acting key `alice` (aura1dp3qa77cvdc6rzytlu96aftw7exzp0ekrzz07u) signs it through the call's signer, asking at most 430000 gas for a fee of at most 10750 uakt (the step's bound, the chain's measurement times 1.5: the command simulates it right before it signs, and signs the gas of that simulation times the network's adjustment, not more than the bound)",
+        "the deposit of each deployment is its escrow's prepay for 30d (432000 blocks at 6 s a block), 4320000 uact: 4320000 uact, --max-price times those blocks, a ceiling, so that at a lower lease price the escrow lasts longer, and what is unspent comes back at MsgCloseDeployment; no swap is needed for it",
         "wait for the bids on them, at most 60 s: with a default backup the whole 60 s, since it takes the cheapest bid collected over the window, and otherwise until every named provider has a usable bid",
         "ONLY IF a named provider does not bid in that time, or the default backup finds no bid: close the deployment of that replica with MsgCloseDeployment, a MsgHostingExec for each, which closes its open bids and returns its deposit, before any lease; the acting key `alice` (aura1dp3qa77cvdc6rzytlu96aftw7exzp0ekrzz07u) signs it through the call's signer, each asking at most 2594000 gas for a fee of at most 64850 uakt (the step's bound, the chain's measurement times 1.5: the command simulates it right before it signs, and signs the gas of that simulation times the network's adjustment, not more than the bound; the key's fee check counts the dearer of a replica's close and lease)",
         "lease the bid of each replica that has one with MsgCreateLease, without a manifest (XS-13), a MsgHostingExec for each, since a lease closes the other open bids of its order, up to 20 (OrderMaxBids): the named provider's, or for the default backup the cheapest of a provider other than the primary's with capabilities/aura/xs3=true, a reclamation window of 7 days at least; the acting key `alice` (aura1dp3qa77cvdc6rzytlu96aftw7exzp0ekrzz07u) signs it through the call's signer, each asking at most 2521900 gas for a fee of at most 63048 uakt (the step's bound, the chain's measurement times 1.5: the command simulates it right before it signs, and signs the gas of that simulation times the network's adjustment, not more than the bound); if a step fails the answer says what is on the chain and why the steps stopped",
@@ -110,13 +111,30 @@
         "NOT YET, a later step: finish with the first rotation from the vault, which wraps the first epoch key for the recipients (XS-56)"
       ]
     },
+    "prepay": {
+      "blocks": "432000",
+      "ceiling": {
+        "amount": "4320000",
+        "denom": "uact"
+      },
+      "deposit": {
+        "amount": "4320000",
+        "denom": "uact"
+      },
+      "minimum": {
+        "amount": "500000",
+        "denom": "uact"
+      },
+      "period": "30d",
+      "raised_to_minimum": false
+    },
     "primary": {
       "chosen_by": "service_lease",
       "deployment": {
         "count": 1,
         "cpu_millicores": 10,
         "deposit": {
-          "amount": "500000",
+          "amount": "4320000",
           "denom": "uact"
         },
         "memory_bytes": "1048576",
@@ -141,15 +159,16 @@
       "text": "10 GiB"
     },
     "require_tee": true,
+    "top_ups": [],
     "transactions": [
       {
         "conditional": false,
         "fee": {
-          "amount": "3750",
+          "amount": "4250",
           "denom": "uakt"
         },
-        "gas": 150000,
-        "gas_assumed": false,
+        "gas": 170000,
+        "gas_assumed": true,
         "replica": null,
         "what": "create"
       },

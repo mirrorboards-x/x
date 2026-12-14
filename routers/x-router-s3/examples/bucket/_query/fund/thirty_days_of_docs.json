@@ -1,0 +1,80 @@
+{
+  "request": {
+    "bucket": "xs3://docs.acme",
+    "for": "30d"
+  },
+  "response": {
+    "address": "docs.acme",
+    "block_max_gas": null,
+    "blocks": "432000",
+    "bucket_id": "1",
+    "funding": {
+      "act_held": "20000000",
+      "act_incoming": "0",
+      "act_needed": "7344000",
+      "act_shortfall": "0",
+      "pending_swaps": [],
+      "swap": null
+    },
+    "hosting": {
+      "account": "aura1h7466yaq0a7jktaucsh4943wtxgs5ped2y5qv5p4y02lne9dun4su6ed4x",
+      "grant": "not_needed",
+      "lacking": [],
+      "signer": "aura1dp3qa77cvdc6rzytlu96aftw7exzp0ekrzz07u"
+    },
+    "identity": "acme",
+    "period": "30d",
+    "plan": {
+      "consent": "required",
+      "digest": "5309815b39adc79613d3748274ba665031b1788795c8daf121fd25429a64ad6a",
+      "steps": [
+        "deposit into the escrow of 2 replica(s) with MsgAccountDeposit from the hosting account aura1h7466yaq0a7jktaucsh4943wtxgs5ped2y5qv5p4y02lne9dun4su6ed4x's balance, one MsgHostingExec of the hosting account (ID-74), batch 1 of 1: primary (deployment 11, at 9uact a block) 3888000 uact; backup-1 (deployment 12, at 8uact a block) 3456000 uact; each deposit is the price of the replica's lease times the 432000 blocks of 30d at 6 s a block, so that the escrow lasts that long at that price; asking at most 220000 gas"
+      ]
+    },
+    "replicas": [
+      {
+        "deposit": {
+          "amount": "3888000",
+          "denom": "uact"
+        },
+        "dseq": "11",
+        "entries": 1,
+        "place": "primary",
+        "price_per_block": "9uact",
+        "provider": "aura16vspmhcncw8gqnm7kl9xxve6fezwkpc30g509m",
+        "ran_dry": false,
+        "state": "open"
+      },
+      {
+        "deposit": {
+          "amount": "3456000",
+          "denom": "uact"
+        },
+        "dseq": "12",
+        "entries": 1,
+        "place": "backup-1",
+        "price_per_block": "8uact",
+        "provider": "aura1xaxs2wfap95472x0g7n6ssj00tj8nkh7y2tds3",
+        "ran_dry": false,
+        "state": "open"
+      }
+    ],
+    "skipped": [],
+    "total": {
+      "amount": "7344000",
+      "denom": "uact"
+    },
+    "transactions": [
+      {
+        "fee": {
+          "amount": "5500",
+          "denom": "uakt"
+        },
+        "gas": 220000,
+        "gas_assumed": true,
+        "what": "deposit_escrows"
+      }
+    ],
+    "warnings": []
+  }
+}

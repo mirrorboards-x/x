@@ -71,9 +71,9 @@ use aura_chain_sdk::aura::market::v1::{
 };
 use aura_chain_sdk::aura::market::v1beta5::{
     Bid, MsgCloseBid, MsgCloseBidResponse, MsgCreateLease, MsgCreateLeaseResponse,
-    MsgLeaseStartReclaim, MsgLeaseStartReclaimResponse, Params as MarketParams, QueryBidResponse,
-    QueryBidsResponse, QueryLeaseResponse, QueryLeasesResponse,
-    QueryParamsResponse as MarketParamsResponse, bid,
+    MsgLeaseStartReclaim, MsgLeaseStartReclaimResponse, MsgWithdrawLease, MsgWithdrawLeaseResponse,
+    Params as MarketParams, QueryBidResponse, QueryBidsResponse, QueryLeaseResponse,
+    QueryLeasesResponse, QueryParamsResponse as MarketParamsResponse, bid,
 };
 use aura_chain_sdk::aura::provider::v1beta4::{Provider, QueryProviderResponse};
 use aura_chain_sdk::aura::xs3::v1::LeaseId as XsLeaseId;
@@ -89,7 +89,7 @@ use crate::chain_node::{
     Bank, GrpcCode, NodeError, NodeRefusal, RestoreState, SDK_INVALID_ADDRESS, SDK_INVALID_REQUEST,
     SubstituteNode, paginate, sdk_address,
 };
-use crate::escrow::{EscrowAccount, EscrowEntry, EscrowState};
+use crate::escrow::{EscrowAccount, EscrowEntry, EscrowState, PaymentClosed};
 use crate::hosting::mount_message;
 
 const DEPLOYMENT: &str = "deployment";
@@ -100,6 +100,9 @@ pub const ESCROW_ACCOUNT_CLOSED: NodeError =
     module_error(ESCROW, 2, "account closed", GrpcCode::FailedPrecondition);
 pub const ESCROW_ACCOUNT_NOT_FOUND: NodeError =
     module_error(ESCROW, 3, "account not found", GrpcCode::NotFound);
+/// `ErrPaymentClosed` of `x/escrow`.
+pub const ESCROW_PAYMENT_CLOSED: NodeError =
+    module_error(ESCROW, 7, "payment closed", GrpcCode::FailedPrecondition);
 pub const ESCROW_INVALID_ID: NodeError =
     module_error(ESCROW, 12, "invalid ID", GrpcCode::InvalidArgument);
 pub const ESCROW_INVALID_DEPOSIT: NodeError =
@@ -601,6 +604,14 @@ impl SubstituteMarket {
             node,
             None,
             &market.state,
+            |message: &MsgWithdrawLease| message.id.clone().unwrap_or_default().provider,
+            |message| check_owner(&message.id.clone().unwrap_or_default().owner),
+            withdraw_lease,
+        );
+        mount_message(
+            node,
+            None,
+            &market.state,
             |message: &MsgLeaseStartReclaim| message.id.clone().unwrap_or_default().provider,
             validate_start_reclaim,
             start_reclaim,
@@ -675,6 +686,47 @@ impl SubstituteMarket {
             },
         )
         .map(|_| ())
+    }
+
+    /// A provider's `MsgWithdrawLease` of its lease at the deployment `dseq` of `owner`, run by a
+    /// hook of the node's end of block, as [`SubstituteMarket::withdraw_bid`] is: the account
+    /// settles to this block and the provider is paid what the lease has drawn.
+    pub fn withdraw_lease(
+        &self,
+        bank: &Bank<'_>,
+        provider: &Address,
+        owner: &str,
+        dseq: u64,
+    ) -> Result<(), NodeRefusal> {
+        withdraw_lease(
+            &self.state,
+            provider,
+            bank,
+            MsgWithdrawLease {
+                id: Some(LeaseId {
+                    owner: owner.to_owned(),
+                    dseq,
+                    gseq: 1,
+                    oseq: 1,
+                    provider: provider.to_string(),
+                    bseq: 0,
+                }),
+            },
+        )
+        .map(|_| ())
+    }
+
+    /// Stores the state of the escrow of the deployment `dseq` of `owner` as it is, a state of
+    /// the store the chain's handlers never leave an active deployment in (an account stored as
+    /// overdrawn or closed), for the guards that read it.
+    pub fn script_escrow_state(&self, owner: &str, dseq: u64, state: EscrowState) {
+        let mut guard = self.state.borrow_mut();
+        let held = guard
+            .deployments
+            .iter_mut()
+            .find(|held| held.owner == owner && held.dseq == dseq)
+            .expect("a state is scripted for a deployment that exists");
+        held.account.state = state;
     }
 
     /// The escrow of the deployment `dseq` of `owner` runs out, run by a hook of the node's end of
@@ -1656,6 +1708,45 @@ fn close_bid(
     Ok(MsgCloseBidResponse {})
 }
 
+/// `msgServer.WithdrawLease`, the provider's: a lease that is not closed is paid what it has
+/// drawn (`PaymentWithdraw`: the account settles first); a lease whose account the settlement
+/// overdraws is closed as `insufficient_funds` with its deployment, and a withdraw of such a
+/// lease finds the payment of its account not open: `ErrPaymentClosed`, which the deployment's
+/// being closed does not hide.
+fn withdraw_lease(
+    state: &Rc<RefCell<State>>,
+    _signer: &Address,
+    bank: &Bank<'_>,
+    message: MsgWithdrawLease,
+) -> Result<MsgWithdrawLeaseResponse, NodeRefusal> {
+    let id = message.id.unwrap_or_default();
+    let overdrawn = {
+        let mut guard = state.borrow_mut();
+        let lease = guard
+            .leases
+            .iter()
+            .find(|held| held.id.as_ref() == Some(&id))
+            .ok_or_else(|| UNKNOWN_LEASE.wrap(""))?;
+        if lease.state == lease::State::Closed as i32 {
+            return Err(LEASE_NOT_ACTIVE.wrap(""));
+        }
+        let held = guard
+            .deployments
+            .iter_mut()
+            .find(|held| held.owner == id.owner && held.dseq == id.dseq)
+            .ok_or_else(|| DEPLOYMENT_NOT_FOUND.wrap(""))?;
+        held.account
+            .withdraw_payment(bank.height(), bank)
+            .map_err(|PaymentClosed| ESCROW_PAYMENT_CLOSED.wrap(""))?;
+        held.account.state == EscrowState::Overdrawn
+    };
+    if overdrawn {
+        close_for_funds(state, bank, &id.owner, id.dseq, false)?;
+    }
+
+    Ok(MsgWithdrawLeaseResponse {})
+}
+
 /// `msgServer.LeaseStartReclaim`, the provider's: the lease of its bid, active and with a window,
 /// becomes `reclaiming`, and its deadline is the block's time and the window.
 fn start_reclaim(
@@ -1714,6 +1805,19 @@ fn run_out(
     owner: &str,
     dseq: u64,
 ) -> Result<(), NodeRefusal> {
+    close_for_funds(state, bank, owner, dseq, true)
+}
+
+/// The lease of the deployment closes as `insufficient_funds`, and its bids, order, group and
+/// deployment with it (`OnEscrowAccountClosed`, `OnEscrowPaymentClosed`); `spend_all` when the
+/// escrow ran out by a hook and no settlement drew it.
+fn close_for_funds(
+    state: &Rc<RefCell<State>>,
+    bank: &Bank<'_>,
+    owner: &str,
+    dseq: u64,
+    spend_all: bool,
+) -> Result<(), NodeRefusal> {
     let hooks = state.borrow().lease_hooks.clone();
     let mut state = state.borrow_mut();
     let State {
@@ -1765,7 +1869,9 @@ fn run_out(
             each.state = bid::State::Closed as i32;
         }
     }
-    held.account.spend_all(bank);
+    if spend_all {
+        held.account.spend_all(bank);
+    }
     held.open = false;
     held.order = OrderState::Closed;
     held.group_state = group::State::InsufficientFunds;

@@ -15,7 +15,7 @@ replicas:
   307457  open   aura1xaxs2wfap95472x0g7n6ssj00tj8nkh7y2tds3  voting         false
 
 replica_transactions:
-  - hash: 7923F34614E65829337602AD706040DDED10A7A09238B8DE3734918A44BBE5EB
+  - hash: A64A27DE994D428E0F323FB66230E7E92BD66B33E3C12AB334B086565AED8DDA
     height: 1202
     gas_wanted: 150000
     gas_used: 100000

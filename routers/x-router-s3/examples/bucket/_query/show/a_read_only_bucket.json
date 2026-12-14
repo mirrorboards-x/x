@@ -9,6 +9,7 @@
       "denom": "uakt"
     },
     "epoch": "1",
+    "escrows": [],
     "expiry": [],
     "grace_ends_at": "2027-01-07T12:00:00.000000000Z",
     "leader": null,

@@ -75,6 +75,10 @@ struct Payment {
     balance: u128,
 }
 
+/// `ErrPaymentClosed`: the payment of the account is not open.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct PaymentClosed;
+
 /// The state of an account as the chain's `etypes.State` names it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum EscrowState {
@@ -253,10 +257,31 @@ impl EscrowAccount {
     pub fn close_payment(&mut self, height: u64, bank: &Bank<'_>) {
         self.settle(height);
         self.withdraw(bank);
-        self.payment = None;
+        // A payment the settlement overdrew stays overdrawn (`PaymentClose` closes only an open
+        // one), so that a later deposit into the account pays the provider what it is owed.
+        if self.state == EscrowState::Overdrawn {
+            self.refund(bank);
+        } else {
+            self.payment = None;
+        }
+    }
+
+    /// `PaymentWithdraw` (a provider's `MsgWithdrawLease`): the account settles to this block and
+    /// the provider is paid what the payment holds; a settlement that overdraws the account pays
+    /// what it could and the entries go back (`saveAccount` of an overdrawn account). A payment
+    /// that is not open, which an account stored as overdrawn or closed has, is
+    /// [`PaymentClosed`] (`ErrPaymentClosed`).
+    pub fn withdraw_payment(&mut self, height: u64, bank: &Bank<'_>) -> Result<(), PaymentClosed> {
+        if self.state != EscrowState::Open || self.payment.is_none() {
+            return Err(PaymentClosed);
+        }
+        self.settle(height);
+        self.withdraw(bank);
         if self.state == EscrowState::Overdrawn {
             self.refund(bank);
         }
+
+        Ok(())
     }
 
     /// `AccountClose`: settle, pay the provider, pay every entry back and close the account.

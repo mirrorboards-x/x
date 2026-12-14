@@ -79,6 +79,7 @@ pub mod hosting;
 pub mod key_check;
 pub mod managed;
 pub mod manager;
+pub mod period;
 pub mod placement;
 pub mod ports;
 pub mod price;
@@ -88,6 +89,7 @@ pub mod replica;
 pub mod settings;
 pub mod steps;
 pub mod swap;
+pub mod swapping;
 
 korea_core::neutral_router! {
     router: XS3Router,

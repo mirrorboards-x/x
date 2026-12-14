@@ -2900,3 +2900,393 @@ async fn a_grant_entry_of_a_granter_merges_per_granter_and_comes_back_to_that_gr
     close_deployment(&world, &signer, 5).await;
     assert_eq!(balance_of(&world, &granter, "uact") - before, 42);
 }
+
+// Step 14b-3: a provider's withdraw of its lease (`MsgWithdrawLease`), which settles the escrow.
+
+/// Runs a withdraw of the lease at the deployment `dseq` by `provider-b` at the end of the next
+/// block.
+fn withdraw_at_next_block(world: &ExampleWorld, dseq: u64) {
+    let market = world.market.clone();
+    let provider = address_of("provider-b");
+    let of = hosting_account(1).to_string();
+    let done = std::cell::Cell::new(false);
+    world.node.on_end_block(move |_height, bank| {
+        if !done.replace(true) {
+            market.withdraw_lease(bank, &provider, &of, dseq).unwrap();
+        }
+    });
+    next_blocks(world, 1);
+}
+
+#[scenario]
+async fn a_withdraw_pays_the_provider_what_the_lease_has_drawn_and_settles_the_account() {
+    let (world, signer) = funded();
+    let provider = address_of("provider-b");
+    let before = balance_of(&world, &provider, "uact");
+    leased(&world, &signer, 5, MIN_DEPOSIT).await;
+    let settled_before = escrow_shown(&world, &signer, 5).await.unwrap().settled_at;
+    next_blocks(&world, 10);
+
+    withdraw_at_next_block(&world, 5);
+
+    let account = escrow_shown(&world, &signer, 5).await.unwrap();
+    let blocks = u128::try_from(account.settled_at - settled_before).unwrap();
+    assert!(
+        blocks >= 11,
+        "the withdraw settled to its own block: {blocks}"
+    );
+    assert_eq!(balance_of(&world, &provider, "uact") - before, 8 * blocks);
+    assert_eq!(
+        account.state,
+        aura_chain_sdk::aura::escrow::types::v1::State::Open as i32
+    );
+    let funds: u128 = account.funds[0].amount.parse().unwrap();
+    assert_eq!(
+        funds,
+        (MIN_DEPOSIT - 8 * blocks) * 1_000_000_000_000_000_000
+    );
+}
+
+#[scenario]
+async fn a_withdraw_of_an_escrow_the_lease_drained_overdraws_it_and_closes_the_deployment() {
+    let (world, signer) = funded();
+    world.market.set_min_deposit(100);
+    let provider = address_of("provider-b");
+    let before = balance_of(&world, &provider, "uact");
+    leased(&world, &signer, 5, 100).await;
+    // 8 `uact` a block draw 100 in 13 blocks, and nothing settled the account.
+    next_blocks(&world, 20);
+    let hosting = balance_of(&world, &hosting_account(1), "uact");
+
+    withdraw_at_next_block(&world, 5);
+
+    assert_eq!(
+        balance_of(&world, &provider, "uact") - before,
+        100,
+        "all it held"
+    );
+    assert_eq!(
+        balance_of(&world, &hosting_account(1), "uact"),
+        hosting,
+        "nothing back"
+    );
+    let account = escrow_shown(&world, &signer, 5).await.unwrap();
+    assert_eq!(
+        account.state,
+        aura_chain_sdk::aura::escrow::types::v1::State::Overdrawn as i32
+    );
+    let deployment = world
+        .market
+        .deployments()
+        .into_iter()
+        .find(|d| d.dseq == 5)
+        .unwrap();
+    assert!(
+        !deployment.open,
+        "the chain closes the deployment of an overdrawn account"
+    );
+    let lease = lease_state_of(&world, &signer, 5).await;
+    assert_eq!(lease, lease::State::InsufficientFunds as i32);
+}
+
+#[scenario]
+async fn a_deposit_before_the_withdraw_saves_an_escrow_stored_as_open_that_ran_dry() {
+    let (world, signer) = funded();
+    world.market.set_min_deposit(100);
+    leased(&world, &signer, 5, 100).await;
+    next_blocks(&world, 20);
+    // An account stored as open takes the entry and settles nothing.
+    hosted(
+        &world,
+        &signer,
+        "alice",
+        1,
+        vec![any_of(&deposit_into(5, 1_000))],
+    )
+    .await
+    .unwrap();
+
+    withdraw_at_next_block(&world, 5);
+
+    let account = escrow_shown(&world, &signer, 5).await.unwrap();
+    assert_eq!(
+        account.state,
+        aura_chain_sdk::aura::escrow::types::v1::State::Open as i32
+    );
+    assert!(
+        world
+            .market
+            .deployments()
+            .into_iter()
+            .find(|d| d.dseq == 5)
+            .unwrap()
+            .open
+    );
+}
+
+#[scenario]
+async fn a_withdraw_of_a_lease_that_is_not_there_or_is_closed_is_refused() {
+    let (world, signer) = funded();
+    leased(&world, &signer, 5, MIN_DEPOSIT).await;
+    let hosting = hosting_account(1).to_string();
+    let market = world.market.clone();
+    let provider = address_of("provider-b");
+    let result = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+    let seen = result.clone();
+    world.node.on_end_block(move |_height, bank| {
+        let codes = |refused: Result<(), x_ports_substitute::chain_node::NodeRefusal>| {
+            refused.err().map(|error| format!("{error:?}"))
+        };
+        seen.borrow_mut()
+            .push(codes(market.withdraw_lease(bank, &provider, &hosting, 99)));
+    });
+    next_blocks(&world, 1);
+    let refused = result.borrow()[0].clone().unwrap();
+    assert!(refused.contains("unknown lease"), "{refused}");
+
+    hosted(
+        &world,
+        &signer,
+        "alice",
+        1,
+        vec![any_of(&MsgCloseDeployment {
+            id: creation(5, 0).id,
+        })],
+    )
+    .await
+    .unwrap();
+    let market = world.market.clone();
+    let provider = address_of("provider-b");
+    let hosting = hosting_account(1).to_string();
+    let seen = result.clone();
+    world.node.on_end_block(move |_height, bank| {
+        seen.borrow_mut().push(
+            market
+                .withdraw_lease(bank, &provider, &hosting, 5)
+                .err()
+                .map(|e| format!("{e:?}")),
+        );
+    });
+    next_blocks(&world, 1);
+    let closed = result.borrow().last().cloned().flatten().unwrap();
+    assert!(closed.contains("not active"), "{closed}");
+}
+
+async fn lease_state_of(
+    world: &ExampleWorld,
+    signer: &std::rc::Rc<x_ports_substitute::SubstituteSigner>,
+    dseq: u64,
+) -> i32 {
+    ask(
+        world,
+        signer,
+        LEASES,
+        QueryLeasesRequest {
+            filters: Some(LeaseFilters {
+                owner: hosting_account(1).to_string(),
+                dseq,
+                ..Default::default()
+            }),
+            pagination: None,
+        },
+    )
+    .await
+    .unwrap()
+    .leases[0]
+        .lease
+        .clone()
+        .unwrap()
+        .state
+}
+
+// Fix round of step 14b-3: what a withdraw leaves, and what a provider's close of an overdrawing
+// escrow leaves for a later deposit.
+
+/// Runs a withdraw of the lease at the deployment `dseq` by `provider-b` at the end of the next
+/// block and gives the refusal it met, `None` when it went through.
+fn withdraw_result_at_next_block(world: &ExampleWorld, dseq: u64) -> Option<String> {
+    let market = world.market.clone();
+    let provider = address_of("provider-b");
+    let of = hosting_account(1).to_string();
+    let result = std::rc::Rc::new(std::cell::RefCell::new(None));
+    let seen = result.clone();
+    let done = std::cell::Cell::new(false);
+    world.node.on_end_block(move |_height, bank| {
+        if !done.replace(true) {
+            *seen.borrow_mut() = market
+                .withdraw_lease(bank, &provider, &of, dseq)
+                .err()
+                .map(|error| format!("{error:?}"));
+        }
+    });
+    next_blocks(world, 1);
+
+    result.borrow().clone()
+}
+
+#[scenario]
+async fn a_withdraw_of_a_lease_the_chain_closed_for_funds_is_a_payment_closed_not_a_missing_deployment()
+ {
+    let (world, signer) = funded();
+    world.market.set_min_deposit(100);
+    leased(&world, &signer, 5, 100).await;
+    next_blocks(&world, 20);
+    withdraw_at_next_block(&world, 5);
+    assert_eq!(
+        lease_state_of(&world, &signer, 5).await,
+        lease::State::InsufficientFunds as i32
+    );
+
+    // The lease is not closed but the account is overdrawn, so its payment is not open:
+    // `ErrPaymentClosed` of `x/escrow`, as `PaymentWithdraw` answers.
+    let refused = withdraw_result_at_next_block(&world, 5).expect("the withdraw is refused");
+
+    assert!(refused.contains("payment closed"), "{refused}");
+}
+
+#[scenario]
+async fn a_withdraw_that_overdraws_gives_back_every_entry_to_its_depositor() {
+    let (world, signer) = funded();
+    world.market.set_min_deposit(100);
+    leased(&world, &signer, 5, 100).await;
+    let held = world.market.deployments();
+    // An entry of the owner in `uakt` and a grant's of bob in `uakt` pay no lease, and come back
+    // when the settlement overdraws the account.
+    for (owner, source, amount) in [
+        (hosting_account(1).to_string(), Source::Balance, 7),
+        (address_of("bob").to_string(), Source::Grant, 5),
+    ] {
+        world.market.deposit_entry(
+            &held[0].owner,
+            held[0].dseq,
+            x_ports_substitute::escrow::EscrowEntry::of(&owner, source, "uakt", amount, 9),
+        );
+    }
+    let owner_before = balance_of(&world, &hosting_account(1), "uakt");
+    let bob_before = balance_of(&world, &address_of("bob"), "uakt");
+    next_blocks(&world, 20);
+
+    withdraw_at_next_block(&world, 5);
+
+    assert_eq!(
+        balance_of(&world, &hosting_account(1), "uakt") - owner_before,
+        7
+    );
+    assert_eq!(
+        balance_of(&world, &address_of("bob"), "uakt") - bob_before,
+        5
+    );
+    assert_eq!(entries_of(&world, &signer, 5).await, vec![]);
+}
+
+#[scenario]
+async fn a_deposit_after_the_providers_close_of_an_escrow_its_settlement_overdrew_pays_the_provider_the_debt()
+ {
+    use aura_chain_sdk::aura::market::v1::LeaseClosedReason;
+    use aura_chain_sdk::aura::market::v1beta5::{MsgCloseBid, MsgLeaseStartReclaim};
+    use x_ports::chain::TxMessage;
+
+    let (world, _) = funded();
+    let signer = std::rc::Rc::new(x_ports_substitute::SubstituteSigner::with_keys(&[
+        "alice",
+        "provider-b",
+    ]));
+    world.market.set_min_deposit(100);
+    let provider = x_ports_substitute::signer::substitute_public_key("provider-b").address();
+    world.node.set_account(
+        &provider,
+        x_ports_substitute::chain_node::NodeAccount::base(
+            60,
+            0,
+            vec![("uact".to_owned(), 1_000), ("uakt".to_owned(), 10_000_000)],
+        ),
+    );
+    leased(&world, &signer, 5, 100).await;
+    let started = escrow_shown(&world, &signer, 5).await.unwrap().settled_at;
+    // The lease draws 8 `uact` a block: the 100 are gone in 13 blocks, and nothing settles them.
+    next_blocks(&world, 20);
+    let owner = hosting_account(1).to_string();
+    let send = |message: TxMessage| common::send(&world, &signer, "provider-b", vec![message]);
+    send(TxMessage::of(&MsgLeaseStartReclaim {
+        id: Some(LeaseId {
+            owner: owner.clone(),
+            dseq: 5,
+            gseq: 1,
+            oseq: 1,
+            provider: address("provider-b"),
+            bseq: 0,
+        }),
+        reason: LeaseClosedReason::Unspecified as i32,
+    }))
+    .await
+    .unwrap();
+    let deadline = ask(
+        &world,
+        &signer,
+        LEASES,
+        QueryLeasesRequest {
+            filters: Some(LeaseFilters {
+                owner: owner.clone(),
+                dseq: 5,
+                state: "reclaiming".to_owned(),
+                ..Default::default()
+            }),
+            pagination: None,
+        },
+    )
+    .await
+    .unwrap()
+    .leases[0]
+        .lease
+        .clone()
+        .unwrap()
+        .reclamation
+        .unwrap()
+        .deadline;
+    world.node.commit_block_at(x_ports::clock::UnixTime {
+        seconds: deadline - 1,
+        nanoseconds: 0,
+    });
+    let before = balance_of(&world, &provider, "uact");
+    send(TxMessage::of(&MsgCloseBid {
+        id: Some(bid_of(5, "provider-b")),
+        reason: LeaseClosedReason::Unspecified as i32,
+    }))
+    .await
+    .unwrap();
+
+    // The close settled to its block: the provider got the 100 the escrow held, and the account
+    // is overdrawn by the rest of what the lease drew.
+    let account = escrow_shown(&world, &signer, 5).await.unwrap();
+    assert_eq!(
+        account.state,
+        aura_chain_sdk::aura::escrow::types::v1::State::Overdrawn as i32
+    );
+    assert_eq!(balance_of(&world, &provider, "uact") - before, 100);
+    let debt = 8 * u128::try_from(account.settled_at - started).unwrap() - 100;
+    assert!(debt > 0);
+    assert_eq!(
+        account.funds[0].amount,
+        format!("-{}", debt * 1_000_000_000_000_000_000)
+    );
+    let hosting = balance_of(&world, &hosting_account(1), "uact");
+
+    // The owner pays more than the debt: the provider is paid the debt exactly, and the rest goes
+    // back to the owner.
+    let paid = debt + 1_000;
+    hosted(
+        &world,
+        &signer,
+        "alice",
+        1,
+        vec![any_of(&deposit_into(5, paid))],
+    )
+    .await
+    .unwrap();
+
+    assert_eq!(balance_of(&world, &provider, "uact") - before, 100 + debt);
+    assert_eq!(
+        hosting - balance_of(&world, &hosting_account(1), "uact"),
+        debt
+    );
+}

@@ -31,7 +31,7 @@
         },
         "gas_used": 100000,
         "gas_wanted": 150000,
-        "hash": "7923F34614E65829337602AD706040DDED10A7A09238B8DE3734918A44BBE5EB",
+        "hash": "A64A27DE994D428E0F323FB66230E7E92BD66B33E3C12AB334B086565AED8DDA",
         "height": 1202
       },
       {
@@ -92,6 +92,7 @@
       }
     ],
     "swap": null,
+    "topped_up": [],
     "transaction": {
       "fee": {
         "amount": "3750",

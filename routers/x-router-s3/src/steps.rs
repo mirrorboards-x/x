@@ -144,8 +144,12 @@ pub(crate) enum StepFailure {
     Refused(Failure),
     /// The transaction was sent and its outcome is unknown. With `included` a block took it with
     /// code 0, so its messages ran and only the node's answer for it could not be read; without,
-    /// nothing proves a block took it, and it may still be in one.
-    Unknown { failure: Failure, included: bool },
+    /// nothing proves a block took it, and it may still be in one. `hash` is the transaction's.
+    Unknown {
+        failure: Failure,
+        included: bool,
+        hash: String,
+    },
 }
 
 /// Sends the steps of a command: each simulated first, so gas above what the plan assumed means
@@ -175,8 +179,11 @@ impl Sender<'_> {
             .submit(self.signers, vec![transaction], &to_sign)
             .await
             .map_err(|error| match error {
-                ChainError::OutcomeUnknown { included, .. } => StepFailure::Unknown {
+                ChainError::OutcomeUnknown {
+                    included, ref hash, ..
+                } => StepFailure::Unknown {
                     included,
+                    hash: hash.clone(),
                     failure: crate::routes::_command::mb::unknown_with_its_hash(error),
                 },
                 error => StepFailure::Refused(Failure::from(error)),

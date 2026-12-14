@@ -1,0 +1,43 @@
+{
+  "request": {
+    "bucket": "xs3://docs.acme",
+    "for": "30d"
+  },
+  "response": {
+    "address": "docs.acme",
+    "failure": null,
+    "funded": [
+      {
+        "amount": {
+          "amount": "3888000",
+          "denom": "uact"
+        },
+        "dseq": "11",
+        "place": "primary"
+      },
+      {
+        "amount": {
+          "amount": "3456000",
+          "denom": "uact"
+        },
+        "dseq": "12",
+        "place": "backup-1"
+      }
+    ],
+    "not_funded": [],
+    "outcome_unknown": [],
+    "swap": null,
+    "transactions": [
+      {
+        "fee": {
+          "amount": "3750",
+          "denom": "uakt"
+        },
+        "gas_used": 100000,
+        "gas_wanted": 150000,
+        "hash": "50933935EA3725C1BD3551814155426A15D329EA5C82F9CAE188885710C3C236",
+        "height": 1201
+      }
+    ]
+  }
+}

@@ -16,7 +16,7 @@ use x_ports::clock::UnixTime;
 use crate::bucket::{BucketState, Lease, ReplicaState, coin_of, identity_of, retained_until};
 use crate::closing;
 use crate::escrow::Entries;
-use crate::gas::{MAX_HOSTING_MESSAGES, ManagerStep, Path};
+use crate::gas::{MAX_HOSTING_MESSAGES, ManagerStep, Path, batches};
 use crate::hosting::{GrantState, Hosting};
 use crate::managed;
 use crate::manager::Manager;
@@ -423,28 +423,13 @@ pub(crate) async fn planned(
     let block_limit = chain.block_max_gas().await?;
     let path = hosting.path();
     let mut closing_steps = Vec::new();
-    let mut batch: Vec<(TxMessage, Entries)> = Vec::new();
-    let mut pending = closes.iter().peekable();
-    while let Some(each) = pending.next() {
-        batch.push(each.clone());
-        let fits_next = pending.peek().is_some_and(|next| {
-            let mut with = batch
-                .iter()
-                .map(|(_, entries)| *entries)
-                .collect::<Vec<_>>();
-            with.push(next.1);
-            // A step asks for its bound (G2), so the bound is what the block must take.
-            let wanted = ManagerStep::CloseDeployments.expected_gas_over(path, &with);
-
-            batch.len() < MAX_HOSTING_MESSAGES && block_limit.is_none_or(|limit| wanted <= limit)
-        });
-        if !fits_next {
-            let entries: Vec<Entries> = batch.iter().map(|(_, entries)| *entries).collect();
-            let bound = ManagerStep::CloseDeployments.expected_gas_over(path, &entries);
-            let messages: Vec<TxMessage> = batch.drain(..).map(|(message, _)| message).collect();
-
-            closing_steps.push((bound, chain.estimate_of_gas_wanted(bound)?, messages));
-        }
+    for (bound, messages) in batches(
+        ManagerStep::CloseDeployments,
+        path,
+        closes.clone(),
+        block_limit,
+    ) {
+        closing_steps.push((bound, chain.estimate_of_gas_wanted(bound)?, messages));
     }
     let mut costed: Vec<(ManagerStep, &Estimate)> = Vec::new();
     if let Some((_, estimate)) = &delete_step {

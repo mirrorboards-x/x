@@ -1,6 +1,5 @@
 use std::collections::BTreeMap;
 
-use aura_chain_sdk::aura::bme::v1::{MsgMintAct, MsgMintActResponse};
 use aura_chain_sdk::aura::deployment::v1::DeploymentId;
 use aura_chain_sdk::aura::deployment::v1beta4::MsgCloseDeployment;
 use aura_chain_sdk::aura::identity::v1::Identity;
@@ -15,26 +14,22 @@ use serde::{Deserialize, Serialize};
 use utoipa::ToSchema;
 use x_core::plan::refuse_a_changed_plan;
 use x_core::{Address, CallContext, Coin, DecimalString, Failure, KeyLabel, Transaction};
-use x_ports::chain::bank::spendable_balance;
-use x_ports::chain::bme::{PendingSwap, Settlement};
 use x_ports::chain::deployment::DEPLOYMENT_EXISTS;
 use x_ports::chain::failures::NODE_ANSWER_UNREADABLE;
 use x_ports::chain::provider::{attributes, is_xs3};
 use x_ports::chain::xs3::{BUCKET_NAME_TAKEN, BucketRecord, ERRORS, bucket};
 use x_ports::chain::{ChainError, ChainRead, Estimate, Submitted, TxMessage};
 
-use crate::bucket::{Bucket, BucketState, Custody, ReplicaState, coin_of, identity_of};
+use crate::bucket::{Bucket, BucketState, Custody, ReplicaState, identity_of};
 use crate::continuation::{Held, ToDo};
-use crate::gas::Step;
+use crate::gas::{ManagerStep, Step};
 use crate::hosting::GrantState;
 use crate::ports::S3Ports;
 use crate::price::MaxPrice;
 use crate::replica::{Wanted, candidates, creation, declaration, dseq, lease_of};
-use crate::routes::_query::mb::{
-    Planned, ReplicaEstimates, Response as Plan, akt_coin, planned, quote,
-};
-use crate::steps::{Unsigned, estimate_to_sign};
-use crate::swap::ACT;
+use crate::routes::_query::mb::{Planned, ReplicaEstimates, Response as Plan, TopUpBatch, planned};
+use crate::steps::{Sender, StepFailure as SentFailure, Unsigned, estimate_to_sign};
+use crate::swapping::{Failed, Stop, SwapDone, Swapping, wait_for_pending_swaps};
 
 /// `--require-tee true|false`: written out in the request, true when it is absent, and always
 /// sent to the chain (XS-30, XS-39).
@@ -87,6 +82,11 @@ pub struct Request {
     /// The explicit choice of a bucket with only the primary, with a warning (XS-75).
     #[serde(default)]
     pub no_backups: bool,
+    /// How long the escrow of each replica's deployment is paid for in advance (the owner's
+    /// decision E1): whole days or hours, `30d` or `12h`; 30 days without it. The deposit is
+    /// `--max-price` times the blocks of the period, at least the chain's minimum. There is no
+    /// longest period: the plan shows the amount and asks for consent.
+    pub prepay: Option<String>,
     /// The digest of the plan the person saw; the host fills it.
     pub plan_digest: Option<PlanDigest>,
 }
@@ -105,6 +105,12 @@ pub enum Error {
     /// `--max-price` is no price in `uact` the chain takes, or is zero: no bid of zero is taken.
     #[refusal(bad_request, code = "max_price_invalid", message = "{reason}")]
     MaxPriceInvalid { reason: String },
+
+    /// A period flag is no whole number of days or hours, or its amount does not fit: `--prepay`
+    /// of `mb` and `--for` of `bucket fund` are refused with this one code, and the message names
+    /// the flag.
+    #[refusal(bad_request, code = "period_invalid", message = "{flag}: {reason}")]
+    PeriodInvalid { flag: String, reason: String },
 
     /// The bucket would have more replicas than XS-9's `MaxActiveReplicas`.
     #[refusal(
@@ -266,6 +272,21 @@ pub enum Error {
         state: String,
     },
 
+    /// The escrow of a replica's deployment is stored by the chain as overdrawn or closed: a
+    /// deposit into an overdrawn one pays its debt and closes it (`AccountDeposit`, `x/escrow`),
+    /// and a closed one takes none, so the repeat cannot top it up.
+    #[refusal(
+        conflict,
+        code = "replica_escrow_unusable",
+        message = "the escrow of the deployment {dseq} of the place {place} of the bucket {address} is stored by the chain as {state}: a deposit would pay its debt and close it, or be refused, and cannot save it; replace the replica with `x s3 bucket replace`; nothing was signed"
+    )]
+    ReplicaEscrowUnusable {
+        address: String,
+        place: String,
+        dseq: String,
+        state: String,
+    },
+
     /// A grant the command needs ends before the command's longest run: the chain would refuse a
     /// step the command signs after it (lead G1).
     #[refusal(
@@ -329,6 +350,15 @@ pub enum Error {
         key: String,
         reason: String,
     },
+
+    /// The simulation of the swap uses more gas than its bound, the chain's limit of
+    /// `MsgHostingExec{MsgMintACT}`: the key signs nothing (G2).
+    #[refusal(
+        conflict,
+        code = "swap_gas_over_expected",
+        message = "the swap of AKT for ACT would use {gas} gas, more than the {expected} the plan assumed, so the key signed nothing; a new plan shows the gas now"
+    )]
+    SwapGasOverExpected { gas: u64, expected: u64 },
 
     /// The oracle's price of AKT cannot be used (the feed is not healthy, or no swap of AKT gives
     /// the ACT the account lacks), so the swap cannot be sized.
@@ -591,6 +621,15 @@ impl MadeFailure {
     }
 }
 
+/// What a deposit of a repeat put into the escrow of a replica.
+#[derive(Debug, Clone, Serialize, ToSchema)]
+#[schema(as = S3MbToppedUp)]
+pub struct ToppedUp {
+    pub place: String,
+    pub dseq: DecimalString,
+    pub amount: Coin,
+}
+
 /// The bucket the command made. It is the bucket as the chain holds it after the transaction;
 /// when the chain's record could not be read back it is what `x` sent, with the identifier of the
 /// create's result, which carries no ref (`MsgCreateBucketResponse` has only the identifier), and
@@ -649,16 +688,6 @@ impl MadeBucket {
     }
 }
 
-/// What the swap of AKT for ACT came to.
-#[derive(Debug, Serialize, ToSchema)]
-#[schema(as = S3MbSwapDone)]
-pub struct SwapDone {
-    /// What was burned, e.g. `20050125 uakt`: the least that gave the shortfall at the price of
-    /// the moment.
-    pub amount: Coin,
-    pub transaction: Transaction,
-}
-
 /// The bucket the chain made.
 #[derive(Debug, Serialize, ToSchema)]
 #[schema(as = S3MbResponse)]
@@ -678,6 +707,9 @@ pub struct Response {
     /// block took it but what the node answered for it cannot be read, or when its numbers cannot be
     /// shown; `failure` then says which.
     pub transaction: Option<Transaction>,
+    /// The deposits a repeat made into the escrows of the replicas it holds, in order: the target
+    /// of `--prepay` less the funds each stored (decision E1); empty when none was needed.
+    pub topped_up: Vec<ToppedUp>,
     /// The replicas' deployments that are on the chain, the primary first, each with its state,
     /// the provider of its lease, the state of its replica and whether it is the bucket's primary.
     pub replicas: Vec<MadeReplica>,
@@ -700,6 +732,28 @@ pub struct Response {
     /// Set while the replicas are not all declared and voting and the primary is not set;
     /// `null` when the command finished.
     pub unfinished: Option<Unfinished>,
+}
+
+/// The refusal a swap that did not go through is.
+pub(crate) fn swap_refusal(failed: Failed) -> Refused<Error> {
+    match failed {
+        Failed::PriceMoved { burn, ceiling } => Error::SwapPriceMoved {
+            burn: burn.to_string(),
+            ceiling: ceiling.to_string(),
+        }
+        .into(),
+        Failed::Cancelled { amount, reason } => Error::SwapCancelled { amount, reason }.into(),
+        Failed::FellShort { held, needed } => Error::SwapFellShort {
+            held: held.to_string(),
+            needed: needed.to_string(),
+        }
+        .into(),
+        Failed::GasOverExpected { gas, expected } => {
+            Error::SwapGasOverExpected { gas, expected }.into()
+        }
+        Failed::Unavailable { reason } => Error::SwapPriceUnavailable { reason }.into(),
+        Failed::Other(failure) => failure.into(),
+    }
 }
 
 /// The chain's refusal of the transaction that creates the bucket, as the router's own codes: a
@@ -771,12 +825,12 @@ pub async fn handler(
         plan,
         message,
         swap,
-        swap_estimate,
-        create_assumed,
+        create_simulated,
         quota_bytes,
         max_price,
         replica_deposit,
         replica_estimates,
+        top_up_batches,
         held,
         to_do,
         pending,
@@ -801,35 +855,45 @@ pub async fn handler(
     // The swaps an earlier call left pending are waited for first: the ACT they give is counted
     // by the plan, so no swap is made again for it.
     if !pending.is_empty() {
-        match wait_for_pending_swaps(&reading, &plan, &pending, swap.is_some()).await {
+        match wait_for_pending_swaps(
+            &reading,
+            &plan.funding,
+            &plan.hosting,
+            &pending,
+            swap.is_some(),
+        )
+        .await
+        {
             Ok(()) => {}
             Err(stop) if stop.after_broadcast && held.bucket.is_some() => {
-                stopped = Some(*stop.refused);
+                stopped = Some(swap_refusal(stop.failed));
             }
-            Err(stop) => return Err(*stop.refused),
+            Err(stop) => return Err(swap_refusal(stop.failed)),
         }
     }
-    if let (Some(_), Some(swap_estimate), Some(swap_plan), None) =
-        (&swap, &swap_estimate, &plan.funding.swap, &stopped)
-    {
+    if let (Some(swap), Some(swap_plan), None) = (&swap, &plan.funding.swap, &stopped) {
         let attempt = Swapping {
             ports,
             reading: &reading,
-            plan: &plan,
+            funding: &plan.funding,
+            hosting: &plan.hosting,
             signers: &signers,
-            swap: swap.clone().unwrap_or_default(),
-            estimate: swap_estimate,
+            swap: swap.clone(),
             ceiling: &swap_plan.burn_ceiling,
         }
         .run()
         .await;
         match attempt {
             Ok(done) => swapped = Some(done),
-            Err(stop) if stop.after_broadcast && held.bucket.is_some() => {
-                swapped = stop.settled.map(|settled| *settled);
-                stopped = Some(*stop.refused);
+            Err(Stop {
+                failed,
+                after_broadcast: true,
+                settled,
+            }) if held.bucket.is_some() => {
+                swapped = settled.map(|settled| *settled);
+                stopped = Some(swap_refusal(failed));
             }
-            Err(stop) => return Err(*stop.refused),
+            Err(stop) => return Err(swap_refusal(stop.failed)),
         }
     }
 
@@ -844,7 +908,7 @@ pub async fn handler(
                     plan: &plan,
                     signers: &signers,
                     create,
-                    create_assumed,
+                    simulated: create_simulated.as_ref(),
                     estimates: &replica_estimates,
                     swapped: swapped.as_ref(),
                 })
@@ -867,6 +931,7 @@ pub async fn handler(
                 quota_bytes,
                 max_price,
                 deposit: &replica_deposit,
+                top_ups: &top_up_batches,
                 to_do: &to_do,
                 held: &held,
             }
@@ -877,6 +942,7 @@ pub async fn handler(
             made: Vec::new(),
             missing: Vec::new(),
             transactions: Vec::new(),
+            topped_up: Vec::new(),
             failure: Some(MadeFailure::of(failure)),
             votes_missing: false,
         },
@@ -924,252 +990,12 @@ pub async fn handler(
         swap: swapped,
         transaction,
         unfinished: unfinished.map(|(code, by)| code.unfinished(by)),
+        topped_up: replicas.topped_up,
         replicas: replicas.made,
         missing_bids: replicas.missing,
         replica_transactions: replicas.transactions,
         failure: replicas.failure.or(unread).or(unshown),
     })
-}
-
-/// Waits until the module settles each swap that an earlier call left pending, as the swap of this
-/// call is waited for: one it cancels is `swap_cancelled`, and when it settled and the account
-/// holds less than the steps take (the price fell before the epoch block) and no swap of this call
-/// follows to make it up, `swap_fell_short`. Every stop is after a broadcast, since the swap was
-/// sent before.
-async fn wait_for_pending_swaps(
-    reading: &ChainRead,
-    plan: &Plan,
-    pending: &[PendingSwap],
-    swap_follows: bool,
-) -> Result<(), SwapStop> {
-    for swap in pending {
-        match reading
-            .wait_for_settlement(&swap.id)
-            .await
-            .map_err(SwapStop::after)?
-        {
-            Settlement::Executed => {}
-            Settlement::Canceled(reason) => {
-                let burned = coin_of(swap.record.coins_to_burn.clone()).map_err(SwapStop::after)?;
-
-                return Err(SwapStop::after(Error::SwapCancelled {
-                    amount: format!("{} {}", burned.amount, burned.denom),
-                    reason: reason.describe(),
-                }));
-            }
-            Settlement::Pending => {
-                return Err(SwapStop::after(
-                    NODE_ANSWER_UNREADABLE
-                        .failure("the wait for a swap ended on a swap that is pending"),
-                ));
-            }
-        }
-    }
-    if swap_follows {
-        return Ok(());
-    }
-    // What arrived against what the steps take: a price that fell before the epoch block gave
-    // less than the plan counted.
-    let needed = plan
-        .funding
-        .act_needed
-        .as_str()
-        .parse::<u128>()
-        .map_err(|_| {
-            NODE_ANSWER_UNREADABLE.failure(format!(
-                "the ACT needed {:?} is no amount",
-                plan.funding.act_needed.as_str()
-            ))
-        })
-        .map_err(SwapStop::after)?;
-    let account = Address::parse(&plan.hosting.account)
-        .map_err(|problem| {
-            NODE_ANSWER_UNREADABLE.failure(format!("the hosting account: {problem}"))
-        })
-        .map_err(SwapStop::after)?;
-    let held = spendable_balance(reading, &account, ACT)
-        .await
-        .map_err(SwapStop::after)?;
-    if held < needed {
-        return Err(SwapStop::after(Error::SwapFellShort {
-            held: held.to_string(),
-            needed: needed.to_string(),
-        }));
-    }
-
-    Ok(())
-}
-
-/// What the swap needs.
-struct Swapping<'a> {
-    ports: &'a S3Ports,
-    reading: &'a ChainRead,
-    plan: &'a Plan,
-    signers: &'a [KeyLabel],
-    /// The plan's message, whose burn the command replaces with the burn of its moment.
-    swap: MsgMintAct,
-    estimate: &'a Estimate,
-    ceiling: &'a Coin,
-}
-
-/// A swap that did not go through: why, whether it had been broadcast, and the swap itself when
-/// the chain settled it.
-struct SwapStop {
-    refused: Box<Refused<Error>>,
-    /// The transaction was sent to the node: what the chain holds of it is not nothing, so on a
-    /// repeat, where the bucket exists, it is an answer and no error (D1).
-    after_broadcast: bool,
-    settled: Option<Box<SwapDone>>,
-}
-
-impl<E: Into<Refused<Error>>> From<E> for SwapStop {
-    fn from(error: E) -> Self {
-        Self {
-            refused: Box::new(error.into()),
-            after_broadcast: false,
-            settled: None,
-        }
-    }
-}
-
-impl SwapStop {
-    /// A failure after the swap was broadcast.
-    fn after(error: impl Into<Refused<Error>>) -> Self {
-        Self {
-            after_broadcast: true,
-            ..Self::from(error)
-        }
-    }
-}
-
-impl Swapping<'_> {
-    /// The swap of AKT for ACT: the burn at the price of this moment, which the plan allows up to
-    /// its ceiling, sent directly by the organization's active key, and waited for until the
-    /// module settles it, at an epoch block.
-    async fn run(&self) -> Result<SwapDone, SwapStop> {
-        let Self {
-            ports,
-            reading,
-            plan,
-            signers,
-            swap,
-            estimate,
-            ceiling,
-        } = self;
-        let unreadable = |what: &str, text: &str| {
-            NODE_ANSWER_UNREADABLE.failure(format!("{what} {text:?} is no amount"))
-        };
-        let shortfall = plan
-            .funding
-            .act_shortfall
-            .as_str()
-            .parse::<u128>()
-            .map_err(|_| unreadable("the shortfall", plan.funding.act_shortfall.as_str()))?;
-        let ceiling = ceiling
-            .amount
-            .as_str()
-            .parse::<u128>()
-            .map_err(|_| unreadable("the ceiling", ceiling.amount.as_str()))?;
-        let now = quote(reading, shortfall).await?;
-        if now.burn.amount > ceiling {
-            return Err(Error::SwapPriceMoved {
-                burn: now.burn.amount.to_string(),
-                ceiling: ceiling.to_string(),
-            }
-            .into());
-        }
-        let mint = MsgMintAct {
-            coins_to_burn: Some(akt_coin(now.burn.amount)),
-            ..swap.clone()
-        };
-        let amount = coin_of(mint.coins_to_burn.clone())?;
-        // A swap goes directly, never through a grant (BU-30); the plan refused anyone else.
-        let swap_message = plan.hosting.direct(&[TxMessage::of(&mint)]);
-        let submitted = ports
-            .chain
-            .submit(signers, vec![swap_message], estimate)
-            .await
-            .map_err(|error| SwapStop {
-                // A swap a block refused with the fee taken is on the chain too: the fee and the
-                // step of the key's sequence stay. An outcome that is unknown may be on it.
-                after_broadcast: matches!(
-                    error,
-                    ChainError::OutcomeUnknown { .. }
-                        | ChainError::RefusedInBlock {
-                            fee_taken: true,
-                            ..
-                        }
-                ),
-                refused: Box::new(unknown_with_its_hash(error).into()),
-                settled: None,
-            })?;
-        let results = plan
-            .hosting
-            .results(&submitted, 0)
-            .map_err(SwapStop::after)?;
-        let minted: MsgMintActResponse = decode(&results, 0).map_err(SwapStop::after)?;
-        let id = minted.id.ok_or_else(|| {
-            SwapStop::after(
-                NODE_ANSWER_UNREADABLE.failure("the chain answered a swap without its identifier"),
-            )
-        })?;
-
-        match reading
-            .wait_for_settlement(&id)
-            .await
-            .map_err(SwapStop::after)?
-        {
-            Settlement::Executed => {}
-            Settlement::Canceled(reason) => {
-                return Err(SwapStop::after(Error::SwapCancelled {
-                    amount: format!("{} {}", amount.amount, amount.denom),
-                    reason: reason.describe(),
-                }));
-            }
-            Settlement::Pending => {
-                return Err(SwapStop::after(
-                    NODE_ANSWER_UNREADABLE
-                        .failure("the wait for a swap ended on a swap that is pending"),
-                ));
-            }
-        }
-        // What arrived against what the steps take: the price may have fallen before the epoch
-        // block, and a step that the account cannot pay would be refused after the swap.
-        let needed = plan
-            .funding
-            .act_needed
-            .as_str()
-            .parse::<u128>()
-            .map_err(|_| unreadable("the ACT needed", plan.funding.act_needed.as_str()))
-            .map_err(SwapStop::after)?;
-        let account = Address::parse(&plan.hosting.account)
-            .map_err(|problem| {
-                NODE_ANSWER_UNREADABLE.failure(format!("the hosting account: {problem}"))
-            })
-            .map_err(SwapStop::after)?;
-        let held = spendable_balance(reading, &account, ACT)
-            .await
-            .map_err(SwapStop::after)?;
-        let done = |transaction| SwapDone {
-            amount: amount.clone(),
-            transaction,
-        };
-        if held < needed {
-            return Err(SwapStop {
-                refused: Box::new(
-                    Error::SwapFellShort {
-                        held: held.to_string(),
-                        needed: needed.to_string(),
-                    }
-                    .into(),
-                ),
-                after_broadcast: true,
-                settled: submitted.transaction().ok().map(done).map(Box::new),
-            });
-        }
-
-        Ok(done(submitted.transaction().map_err(SwapStop::after)?))
-    }
 }
 
 /// What the creation of the bucket needs.
@@ -1179,7 +1005,7 @@ struct MakeBucket<'a> {
     plan: &'a Plan,
     signers: &'a [KeyLabel],
     create: TxMessage,
-    create_assumed: bool,
+    simulated: Option<&'a Estimate>,
     estimates: &'a ReplicaEstimates,
     swapped: Option<&'a SwapDone>,
 }
@@ -1198,32 +1024,33 @@ async fn make_bucket(
         plan,
         signers,
         create,
-        create_assumed,
+        simulated,
         estimates,
         swapped,
     } = make;
-    // A create the plan could not simulate is simulated now, after the swap: gas above what the
-    // plan assumed means the fee it showed does not cover it, and the key signs nothing more; it
-    // signs the gas of that simulation (G2, `steps::estimate_to_sign`). A create the plan did
-    // simulate signs the plan's own estimate.
-    let to_sign = if *create_assumed {
-        let expected = estimates.bound(Step::CreateBucket);
-        match estimate_to_sign(reading, signers, expected, create).await {
-            Ok(estimate) => estimate,
-            Err(Unsigned::Refused(error)) => {
-                return Err(refusal_after(error, &plan.address, *swapped));
-            }
-            Err(Unsigned::OverExpected { gas, expected }) => {
-                return Err(Error::CreateGasOverExpected {
-                    address: plan.address.clone(),
-                    gas,
-                    expected,
-                }
-                .into());
-            }
+    // The create is simulated right before it is signed, and signs the gas of that simulation
+    // times the adjustment, not more than the plan's bound (G2, `steps::estimate_to_sign`): gas
+    // above the bound means the fee the plan showed does not cover it, and the key signs nothing.
+    let bound = estimates.bound(Step::CreateBucket);
+    let signed = match simulated {
+        Some(simulated) => reading
+            .estimate_at_most(Estimate::clone(simulated), bound)
+            .map_err(|failure| Unsigned::Refused(ChainError::from(failure))),
+        None => estimate_to_sign(reading, signers, bound, create).await,
+    };
+    let to_sign = match signed {
+        Ok(estimate) => estimate,
+        Err(Unsigned::Refused(error)) => {
+            return Err(refusal_after(error, &plan.address, *swapped));
         }
-    } else {
-        estimates.of(Step::CreateBucket).clone()
+        Err(Unsigned::OverExpected { gas, expected }) => {
+            return Err(Error::CreateGasOverExpected {
+                address: plan.address.clone(),
+                gas,
+                expected,
+            }
+            .into());
+        }
     };
     let submitted = ports
         .chain
@@ -1298,7 +1125,10 @@ fn refuse_no_identifier(
 }
 
 /// The response `index` of the inner messages of a hosting exec, as `M`.
-fn decode<M: prost::Message + Default>(results: &[Vec<u8>], index: usize) -> Result<M, Failure> {
+pub(crate) fn decode<M: prost::Message + Default>(
+    results: &[Vec<u8>],
+    index: usize,
+) -> Result<M, Failure> {
     let bytes = results.get(index).ok_or_else(|| {
         x_ports::chain::failures::NODE_ANSWER_UNREADABLE
             .failure(format!("the hosting exec answered no result {index}"))
@@ -1322,6 +1152,8 @@ struct Sending<'a> {
     quota_bytes: u64,
     max_price: MaxPrice,
     deposit: &'a ChainCoin,
+    /// The deposits into the escrows of the replicas the chain holds, which a repeat makes first.
+    top_ups: &'a [TopUpBatch],
     /// What is left to do, and what the chain held when the plan was made.
     to_do: &'a ToDo,
     held: &'a Held,
@@ -1333,6 +1165,8 @@ struct Replicas {
     made: Vec<MadeReplica>,
     missing: Vec<MissingBid>,
     transactions: Vec<Transaction>,
+    /// The deposits into the escrows that were made, in order.
+    topped_up: Vec<ToppedUp>,
     failure: Option<MadeFailure>,
     /// A declared replica had not voted when the wait ended.
     votes_missing: bool,
@@ -1353,6 +1187,8 @@ struct Progress {
     /// The replicas whose deployments were closed, for want of a usable bid.
     missing: Vec<MissingBid>,
     transactions: Vec<Transaction>,
+    /// The deposits into the escrows that were made, in order.
+    topped_up: Vec<ToppedUp>,
     /// The state of the replica declared at each deployment's lease.
     replica_states: BTreeMap<u64, DeclaredState>,
     /// The place whose lease is the bucket's primary, once it is set.
@@ -1425,6 +1261,7 @@ impl Progress {
             made,
             missing: self.missing,
             transactions: self.transactions,
+            topped_up: self.topped_up,
             failure,
             votes_missing: self.votes_missing,
         }
@@ -1547,6 +1384,7 @@ impl Sending<'_> {
     }
 
     async fn run(&self, progress: &mut Progress) -> Result<(), Refused<Error>> {
+        self.top_up(progress).await?;
         self.close_paused(progress).await?;
         self.deploy(progress).await?;
         let (taken, missing) = self.bid(progress).await?;
@@ -1555,6 +1393,65 @@ impl Sending<'_> {
         // want of a bid, a repetition of the command makes it a new one first.
         if progress.missing.is_empty() {
             self.declare_and_set_primary(progress).await?;
+        }
+
+        Ok(())
+    }
+
+    /// The deposits into the escrows of the replicas the chain holds, a `MsgHostingExec` for each
+    /// batch (E1): each is simulated first, and the steps stop at the first that fails. A repeat
+    /// reads the funds the escrows store, so a batch whose outcome is unknown is not paid twice.
+    async fn top_up(&self, progress: &mut Progress) -> Result<(), Refused<Error>> {
+        let sender = Sender {
+            ports: self.ports,
+            reading: self.reading,
+            signers: self.signers,
+        };
+        for batch in self.top_ups {
+            let made = |batch: &TopUpBatch| -> Vec<ToppedUp> {
+                batch
+                    .deposits
+                    .iter()
+                    .map(|each| ToppedUp {
+                        place: each.place.clone(),
+                        dseq: each.dseq.clone(),
+                        amount: each.top_up.clone(),
+                    })
+                    .collect()
+            };
+            match sender
+                .send(batch.bound, self.plan.hosting.exec(&batch.messages))
+                .await
+            {
+                Ok(submitted) => {
+                    progress.topped_up.extend(made(batch));
+                    progress.transactions.push(submitted.transaction()?);
+                }
+                // A block took it with code 0: the deposits are made, and only the node's answer
+                // for the transaction is unreadable.
+                Err(SentFailure::Unknown {
+                    failure,
+                    included: true,
+                    ..
+                }) => {
+                    progress.topped_up.extend(made(batch));
+                    return Err(failure.into());
+                }
+                Err(SentFailure::OverExpected { gas, expected }) => {
+                    return Err(Error::ReplicasGasOverExpected {
+                        step: ManagerStep::DepositEscrows.text().to_owned(),
+                        address: self.plan.address.clone(),
+                        gas,
+                        expected,
+                    }
+                    .into());
+                }
+                Err(
+                    SentFailure::NotSent(failure)
+                    | SentFailure::Refused(failure)
+                    | SentFailure::Unknown { failure, .. },
+                ) => return Err(failure.into()),
+            }
         }
 
         Ok(())

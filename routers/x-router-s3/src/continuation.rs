@@ -21,6 +21,7 @@
 
 use aura_chain_sdk::aura::deployment::v1beta4::{GroupSpec, group};
 use aura_chain_sdk::aura::deployment::v1beta4::{MsgCloseDeployment, MsgCreateDeployment};
+use aura_chain_sdk::aura::escrow::v1::MsgAccountDeposit;
 use aura_chain_sdk::aura::market::v1::lease;
 use aura_chain_sdk::aura::market::v1beta5::MsgCreateLease;
 use aura_chain_sdk::aura::xs3::v1::{LeaseId, MsgCreateBucket, MsgDeclareReplica};
@@ -148,6 +149,10 @@ pub struct ToDo {
     pub primary: bool,
     /// Some replica is not voting yet, so the votes are waited for.
     pub votes: bool,
+    /// The places whose escrow a repeat tops up (E1): the stored funds are under the target of
+    /// `--prepay` at the lease's price. It needs the escrows, so the plan sets it, after
+    /// [`ToDo::of`].
+    pub top_up: Vec<usize>,
 }
 
 impl ToDo {
@@ -168,12 +173,14 @@ impl ToDo {
             declare: missing(&|place| place.replica.is_none()),
             primary: !held.primary_set,
             votes: places().any(|(_, place)| place.replica != Some(ReplicaState::Voting)),
+            top_up: Vec::new(),
         }
     }
 
     /// Whether a transaction of the hosting account is left to send.
     pub fn hosted(&self) -> bool {
         self.create
+            || !self.top_up.is_empty()
             || !self.close.is_empty()
             || !self.deploy.is_empty()
             || !self.bid.is_empty()
@@ -188,6 +195,9 @@ impl ToDo {
         let mut types = Vec::new();
         if self.create {
             types.push(MsgCreateBucket::type_url());
+        }
+        if !self.top_up.is_empty() {
+            types.push(MsgAccountDeposit::type_url());
         }
         if !self.deploy.is_empty() {
             types.push(MsgCreateDeployment::type_url());
