@@ -630,3 +630,52 @@ async fn the_ledgers_status_filter_names_one_status_exactly() {
     assert_eq!(records("ending").await, 0, "the end of a status");
     assert_eq!(records("canceled").await, 0);
 }
+
+/// A request refused in its block, though its simulation passed, because another transaction of
+/// the block took the coins first: the block takes the transaction and its fee, and the swap is
+/// not queued (`RefusedInBlock` with the ante handler passed).
+#[scenario]
+async fn a_swap_whose_coins_another_transaction_took_first_is_refused_in_its_block_with_the_fee_paid()
+ {
+    use x_ports::chain::ChainError;
+
+    let (world, signer) = world();
+    let account = hosting_account(1);
+    hold(&world, 100_000_000, 0);
+    world
+        .bme
+        .spend_before_blocks_above(Some(world.node.height()));
+
+    let refused = hosted(
+        &world,
+        &signer,
+        "alice",
+        1,
+        vec![any_of(&mint_act(&account, 20_000_000))],
+    )
+    .await
+    .unwrap_err();
+
+    let ChainError::RefusedInBlock {
+        refusal, fee_taken, ..
+    } = &refused
+    else {
+        panic!("refused in the block, not before it: {refused:?}");
+    };
+    assert!(fee_taken, "the ante handler passed");
+    assert_eq!(refusal.codespace, "sdk");
+    assert!(refusal.log.contains("insufficient funds"), "{refusal:?}");
+    assert_eq!(world.bme.pending(), 0);
+    assert_eq!(balance_of(&world, &account, "uakt"), 100_000_000);
+
+    // It ends when the test says so.
+    world.bme.spend_before_blocks_above(None);
+    swap(
+        &world,
+        &signer,
+        vec![],
+        vec![any_of(&mint_act(&account, 20_000_000))],
+    )
+    .await;
+    assert_eq!(balance_of(&world, &account, "uakt"), 80_000_000);
+}

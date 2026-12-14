@@ -6,8 +6,10 @@
 use std::collections::BTreeMap;
 use std::time::Duration;
 
+use aura_chain_sdk::aura::market::v1::{Lease, LeaseFilters};
 use aura_chain_sdk::aura::market::v1beta5::{
-    Bid, BidFilters, QueryBidsRequest, QueryBidsResponse, QueryParamsRequest, QueryParamsResponse,
+    Bid, BidFilters, QueryBidsRequest, QueryBidsResponse, QueryLeasesRequest, QueryLeasesResponse,
+    QueryParamsRequest, QueryParamsResponse,
 };
 use x_core::{Address, Failure};
 
@@ -17,6 +19,10 @@ use super::{ChainError, ChainRead, QueryMethod};
 /// The bids, filtered and in pages.
 pub const BIDS: QueryMethod<QueryBidsRequest, QueryBidsResponse> =
     QueryMethod::new("/aura.market.v1beta5.Query/Bids");
+
+/// The leases, filtered and in pages.
+pub const LEASES: QueryMethod<QueryLeasesRequest, QueryLeasesResponse> =
+    QueryMethod::new("/aura.market.v1beta5.Query/Leases");
 
 /// The module's parameters.
 pub const PARAMS: QueryMethod<QueryParamsRequest, QueryParamsResponse> =
@@ -89,6 +95,59 @@ pub async fn open_bids(
         .await?;
 
     Ok(found.into_iter().filter_map(|entry| entry.bid).collect())
+}
+
+/// The leases of the deployment `dseq` of `owner` in every state (`Query/Leases` without a state
+/// gives the active, the insufficient-funds, the closed and the reclaiming).
+pub async fn leases_of(
+    chain: &ChainRead,
+    owner: &Address,
+    dseq: u64,
+) -> Result<Vec<Lease>, ChainError> {
+    let filters = LeaseFilters {
+        owner: owner.to_string(),
+        dseq,
+        ..Default::default()
+    };
+    let found = chain
+        .query_every_page(
+            LEASES,
+            |pagination| QueryLeasesRequest {
+                filters: Some(filters.clone()),
+                pagination: Some(pagination),
+            },
+            |response| (response.leases, response.pagination),
+        )
+        .await?;
+
+    Ok(found.into_iter().filter_map(|entry| entry.lease).collect())
+}
+
+/// The leases of `owner` in the state `state` (`active`, `insufficient_funds`, `closed` or
+/// `reclaiming`), of every deployment (`Query/Leases` with a state, which the chain pages by its
+/// index of that state).
+pub async fn leases_in_state(
+    chain: &ChainRead,
+    owner: &Address,
+    state: &str,
+) -> Result<Vec<Lease>, ChainError> {
+    let filters = LeaseFilters {
+        owner: owner.to_string(),
+        state: state.to_owned(),
+        ..Default::default()
+    };
+    let found = chain
+        .query_every_page(
+            LEASES,
+            |pagination| QueryLeasesRequest {
+                filters: Some(filters.clone()),
+                pagination: Some(pagination),
+            },
+            |response| (response.leases, response.pagination),
+        )
+        .await?;
+
+    Ok(found.into_iter().filter_map(|entry| entry.lease).collect())
 }
 
 impl ChainRead {

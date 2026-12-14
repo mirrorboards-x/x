@@ -607,9 +607,9 @@ fn mb_of_an_owner_bucket_ends_with_1_while_its_first_epoch_key_is_missing() {
 }
 
 #[test]
-fn mb_ends_with_1_after_it_made_the_bucket_when_a_replica_does_not_vote() {
-    // The server of the default backup's provider never confirms its replica, and nothing
-    // completes the command yet.
+fn mb_ends_with_3_after_it_made_the_bucket_when_a_replica_does_not_vote() {
+    // The server of the default backup's provider never confirms its replica, and
+    // repeating the command completes it (X-16, X-48).
     let world = ExampleWorld::new();
     world.xs3.script_confirmation(
         &x_ports_substitute::signer::substitute_public_key("provider-c").address(),
@@ -622,9 +622,10 @@ fn mb_ends_with_1_after_it_made_the_bucket_when_a_replica_does_not_vote() {
         None,
     );
 
-    // A response, not an error: the bucket exists. The status says the work is not all done.
-    assert_eq!(printed.status, ExitStatus::Unfinished, "{printed:?}");
-    assert_eq!(printed.status.code(), 1);
+    // A response, not an error: the bucket exists. The status says the repeat of the command
+    // completes the work (3), where nothing completes it (1).
+    assert_eq!(printed.status, ExitStatus::Waiting, "{printed:?}");
+    assert_eq!(printed.status.code(), 3);
     let response = json_of(&printed.standard_output);
     assert_eq!(response["bucket"]["address"], json!("logs.acme"));
     assert_eq!(response["unfinished"]["code"], json!("replicas_not_voting"));

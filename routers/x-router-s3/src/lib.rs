@@ -26,6 +26,14 @@
 //!   bucket's identity signs, itself or through its grant ([`update`]), and waits at most
 //!   `vote_wait` for the replicas' votes. It says in `unfinished` what is left to do.
 //!
+//!   Repeating the command with the same request completes an unfinished `mb` ([`continuation`]):
+//!   the plan reads the bucket of the name, the deployments of the hosting account that carry its
+//!   hash, their leases and the bucket's replicas, matches each deployment to its place by the name
+//!   of its group, and plans only the steps that are left; a finished `mb` sends nothing. A bucket
+//!   of the organization with other settings is `bucket_settings_differ`, another organization's
+//!   `bucket_name_taken`, a lease or replica the request does not place `bucket_placement_differs`.
+//!   A grant the steps left need must outlast their longest run (`grant_expires_too_soon`).
+//!
 //! A bucket is named in one form, `xs3://<target>`, where `<target>` is an address
 //! `<name>.<organization>` (XS-5) or a ref (XS-68); the module [`reference`] reads it with the
 //! format's parser and refuses a bare address or ref with a hint. None of the reads needs a port
@@ -38,6 +46,7 @@
 #![forbid(unsafe_code)]
 
 pub mod bucket;
+pub mod continuation;
 pub mod funding;
 pub mod gas;
 pub mod hosting;

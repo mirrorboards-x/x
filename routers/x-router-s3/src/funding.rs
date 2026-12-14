@@ -19,12 +19,13 @@ use x_ports::chain::failures::NODE_ANSWER_UNREADABLE;
 
 use crate::swap::ACT;
 
-/// What one replica takes from the hosting account at most.
+/// What one replica still takes from the hosting account at most: nothing of what its place
+/// has paid already (a repeat of `mb` finds the deployment made, or the replica declared).
 pub struct ReplicaCost {
-    /// The deposit of its deployment's escrow.
-    pub deposit: ChainCoin,
-    /// The ceiling of its reserve.
-    pub reserve: ChainCoin,
+    /// The deposit of its deployment's escrow, while the deployment is to be made.
+    pub deposit: Option<ChainCoin>,
+    /// The ceiling of its reserve, while the replica is to be declared.
+    pub reserve: Option<ChainCoin>,
 }
 
 /// The coins the hosting account pays, by denomination.
@@ -34,21 +35,26 @@ pub struct Payments {
 }
 
 impl Payments {
-    /// What the steps of `mb` take from the hosting account: the bucket's deposit, and for each
-    /// replica the deposit of its deployment and the ceiling of its reserve.
+    /// What the steps of `mb` still take from the hosting account: the bucket's deposit while the
+    /// bucket is to be made, and for each replica the deposit of its deployment and the ceiling
+    /// of its reserve while they are to be paid.
     ///
     /// A deposit whose amount is no whole number is `node_answer_unreadable`: no chain gives one,
     /// and a default would plan a bucket that costs nothing.
-    pub fn of(deposit: &ChainCoin, replicas: &[ReplicaCost]) -> Result<Self, Failure> {
+    pub fn of(deposit: Option<&ChainCoin>, replicas: &[ReplicaCost]) -> Result<Self, Failure> {
         let mut payments = Self::default();
-        for (what, coin) in std::iter::once(("the bucket deposit", deposit)).chain(
-            replicas.iter().flat_map(|cost| {
+        for (what, coin) in deposit
+            .map(|deposit| ("the bucket deposit", deposit))
+            .into_iter()
+            .chain(replicas.iter().flat_map(|cost| {
                 [
-                    ("a replica's deposit", &cost.deposit),
-                    ("a reserve", &cost.reserve),
+                    ("a replica's deposit", cost.deposit.as_ref()),
+                    ("a reserve", cost.reserve.as_ref()),
                 ]
-            }),
-        ) {
+                .into_iter()
+                .filter_map(|(what, coin)| Some((what, coin?)))
+            }))
+        {
             let amount = coin.amount.parse().map_err(|_| {
                 NODE_ANSWER_UNREADABLE.failure(format!(
                     "the chain answered {what} {:?}, which is no amount",

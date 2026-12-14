@@ -6,16 +6,23 @@
 use std::time::Duration;
 
 use aura_chain_sdk::aura::deployment::v1::DeploymentReclamation;
-use aura_chain_sdk::aura::deployment::v1beta4::{QueryParamsRequest, QueryParamsResponse};
+use aura_chain_sdk::aura::deployment::v1beta4::{
+    DeploymentFilters, QueryDeploymentResponse, QueryDeploymentsRequest, QueryDeploymentsResponse,
+    QueryParamsRequest, QueryParamsResponse,
+};
 use aura_chain_sdk::cosmos::base::v1beta1::Coin;
-use x_core::Failure;
+use x_core::{Address, Failure};
 
 use super::failures::NODE_ANSWER_UNREADABLE;
-use super::{ChainRead, QueryMethod, RegisteredError};
+use super::{ChainError, ChainRead, QueryMethod, RegisteredError};
 
 /// The module's parameters.
 pub const PARAMS: QueryMethod<QueryParamsRequest, QueryParamsResponse> =
     QueryMethod::new("/aura.deployment.v1beta4.Query/Params");
+
+/// The deployments, filtered and in pages (`Query/Deployments`).
+pub const DEPLOYMENTS: QueryMethod<QueryDeploymentsRequest, QueryDeploymentsResponse> =
+    QueryMethod::new("/aura.deployment.v1beta4.Query/Deployments");
 
 /// `ErrDeploymentExists` of `x/deployment`: the owner has a deployment of that sequence already,
 /// open or closed (`deployment/v1/errors.go`, code 3).
@@ -55,4 +62,56 @@ pub fn reclamation_of(window: Duration) -> DeploymentReclamation {
             nanos: 0,
         }),
     }
+}
+
+/// The deployments of `owner` that are active, each with its groups: the chain filters by owner and
+/// state only (`DeploymentFilters` has no hash), so a caller keeps the ones whose hash it wants.
+/// A closed deployment is left out: it holds no order and no lease (aura-node `x/deployment`
+/// `Querier.Deployments`, which without a state gives the active and the closed).
+pub async fn active_deployments(
+    chain: &ChainRead,
+    owner: &Address,
+) -> Result<Vec<QueryDeploymentResponse>, ChainError> {
+    let filters = DeploymentFilters {
+        owner: owner.to_string(),
+        state: "active".to_owned(),
+        ..Default::default()
+    };
+
+    chain
+        .query_every_page(
+            DEPLOYMENTS,
+            |pagination| QueryDeploymentsRequest {
+                filters: Some(filters.clone()),
+                pagination: Some(pagination),
+            },
+            |response| (response.deployments, response.pagination),
+        )
+        .await
+}
+
+/// The deployment `dseq` of `owner` in any state, with its groups (`Query/Deployments` of the
+/// owner and the sequence, without a state, which gives the active and the closed): empty when the
+/// owner has none of that sequence.
+pub async fn deployments_of(
+    chain: &ChainRead,
+    owner: &Address,
+    dseq: u64,
+) -> Result<Vec<QueryDeploymentResponse>, ChainError> {
+    let filters = DeploymentFilters {
+        owner: owner.to_string(),
+        dseq,
+        ..Default::default()
+    };
+
+    chain
+        .query_every_page(
+            DEPLOYMENTS,
+            |pagination| QueryDeploymentsRequest {
+                filters: Some(filters.clone()),
+                pagination: Some(pagination),
+            },
+            |response| (response.deployments, response.pagination),
+        )
+        .await
 }

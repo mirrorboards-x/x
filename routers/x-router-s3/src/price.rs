@@ -86,12 +86,25 @@ impl MaxPrice {
         format!("{whole}.{}{ACT}", fraction.trim_end_matches('0'))
     }
 
+    /// The price of a group the chain holds, as the atoms of its `DecCoin`: no check, since it is
+    /// what the chain answered, to be compared with the request's.
+    pub fn from_atoms(atoms: u128) -> Self {
+        Self { atoms }
+    }
+
     /// What the grace reserve of a replica leased at this price takes (XS-15), at most: the price
     /// times `blocks`, rounded up to a whole unit as the keeper rounds it (`Ceil().TruncateInt()`
     /// in `reserveOf`). `None` when the product does not fit, which no price of the chain does.
     pub fn reserve_ceiling(self, blocks: u64) -> Option<u128> {
-        Some(self.atoms.checked_mul(u128::from(blocks))?.div_ceil(ATOMS))
+        reserve_at(self.atoms, blocks)
     }
+}
+
+/// What the grace reserve of a replica takes (XS-15) when its lease is at the price of `atoms`
+/// (the amount of a `DecCoin`, the price times 10^18) a block: `ceil(price x blocks)`, as the
+/// keeper rounds it. `None` when the product does not fit.
+pub fn reserve_at(atoms: u128, blocks: u64) -> Option<u128> {
+    Some(atoms.checked_mul(u128::from(blocks))?.div_ceil(ATOMS))
 }
 
 #[cfg(test)]

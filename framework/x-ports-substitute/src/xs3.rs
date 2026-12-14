@@ -51,7 +51,13 @@
 //!   lease that lasts is VOTING in the block that is the scripted number of blocks above the
 //!   block that declared it, or never;
 //! - `MsgUpdateBucket` sets a `primary` that is a replica of the bucket LEARNING or VOTING in
-//!   the mode SYNC.
+//!   the mode SYNC;
+//! - the lease of a replica closes with its payment, by its provider or because its escrow runs
+//!   out ([`SubstituteMarket::run_out_escrow`]), and the replica leaves as the keeper's
+//!   `OnLeaseClosed` has it: RETAINED for the grace period in a bucket whose term is above 0,
+//!   removed with its reserve paid back to the hosting account at term 0, and the primary cleared
+//!   when it was the replica. The close of a deployment by its owner is not wired to it here (a
+//!   drift: its replica stays LEARNING).
 //!
 //! Not modelled, and so a drift from the chain: the leader's election and the term (a bucket
 //! stays at term 0, whose confirmation needs no certificate, and it has no leader, no read-only
@@ -89,7 +95,7 @@ use aura_chain_sdk::aura::xs3::v1::{
     WrappedKey, WrappedKeys,
 };
 use aura_chain_sdk::cosmos::base::v1beta1::Coin as ChainCoin;
-use pbjson_types::Duration;
+use pbjson_types::{Duration, Timestamp};
 use sha2::{Digest, Sha256};
 use x_core::Address;
 use x_ports::chain::identity::{hosting_account, is_label, is_top_level_name};
@@ -330,6 +336,10 @@ impl SubstituteXs3 {
         node.on_end_block(move |height, _bank| module.confirm_due(height));
         let module = xs3.module.clone();
         node.commit_blocks_while(move |height| module.confirmation_waits(height));
+        // The escrow calls the module when the payment of a lease closes: its provider closed
+        // the lease, or its escrow ran out (`xs3PaymentHook` of `app/types/xs3.go`).
+        let module = xs3.module.clone();
+        market.on_lease_closed(move |lease, bank| module.lease_closed(lease, bank));
         xs3.mount_queries(node);
         xs3.mount_messages(node, aura);
 
@@ -1242,6 +1252,73 @@ impl Module {
             .insert((bucket.id, lease_path(&lease)), bank.height());
 
         Ok(MsgDeclareReplicaResponse {})
+    }
+
+    /// `OnLeaseClosed` of the keeper (XS-7, XS-10, XS-59): the replica LEARNING or VOTING at the
+    /// lease leaves (`leave`): of a bucket that had a leader (term above 0) it is RETAINED until
+    /// the end of the grace period, and of one without a leader it disappears and its reserve
+    /// goes back to the hosting account; the primary is cleared when it was this replica. A lease
+    /// of no such replica is skipped, so the hook is idempotent. Not modelled: the leader queue
+    /// and the read-only state that follow.
+    fn lease_closed(&self, lease: &LeaseId, bank: &Bank<'_>) {
+        let same = |held: &LeaseId| {
+            (&held.owner, held.dseq, held.gseq, held.oseq, &held.provider)
+                == (
+                    &lease.owner,
+                    lease.dseq,
+                    lease.gseq,
+                    lease.oseq,
+                    &lease.provider,
+                )
+        };
+        let mut state = self.state.borrow_mut();
+        let found = state.replicas.iter().find_map(|(id, replicas)| {
+            replicas
+                .iter()
+                .position(|replica| is_active(replica) && replica.lease.as_ref().is_some_and(same))
+                .map(|index| (*id, index))
+        });
+        let Some((bucket_id, index)) = found else {
+            return;
+        };
+        let grace = state
+            .params
+            .grace_period
+            .as_ref()
+            .map_or(0, |period| period.seconds);
+        let Some(bucket) = state.buckets.get_mut(&bucket_id) else {
+            return;
+        };
+        if bucket.primary.as_ref().is_some_and(same) {
+            bucket.primary = Some(LeaseId::default());
+        }
+        let (term, held_bucket) = (bucket.term, bucket.clone());
+        if term > 0 {
+            let replica = &mut state
+                .replicas
+                .get_mut(&bucket_id)
+                .expect("the replica was found there")[index];
+            replica.state = ReplicaState::Retained as i32;
+            replica.retained_until = Some(Timestamp {
+                seconds: bank.block_time().seconds + grace,
+                nanos: 0,
+            });
+            replica.replaced_by = Some(LeaseId::default());
+
+            return;
+        }
+        let replica = state
+            .replicas
+            .get_mut(&bucket_id)
+            .expect("the replica was found there")
+            .remove(index);
+        state.declared_at.remove(&(bucket_id, lease_path(lease)));
+        drop(state);
+        let reserve = replica.reserve.unwrap_or_default();
+        let amount = reserve.amount.parse::<u128>().unwrap_or(0);
+        if let (Ok(hosting), true) = (self.hosting_account_of(&held_bucket), amount > 0) {
+            bank.pay(hosting.as_str(), &reserve.denom, amount);
+        }
     }
 
     /// The hosting account of the organization of `bucket`.

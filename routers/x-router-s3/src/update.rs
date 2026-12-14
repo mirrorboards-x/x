@@ -19,6 +19,7 @@ use serde::Serialize;
 use utoipa::ToSchema;
 use x_core::{Address, Failure, NamedKey};
 use x_ports::chain::{ChainRead, TxMessage};
+use x_ports::clock::UnixTime;
 
 use crate::gas::Path;
 
@@ -45,6 +46,10 @@ pub struct BucketUpdate {
     /// itself: not for a delegated key, whose transaction the chain port wraps (decision X-29).
     #[serde(skip)]
     wrapper: Option<Address>,
+    /// When the grant the update goes through ends; `None` for one that does not, and for a key
+    /// that needs none.
+    #[serde(skip)]
+    expires: Option<UnixTime>,
 }
 
 /// What lets the acting key send the update, or what it lacks.
@@ -82,21 +87,24 @@ impl BucketUpdate {
         let grant_it = format!(
             "have {manager} grant {own} {url} with an authz grant (a generic authorization of it)"
         );
-        let yes = |via, wrapper| {
+        let yes = |via, wrapper, expires| {
             Ok(Allowed::Yes(Self {
                 signer: manager.to_string(),
                 via,
                 wrapper,
+                expires,
             }))
         };
 
         match &key.delegated {
-            None if own == manager => yes(Via::Direct, None),
-            None if holds_grant(chain, &manager, &own, &url).await? => yes(Via::Grant, Some(own)),
-            None => no(
-                format!("holds no unexpired authz grant of {url} from {manager}"),
-                format!("sign the command with {manager}, or {grant_it}"),
-            ),
+            None if own == manager => yes(Via::Direct, None, None),
+            None => match grant_ending(chain, &manager, &own, &url).await? {
+                Some(expires) => yes(Via::Grant, Some(own), expires),
+                None => no(
+                    format!("holds no unexpired authz grant of {url} from {manager}"),
+                    format!("sign the command with {manager}, or {grant_it}"),
+                ),
+            },
             Some(delegated) if delegated.acts_for != manager => no(
                 format!(
                     "is a delegated key that acts for {}, not for {manager}",
@@ -111,13 +119,16 @@ impl BucketUpdate {
                      delegated key whose scope lists {url}"
                 ),
             ),
-            Some(_) if holds_grant(chain, &manager, &own, &url).await? => yes(Via::Grant, None),
-            Some(_) => no(
-                format!(
-                    "is a delegated key that holds no unexpired authz grant of {url} from {manager}"
+            Some(_) => match grant_ending(chain, &manager, &own, &url).await? {
+                Some(expires) => yes(Via::Grant, None, expires),
+                None => no(
+                    format!(
+                        "is a delegated key that holds no unexpired authz grant of {url} from \
+                         {manager}"
+                    ),
+                    grant_it,
                 ),
-                grant_it,
-            ),
+            },
         }
     }
 
@@ -131,6 +142,12 @@ impl BucketUpdate {
                 msgs: vec![message.as_any().clone()],
             }),
         }
+    }
+
+    /// When the grant the update goes through ends, for an update that goes through one and whose
+    /// grant ends; the chain's `authz` refuses the message once the block's time reaches it.
+    pub fn grant_expires(&self) -> Option<UnixTime> {
+        self.expires
     }
 
     /// The path of the update's gas: direct when the active key sends it, through a `MsgExec`
@@ -154,24 +171,35 @@ impl BucketUpdate {
     }
 }
 
-/// Whether `grantee` holds a grant of the messages of `url` from `granter` that has not expired at
-/// the chain's last block and accepts them: a `GenericAuthorization` of that type.
-async fn holds_grant(
+/// The end of the grant of the messages of `url` from `granter` that `grantee` holds, at the chain's
+/// last block: `None` for no grant, `Some(None)` for one that does not end, otherwise the latest
+/// end among the grants that have not expired and accept them (a `GenericAuthorization` of that
+/// type).
+async fn grant_ending(
     chain: &ChainRead,
     granter: &Address,
     grantee: &Address,
     url: &str,
-) -> Result<bool, Failure> {
+) -> Result<Option<Option<UnixTime>>, Failure> {
     let now = chain.last_block_time().await?;
     let grants = chain
         .grants_of_grantee(grantee)
         .await
         .map_err(Failure::from)?;
+    let mut ending: Option<Option<UnixTime>> = None;
 
-    Ok(grants.iter().any(|grant| {
+    for grant in grants.iter().filter(|grant| {
         grant.granter == *granter
             && grant.is_generic()
             && grant.message.as_deref() == Some(url)
             && grant.expiration.is_none_or(|until| until > now)
-    }))
+    }) {
+        ending = Some(match (ending, grant.expiration) {
+            (Some(None), _) | (_, None) => None,
+            (Some(Some(held)), Some(until)) => Some(held.max(until)),
+            (None, until) => until,
+        });
+    }
+
+    Ok(ending)
 }

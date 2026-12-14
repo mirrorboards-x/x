@@ -3,16 +3,19 @@ use aura_chain_sdk::aura::identity::v1::{
     Custody as ChainCustody, Identity, IdentityStatus, QueryIdentityByNameRequest,
 };
 use aura_chain_sdk::aura::service::v1::QueryServiceByAddressRequest;
-use aura_chain_sdk::aura::xs3::v1::MsgCreateBucket;
+use aura_chain_sdk::aura::xs3::v1::{MsgCreateBucket, MsgUpdateBucket};
 use aura_chain_sdk::cosmos::base::v1beta1::Coin as ChainCoin;
 use korea_core::neutral::{PlanWithConsent, Refused, operation};
+use prost::Name;
 use serde::Serialize;
+use std::time::Duration;
 use utoipa::ToSchema;
 use x_core::{Address, CallContext, Coin, DecimalString, Failure, SafeInteger};
 use x_ports::chain::bank::spendable_balance;
-use x_ports::chain::bme::params as bme_params;
+use x_ports::chain::bme::{PendingSwap, params as bme_params, pending_swaps};
 use x_ports::chain::deployment::min_deposit;
 use x_ports::chain::failures::NODE_ANSWER_UNREADABLE;
+use x_ports::chain::grants::hosting_exec_type_url;
 use x_ports::chain::identity::{
     IDENTITY_BY_NAME, IDENTITY_NOT_FOUND, hosting_account, identity_acting_as, organization_id,
     valid_attestation_kinds,
@@ -22,17 +25,21 @@ use x_ports::chain::oracle::akt_twap;
 use x_ports::chain::provider::{attributes, has_capability, has_volume};
 use x_ports::chain::service::{SERVICE_BY_ADDRESS, SERVICE_NOT_FOUND, services_of_identity};
 use x_ports::chain::subject::organization_of;
-use x_ports::chain::xs3::{bucket_by_address, params};
-use x_ports::chain::{ChainError, ChainRead, Estimate, TxMessage};
+use x_ports::chain::xs3::params;
+use x_ports::chain::{ChainError, ChainLimits, ChainRead, Estimate, TxMessage};
+use x_ports::clock::UnixTime;
 use xs3_format::{ADDRESS_MAX_LENGTH, BUCKET_NAME_MAX_LENGTH, BucketTarget};
 
 use crate::bucket::{Custody, ReplicaMode, coin_of, identity_of};
+use crate::continuation::{
+    DeploymentStatus, Done, Held, Places, Request as BucketRequest, ToDo, bucket_of_request,
+};
 use crate::funding::{Payments, ReplicaCost};
 use crate::gas::{Path, Step};
-use crate::hosting::{GrantState, Hosting, inner_types};
+use crate::hosting::{GrantState, Hosting};
 use crate::placement::{ChosenBy, Placement, parse_backup, provider_of};
 use crate::ports::S3PortsRead;
-use crate::price::MaxPrice;
+use crate::price::{MaxPrice, reserve_at};
 use crate::quota;
 use crate::reference::bucket_target;
 use crate::replica::{DeploymentPlan, MAX_REPLICAS, MIN_RECLAMATION_WINDOW};
@@ -97,10 +104,29 @@ pub struct Funding {
     pub act_needed: DecimalString,
     /// What the hosting account can spend in ACT now.
     pub act_held: DecimalString,
-    /// What it lacks: the amount the plan binds.
+    /// The ACT that swaps already sent and not settled yet will deliver, at the oracle's price of
+    /// the moment: counted as held, so that the plan never swaps again for ACT a swap that waits
+    /// will give. 0 without such a swap.
+    pub act_incoming: DecimalString,
+    /// The swaps of AKT for ACT of the hosting account that wait for the module's epoch block, as
+    /// an earlier call left them, which the command waits for first; empty when the account holds
+    /// the ACT it needs, since none is waited for then.
+    pub pending_swaps: Vec<PendingSwapPlan>,
+    /// What it lacks, after what it holds and what is incoming: the amount the plan binds.
     pub act_shortfall: DecimalString,
     /// The swap that closes the shortfall; `null` when the account holds enough ACT.
     pub swap: Option<SwapPlan>,
+}
+
+/// A swap that waits for its epoch block.
+#[derive(Debug, Serialize, ToSchema)]
+#[schema(as = S3MbPendingSwap)]
+pub struct PendingSwapPlan {
+    /// The AKT it burns.
+    pub burn: Coin,
+    /// The ACT it gives the hosting account at the oracle's price of the moment, the module's
+    /// spread taken; 0 for one the module would cancel, a mint below its minimum.
+    pub act_incoming: DecimalString,
 }
 
 /// The swap of AKT for ACT as the plan binds it (decision H1 of the owner): the shortfall and the
@@ -186,6 +212,10 @@ pub struct Response {
     pub require_tee: bool,
     pub quota: Quota,
     pub min_copies: u32,
+    /// What the chain holds already, from the bucket's name: the bucket, and for each place its
+    /// deployment, lease and replica. The transactions below are what is left; a bucket whose
+    /// every place is whole has none.
+    pub done: Done,
     /// What the hosting account pays in ACT and the swap that makes up what it lacks.
     pub funding: Funding,
     /// The transactions of the command, in order, with their gas and fee.
@@ -198,14 +228,18 @@ pub struct Response {
     pub order_max_bids: SafeInteger,
     /// The block's gas limit of the consensus params; `null` when there is none (-1).
     pub block_max_gas: Option<DecimalString>,
+    /// The longest the command may run: the sum of the host's waits for the transactions, the
+    /// swap, the bids and the votes that are left. A grant the command needs must outlast it.
+    pub longest_run_seconds: SafeInteger,
     /// The primary replica, `sync` always (XS-75).
     pub primary: Placement,
     /// The backups; none for `--no-backups`.
     pub backups: Vec<Placement>,
     pub hosting: Hosting,
     /// Who signs the `MsgUpdateBucket` that sets the primary, and how it is sent: the active key of
-    /// the bucket's identity signs it, itself or through its `authz` grant (XS-41).
-    pub bucket_update: BucketUpdate,
+    /// the bucket's identity signs it, itself or through its `authz` grant (XS-41); `null` when the
+    /// bucket has its primary already, so that no update is left to send.
+    pub bucket_update: Option<BucketUpdate>,
     /// What the providers see (XS-29).
     pub note: String,
     pub warnings: Vec<Warning>,
@@ -452,6 +486,11 @@ pub(crate) struct Planned {
     /// The estimates of the create and of the transactions of the replicas, at the gas of
     /// [`Step::expected_gas`] by each one's path, for the number of replicas.
     pub replica_estimates: ReplicaEstimates,
+    /// What the chain holds of the bucket's places, and what is left to do.
+    pub held: Held,
+    pub to_do: ToDo,
+    /// The swaps that wait for their epoch block, which the command waits for first.
+    pub pending: Vec<PendingSwap>,
 }
 
 /// The estimates of the create and of the transactions of the replicas, which the command
@@ -466,6 +505,9 @@ pub(crate) struct ReplicaEstimates {
     pub declare: Estimate,
     pub update: Estimate,
     pub replicas: u64,
+    /// How many deployments the batch makes, and how many replicas the declarations declare.
+    pub deploying: u64,
+    pub declaring: u64,
     pub order_max_bids: u64,
     /// The path of every `MsgHostingExec`: the create, the deployments, the leases, the closes and
     /// the declarations.
@@ -496,7 +538,16 @@ impl ReplicaEstimates {
 
     /// The gas the plan assumed for `step`, which a simulation must not exceed.
     pub fn bound(&self, step: Step) -> u64 {
-        step.expected_gas(self.path(step), self.replicas, self.order_max_bids)
+        step.expected_gas(self.path(step), self.count(step), self.order_max_bids)
+    }
+
+    /// The replicas the gas of `step` follows: those it makes or declares, or all of them.
+    fn count(&self, step: Step) -> u64 {
+        match step {
+            Step::CreateDeployments => self.deploying,
+            Step::DeclareReplicas => self.declaring,
+            _ => self.replicas,
+        }
     }
 }
 
@@ -518,6 +569,34 @@ pub(crate) struct Quote {
 /// by [`PRICE_THRESHOLD_BPS`].
 pub(crate) async fn quote(chain: &ChainRead, shortfall: u128) -> Result<Quote, Refused<Error>> {
     let unavailable = |reason: String| Refused::from(Error::SwapPriceUnavailable { reason });
+    let (rule, twap) = rule_of_the_moment(chain).await?;
+    let sized = |rule: &Rule| {
+        rule.least_burn(shortfall).ok_or_else(|| {
+            unavailable(format!(
+                "no swap of AKT gives {shortfall} {ACT} at the price {twap} and the spread of {} \
+                 basis points",
+                rule.mint_spread_bps
+            ))
+        })
+    };
+    let bound = rule.bound(PRICE_THRESHOLD_BPS).ok_or_else(|| {
+        unavailable(format!(
+            "the price {twap} of AKT is too low to bind a swap to"
+        ))
+    })?;
+
+    Ok(Quote {
+        burn: sized(&rule)?,
+        ceiling: sized(&bound)?,
+        rule,
+        bound,
+    })
+}
+
+/// What the module's parameters and the oracle's price of AKT make of a burn now, and the price as
+/// the oracle writes it.
+async fn rule_of_the_moment(chain: &ChainRead) -> Result<(Rule, String), Refused<Error>> {
+    let unavailable = |reason: String| Refused::from(Error::SwapPriceUnavailable { reason });
     let bme = bme_params(chain).await.map_err(Failure::from)?;
     let (twap, healthy) = akt_twap(chain).await.map_err(Failure::from)?;
     if !healthy {
@@ -536,32 +615,36 @@ pub(crate) async fn quote(chain: &ChainRead, shortfall: u128) -> Result<Quote, R
         })?,
         None => 0,
     };
-    let rule = Rule {
-        price,
-        mint_spread_bps: bme.mint_spread_bps,
-        min_mint,
-    };
-    let sized = |rule: &Rule| {
-        rule.least_burn(shortfall).ok_or_else(|| {
-            unavailable(format!(
-                "no swap of AKT gives {shortfall} {ACT} at the price {twap} and the spread of {} \
-                 basis points",
-                bme.mint_spread_bps
-            ))
-        })
-    };
-    let bound = rule.bound(PRICE_THRESHOLD_BPS).ok_or_else(|| {
-        unavailable(format!(
-            "the price {twap} of AKT is too low to bind a swap to"
+
+    Ok((
+        Rule {
+            price,
+            mint_spread_bps: bme.mint_spread_bps,
+            min_mint,
+        },
+        twap,
+    ))
+}
+
+/// The AKT a swap of the ledger that waits burns and the ACT it gives at the price of the moment:
+/// the mint less the spread, or nothing for a mint below the module's minimum, which the module
+/// cancels.
+fn act_of_a_pending_swap(rule: &Rule, swap: &PendingSwap) -> Result<(ChainCoin, u128), Failure> {
+    let burn = swap.record.coins_to_burn.clone().ok_or_else(|| {
+        NODE_ANSWER_UNREADABLE.failure("a pending swap of the ledger burns no coin")
+    })?;
+    let amount = burn.amount.parse::<u128>().map_err(|_| {
+        NODE_ANSWER_UNREADABLE.failure(format!(
+            "a pending swap of the ledger burns {:?}, which is no amount",
+            burn.amount
         ))
     })?;
+    let act = match rule.mint_of(amount) {
+        Some(mint) if mint.minted >= rule.min_mint.max(1) => mint.received(),
+        _ => 0,
+    };
 
-    Ok(Quote {
-        burn: sized(&rule)?,
-        ceiling: sized(&bound)?,
-        rule,
-        bound,
-    })
+    Ok((burn, act))
 }
 
 fn decimal_of(amount: u128) -> Result<DecimalString, Failure> {
@@ -575,6 +658,90 @@ pub(crate) fn akt_coin(amount: u128) -> ChainCoin {
         denom: AKT.to_owned(),
         amount: amount.to_string(),
     }
+}
+
+/// The longest the command may run, the sum of the host's waits for the steps left: the wait for
+/// the swaps that are pending, the swap and the wait for its epoch, a block for each transaction,
+/// the wait for the bids and the wait for the votes.
+fn longest_run(limits: ChainLimits, to_do: &ToDo, swaps: bool, pending: bool) -> Duration {
+    // A place sends a lease or a close, never both. The deployments may collide with another
+    // batch of the hosting account, and then the command waits for a block above the height they
+    // were made at, at most a block wait (`wait_for_height_above`), before it sends another batch.
+    let deploying = u32::from(!to_do.deploy.is_empty());
+    let transactions = u32::from(swaps)
+        + u32::from(to_do.create)
+        + u32::try_from(to_do.close.len()).unwrap_or(u32::MAX)
+        + 2 * deploying
+        + u32::try_from(to_do.bid.len()).unwrap_or(u32::MAX)
+        + u32::from(!to_do.declare.is_empty())
+        + u32::from(to_do.primary);
+    let waits = [
+        (pending, limits.swap_wait),
+        (swaps, limits.swap_wait),
+        (!to_do.bid.is_empty(), limits.bid_wait),
+        (to_do.votes, limits.vote_wait),
+    ];
+
+    limits.block_wait * transactions
+        + waits
+            .into_iter()
+            .filter_map(|(waited, wait)| waited.then_some(wait))
+            .sum::<Duration>()
+}
+
+/// Refuses the plan when a grant the steps left need ends before `longest` has passed from the
+/// chain's last block: the hosting grant when a step of the hosting account is left, and the grant
+/// of `MsgUpdateBucket` when the primary is to be set through one.
+async fn refuse_grants_that_end_too_soon(
+    chain: &ChainRead,
+    longest: Duration,
+    to_do: &ToDo,
+    hosting: &Hosting,
+    update: Option<&BucketUpdate>,
+    key: Address,
+) -> Result<(), Refused<Error>> {
+    let needed = [
+        (
+            to_do.hosted() && hosting.grant == GrantState::Present,
+            hosting_exec_type_url(),
+            hosting.signer.clone(),
+            hosting.grantee().clone(),
+            hosting.grant_expires(),
+        ),
+        (
+            to_do.primary && update.is_some_and(|update| update.path() == Path::Exec),
+            MsgUpdateBucket::type_url(),
+            update
+                .map(|update| update.signer.clone())
+                .unwrap_or_default(),
+            key,
+            update.and_then(BucketUpdate::grant_expires),
+        ),
+    ];
+    for (needs, grant, granter, grantee, expires) in needed {
+        // The chain's time is read only when a grant that ends is needed.
+        let Some(expires) = expires.filter(|_| needs) else {
+            continue;
+        };
+        let now = chain.last_block_time().await?;
+        let until = UnixTime {
+            seconds: now
+                .seconds
+                .saturating_add(i64::try_from(longest.as_secs()).unwrap_or(i64::MAX)),
+            nanoseconds: now.nanoseconds,
+        };
+        if expires <= until {
+            return Err(Error::GrantExpiresTooSoon {
+                grant: format!("{grant} from {granter} to {grantee}"),
+                expires: expires.to_string(),
+                until: until.to_string(),
+                run: longest.as_secs(),
+            }
+            .into());
+        }
+    }
+
+    Ok(())
 }
 
 /// The plan of `s3 mb`, the one function of the plan query and of its command: every flag
@@ -676,33 +843,27 @@ pub(crate) async fn planned(
         }
         .into());
     }
-    if bucket_by_address(chain, &address.to_string())
-        .await
-        .map_err(Failure::from)?
-        .is_some()
-    {
-        return Err(Error::BucketNameTaken {
-            address: address.to_string(),
-        }
-        .into());
-    }
+    // A bucket of the name that this request made is continued; another organization's, or one with
+    // other settings, is refused.
+    let custody = request.custody.unwrap_or(Custody::Platform);
+    let require_tee = request.require_tee != Some(RequireTee::False);
+    let record = bucket_of_request(
+        chain,
+        &BucketRequest {
+            address: &address.to_string(),
+            organization,
+            identity: &identity.name,
+            custody,
+            require_tee,
+            min_copies,
+        },
+    )
+    .await?;
 
     // What each replica costs the hosting account at most (XS-12, XS-15): the deposit of its
     // deployment, and the ceiling of its reserve, which the lease's price decides.
     let chain_params = params(chain).await.map_err(Failure::from)?;
-    // The deployments ask a reclamation window of 7 days, and the chain refuses one outside the
-    // bounds of the market's params: the plan refuses before the swap and the bucket.
     let market = market_params(chain).await?;
-    if !(market.min_reclamation_window..=market.max_reclamation_window)
-        .contains(&MIN_RECLAMATION_WINDOW)
-    {
-        return Err(Error::ReclamationWindowNotAllowed {
-            asked: MIN_RECLAMATION_WINDOW.as_secs(),
-            min: market.min_reclamation_window.as_secs(),
-            max: market.max_reclamation_window.as_secs(),
-        }
-        .into());
-    }
     let replica_deposit = min_deposit(chain, ACT).await?;
     let reserve_ceiling = max_price
         .reserve_ceiling(chain_params.grace_reserve_blocks)
@@ -738,16 +899,6 @@ pub(crate) async fn planned(
         .into());
     }
 
-    // A provider the market cannot match to a replica's group never bids, and the wait for its bid
-    // would end in a closed deployment: the plan refuses it before anything is signed.
-    for (role, placement) in std::iter::once(("primary", &primary))
-        .chain(backups.iter().map(|backup| ("backup", backup)))
-    {
-        if let Some(provider) = &placement.provider {
-            refuse_a_provider_that_cannot_bid(chain, role, placement, provider).await?;
-        }
-    }
-
     let organization_identity = match organization_id(&acting_identity) {
         id if id == acting_identity.id => acting_identity.clone(),
         id => identity_of(chain, id).await?,
@@ -761,18 +912,99 @@ pub(crate) async fn planned(
         .ok_or_else(|| NODE_ANSWER_UNREADABLE.failure("the chain answered no bucket deposit"))?;
     let hosting_account = hosting_account(organization_identity.id);
     let replicas = 1 + backups.len();
-    let costs: Vec<ReplicaCost> = (0..replicas)
-        .map(|_| ReplicaCost {
-            deposit: replica_deposit.clone(),
-            reserve: ChainCoin {
+    // What the chain holds of the places already, which a repeat of `mb` does not make or pay
+    // again.
+    let held = match record {
+        Some(record) => {
+            let providers = std::iter::once(primary.provider.as_deref())
+                .chain(backups.iter().map(|backup| backup.provider.as_deref()))
+                .collect();
+
+            Held::read(
+                chain,
+                &hosting_account,
+                &address.to_string(),
+                record,
+                &Places {
+                    providers,
+                    primary: primary.provider.as_deref().unwrap_or_default(),
+                    quota_bytes,
+                    price: max_price,
+                },
+            )
+            .await?
+        }
+        None => Held::nothing(replicas),
+    };
+    let to_do = ToDo::of(&held);
+    // What only the deployments to make need: the deployments ask a reclamation window of 7 days,
+    // and the chain refuses one outside the bounds of the market's params; and a provider the
+    // market cannot match to a replica's group never bids, so the wait for its bid would end in a
+    // closed deployment: the plan refuses both before anything is signed. A place that has its
+    // deployment already needs neither.
+    if !to_do.deploy.is_empty()
+        && !(market.min_reclamation_window..=market.max_reclamation_window)
+            .contains(&MIN_RECLAMATION_WINDOW)
+    {
+        return Err(Error::ReclamationWindowNotAllowed {
+            asked: MIN_RECLAMATION_WINDOW.as_secs(),
+            min: market.min_reclamation_window.as_secs(),
+            max: market.max_reclamation_window.as_secs(),
+        }
+        .into());
+    }
+    for (place, (role, placement)) in std::iter::once(("primary", &primary))
+        .chain(backups.iter().map(|backup| ("backup", backup)))
+        .enumerate()
+    {
+        if let (Some(provider), true) = (&placement.provider, to_do.deploy.contains(&place)) {
+            refuse_a_provider_that_cannot_bid(chain, role, placement, provider).await?;
+        }
+    }
+    let costs: Vec<ReplicaCost> = held
+        .places
+        .iter()
+        .map(|place| ReplicaCost {
+            deposit: place.deploys().then(|| replica_deposit.clone()),
+            // The reserve of a replica to declare is the price of its lease times the grace
+            // blocks: the lease it holds is at its own price, and one to come is counted at the
+            // ceiling.
+            reserve: place.replica.is_none().then(|| ChainCoin {
                 denom: ACT.to_owned(),
-                amount: reserve_ceiling.to_string(),
-            },
+                amount: place
+                    .lease_price
+                    .and_then(|atoms| reserve_at(atoms, chain_params.grace_reserve_blocks))
+                    .unwrap_or(reserve_ceiling)
+                    .to_string(),
+            }),
         })
         .collect();
-    let payments = Payments::of(&deposit, &costs)?;
+    let payments = Payments::of(to_do.create.then_some(&deposit), &costs)?;
     let act_held = spendable_balance(chain, &hosting_account, ACT).await?;
-    let act_shortfall = payments.act().saturating_sub(act_held);
+    // The swaps an earlier call sent and the module has not settled give the account ACT, which
+    // this plan counts as held and waits for: it never burns AKT twice for it. They matter only
+    // when the account does not hold what the steps take.
+    let pending = if payments.act() > act_held {
+        pending_swaps(chain, &hosting_account, AKT, ACT)
+            .await
+            .map_err(Failure::from)?
+            .into_iter()
+            .filter(|swap| swap.record.to == hosting_account.as_str())
+            .collect()
+    } else {
+        Vec::new()
+    };
+    let mut incoming = Vec::new();
+    if !pending.is_empty() {
+        let (rule, _) = rule_of_the_moment(chain).await?;
+        for swap in &pending {
+            incoming.push(act_of_a_pending_swap(&rule, swap)?);
+        }
+    }
+    let act_incoming: u128 = incoming.iter().map(|(_, act)| *act).sum();
+    let act_shortfall = payments
+        .act()
+        .saturating_sub(act_held.saturating_add(act_incoming));
     // BU-30: a swap spends AKT, which no budget governs, so the chain reverts one that goes
     // through a grant or a delegated key; only the organization's active key swaps, directly.
     // The refusal needs no price, so it comes before the oracle is asked.
@@ -791,17 +1023,22 @@ pub(crate) async fn planned(
     // signs, itself or through its grant: decided before the oracle is asked and before anything is
     // signed, since a key that may not would be refused after the swap, the bucket and the
     // deployments.
-    let bucket_update = match BucketUpdate::read(chain, &identity, key).await? {
-        Allowed::Yes(update) => update,
-        Allowed::No { reason } => {
-            return Err(Error::BucketUpdateNotAllowed {
-                identity: identity.name.clone(),
-                manager: identity.active_key.clone(),
-                key: key.address().to_string(),
-                reason,
+    // A bucket that has its primary already needs no update, so no key is asked for it.
+    let bucket_update = if to_do.primary {
+        match BucketUpdate::read(chain, &identity, key).await? {
+            Allowed::Yes(update) => Some(update),
+            Allowed::No { reason } => {
+                return Err(Error::BucketUpdateNotAllowed {
+                    identity: identity.name.clone(),
+                    manager: identity.active_key.clone(),
+                    key: key.address().to_string(),
+                    reason,
+                }
+                .into());
             }
-            .into());
         }
+    } else {
+        None
     };
     let quoted = match act_shortfall {
         0 => None,
@@ -824,8 +1061,12 @@ pub(crate) async fn planned(
                     "{amount} {denom} for the bucket's deposit and {swap_part} {denom}, the most \
                      the swap that supplies the ACT of the deposit may burn"
                 ),
-                (false, true) => "the most the swap that supplies the ACT of the bucket's deposit, \
-                                  the replicas' deposits and the ceilings of their reserves may burn"
+                (false, true) if to_do.create => "the most the swap that supplies the ACT of the \
+                    bucket's deposit, the replicas' deposits and the ceilings of their reserves \
+                    may burn"
+                    .to_owned(),
+                (false, true) => "the most the swap that supplies the ACT of the replicas' \
+                    deposits and the ceilings of their reserves may burn"
                     .to_owned(),
                 _ => "the bucket's deposit".to_owned(),
             };
@@ -846,13 +1087,25 @@ pub(crate) async fn planned(
         &organization_identity,
         &key.address(),
         key.delegated.is_some(),
-        inner_types(),
+        to_do.hosted_types(),
+    )
+    .await?;
+
+    // The grants the steps left need must outlast the longest the command may run: a step signed
+    // after a grant ended is refused by the chain, and the swap and the steps before it stay.
+    let swaps = act_shortfall > 0;
+    let longest = longest_run(chain.limits(), &to_do, swaps, !pending.is_empty());
+    refuse_grants_that_end_too_soon(
+        chain,
+        longest,
+        &to_do,
+        &hosting,
+        bucket_update.as_ref(),
+        key.address(),
     )
     .await?;
 
     let mut warnings = Vec::new();
-    let custody = request.custody.unwrap_or(Custody::Platform);
-    let require_tee = request.require_tee != Some(RequireTee::False);
     if !require_tee {
         warnings.push(Warning {
             code: "require_tee_false".to_owned(),
@@ -935,7 +1188,12 @@ pub(crate) async fn planned(
     };
     let replicas = u64::try_from(replicas).unwrap_or(u64::MAX);
     let order_max_bids = market.order_max_bids;
-    let create_assumed = swap_transaction.is_some() || hosting.grant == GrantState::Missing;
+    // A create that follows a swap, this one's or a pending one, cannot be simulated before the
+    // swap has settled: the account lacks the ACT it takes until then.
+    let create_assumed = swap_transaction.is_some()
+        || !pending.is_empty()
+        || hosting.grant == GrantState::Missing
+        || !to_do.create;
     let create_estimate = if create_assumed {
         chain.estimate_of_gas(Step::CreateBucket.expected_gas(
             hosting.path(),
@@ -956,9 +1214,19 @@ pub(crate) async fn planned(
     // params, so the params are part of the plan; each is a transaction of its own.
     let block_max_gas = chain.block_max_gas().await?;
     let hosted = hosting.path();
-    let updated = bucket_update.path();
+    let updated = bucket_update
+        .as_ref()
+        .map_or(Path::Direct, BucketUpdate::path);
+    let deploying = u64::try_from(to_do.deploy.len()).unwrap_or(u64::MAX);
+    let declaring = u64::try_from(to_do.declare.len()).unwrap_or(u64::MAX);
     let assumed = |step: Step, path: Path| {
-        chain.estimate_of_gas(step.expected_gas(path, replicas, order_max_bids))
+        let count = match step {
+            Step::CreateDeployments => deploying,
+            Step::DeclareReplicas => declaring,
+            _ => replicas,
+        };
+
+        chain.estimate_of_gas(step.expected_gas(path, count, order_max_bids))
     };
     let replica_estimates = ReplicaEstimates {
         create: create_estimate,
@@ -968,28 +1236,50 @@ pub(crate) async fn planned(
         declare: assumed(Step::DeclareReplicas, hosted)?,
         update: assumed(Step::UpdateBucket, updated)?,
         replicas,
+        deploying,
+        declaring,
         order_max_bids,
         hosted,
         updated,
     };
     // A block takes no transaction that asks for more gas than its limit.
     if let Some(limit) = block_max_gas {
-        let asked = [
+        let steps = [
             (
+                !to_do.deploy.is_empty(),
                 "the creation of the deployments",
                 &replica_estimates.create_deployments,
             ),
-            ("the lease of a replica", &replica_estimates.lease),
             (
+                !to_do.close.is_empty(),
+                "the close of a paused deployment",
+                &replica_estimates.close,
+            ),
+            (
+                !to_do.bid.is_empty(),
+                "the lease of a replica",
+                &replica_estimates.lease,
+            ),
+            (
+                !to_do.bid.is_empty(),
                 "the conditional close of a deployment",
                 &replica_estimates.close,
             ),
             (
+                !to_do.declare.is_empty(),
                 "the declaration of the replicas",
                 &replica_estimates.declare,
             ),
-            ("the update with the primary", &replica_estimates.update),
+            (
+                to_do.primary,
+                "the update with the primary",
+                &replica_estimates.update,
+            ),
         ];
+        let asked: Vec<(&str, &Estimate)> = steps
+            .into_iter()
+            .filter_map(|(left, what, estimate)| left.then_some((what, estimate)))
+            .collect();
         if let Some((what, estimate)) = asked.iter().find(|(_, each)| each.gas_wanted() > limit) {
             return Err(Error::TransactionOverBlockGas {
                 transaction: (*what).to_owned(),
@@ -1007,18 +1297,19 @@ pub(crate) async fn planned(
     let fee_denom = replica_estimates.create.fee().denom.clone();
     let fee_of = |estimate: &Estimate| estimate.fee().amount.as_str().parse::<u128>().unwrap_or(0);
     let fees: u128 = [
-        Some(&replica_estimates.create),
+        to_do.create.then_some(&replica_estimates.create),
         swap_estimate.as_ref(),
-        Some(&replica_estimates.create_deployments),
-        Some(&replica_estimates.declare),
-        Some(&replica_estimates.update),
+        (!to_do.deploy.is_empty()).then_some(&replica_estimates.create_deployments),
+        (!to_do.declare.is_empty()).then_some(&replica_estimates.declare),
+        to_do.primary.then_some(&replica_estimates.update),
     ]
     .into_iter()
     .flatten()
     .map(fee_of)
     .sum::<u128>()
-        + u128::from(replicas)
-            * fee_of(&replica_estimates.lease).max(fee_of(&replica_estimates.close));
+        + u128::try_from(to_do.bid.len()).unwrap_or(u128::MAX)
+            * fee_of(&replica_estimates.lease).max(fee_of(&replica_estimates.close))
+        + u128::try_from(to_do.close.len()).unwrap_or(u128::MAX) * fee_of(&replica_estimates.close);
     let payer = key.acting_address();
     let payer_holds = spendable_balance(chain, &payer, &fee_denom).await?;
     if payer_holds < fees {
@@ -1042,19 +1333,29 @@ pub(crate) async fn planned(
         ),
         (
             TransactionKind::Create,
-            Some(&replica_estimates.create),
+            to_do.create.then_some(&replica_estimates.create),
             create_assumed,
             false,
             None,
         ),
-        (
-            TransactionKind::CreateDeployments,
-            Some(&replica_estimates.create_deployments),
+    ];
+    // A paused deployment is closed before the place is deployed again: it returns its deposit.
+    for place in &to_do.close {
+        listed_transactions.push((
+            TransactionKind::CloseDeployment,
+            Some(&replica_estimates.close),
             true,
             false,
-            None,
-        ),
-    ];
+            Some(u32::try_from(*place).unwrap_or(u32::MAX)),
+        ));
+    }
+    listed_transactions.push((
+        TransactionKind::CreateDeployments,
+        (!to_do.deploy.is_empty()).then_some(&replica_estimates.create_deployments),
+        true,
+        false,
+        None,
+    ));
     // The closes come before the leases: they return deposits.
     for (kind, estimate, conditional) in [
         (
@@ -1068,26 +1369,26 @@ pub(crate) async fn planned(
             false,
         ),
     ] {
-        for place in 0..replicas {
+        for place in &to_do.bid {
             listed_transactions.push((
                 kind,
                 Some(estimate),
                 true,
                 conditional,
-                Some(u32::try_from(place).unwrap_or(u32::MAX)),
+                Some(u32::try_from(*place).unwrap_or(u32::MAX)),
             ));
         }
     }
     listed_transactions.push((
         TransactionKind::DeclareReplicas,
-        Some(&replica_estimates.declare),
+        (!to_do.declare.is_empty()).then_some(&replica_estimates.declare),
         true,
         false,
         None,
     ));
     listed_transactions.push((
         TransactionKind::UpdateBucket,
-        Some(&replica_estimates.update),
+        to_do.primary.then_some(&replica_estimates.update),
         true,
         false,
         None,
@@ -1111,13 +1412,63 @@ pub(crate) async fn planned(
     );
 
     let mut steps = Vec::new();
-    if hosting.grant == GrantState::Missing {
+    if hosting.grant == GrantState::Missing && to_do.hosted() {
         steps.push(format!(
             "FIRST, outside this plan: the active key {} of the organization grants the acting \
              key {acting} MsgHostingExec for {} (aura-spec ID-80); without it the chain refuses \
              every step below",
             hosting.signer,
             hosting.lacking.join(", ")
+        ));
+    }
+    if let Some(record) = &held.bucket {
+        steps.push(format!(
+            "the chain holds the bucket {address} (the bucket {}) of this request already, and {}; \
+             the steps below are what is left{}",
+            record.bucket.id,
+            held.done()
+                .places
+                .iter()
+                .map(|place| {
+                    format!(
+                        "its place {} has {}",
+                        place.place,
+                        match (place.deployment, place.replica_state) {
+                            (DeploymentStatus::None, _) => "no deployment".to_owned(),
+                            (DeploymentStatus::Open, _) =>
+                                "an open deployment without a lease".to_owned(),
+                            (DeploymentStatus::Paused, _) => "a paused deployment, its lease \
+                                 closed by the provider"
+                                .to_owned(),
+                            (DeploymentStatus::Leased, None) => "a lease and no replica".to_owned(),
+                            (DeploymentStatus::Leased, Some(state)) =>
+                                format!("a lease and a replica {state:?}").to_lowercase(),
+                        }
+                    )
+                })
+                .collect::<Vec<_>>()
+                .join("; "),
+            if transactions.is_empty() && !to_do.votes {
+                ": nothing is left to do"
+            } else {
+                ""
+            },
+        ));
+    }
+    if !incoming.is_empty() {
+        steps.push(format!(
+            "wait for the {} swap{} of AKT for ACT that an earlier call sent and the module has not \
+             settled ({}): {act_incoming} ACT are incoming at the oracle's price of the moment, at \
+             most {} s for each; no swap is made again for that ACT, and the swap below, if any, \
+             covers only the rest",
+            incoming.len(),
+            if incoming.len() == 1 { "" } else { "s" },
+            incoming
+                .iter()
+                .map(|(burn, _)| format!("{} {}", burn.amount, burn.denom))
+                .collect::<Vec<_>>()
+                .join(", "),
+            chain.limits().swap_wait.as_secs(),
         ));
     }
     if let (Some(quote), Some(estimate)) = (&quoted, &swap_estimate) {
@@ -1145,27 +1496,29 @@ pub(crate) async fn planned(
             estimate.fee().denom,
         ));
     }
-    steps.push(format!(
-        "create the bucket {address} of the identity {} with MsgCreateBucket through \
-         MsgHostingExec, the hosting account paying the deposit of {} {} (ID-74, XS-59): custody \
-         {}, require_tee {require_tee}, min_copies {min_copies}; {signer_text}, asking {} gas{} \
-         for a fee of {} {}",
-        identity.name,
-        deposit.amount,
-        deposit.denom,
-        match custody {
-            Custody::Platform => "platform",
-            Custody::Owner => "owner",
-        },
-        replica_estimates.create.gas_wanted(),
-        if create_assumed {
-            " (the plan's assumption, which the command checks by a simulation after the swap)"
-        } else {
-            ""
-        },
-        replica_estimates.create.fee().amount,
-        replica_estimates.create.fee().denom,
-    ));
+    if to_do.create {
+        steps.push(format!(
+            "create the bucket {address} of the identity {} with MsgCreateBucket through \
+             MsgHostingExec, the hosting account paying the deposit of {} {} (ID-74, XS-59): custody \
+             {}, require_tee {require_tee}, min_copies {min_copies}; {signer_text}, asking {} gas{} \
+             for a fee of {} {}",
+            identity.name,
+            deposit.amount,
+            deposit.denom,
+            match custody {
+                Custody::Platform => "platform",
+                Custody::Owner => "owner",
+            },
+            replica_estimates.create.gas_wanted(),
+            if create_assumed {
+                " (the plan's assumption, which the command checks by a simulation after the swap)"
+            } else {
+                ""
+            },
+            replica_estimates.create.fee().amount,
+            replica_estimates.create.fee().denom,
+        ));
+    }
     let fee_of = |estimate: &Estimate| {
         format!(
             "asking {} gas for a fee of {} {}",
@@ -1174,10 +1527,22 @@ pub(crate) async fn planned(
             estimate.fee().denom
         )
     };
+    for place in &to_do.close {
+        steps.push(format!(
+            "close the paused deployment of the place {} with MsgCloseDeployment, a MsgHostingExec of \
+             its own, which returns its deposit: the provider closed its lease, which closed its \
+             order and paused its group, so no bid can come to it, and the place is deployed again \
+             below; {signer_text}, {} (the plan's assumption)",
+            crate::replica::place_name(*place),
+            fee_of(&replica_estimates.close),
+        ));
+    }
     let places = std::iter::once(("primary", &primary))
-        .chain(backups.iter().map(|backup| ("backup", backup)));
+        .chain(backups.iter().map(|backup| ("backup", backup)))
+        .enumerate()
+        .filter(|(place, _)| to_do.deploy.contains(place));
     let mut listed = Vec::new();
-    for (role, placement) in places {
+    for (_, (role, placement)) in places {
         listed.push(format!(
             "the {role} replica, {} {}",
             match placement.mode {
@@ -1187,71 +1552,85 @@ pub(crate) async fn planned(
             describe(placement),
         ));
     }
-    steps.push(format!(
-        "create the deployments of the replicas with MsgCreateDeployment, one MsgHostingExec for \
-         all {}: {}; each of the fixed group of XS-12, requiring capabilities/aura/xs3=true, with \
-         a volume of {}, a price of {}, a deposit of {} {ACT} and a reclamation window of 7 days; \
-         {signer_text}, {} (the plan's assumption, which the command checks by a simulation)",
-        listed.len(),
-        listed.join("; "),
-        quota::text_of(quota_bytes),
-        max_price.text(),
-        deployment.deposit.amount,
-        fee_of(&replica_estimates.create_deployments),
-    ));
-    steps.push(format!(
-        "wait for the bids on them, at most {} s: with a default backup the whole {} s, since it \
-         takes the cheapest bid collected over the window, and otherwise until every named \
-         provider has a usable bid",
-        chain.limits().bid_wait.as_secs(),
-        chain.limits().bid_wait.as_secs(),
-    ));
-    steps.push(format!(
-        "ONLY IF a named provider does not bid in that time, or the default backup finds no \
-         bid: close the deployment of that replica with MsgCloseDeployment, a MsgHostingExec for \
-         each, which closes its open bids and returns its deposit, before any lease; \
-         {signer_text}, each {} (the plan's assumption; the key's fee check counts the dearer of \
-         a replica's close and lease)",
-        fee_of(&replica_estimates.close),
-    ));
-    steps.push(format!(
-        "lease the bid of each replica that has one with MsgCreateLease, without a manifest \
-         (XS-13), a MsgHostingExec for each, since a lease closes the other open bids of its \
-         order, up to {order_max_bids} (OrderMaxBids): the named provider's, or for the default \
-         backup the cheapest of a provider other than the primary's with \
-         capabilities/aura/xs3=true, a reclamation window of 7 days at least; {signer_text}, each \
-         {} (the plan's assumption); if a step fails the answer says what is on the chain and \
-         why the steps stopped",
-        fee_of(&replica_estimates.lease),
-    ));
-    steps.push(format!(
-        "declare each replica with MsgDeclareReplica, one MsgHostingExec for all {}, in the mode \
-         sync, at the lease taken for it: each takes its reserve from the hosting account, the \
-         price of its lease times {} blocks, at most {} {ACT} (XS-15); {signer_text}, {} (the \
-         plan's assumption, which the command checks by a simulation)",
-        replicas,
-        chain_params.grace_reserve_blocks,
-        deployment.reserve_ceiling.amount,
-        fee_of(&replica_estimates.declare),
-    ));
-    steps.push(format!(
-        "set the primary with MsgUpdateBucket, a plain transaction, not of the hosting account \
-         (XS-41): its signer is the active key {} of the identity {}, {}; it carries the lease of the \
-         primary replica and the bucket's other settings as the chain holds them when it is sent \
-         (MsgUpdateBucket replaces them all and has no compare-and-set, so a manager's update that \
-         lands between the read and the send is overwritten); it comes right after the declarations, \
-         so that the first leader is the primary; {signer_text}, {} (the plan's assumption, which \
-         the command checks by a simulation)",
-        bucket_update.signer,
-        identity.name,
-        bucket_update.describe(),
-        fee_of(&replica_estimates.update),
-    ));
-    steps.push(format!(
-        "wait for the votes of the replicas, at most {} s: a replica votes when its provider's \
-         server has learned the bucket and confirmed it",
-        chain.limits().vote_wait.as_secs(),
-    ));
+    if !to_do.deploy.is_empty() {
+        steps.push(format!(
+            "create the deployments of the replicas with MsgCreateDeployment, one MsgHostingExec for \
+             all {}: {}; each of the fixed group of XS-12, requiring capabilities/aura/xs3=true, with \
+             a volume of {}, a price of {}, a deposit of {} {ACT} and a reclamation window of 7 days; \
+             {signer_text}, {} (the plan's assumption, which the command checks by a simulation)",
+            listed.len(),
+            listed.join("; "),
+            quota::text_of(quota_bytes),
+            max_price.text(),
+            deployment.deposit.amount,
+            fee_of(&replica_estimates.create_deployments),
+        ));
+    }
+    if !to_do.bid.is_empty() {
+        steps.push(format!(
+            "wait for the bids on them, at most {} s: with a default backup the whole {} s, since it \
+             takes the cheapest bid collected over the window, and otherwise until every named \
+             provider has a usable bid",
+            chain.limits().bid_wait.as_secs(),
+            chain.limits().bid_wait.as_secs(),
+        ));
+    }
+    if !to_do.bid.is_empty() {
+        steps.push(format!(
+            "ONLY IF a named provider does not bid in that time, or the default backup finds no \
+             bid: close the deployment of that replica with MsgCloseDeployment, a MsgHostingExec for \
+             each, which closes its open bids and returns its deposit, before any lease; \
+             {signer_text}, each {} (the plan's assumption; the key's fee check counts the dearer of \
+             a replica's close and lease)",
+            fee_of(&replica_estimates.close),
+        ));
+    }
+    if !to_do.bid.is_empty() {
+        steps.push(format!(
+            "lease the bid of each replica that has one with MsgCreateLease, without a manifest \
+             (XS-13), a MsgHostingExec for each, since a lease closes the other open bids of its \
+             order, up to {order_max_bids} (OrderMaxBids): the named provider's, or for the default \
+             backup the cheapest of a provider other than the primary's with \
+             capabilities/aura/xs3=true, a reclamation window of 7 days at least; {signer_text}, each \
+             {} (the plan's assumption); if a step fails the answer says what is on the chain and \
+             why the steps stopped",
+            fee_of(&replica_estimates.lease),
+        ));
+    }
+    if !to_do.declare.is_empty() {
+        steps.push(format!(
+            "declare each replica with MsgDeclareReplica, one MsgHostingExec for all {}, in the mode \
+             sync, at the lease taken for it: each takes its reserve from the hosting account, the \
+             price of its lease times {} blocks, at most {} {ACT} (XS-15); {signer_text}, {} (the \
+             plan's assumption, which the command checks by a simulation)",
+            to_do.declare.len(),
+            chain_params.grace_reserve_blocks,
+            deployment.reserve_ceiling.amount,
+            fee_of(&replica_estimates.declare),
+        ));
+    }
+    if let (true, Some(bucket_update)) = (to_do.primary, &bucket_update) {
+        steps.push(format!(
+            "set the primary with MsgUpdateBucket, a plain transaction, not of the hosting account \
+             (XS-41): its signer is the active key {} of the identity {}, {}; it carries the lease of the \
+             primary replica and the bucket's other settings as the chain holds them when it is sent \
+             (MsgUpdateBucket replaces them all and has no compare-and-set, so a manager's update that \
+             lands between the read and the send is overwritten); it comes right after the declarations, \
+             so that the first leader is the primary; {signer_text}, {} (the plan's assumption, which \
+             the command checks by a simulation)",
+            bucket_update.signer,
+            identity.name,
+            bucket_update.describe(),
+            fee_of(&replica_estimates.update),
+        ));
+    }
+    if to_do.votes {
+        steps.push(format!(
+            "wait for the votes of the replicas, at most {} s: a replica votes when its provider's \
+             server has learned the bucket and confirmed it",
+            chain.limits().vote_wait.as_secs(),
+        ));
+    }
     if custody == Custody::Owner {
         steps.push(
             "NOT YET, a later step: finish with the first rotation from the vault, which wraps \
@@ -1283,9 +1662,21 @@ pub(crate) async fn planned(
         max_price: max_price.text(),
         order_max_bids: SafeInteger::try_from(order_max_bids)?,
         block_max_gas: block_max_gas.map(DecimalString::from),
+        done: held.done(),
+        longest_run_seconds: SafeInteger::try_from(longest.as_secs())?,
         funding: Funding {
             act_needed: decimal_of(payments.act())?,
             act_held: decimal_of(act_held)?,
+            act_incoming: decimal_of(act_incoming)?,
+            pending_swaps: incoming
+                .iter()
+                .map(|(burn, act)| -> Result<PendingSwapPlan, Failure> {
+                    Ok(PendingSwapPlan {
+                        burn: coin_of(Some(burn.clone()))?,
+                        act_incoming: decimal_of(*act)?,
+                    })
+                })
+                .collect::<Result<_, _>>()?,
             act_shortfall: decimal_of(act_shortfall)?,
             swap: quoted
                 .as_ref()
@@ -1320,6 +1711,9 @@ pub(crate) async fn planned(
         max_price,
         replica_deposit,
         replica_estimates,
+        held,
+        to_do,
+        pending,
     })
 }
 

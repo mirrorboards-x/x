@@ -6,11 +6,11 @@
 //! one or the other, and the substitute node answers the same query.
 
 use aura_chain_sdk::aura::bme::v1::{
-    LedgerRecordFilters, LedgerRecordId, Params, QueryLedgerRecordsRequest,
+    LedgerPendingRecord, LedgerRecordFilters, LedgerRecordId, Params, QueryLedgerRecordsRequest,
     QueryLedgerRecordsResponse, QueryParamsRequest, QueryParamsResponse,
     ledger_canceled_record::BmCancelReason, query_ledger_record_entry::Record,
 };
-use x_core::Failure;
+use x_core::{Address, Failure};
 
 use super::failures::{NODE_ANSWER_UNREADABLE, SWAP_NOT_SETTLED};
 use super::{ChainError, ChainRead, QueryMethod};
@@ -32,6 +32,57 @@ pub async fn params(chain: &ChainRead) -> Result<Params, ChainError> {
         .ok_or_else(|| {
             ChainError::from(NODE_ANSWER_UNREADABLE.failure("the chain answered no bme parameters"))
         })
+}
+
+/// The name of a pending record's status in the ledger's filter (`LedgerRecordStatus`).
+const PENDING_STATUS: &str = "ledger_record_status_pending";
+
+/// A request of the module that waits for an epoch block: its identifier, which
+/// [`ChainRead::wait_for_settlement`] takes, and what it burns and to whom it mints.
+#[derive(Debug, Clone, PartialEq)]
+pub struct PendingSwap {
+    pub id: LedgerRecordId,
+    pub record: LedgerPendingRecord,
+}
+
+/// The requests of `source` that burn `denom` for `to_denom` and wait for their settlement, in
+/// the ledger's order: the swaps a caller has sent and the module has not settled yet, whatever
+/// call sent them.
+pub async fn pending_swaps(
+    chain: &ChainRead,
+    source: &Address,
+    denom: &str,
+    to_denom: &str,
+) -> Result<Vec<PendingSwap>, ChainError> {
+    let request = QueryLedgerRecordsRequest {
+        filters: Some(LedgerRecordFilters {
+            source: source.to_string(),
+            denom: denom.to_owned(),
+            to_denom: to_denom.to_owned(),
+            status: PENDING_STATUS.to_owned(),
+        }),
+        pagination: None,
+    };
+    let entries = chain
+        .query_every_page(
+            LEDGER_RECORDS,
+            |pagination| QueryLedgerRecordsRequest {
+                pagination: Some(pagination),
+                ..request.clone()
+            },
+            |response| (response.records, response.pagination),
+        )
+        .await?;
+
+    entries
+        .into_iter()
+        .map(|entry| match (entry.id, entry.record) {
+            (Some(id), Some(Record::PendingRecord(record))) => Ok(PendingSwap { id, record }),
+            (id, _) => Err(ChainError::from(NODE_ANSWER_UNREADABLE.failure(format!(
+                "the ledger answered {id:?} as a pending record and it is none"
+            )))),
+        })
+        .collect()
 }
 
 /// How a swap stands in the ledger.

@@ -963,3 +963,194 @@ async fn a_primary_is_a_replica_in_the_mode_sync_and_learning_or_voting() {
     send(update(voting.clone())).await.unwrap();
     assert_eq!(world.xs3.bucket(1).unwrap().primary, Some(voting));
 }
+
+/// Runs `act` once, at the end of the block that comes `after` seconds after the last: a
+/// provider's transaction, or the escrow's own work, at a moment the scenario chooses.
+fn at_next_block(
+    world: &ExampleWorld,
+    after: i64,
+    act: impl Fn(&x_ports_substitute::chain_node::Bank<'_>) + 'static,
+) {
+    let done = std::cell::Cell::new(false);
+    world.node.on_end_block(move |_height, bank| {
+        if !done.replace(true) {
+            act(bank);
+        }
+    });
+    let at = world.node.block_time();
+    world.node.commit_block_at(x_ports::clock::UnixTime {
+        seconds: at.seconds + after,
+        nanoseconds: at.nanoseconds,
+    });
+}
+
+/// The lease of a replica closes with its payment, by its provider (`MsgCloseBid` after the
+/// reclamation) or because its escrow ran out, and the hook of `xs3` (`xs3PaymentHook` of
+/// `app/types/xs3.go`, `OnLeaseClosed`, `leave` of the keeper) takes the replica out: of a bucket
+/// at term 0 it disappears and its reserve goes back to the hosting account, of one that had a
+/// leader (term above 0) it is RETAINED until the end of the grace period with its reserve kept;
+/// the primary is cleared when it was this replica.
+#[scenario]
+async fn a_lease_closed_by_its_provider_or_its_escrow_takes_its_replica_out_as_the_keeper_does() {
+    for (how, term) in [
+        ("provider", 0),
+        ("provider", 2),
+        ("escrow", 0),
+        ("escrow", 2),
+    ] {
+        let (world, signer) = with_a_bucket().await;
+        if term > 0 {
+            world.xs3.script_settings(1, |bucket| bucket.term = term);
+        }
+        let lease = leased(
+            &world,
+            &signer,
+            5,
+            "provider-b",
+            deployment(5, HASH_OF_BUCKET_1, replica_group(10), 7),
+        )
+        .await;
+        let before = balance_of(&world, &hosting_account(1), "uact");
+        declare(&world, &signer, declaration(lease.clone()))
+            .await
+            .unwrap();
+        common::send(
+            &world,
+            &signer,
+            "alice",
+            vec![x_ports::chain::TxMessage::of(&update(lease.clone()))],
+        )
+        .await
+        .unwrap();
+        assert_eq!(world.xs3.bucket(1).unwrap().primary, Some(lease.clone()));
+        let reserve = before - balance_of(&world, &hosting_account(1), "uact");
+        assert_eq!(reserve, 8 * GRACE, "{how} {term}");
+
+        let provider = x_ports_substitute::signer::substitute_public_key("provider-b").address();
+        let owner = hosting_account(1).to_string();
+        let market = world.market.clone();
+        if how == "provider" {
+            let (first_owner, first_provider, first_market) =
+                (owner.clone(), provider.clone(), market.clone());
+            at_next_block(&world, 1, move |bank| {
+                first_market
+                    .start_reclaim(bank, &first_provider, &first_owner, 5)
+                    .unwrap();
+            });
+            at_next_block(&world, 7 * 24 * 60 * 60 + 10, move |bank| {
+                market.withdraw_bid(bank, &provider, &owner, 5).unwrap();
+            });
+        } else {
+            at_next_block(&world, 1, move |bank| {
+                market.run_out_escrow(bank, &owner, 5).unwrap();
+            });
+        }
+
+        let held = replicas(&world, &signer).await;
+        let bucket = world.xs3.bucket(1).unwrap();
+        let which = format!("{how}, term {term}: {held:?}");
+        assert_eq!(bucket.primary, Some(LeaseId::default()), "{which}");
+        if term == 0 {
+            assert!(held.is_empty(), "{which}");
+            assert_eq!(
+                balance_of(&world, &hosting_account(1), "uact"),
+                before,
+                "the reserve is paid back: {which}"
+            );
+        } else {
+            assert_eq!(held.len(), 1, "{which}");
+            assert_eq!(held[0].state, ReplicaState::Retained as i32, "{which}");
+            assert_eq!(
+                held[0].retained_until.as_ref().map(|until| until.seconds),
+                Some(world.node.block_time().seconds + 30 * 24 * 60 * 60),
+                "{which}"
+            );
+            assert_eq!(held[0].replaced_by, Some(LeaseId::default()), "{which}");
+            assert_eq!(
+                balance_of(&world, &hosting_account(1), "uact"),
+                before - reserve,
+                "the reserve stays: {which}"
+            );
+        }
+    }
+}
+
+/// A replica that is no replica LEARNING or VOTING is none the hook takes out (`onLeaseClosed`
+/// skips it), and neither is a lease no replica holds.
+#[scenario]
+async fn the_hook_of_a_closed_lease_leaves_a_retained_replica_and_a_lease_without_one() {
+    let (world, signer) = with_a_bucket().await;
+    let lease = leased(
+        &world,
+        &signer,
+        5,
+        "provider-b",
+        deployment(5, HASH_OF_BUCKET_1, replica_group(10), 7),
+    )
+    .await;
+    let other = leased(
+        &world,
+        &signer,
+        6,
+        "provider-c",
+        deployment(6, HASH_OF_BUCKET_1, replica_group(10), 7),
+    )
+    .await;
+    declare(&world, &signer, declaration(lease.clone()))
+        .await
+        .unwrap();
+    world.xs3.script_replicas(
+        1,
+        vec![Replica {
+            state: ReplicaState::Retained as i32,
+            ..replicas(&world, &signer).await[0].clone()
+        }],
+    );
+    let owner = hosting_account(1).to_string();
+    let market = world.market.clone();
+    // The escrow of the deployment 6 runs out: no replica is at its lease. Then the one of the
+    // deployment 5: its replica is RETAINED already.
+    at_next_block(&world, 1, move |bank| {
+        market.run_out_escrow(bank, &owner, 6).unwrap();
+    });
+    let owner = hosting_account(1).to_string();
+    let market = world.market.clone();
+    at_next_block(&world, 1, move |bank| {
+        market.run_out_escrow(bank, &owner, 5).unwrap();
+    });
+
+    let held = replicas(&world, &signer).await;
+
+    assert_eq!(held.len(), 1);
+    assert_eq!(held[0].lease, Some(lease));
+    assert_eq!(held[0].state, ReplicaState::Retained as i32);
+    drop(other);
+}
+
+/// The keeper refuses a declaration at a lease whose provider started its reclamation
+/// (`ErrLeaseReclaiming`): the lease still lasts, but it is on its way out.
+#[scenario]
+async fn a_declaration_at_a_lease_in_its_reclamation_is_refused() {
+    let (world, signer) = with_a_bucket().await;
+    let lease = leased(
+        &world,
+        &signer,
+        5,
+        "provider-b",
+        deployment(5, HASH_OF_BUCKET_1, replica_group(10), 7),
+    )
+    .await;
+    let provider = x_ports_substitute::signer::substitute_public_key("provider-b").address();
+    let owner = hosting_account(1).to_string();
+    let market = world.market.clone();
+    at_next_block(&world, 1, move |bank| {
+        market.start_reclaim(bank, &provider, &owner, 5).unwrap();
+    });
+
+    let refused = declare(&world, &signer, declaration(lease))
+        .await
+        .unwrap_err();
+
+    assert_eq!((refused.0.as_str(), refused.1), ("xs3", 19), "{refused:?}");
+    assert!(replicas(&world, &signer).await.is_empty());
+}

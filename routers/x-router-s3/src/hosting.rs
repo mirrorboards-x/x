@@ -4,12 +4,9 @@
 //! identity in the organization's space creates a bucket and declares its replicas only with the
 //! grant of that key.
 
-use aura_chain_sdk::aura::deployment::v1beta4::{MsgCloseDeployment, MsgCreateDeployment};
 use aura_chain_sdk::aura::identity::v1::{
     HostingExecAuthorization, Identity, MsgHostingExec, MsgHostingExecResponse,
 };
-use aura_chain_sdk::aura::market::v1beta5::MsgCreateLease;
-use aura_chain_sdk::aura::xs3::v1::{MsgCreateBucket, MsgDeclareReplica};
 use aura_chain_sdk::cosmos::authz::v1beta1::{MsgExec, MsgExecResponse};
 use prost::{Message, Name};
 use serde::Serialize;
@@ -19,24 +16,17 @@ use x_ports::chain::failures::NODE_ANSWER_UNREADABLE;
 use x_ports::chain::grants::hosting_exec_type_url;
 use x_ports::chain::identity::hosting_account;
 use x_ports::chain::{ChainRead, Submitted, TxMessage};
+use x_ports::clock::UnixTime;
 
 use crate::gas::Path;
 
-/// The types of messages `mb` runs inside `MsgHostingExec` through a grant (XS-39, ID-74): the
-/// bucket, and the deployment, the lease and the declaration of each replica, with the close of a
-/// deployment that got no bid. The swap of AKT for ACT is not among them: a swap through a grant
-/// or a delegated key is reverted by the chain (BU-30), so only the organization's active key
-/// swaps, directly. `MsgUpdateBucket` is not among them either: it is no message of the hosting
-/// account (ID-74), but a plain transaction that the active key of the bucket's identity signs
-/// (see [`crate::update`]).
-pub fn inner_types() -> Vec<String> {
-    vec![
-        MsgCreateBucket::type_url(),
-        MsgCreateDeployment::type_url(),
-        MsgCreateLease::type_url(),
-        MsgCloseDeployment::type_url(),
-        MsgDeclareReplica::type_url(),
-    ]
+/// Whether the grant ending at `a` lasts longer than the one ending at `b`; `None` never ends.
+fn outlasts(a: Option<UnixTime>, b: Option<UnixTime>) -> bool {
+    match (a, b) {
+        (None, Some(_)) => true,
+        (Some(a), Some(b)) => a > b,
+        _ => false,
+    }
 }
 
 /// Whether the acting key may send `MsgHostingExec` for the organization.
@@ -48,10 +38,10 @@ pub enum GrantState {
     /// `MsgHostingExec` itself.
     NotNeeded,
     /// The organization's active key granted `MsgHostingExec` to the acting key, for every type
-    /// `mb` runs, and the grant is in force.
+    /// the steps of `mb` that are left run, and the grant is in force.
     Present,
-    /// No such grant is in force, or its list of types lacks some of those `mb` runs: the
-    /// chain refuses the transaction, so the grant comes first.
+    /// No such grant is in force, or its list of types lacks some of those the steps of `mb` that
+    /// are left run: the chain refuses the transaction, so the grant comes first.
     Missing,
 }
 
@@ -65,8 +55,8 @@ pub struct Hosting {
     /// The organization's active key, `aura1…`, which signs `MsgHostingExec` or grants it.
     pub signer: String,
     pub grant: GrantState,
-    /// The types of messages `mb` runs inside `MsgHostingExec` that the grant does not cover;
-    /// empty unless the grant is missing.
+    /// The types of messages the steps of `mb` that are left run inside `MsgHostingExec` that the
+    /// grant does not cover; empty unless the grant is missing.
     pub lacking: Vec<String>,
     /// The identifier of the organization's top-level identity, which `MsgHostingExec` names.
     #[serde(skip)]
@@ -78,6 +68,9 @@ pub struct Hosting {
     /// The acting key's own address, the grantee of the grant.
     #[serde(skip)]
     key: Address,
+    /// When the grant in force ends; `None` for one that does not, and for no grant.
+    #[serde(skip)]
+    expires: Option<UnixTime>,
 }
 
 impl Hosting {
@@ -92,15 +85,15 @@ impl Hosting {
         needed: Vec<String>,
     ) -> Result<Self, Failure> {
         let account = hosting_account(organization.id).to_string();
-        let (grant, lacking) = if organization.active_key == acting.as_str() {
-            (GrantState::NotNeeded, Vec::new())
+        let (grant, lacking, expires) = if organization.active_key == acting.as_str() {
+            (GrantState::NotNeeded, Vec::new(), None)
         } else {
             let now = chain.last_block_time().await?;
             let grants = chain
                 .grants_of_grantee(acting)
                 .await
                 .map_err(Failure::from)?;
-            let mut fewest: Option<Vec<String>> = None;
+            let mut fewest: Option<(Vec<String>, Option<UnixTime>)> = None;
 
             for grant in grants.iter().filter(|grant| {
                 grant.granter.as_str() == organization.active_key
@@ -124,18 +117,21 @@ impl Hosting {
                         // A generic grant of `MsgHostingExec` lets every type through (ID-80).
                         Vec::new()
                     };
-                if fewest
-                    .as_ref()
-                    .is_none_or(|best| lacking.len() < best.len())
-                {
-                    fewest = Some(lacking);
+                // The grant that lacks the fewest types, and of those the one that lasts longest.
+                if fewest.as_ref().is_none_or(|(best, ends)| {
+                    lacking.len() < best.len()
+                        || (lacking.len() == best.len() && outlasts(grant.expiration, *ends))
+                }) {
+                    fewest = Some((lacking, grant.expiration));
                 }
             }
 
             match fewest {
-                Some(lacking) if lacking.is_empty() => (GrantState::Present, lacking),
-                Some(lacking) => (GrantState::Missing, lacking),
-                None => (GrantState::Missing, needed),
+                Some((lacking, expires)) if lacking.is_empty() => {
+                    (GrantState::Present, lacking, expires)
+                }
+                Some((lacking, _)) => (GrantState::Missing, lacking, None),
+                None => (GrantState::Missing, needed, None),
             }
         };
 
@@ -147,7 +143,18 @@ impl Hosting {
             organization_id: organization.id,
             delegated,
             key: acting.clone(),
+            expires,
         })
+    }
+
+    /// The acting key, the grantee of the grant.
+    pub fn grantee(&self) -> &Address {
+        &self.key
+    }
+
+    /// When the grant of the acting key ends; `None` when it does not, or when none is needed.
+    pub fn grant_expires(&self) -> Option<UnixTime> {
+        self.expires
     }
 
     /// `MsgHostingExec` of `inner` as the organization's active key sends it, never inside a

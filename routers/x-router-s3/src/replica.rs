@@ -181,6 +181,18 @@ pub fn lease_of(bid: &BidId) -> LeaseId {
     }
 }
 
+/// The lease of `lease`, as the module `xs3` writes it: the same six fields of the market's.
+pub fn lease_of_lease(lease: &aura_chain_sdk::aura::market::v1::LeaseId) -> LeaseId {
+    LeaseId {
+        owner: lease.owner.clone(),
+        dseq: lease.dseq,
+        gseq: lease.gseq,
+        oseq: lease.oseq,
+        provider: lease.provider.clone(),
+        bseq: lease.bseq,
+    }
+}
+
 /// The `MsgDeclareReplica` of the lease `lease` as a replica of bucket `bucket_id`, signed by the
 /// hosting account `signer` through `MsgHostingExec` (ID-74): the mode `SYNC`, the only one of
 /// stage 1a, and no replica it replaces.

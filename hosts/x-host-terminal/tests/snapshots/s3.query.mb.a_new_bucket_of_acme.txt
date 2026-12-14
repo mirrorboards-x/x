@@ -16,13 +16,20 @@ custody: owner
 require_tee: true
 quota: bytes: 10737418240, text: 10 GiB
 min_copies: 1
-funding: act_needed: 18640000, act_held: 20000000, act_shortfall: 0
+funding: act_needed: 18640000, act_held: 20000000, act_incoming: 0, act_shortfall: 0
 deposit: denom: uakt, amount: 1000000
 max_price: 10uact
 order_max_bids: 20
+longest_run_seconds: 600
 hosting: account: aura1h7466yaq0a7jktaucsh4943wtxgs5ped2y5qv5p4y02lne9dun4su6ed4x, signer: aura1dp3qa77cvdc6rzytlu96aftw7exzp0ekrzz07u, grant: not_needed
 bucket_update: signer: aura1dp3qa77cvdc6rzytlu96aftw7exzp0ekrzz07u, via: direct
 note: the storage providers of this bucket see file names, sizes and times; contents and user metadata are encrypted.
+
+done:
+  places:
+    PLACE     DEPLOYMENT  DSEQ  PROVIDER  REPLICA_STATE  PRIMARY
+    primary   none                                       false
+    backup-1  none                                       false
 
 transactions:
   WHAT                GAS      FEE                         GAS_ASSUMED  CONDITIONAL  REPLICA

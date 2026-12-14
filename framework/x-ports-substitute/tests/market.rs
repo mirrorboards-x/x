@@ -13,16 +13,23 @@ use aura_chain_sdk::aura::base::deposit::v1::{Deposit, Source};
 use aura_chain_sdk::aura::base::resources::v1beta4::{
     Cpu, Gpu, Memory, ResourceValue, Resources, Storage,
 };
+use aura_chain_sdk::aura::deployment::v1::deployment;
 use aura_chain_sdk::aura::deployment::v1::{DeploymentId, DeploymentReclamation};
+use aura_chain_sdk::aura::deployment::v1beta4::{DeploymentFilters, QueryDeploymentsRequest};
 use aura_chain_sdk::aura::deployment::v1beta4::{
     GroupSpec, MsgCloseDeployment, MsgCreateDeployment, ResourceUnit,
 };
-use aura_chain_sdk::aura::market::v1::BidId;
-use aura_chain_sdk::aura::market::v1beta5::{BidFilters, MsgCreateLease, QueryBidsRequest, bid};
+use aura_chain_sdk::aura::market::v1::{BidId, LeaseId};
+use aura_chain_sdk::aura::market::v1::{LeaseFilters, lease};
+use aura_chain_sdk::aura::market::v1beta5::{
+    BidFilters, MsgCreateLease, QueryBidsRequest, QueryLeasesRequest, bid,
+};
+use aura_chain_sdk::cosmos::base::query::v1beta1::PageRequest;
 use aura_chain_sdk::cosmos::base::v1beta1::DecCoin;
 use pbjson_types::Duration as ChainDuration;
+use x_ports::chain::deployment::DEPLOYMENTS;
 use x_ports::chain::identity::hosting_account;
-use x_ports::chain::market::BIDS;
+use x_ports::chain::market::{BIDS, LEASES};
 use x_ports_substitute::ExampleWorld;
 use x_ports_substitute::market::{MIN_DEPOSIT, ScriptedBid};
 use x_scenario::scenario;
@@ -80,6 +87,313 @@ fn group(storage: u128, price: u128) -> GroupSpec {
             }),
         }],
     }
+}
+
+/// The lease of a provider's bid with a reclamation window is closed by the provider only after
+/// it has started the reclamation and the window has passed (`LeaseStartReclaim` and `CloseBid` of
+/// `aura-node`'s market handler); the close leaves the deployment active, its group paused and no
+/// order to bid on.
+#[scenario]
+async fn a_provider_closes_the_lease_of_its_bid_only_after_starting_the_reclamation_and_its_window()
+{
+    use aura_chain_sdk::aura::deployment::v1beta4::group;
+    use aura_chain_sdk::aura::market::v1::LeaseClosedReason;
+    use aura_chain_sdk::aura::market::v1beta5::{MsgCloseBid, MsgLeaseStartReclaim};
+    use x_ports::chain::TxMessage;
+
+    let (world, _) = funded();
+    let signer = std::rc::Rc::new(x_ports_substitute::SubstituteSigner::with_keys(&[
+        "alice",
+        "bob",
+        "provider-b",
+    ]));
+    let provider_b = x_ports_substitute::signer::substitute_public_key("provider-b").address();
+    world.node.set_account(
+        &provider_b,
+        x_ports_substitute::chain_node::NodeAccount::base(
+            60,
+            0,
+            vec![("uact".to_owned(), 1_000), ("uakt".to_owned(), 10_000_000)],
+        ),
+    );
+    hosted(
+        &world,
+        &signer,
+        "alice",
+        1,
+        vec![any_of(&creation(5, MIN_DEPOSIT))],
+    )
+    .await
+    .unwrap();
+    next_blocks(&world, 1);
+    hosted(
+        &world,
+        &signer,
+        "alice",
+        1,
+        vec![any_of(&MsgCreateLease {
+            bid_id: Some(bid_of(5, "provider-b")),
+        })],
+    )
+    .await
+    .unwrap();
+    let owner = hosting_account(1).to_string();
+    let lease_of = |state: &'static str| {
+        let request = QueryLeasesRequest {
+            filters: Some(LeaseFilters {
+                owner: owner.clone(),
+                dseq: 5,
+                state: state.to_owned(),
+                ..Default::default()
+            }),
+            pagination: None,
+        };
+        let (world, signer) = (&world, &signer);
+        async move {
+            ask(world, signer, LEASES, request)
+                .await
+                .unwrap()
+                .leases
+                .into_iter()
+                .map(|entry| entry.lease.unwrap())
+                .collect::<Vec<_>>()
+        }
+    };
+    let id = || LeaseId {
+        owner: owner.clone(),
+        dseq: 5,
+        gseq: 1,
+        oseq: 1,
+        provider: address("provider-b"),
+        bseq: 0,
+    };
+    let close = |reason: LeaseClosedReason| MsgCloseBid {
+        id: Some(bid_of(5, "provider-b")),
+        reason: reason as i32,
+    };
+    let start = |dseq: u64, reason: LeaseClosedReason| MsgLeaseStartReclaim {
+        id: Some(LeaseId { dseq, ..id() }),
+        reason: reason as i32,
+    };
+    let send = |message: TxMessage| common::send(&world, &signer, "provider-b", vec![message]);
+
+    // The lease holds the window of its bid, and the reclamation has not begun.
+    let held = lease_of("active").await;
+    let reclamation = held[0].reclamation.expect("the bid had a window");
+    assert_eq!(reclamation.window.unwrap().seconds, 7 * 24 * 60 * 60);
+    assert_eq!((reclamation.started_at, reclamation.deadline), (0, 0));
+    let early = send(TxMessage::of(&close(LeaseClosedReason::Unspecified))).await;
+    assert_eq!(
+        refusal(early).1,
+        37,
+        "market: reclamation not started; call MsgLeaseStartReclaim first"
+    );
+
+    // The start needs a provider's reason and a lease that exists.
+    let owner_reason = send(TxMessage::of(&start(
+        5,
+        LeaseClosedReason::LeaseClosedOwner,
+    )))
+    .await;
+    assert_eq!(
+        refusal(owner_reason).1,
+        33,
+        "market: invalid lease closed reason"
+    );
+    let unknown = send(TxMessage::of(&start(99, LeaseClosedReason::Unspecified))).await;
+    assert_eq!(refusal(unknown).1, 7, "market: unknown lease");
+    let started = send(TxMessage::of(&start(5, LeaseClosedReason::Unspecified)))
+        .await
+        .unwrap();
+    let begun = lease_of("reclaiming").await;
+    assert_eq!(begun.len(), 1);
+    assert!(lease_of("active").await.is_empty());
+    let reclamation = begun[0].reclamation.unwrap();
+    assert_eq!(
+        reclamation.started_at,
+        i64::try_from(started.height).unwrap()
+    );
+    let block_time = world.node.block_time().seconds;
+    assert_eq!(reclamation.deadline, block_time + 7 * 24 * 60 * 60);
+    let again = send(TxMessage::of(&start(5, LeaseClosedReason::Unspecified))).await;
+    assert_eq!(refusal(again).1, 10, "market: lease not active");
+
+    // Before the end of the window the provider cannot close it.
+    let too_soon = send(TxMessage::of(&close(LeaseClosedReason::Unspecified))).await;
+    assert_eq!(
+        refusal(too_soon).1,
+        38,
+        "market: reclamation window has not elapsed"
+    );
+    world.node.commit_block_at(x_ports::clock::UnixTime {
+        seconds: reclamation.deadline,
+        nanoseconds: 0,
+    });
+    send(TxMessage::of(&close(LeaseClosedReason::Unspecified)))
+        .await
+        .unwrap();
+
+    let closed = lease_of("closed").await;
+    assert_eq!(closed.len(), 1);
+    assert!(lease_of("reclaiming").await.is_empty());
+    let deployments = ask(
+        &world,
+        &signer,
+        DEPLOYMENTS,
+        QueryDeploymentsRequest {
+            filters: Some(DeploymentFilters {
+                owner: owner.clone(),
+                dseq: 5,
+                ..Default::default()
+            }),
+            pagination: None,
+        },
+    )
+    .await
+    .unwrap();
+    let held = &deployments.deployments[0];
+    assert_eq!(
+        held.deployment.clone().unwrap().state,
+        deployment::State::Active as i32,
+        "the deployment stays active"
+    );
+    assert_eq!(held.groups[0].state, group::State::Paused as i32);
+    let states: Vec<_> = world
+        .market
+        .bids_on(5)
+        .into_iter()
+        .filter(|each| each.id.clone().unwrap().provider == address("provider-b"))
+        .map(|each| each.state)
+        .collect();
+    assert_eq!(states, [bid::State::Closed as i32]);
+    let leased = hosted(
+        &world,
+        &signer,
+        "alice",
+        1,
+        vec![any_of(&MsgCreateLease {
+            bid_id: Some(bid_of(5, "provider-b")),
+        })],
+    )
+    .await;
+    assert_eq!(refusal(leased).1, 12, "market: bid not open");
+    let again = send(TxMessage::of(&close(LeaseClosedReason::Unspecified))).await;
+    assert_eq!(refusal(again).1, 10, "market: lease not active");
+}
+
+/// The escrow of a deployment that runs out (`accountSettle` with the payment of its lease
+/// overdrawn) closes the lease as `insufficient_funds` and its bid and order, and then the
+/// deployment and its group as `insufficient_funds` (the hooks `OnEscrowPaymentClosed` and
+/// `OnEscrowAccountClosed` of `x/market` and the escrow's `save`, payments first): the lease is a
+/// closed one of a deployment that is closed too.
+#[scenario]
+async fn the_escrow_that_runs_out_closes_the_lease_and_then_the_deployment_as_insufficient_funds() {
+    use aura_chain_sdk::aura::deployment::v1beta4::group;
+
+    let (world, signer) = funded();
+    let funds = |dseq| {
+        hosted(
+            &world,
+            &signer,
+            "alice",
+            1,
+            vec![any_of(&creation(dseq, MIN_DEPOSIT))],
+        )
+    };
+    funds(5).await.unwrap();
+    funds(6).await.unwrap();
+    next_blocks(&world, 1);
+    hosted(
+        &world,
+        &signer,
+        "alice",
+        1,
+        vec![any_of(&MsgCreateLease {
+            bid_id: Some(bid_of(5, "provider-b")),
+        })],
+    )
+    .await
+    .unwrap();
+    let owner = hosting_account(1).to_string();
+    let hosting_before = balance_of(&world, &hosting_account(1), "uact");
+    let market = world.market.clone();
+    let outcomes = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+    let seen = outcomes.clone();
+    let of = owner.clone();
+    world.node.on_end_block(move |_height, bank| {
+        if seen.borrow().is_empty() {
+            // The deployment 6 has no lease, so it pays nothing and does not run out.
+            let without_lease = market.run_out_escrow(bank, &of, 6);
+            let with_lease = market.run_out_escrow(bank, &of, 5);
+            seen.borrow_mut().push((without_lease.is_err(), with_lease));
+        }
+    });
+    next_blocks(&world, 1);
+
+    let outcomes = outcomes.take();
+    assert_eq!(outcomes.len(), 1);
+    assert!(outcomes[0].0, "a deployment with no lease does not run out");
+    outcomes[0].1.as_ref().unwrap();
+    let leases = ask(
+        &world,
+        &signer,
+        LEASES,
+        QueryLeasesRequest {
+            filters: Some(LeaseFilters {
+                owner: owner.clone(),
+                state: "insufficient_funds".to_owned(),
+                ..Default::default()
+            }),
+            pagination: None,
+        },
+    )
+    .await
+    .unwrap();
+    assert_eq!(leases.leases.len(), 1);
+    let lease = leases.leases[0].lease.clone().unwrap();
+    assert_eq!(lease.id.unwrap().dseq, 5);
+    assert_eq!(
+        lease.reason,
+        aura_chain_sdk::aura::market::v1::LeaseClosedReason::InsufficientFunds as i32
+    );
+    let deployments = ask(
+        &world,
+        &signer,
+        DEPLOYMENTS,
+        QueryDeploymentsRequest {
+            filters: Some(DeploymentFilters {
+                owner: owner.clone(),
+                dseq: 5,
+                ..Default::default()
+            }),
+            pagination: None,
+        },
+    )
+    .await
+    .unwrap();
+    let held = &deployments.deployments[0];
+    assert_eq!(
+        held.deployment.clone().unwrap().state,
+        deployment::State::Closed as i32
+    );
+    assert_eq!(held.groups[0].state, group::State::InsufficientFunds as i32);
+    let states: Vec<_> = world
+        .market
+        .bids_on(5)
+        .into_iter()
+        .filter(|each| each.id.clone().unwrap().provider == address("provider-b"))
+        .map(|each| each.state)
+        .collect();
+    assert_eq!(states, [bid::State::Closed as i32]);
+    assert_eq!(
+        balance_of(&world, &hosting_account(1), "uact"),
+        hosting_before,
+        "what the escrow held is spent, none comes back"
+    );
+    assert!(
+        world.market.deployments()[1].open,
+        "the deployment that pays nothing is untouched"
+    );
 }
 
 fn creation(dseq: u64, deposit: u128) -> MsgCreateDeployment {
@@ -928,4 +1242,355 @@ async fn a_pause_commits_blocks_only_while_a_bid_is_due() {
         "the blocks stop with the bid"
     );
     assert_eq!(world.market.bids_on(5).len(), 1);
+}
+
+/// The deployments query as `aura-node`'s `Querier.Deployments` answers it: by owner, the active
+/// and the closed unless a state is named, in the order of the sequence, with each deployment's
+/// groups, and in pages that `next_key` chains.
+#[scenario]
+async fn the_deployments_query_gives_an_owners_deployments_by_state_with_their_groups_in_pages() {
+    let (world, signer) = funded();
+    for dseq in [5, 6, 7] {
+        let mut named = creation(dseq, MIN_DEPOSIT);
+        named.groups[0].name = format!("place-{dseq}");
+        hosted(&world, &signer, "alice", 1, vec![any_of(&named)])
+            .await
+            .unwrap();
+    }
+    hosted(
+        &world,
+        &signer,
+        "alice",
+        1,
+        vec![any_of(&MsgCloseDeployment {
+            id: creation(6, 0).id,
+        })],
+    )
+    .await
+    .unwrap();
+    world
+        .market
+        .add_foreign_deployment(&address("bob"), 8, world.node.height());
+    let owner = hosting_account(1).to_string();
+    let ask_for = |state: &str, pagination: Option<PageRequest>| {
+        let request = QueryDeploymentsRequest {
+            filters: Some(DeploymentFilters {
+                owner: owner.clone(),
+                state: state.to_owned(),
+                ..Default::default()
+            }),
+            pagination,
+        };
+        ask(&world, &signer, DEPLOYMENTS, request)
+    };
+    let seen = |response: &aura_chain_sdk::aura::deployment::v1beta4::QueryDeploymentsResponse| {
+        response
+            .deployments
+            .iter()
+            .map(|entry| {
+                let deployment = entry.deployment.clone().unwrap();
+                (
+                    deployment.id.unwrap().dseq,
+                    deployment.state,
+                    entry.groups[0].group_spec.clone().unwrap().name,
+                    deployment.hash.len(),
+                )
+            })
+            .collect::<Vec<_>>()
+    };
+
+    let active = ask_for("active", None).await.unwrap();
+    assert_eq!(
+        seen(&active),
+        [
+            (5, 1, "place-5".to_owned(), 32),
+            (7, 1, "place-7".to_owned(), 32)
+        ]
+    );
+    assert_eq!(
+        seen(&ask_for("closed", None).await.unwrap()),
+        [(6, 2, "place-6".to_owned(), 32)]
+    );
+    let every = ask_for("", None).await.unwrap();
+    assert_eq!(
+        seen(&every).iter().map(|row| row.0).collect::<Vec<_>>(),
+        [5, 6, 7],
+        "without a state the chain gives the active and the closed"
+    );
+    let first = ask_for(
+        "",
+        Some(PageRequest {
+            limit: 2,
+            ..Default::default()
+        }),
+    )
+    .await
+    .unwrap();
+    let key = first.pagination.clone().unwrap().next_key;
+    assert_eq!(seen(&first).len(), 2);
+    assert!(!key.is_empty());
+    let second = ask_for(
+        "",
+        Some(PageRequest {
+            key,
+            limit: 2,
+            ..Default::default()
+        }),
+    )
+    .await
+    .unwrap();
+    assert_eq!(
+        seen(&second).iter().map(|row| row.0).collect::<Vec<_>>(),
+        [7]
+    );
+    assert!(second.pagination.unwrap().next_key.is_empty());
+    let invalid = ask_for("lost", None).await.unwrap_err();
+    assert_eq!(
+        (invalid.codespace.as_str(), invalid.code),
+        ("sdk", 18),
+        "{invalid:?}"
+    );
+}
+
+/// The leases query as `aura-node`'s `Querier.Leases` answers it: a lease is made by
+/// `MsgCreateLease` and closed by the close of its deployment, and is found by owner and sequence
+/// in every state unless one is named.
+#[scenario]
+async fn the_leases_query_gives_the_lease_of_a_deployment_until_its_close_in_the_state_it_is_in() {
+    let (world, signer) = funded();
+    for dseq in [5, 6] {
+        hosted(
+            &world,
+            &signer,
+            "alice",
+            1,
+            vec![any_of(&creation(dseq, MIN_DEPOSIT))],
+        )
+        .await
+        .unwrap();
+    }
+    next_blocks(&world, 1);
+    for (dseq, provider) in [(5, "provider-b"), (6, "provider-c")] {
+        hosted(
+            &world,
+            &signer,
+            "alice",
+            1,
+            vec![any_of(&MsgCreateLease {
+                bid_id: Some(bid_of(dseq, provider)),
+            })],
+        )
+        .await
+        .unwrap();
+    }
+    let owner = hosting_account(1).to_string();
+    let leases = |dseq: u64, state: &str| {
+        let request = QueryLeasesRequest {
+            filters: Some(LeaseFilters {
+                owner: owner.clone(),
+                dseq,
+                state: state.to_owned(),
+                ..Default::default()
+            }),
+            pagination: None,
+        };
+        let world = &world;
+        let signer = &signer;
+        async move {
+            ask(world, signer, LEASES, request)
+                .await
+                .unwrap()
+                .leases
+                .into_iter()
+                .map(|entry| entry.lease.unwrap())
+                .collect::<Vec<_>>()
+        }
+    };
+
+    let held = leases(5, "").await;
+    assert_eq!(held.len(), 1);
+    let id = held[0].id.clone().unwrap();
+    assert_eq!(
+        (
+            id.owner.as_str(),
+            id.dseq,
+            id.gseq,
+            id.oseq,
+            id.provider.as_str(),
+            id.bseq
+        ),
+        (owner.as_str(), 5, 1, 1, address("provider-b").as_str(), 0)
+    );
+    assert_eq!(held[0].state, lease::State::Active as i32);
+    assert_eq!(held[0].price.clone().unwrap().denom, "uact");
+    assert_eq!(
+        leases(0, "").await.len(),
+        2,
+        "no sequence names every deployment's"
+    );
+    assert!(leases(5, "closed").await.is_empty());
+
+    hosted(
+        &world,
+        &signer,
+        "alice",
+        1,
+        vec![any_of(&MsgCloseDeployment {
+            id: creation(5, 0).id,
+        })],
+    )
+    .await
+    .unwrap();
+    let closed = leases(5, "").await;
+    assert_eq!(
+        closed.iter().map(|each| each.state).collect::<Vec<_>>(),
+        [lease::State::Closed as i32],
+        "the lease stays, closed"
+    );
+    assert!(leases(5, "active").await.is_empty());
+    assert_eq!(leases(6, "active").await.len(), 1);
+    let invalid = ask(
+        &world,
+        &signer,
+        LEASES,
+        QueryLeasesRequest {
+            filters: Some(LeaseFilters {
+                state: "lost".to_owned(),
+                ..Default::default()
+            }),
+            pagination: None,
+        },
+    )
+    .await
+    .unwrap_err();
+    assert_eq!((invalid.codespace.as_str(), invalid.code), ("sdk", 18));
+}
+
+/// A provider closes the lease of its bid in the very second its reclamation window ends, not a
+/// second before (`ctx.BlockTime().Unix() < lease.Reclamation.Deadline` of `CloseBid`), and the
+/// close closes the order too: no provider bids on it afterwards, and the deployment stays
+/// active with a paused group.
+#[scenario]
+async fn a_provider_closes_at_the_deadline_itself_and_the_order_is_closed_after_it() {
+    use aura_chain_sdk::aura::market::v1::LeaseClosedReason;
+    use aura_chain_sdk::aura::market::v1beta5::{MsgCloseBid, MsgLeaseStartReclaim};
+    use x_ports::chain::TxMessage;
+
+    let (world, _) = funded();
+    let signer = std::rc::Rc::new(x_ports_substitute::SubstituteSigner::with_keys(&[
+        "alice",
+        "bob",
+        "provider-b",
+    ]));
+    let provider_b = x_ports_substitute::signer::substitute_public_key("provider-b").address();
+    world.node.set_account(
+        &provider_b,
+        x_ports_substitute::chain_node::NodeAccount::base(
+            60,
+            0,
+            vec![("uact".to_owned(), 1_000), ("uakt".to_owned(), 10_000_000)],
+        ),
+    );
+    hosted(
+        &world,
+        &signer,
+        "alice",
+        1,
+        vec![any_of(&creation(5, MIN_DEPOSIT))],
+    )
+    .await
+    .unwrap();
+    next_blocks(&world, 1);
+    hosted(
+        &world,
+        &signer,
+        "alice",
+        1,
+        vec![any_of(&MsgCreateLease {
+            bid_id: Some(bid_of(5, "provider-b")),
+        })],
+    )
+    .await
+    .unwrap();
+    let owner = hosting_account(1).to_string();
+    let send = |message: TxMessage| common::send(&world, &signer, "provider-b", vec![message]);
+    send(TxMessage::of(&MsgLeaseStartReclaim {
+        id: Some(LeaseId {
+            owner: owner.clone(),
+            dseq: 5,
+            gseq: 1,
+            oseq: 1,
+            provider: address("provider-b"),
+            bseq: 0,
+        }),
+        reason: LeaseClosedReason::Unspecified as i32,
+    }))
+    .await
+    .unwrap();
+    let deadline = ask(
+        &world,
+        &signer,
+        LEASES,
+        QueryLeasesRequest {
+            filters: Some(LeaseFilters {
+                owner: owner.clone(),
+                dseq: 5,
+                state: "reclaiming".to_owned(),
+                ..Default::default()
+            }),
+            pagination: None,
+        },
+    )
+    .await
+    .unwrap()
+    .leases[0]
+        .lease
+        .clone()
+        .unwrap()
+        .reclamation
+        .unwrap()
+        .deadline;
+    let close = || {
+        TxMessage::of(&MsgCloseBid {
+            id: Some(bid_of(5, "provider-b")),
+            reason: LeaseClosedReason::Unspecified as i32,
+        })
+    };
+    // The transaction's block comes a second after the last: one second before the deadline it is
+    // too soon, and at the deadline itself it goes through.
+    world.node.commit_block_at(x_ports::clock::UnixTime {
+        seconds: deadline - 3,
+        nanoseconds: 0,
+    });
+    let early = send(close()).await;
+    assert_eq!(refusal(early).1, 38, "a second before the deadline");
+    world.node.commit_block_at(x_ports::clock::UnixTime {
+        seconds: deadline - 1,
+        nanoseconds: 0,
+    });
+    send(close()).await.unwrap();
+    assert_eq!(
+        world.node.block_time().seconds,
+        deadline,
+        "the close is in the block of the deadline's second"
+    );
+
+    // A provider that has not bid yet bids on any open order; the order of the deployment is closed, so it does not.
+    let before = providers_of(&world.market.bids_on(5));
+    let late = x_ports_substitute::signer::substitute_public_key("provider-late").address();
+    world.market.add_provider(
+        &late,
+        &[
+            ("capabilities/aura/xs3", "true"),
+            ("capabilities/storage/1/class", "xs3"),
+            ("capabilities/storage/1/persistent", "true"),
+        ],
+    );
+    script(&world, "provider-late", 7, Some(1));
+    next_blocks(&world, 4);
+    assert_eq!(
+        providers_of(&world.market.bids_on(5)),
+        before,
+        "no bid after the close"
+    );
 }

@@ -270,7 +270,7 @@ pub const TESTS: &[ListedTest] = &[
             },
             Place::Test {
                 file: "hosts/x-host-terminal/tests/command_line.rs",
-                name: "mb_ends_with_1_after_it_made_the_bucket_when_a_replica_does_not_vote",
+                name: "mb_ends_with_3_after_it_made_the_bucket_when_a_replica_does_not_vote",
             },
             Place::Test {
                 file: "hosts/x-host-terminal/tests/command_line.rs",
@@ -2403,7 +2403,32 @@ pub const TESTS: &[ListedTest] = &[
                    zagłosowała w czasie, to niedokończenie `replicas_not_voting`; pełne `mb` \
                    z `custody: platform` nie ma niedokończenia, a z `owner` kończy się \
                    niedokończeniem `bucket_key_missing`, dopóki krok pierwszej rotacji nie \
-                   powstanie.",
+                   powstanie. Niedokończenie `replica_bid_missing`, `replica_steps_interrupted` \
+                   i `replicas_not_voting` kończy powtórzenie polecenia z tym samym żądaniem \
+                   (`repeating_the_command`): plan czyta z łańcucha bucket organizacji, \
+                   deploymenty konta hostingowego z hashem XS-8, ich lease'y i repliki, dopasowuje \
+                   deployment do miejsca po nazwie grupy i planuje tylko brakujące kroki, \
+                   a zamiana pokrywa tylko to, co jeszcze do zapłaty; powtórzenie zakończonego \
+                   `mb` nie wysyła nic. Własny bucket o innych ustawieniach to \
+                   `bucket_settings_differ`, bucket innej organizacji albo usunięty \
+                   `bucket_name_taken`, replika `RETAINED` albo lease u providera, którego żądanie \
+                   nie wskazuje, `bucket_placement_differs`. Grant, który wygasa przed najdłuższym \
+                   biegiem polecenia (suma limitów hosta dla kroków, które zostały), to \
+                   `grant_expires_too_soon` przed podpisem; dotyczy grantu `MsgHostingExec` i \
+                   `MsgUpdateBucket`, gdy ich krok został, i tylko wtedy: powtórzenie, któremu zostało tylko \
+                   czekanie na głosy, nie potrzebuje żadnego grantu ani providera XS3, a najdłuższy \
+                   bieg liczy też czekanie na blok po kolizji `dseq` i zamianę. Lease miejsca \
+                   w stanie `reclaiming` albo `insufficient_funds` to `replica_lease_unusable`, \
+                   drugi deployment w miejscu, replika spoza żądania albo inna kolejność `--backup` \
+                   to `bucket_placement_differs`, inna kwota albo cena niż w grupach deploymentów \
+                   to `bucket_settings_differ`, rezerwę istniejącego lease'u liczy jego cena, \
+                   ustawiony już główny jest krokiem zrobionym, a błąd zamiany po wysłaniu przy \
+                   powtórzeniu to niedokończenie `replica_steps_interrupted`. Lease zamknięty \
+                   przez providera zamyka zlecenie i pauzuje grupę deploymentu, więc powtórzenie \
+                   zamyka taki deployment i robi miejsce od nowa, a gdy na tym lease'ie siedziała \
+                   replika (RETAINED), to `replica_lease_unusable`; zamiana wysłana wcześniej i \
+                   jeszcze nie rozliczona jest czekana, jej ACT liczy się jako posiadane, więc \
+                   powtórzenie nie spala AKT drugi raz.",
         level: 1,
         decisions: &["X-19", "X-48"],
         places: &[
@@ -2946,6 +2971,246 @@ pub const TESTS: &[ListedTest] = &[
             Place::Scenario {
                 file: "routers/x-router-s3/tests/scenarios.rs",
                 name: "a_rotation_between_the_reads_changes_the_bucket_the_records_and_the_keys_read_again",
+            },
+            Place::Scenario {
+                file: "routers/x-router-s3/tests/scenarios.rs",
+                name: "repeating_after_a_missing_bid_makes_that_deployment_again_and_what_follows",
+            },
+            Place::Scenario {
+                file: "routers/x-router-s3/tests/scenarios.rs",
+                name: "repeating_after_an_interrupted_step_does_only_the_steps_that_are_left",
+            },
+            Place::Scenario {
+                file: "routers/x-router-s3/tests/scenarios.rs",
+                name: "repeating_after_a_bucket_whose_deployments_were_never_made_makes_them_all",
+            },
+            Place::Scenario {
+                file: "routers/x-router-s3/tests/scenarios.rs",
+                name: "repeating_after_replicas_that_did_not_vote_sends_nothing_and_waits_for_the_votes",
+            },
+            Place::Scenario {
+                file: "routers/x-router-s3/tests/scenarios.rs",
+                name: "the_swap_of_a_repeat_covers_only_what_is_still_to_pay",
+            },
+            Place::Scenario {
+                file: "routers/x-router-s3/tests/scenarios.rs",
+                name: "repeating_a_finished_mb_sends_nothing_and_answers_that_it_is_finished",
+            },
+            Place::Scenario {
+                file: "routers/x-router-s3/tests/scenarios.rs",
+                name: "a_finished_repeat_of_an_owner_bucket_is_still_waiting_for_its_first_key",
+            },
+            Place::Scenario {
+                file: "routers/x-router-s3/tests/scenarios.rs",
+                name: "a_bucket_of_the_organization_with_other_settings_is_bucket_settings_differ",
+            },
+            Place::Scenario {
+                file: "routers/x-router-s3/tests/scenarios.rs",
+                name: "a_bucket_that_is_another_organizations_or_deleted_stays_bucket_name_taken",
+            },
+            Place::Scenario {
+                file: "routers/x-router-s3/tests/scenarios.rs",
+                name: "a_lease_at_a_provider_the_request_does_not_name_is_bucket_placement_differs",
+            },
+            Place::Scenario {
+                file: "routers/x-router-s3/tests/scenarios.rs",
+                name: "the_default_backup_of_a_repeat_may_be_at_any_provider_but_the_primarys",
+            },
+            Place::Scenario {
+                file: "routers/x-router-s3/tests/scenarios.rs",
+                name: "a_retained_replica_is_bucket_placement_differs_naming_its_place",
+            },
+            Place::Scenario {
+                file: "routers/x-router-s3/tests/scenarios.rs",
+                name: "two_open_deployments_without_a_lease_are_matched_to_their_places_by_group_name",
+            },
+            Place::Scenario {
+                file: "routers/x-router-s3/tests/scenarios.rs",
+                name: "a_grant_that_expires_inside_the_longest_run_is_refused_and_one_that_outlasts_it_is_not",
+            },
+            Place::Scenario {
+                file: "routers/x-router-s3/tests/scenarios.rs",
+                name: "a_grant_the_steps_left_do_not_need_may_expire_inside_the_run",
+            },
+            Place::Scenario {
+                file: "routers/x-router-s3/tests/scenarios.rs",
+                name: "the_deployments_of_the_hosting_account_are_read_page_by_page",
+            },
+            Place::Scenario {
+                file: "routers/x-router-s3/tests/scenarios.rs",
+                name: "a_finished_repeat_answers_finished_though_the_grants_of_its_keys_have_lapsed",
+            },
+            Place::Scenario {
+                file: "routers/x-router-s3/tests/scenarios.rs",
+                name: "a_repeat_with_only_the_vote_wait_left_needs_no_grant_and_one_that_needs_it_is_refused",
+            },
+            Place::Scenario {
+                file: "routers/x-router-s3/tests/scenarios.rs",
+                name: "a_repeat_checks_the_providers_and_the_reclamation_window_only_for_deployments_it_makes",
+            },
+            Place::Scenario {
+                file: "routers/x-router-s3/tests/scenarios.rs",
+                name: "a_place_whose_lease_is_reclaiming_or_out_of_funds_is_replica_lease_unusable",
+            },
+            Place::Scenario {
+                file: "routers/x-router-s3/tests/scenarios.rs",
+                name: "the_longest_run_counts_the_wait_for_a_block_above_a_collision_of_the_deployments",
+            },
+            Place::Scenario {
+                file: "routers/x-router-s3/tests/scenarios.rs",
+                name: "a_swap_adds_its_wait_and_its_block_to_the_longest_run",
+            },
+            Place::Scenario {
+                file: "routers/x-router-s3/tests/scenarios.rs",
+                name: "a_swap_the_chain_cancels_or_that_falls_short_on_a_repeat_is_an_answer_not_an_error",
+            },
+            Place::Scenario {
+                file: "routers/x-router-s3/tests/scenarios.rs",
+                name: "a_swap_of_a_repeat_that_never_settles_or_that_is_not_answered_is_an_answer",
+            },
+            Place::Scenario {
+                file: "routers/x-router-s3/tests/scenarios.rs",
+                name: "a_repeat_with_another_quota_or_price_is_bucket_settings_differ",
+            },
+            Place::Scenario {
+                file: "routers/x-router-s3/tests/scenarios.rs",
+                name: "the_reserve_of_a_repeat_is_counted_from_the_price_of_the_lease_it_holds",
+            },
+            Place::Scenario {
+                file: "routers/x-router-s3/tests/scenarios.rs",
+                name: "a_primary_a_manager_moved_is_a_step_done_and_a_repeat_leaves_it",
+            },
+            Place::Scenario {
+                file: "routers/x-router-s3/tests/scenarios.rs",
+                name: "the_order_of_the_backups_names_the_places_and_another_order_is_bucket_placement_differs",
+            },
+            Place::Scenario {
+                file: "routers/x-router-s3/tests/scenarios.rs",
+                name: "a_second_deployment_at_a_place_is_bucket_placement_differs_and_another_buckets_is_not_matched",
+            },
+            Place::Scenario {
+                file: "routers/x-router-s3/tests/scenarios.rs",
+                name: "a_default_backup_at_the_primarys_provider_is_bucket_placement_differs",
+            },
+            Place::Scenario {
+                file: "routers/x-router-s3/tests/scenarios.rs",
+                name: "a_replica_outside_the_request_is_bucket_placement_differs",
+            },
+            Place::Scenario {
+                file: "routers/x-router-s3/tests/scenarios.rs",
+                name: "a_bucket_of_another_organization_that_is_not_stale_is_bucket_name_taken",
+            },
+            Place::Scenario {
+                file: "routers/x-router-s3/tests/scenarios.rs",
+                name: "several_leases_that_last_at_one_deployment_are_bucket_placement_differs",
+            },
+            Place::Scenario {
+                file: "routers/x-router-s3/tests/scenarios.rs",
+                name: "a_repeat_pays_the_fees_of_its_transactions_and_not_the_create_it_does_not_send",
+            },
+            Place::Scenario {
+                file: "routers/x-router-s3/tests/scenarios.rs",
+                name: "a_batch_of_deployments_of_a_repeat_has_the_gas_of_the_places_left",
+            },
+            Place::Scenario {
+                file: "framework/x-ports-substitute/tests/market.rs",
+                name: "the_deployments_query_gives_an_owners_deployments_by_state_with_their_groups_in_pages",
+            },
+            Place::Scenario {
+                file: "framework/x-ports-substitute/tests/market.rs",
+                name: "the_leases_query_gives_the_lease_of_a_deployment_until_its_close_in_the_state_it_is_in",
+            },
+            Place::Scenario {
+                file: "framework/x-ports-substitute/tests/market.rs",
+                name: "a_provider_closes_the_lease_of_its_bid_only_after_starting_the_reclamation_and_its_window",
+            },
+            Place::Scenario {
+                file: "framework/x-ports-substitute/tests/market.rs",
+                name: "the_escrow_that_runs_out_closes_the_lease_and_then_the_deployment_as_insufficient_funds",
+            },
+            Place::Scenario {
+                file: "routers/x-router-s3/tests/scenarios.rs",
+                name: "a_swap_of_a_repeat_that_stops_after_its_broadcast_is_an_answer_whatever_stopped_it",
+            },
+            Place::Scenario {
+                file: "routers/x-router-s3/tests/scenarios.rs",
+                name: "the_funds_refusal_of_a_repeat_names_what_the_repeat_pays",
+            },
+            Place::Scenario {
+                file: "routers/x-router-s3/tests/scenarios.rs",
+                name: "a_repeat_asks_the_hosting_grant_only_for_the_types_of_the_steps_it_has_left",
+            },
+            Place::Scenario {
+                file: "routers/x-router-s3/tests/scenarios.rs",
+                name: "an_out_of_funds_lease_that_the_reads_of_a_repeat_straddle_is_replica_lease_unusable",
+            },
+            Place::Scenario {
+                file: "routers/x-router-s3/tests/scenarios.rs",
+                name: "a_lease_the_chain_answers_without_its_identifier_is_node_answer_unreadable",
+            },
+            Place::Scenario {
+                file: "routers/x-router-s3/tests/scenarios.rs",
+                name: "the_deployments_of_the_leases_out_of_funds_are_looked_up_once_each",
+            },
+            Place::Scenario {
+                file: "routers/x-router-s3/tests/scenarios.rs",
+                name: "the_longest_run_of_a_repeat_counts_the_bids_it_waits_for_and_the_collision_of_its_batch",
+            },
+            Place::Scenario {
+                file: "routers/x-router-s3/tests/scenarios.rs",
+                name: "a_repeat_of_an_unfinished_bucket_whose_place_is_another_quota_is_refused_at_a_backup_too",
+            },
+            Place::Scenario {
+                file: "routers/x-router-s3/tests/scenarios.rs",
+                name: "a_request_without_backups_over_a_bucket_with_one_is_bucket_placement_differs",
+            },
+            Place::Scenario {
+                file: "routers/x-router-s3/tests/scenarios.rs",
+                name: "a_group_the_provider_paused_is_a_deployment_to_close_and_make_again_in_the_plan",
+            },
+            Place::Scenario {
+                file: "routers/x-router-s3/tests/scenarios.rs",
+                name: "a_repeat_closes_the_deployment_the_provider_paused_and_makes_the_place_again",
+            },
+            Place::Scenario {
+                file: "routers/x-router-s3/tests/scenarios.rs",
+                name: "a_lease_the_provider_closed_under_a_retained_replica_is_replica_lease_unusable_naming_its_place",
+            },
+            Place::Scenario {
+                file: "routers/x-router-s3/tests/scenarios.rs",
+                name: "a_repeat_right_after_an_unsettled_swap_sends_no_second_swap_and_finishes_after_it_settles",
+            },
+            Place::Scenario {
+                file: "routers/x-router-s3/tests/scenarios.rs",
+                name: "a_repeat_whose_pending_swap_was_cancelled_swaps_exactly_what_is_missing",
+            },
+            Place::Scenario {
+                file: "routers/x-router-s3/tests/scenarios.rs",
+                name: "a_pending_swap_that_the_chain_cancels_or_cuts_short_while_the_repeat_waits_ends_it",
+            },
+            Place::Scenario {
+                file: "routers/x-router-s3/tests/scenarios.rs",
+                name: "an_out_of_funds_lease_of_another_bucket_is_not_looked_up_among_the_closed_deployments_of_this_one",
+            },
+            Place::Scenario {
+                file: "routers/x-router-s3/tests/scenarios.rs",
+                name: "the_ledger_is_read_only_when_the_hosting_account_lacks_what_the_steps_take",
+            },
+            Place::Scenario {
+                file: "framework/x-ports-substitute/tests/market.rs",
+                name: "a_provider_closes_at_the_deadline_itself_and_the_order_is_closed_after_it",
+            },
+            Place::Scenario {
+                file: "framework/x-ports-substitute/tests/replicas.rs",
+                name: "a_lease_closed_by_its_provider_or_its_escrow_takes_its_replica_out_as_the_keeper_does",
+            },
+            Place::Scenario {
+                file: "framework/x-ports-substitute/tests/replicas.rs",
+                name: "a_declaration_at_a_lease_in_its_reclamation_is_refused",
+            },
+            Place::Scenario {
+                file: "framework/x-ports-substitute/tests/bme.rs",
+                name: "a_swap_whose_coins_another_transaction_took_first_is_refused_in_its_block_with_the_fee_paid",
             },
             Place::Test {
                 file: "framework/x-ports-substitute/src/xs3.rs",

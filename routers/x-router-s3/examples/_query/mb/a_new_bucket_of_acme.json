@@ -54,10 +54,33 @@
       "amount": "1000000",
       "denom": "uakt"
     },
+    "done": {
+      "bucket": null,
+      "places": [
+        {
+          "deployment": "none",
+          "dseq": null,
+          "place": "primary",
+          "primary": false,
+          "provider": null,
+          "replica_state": null
+        },
+        {
+          "deployment": "none",
+          "dseq": null,
+          "place": "backup-1",
+          "primary": false,
+          "provider": null,
+          "replica_state": null
+        }
+      ]
+    },
     "funding": {
       "act_held": "20000000",
+      "act_incoming": "0",
       "act_needed": "18640000",
       "act_shortfall": "0",
+      "pending_swaps": [],
       "swap": null
     },
     "hosting": {
@@ -67,13 +90,14 @@
       "signer": "aura1dp3qa77cvdc6rzytlu96aftw7exzp0ekrzz07u"
     },
     "identity": "acme",
+    "longest_run_seconds": 600,
     "max_price": "10uact",
     "min_copies": 1,
     "note": "the storage providers of this bucket see file names, sizes and times; contents and user metadata are encrypted.",
     "order_max_bids": 20,
     "plan": {
       "consent": "required",
-      "digest": "02d2333fee271033a4bf305690683cf509afff3cc8c42fa0d61950c514f4dbdc",
+      "digest": "03786781f2a0681e8186f3410d3c1f70e8786fca420d0470e1e6a7cf3b34bbc5",
       "steps": [
         "create the bucket logs.acme of the identity acme with MsgCreateBucket through MsgHostingExec, the hosting account paying the deposit of 1000000 uakt (ID-74, XS-59): custody owner, require_tee true, min_copies 1; the acting key `alice` (aura1dp3qa77cvdc6rzytlu96aftw7exzp0ekrzz07u) signs it through the call's signer, asking 150000 gas for a fee of 3750 uakt",
         "create the deployments of the replicas with MsgCreateDeployment, one MsgHostingExec for all 2: the primary replica, sync at the provider aura16vspmhcncw8gqnm7kl9xxve6fezwkpc30g509m; the backup replica, sync at the provider aura1xaxs2wfap95472x0g7n6ssj00tj8nkh7y2tds3; each of the fixed group of XS-12, requiring capabilities/aura/xs3=true, with a volume of 10 GiB, a price of 10uact, a deposit of 5000000 uact and a reclamation window of 7 days; the acting key `alice` (aura1dp3qa77cvdc6rzytlu96aftw7exzp0ekrzz07u) signs it through the call's signer, asking 645000 gas for a fee of 16125 uakt (the plan's assumption, which the command checks by a simulation)",

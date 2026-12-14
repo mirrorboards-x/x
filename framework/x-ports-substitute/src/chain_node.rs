@@ -527,6 +527,11 @@ impl Bank<'_> {
         self.state.borrow().height
     }
 
+    /// The time of the block that runs, as `ctx.BlockTime()` is.
+    pub fn block_time(&self) -> UnixTime {
+        self.state.borrow().block_time
+    }
+
     /// The bytes of the transaction whose messages run, a `TxRaw`, as `ctx.TxBytes()` is: those
     /// of the block's transaction, and in a simulation those the request carried.
     pub fn tx_bytes(&self) -> Vec<u8> {

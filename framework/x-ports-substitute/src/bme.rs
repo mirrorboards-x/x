@@ -59,8 +59,8 @@ use x_ports::chain::oracle::{AGGREGATED_PRICE, AKT};
 
 use crate::aura::{DENOM, SETTLEMENT_DENOM, SubstituteAura, module_error};
 use crate::chain_node::{
-    Bank, GrpcCode, NodeError, NodeRefusal, RestoreState, SDK_INVALID_ADDRESS, SDK_INVALID_COINS,
-    SDK_INVALID_REQUEST, SubstituteNode, paginate,
+    Bank, GrpcCode, NodeError, NodeRefusal, RestoreState, SDK_INSUFFICIENT_FUNDS,
+    SDK_INVALID_ADDRESS, SDK_INVALID_COINS, SDK_INVALID_REQUEST, SubstituteNode, paginate,
 };
 use crate::hosting::mount_message;
 
@@ -122,6 +122,9 @@ struct State {
     next_epoch: u64,
     pending: Vec<Pending>,
     settled: Vec<Settled>,
+    /// The height above which the account's coins are gone before a swap's request: another
+    /// transaction of the same block took them ([`SubstituteBme::spend_before_blocks_above`]).
+    spent_above: Option<u64>,
     /// The height of the block that took the last request, and how many that block took.
     last_request: (i64, i64),
 }
@@ -147,6 +150,7 @@ impl SubstituteBme {
                 next_epoch: node.height() + 10,
                 pending: Vec::new(),
                 settled: Vec::new(),
+                spent_above: None,
                 last_request: (0, 0),
             })),
         };
@@ -358,6 +362,14 @@ impl SubstituteBme {
         self.state.borrow_mut().price_healthy = healthy;
     }
 
+    /// The coins of the account that asks for a swap are gone by the time its request runs in a
+    /// block above `height`, as when another transaction of the same block took them: the request
+    /// is refused as insufficient funds in that block, though a simulation, which runs at the last
+    /// block, passes. `None` ends it.
+    pub fn spend_before_blocks_above(&self, height: Option<u64>) {
+        self.state.borrow_mut().spent_above = height;
+    }
+
     /// Sets the least a mint of `uact` may be, in `uact`.
     pub fn set_min_mint(&self, uact: u128) {
         self.state.borrow_mut().min_mint = uact;
@@ -443,6 +455,14 @@ fn request(
         );
     }
 
+    // The coins another transaction of the block took first: gone by the time the request runs.
+    if state
+        .borrow()
+        .spent_above
+        .is_some_and(|above| bank.height() > above)
+    {
+        return Err(SDK_INSUFFICIENT_FUNDS.wrap("the coins were spent earlier in the block"));
+    }
     let height = i64::try_from(bank.height()).unwrap_or(i64::MAX);
     let mut state = state.borrow_mut();
     // The number of a request counts from 1 in each block (`nextLedgerSeq`).
