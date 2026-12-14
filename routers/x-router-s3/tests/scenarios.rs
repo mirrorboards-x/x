@@ -3398,7 +3398,11 @@ async fn mb_makes_each_replica_a_deployment_of_the_fixed_group_with_the_hash_of_
             held.reclamation_min_window,
             Some(std::time::Duration::from_secs(7 * 24 * 60 * 60))
         );
-        assert_eq!(held.escrow, 5_000_000, "the deposit of the params, in uact");
+        assert_eq!(
+            held.escrow(),
+            5_000_000,
+            "the deposit of the params, in uact"
+        );
         let group = &held.group;
         let attributes: Vec<_> = group
             .requirements
@@ -3508,7 +3512,7 @@ async fn a_named_provider_that_never_bids_has_its_deployment_closed_and_its_depo
     );
     let deployments = world.market.deployments();
     assert!(
-        !deployments[0].open && deployments[0].escrow == 0,
+        !deployments[0].open && deployments[0].escrow() == 0,
         "the primary's deployment closed"
     );
     assert!(deployments[1].open, "the backup's stays");
@@ -9900,6 +9904,21 @@ async fn rb_deletes_the_bucket_and_closes_every_replicas_deployment_in_one_hosti
 
     let world = ExampleWorld::without_buckets();
     let (uact, uakt) = (hosting_holds(&world, "uact"), hosting_holds(&world, "uakt"));
+    let providers = ["provider-a", "provider-b", "provider-c", "provider-d"];
+    let held_by = |world: &ExampleWorld, label: &str| {
+        world
+            .node
+            .account(&substitute_public_key(label).address())
+            .and_then(|account| {
+                account
+                    .balances
+                    .iter()
+                    .find(|(denom, _)| denom == "uact")
+                    .map(|(_, amount)| *amount)
+            })
+            .unwrap_or(0)
+    };
+    let providers_before = providers.map(|label| held_by(&world, label));
     let made = make(&world, json!({}), "alice").await.unwrap();
     assert_eq!(made["unfinished"], json!(null), "{made}");
     let before = broadcast(&world);
@@ -9923,8 +9942,33 @@ async fn rb_deletes_the_bucket_and_closes_every_replicas_deployment_in_one_hosti
     assert_eq!(with_closes, [[close.clone()], [close.clone()]]);
     assert!(world.market.deployments().iter().all(|held| !held.open));
     assert!(world.xs3.bucket(1).unwrap().destroyed);
-    // The deposits and the reserves of the bucket without a leader came back, and the name is free.
-    assert_eq!(hosting_holds(&world, "uact"), uact);
+    // The deposits and the reserves of the bucket without a leader came back, less what the leases
+    // drew until the close: each lease's price a block for the blocks between its creation and
+    // its close, which its provider got, to the uact. The name is free.
+    let mut drawn_in_all = 0;
+    let leases = world.market.leases();
+    assert_eq!(leases.len(), 2);
+    for lease in &leases {
+        let price: u128 = lease.price.as_ref().unwrap().amount.parse().unwrap();
+        let blocks = u128::try_from(lease.closed_on - lease.created_at).unwrap();
+        assert!(blocks > 0, "{lease:?}");
+        let drawn = price / 1_000_000_000_000_000_000 * blocks;
+        let label = providers
+            .iter()
+            .find(|label| {
+                substitute_public_key(label).address().to_string()
+                    == lease.id.as_ref().unwrap().provider
+            })
+            .unwrap();
+        let index = providers.iter().position(|each| each == label).unwrap();
+        assert_eq!(
+            held_by(&world, label) - providers_before[index],
+            drawn,
+            "{label} got what its lease drew"
+        );
+        drawn_in_all += drawn;
+    }
+    assert_eq!(uact - hosting_holds(&world, "uact"), drawn_in_all);
     assert_eq!(hosting_holds(&world, "uakt"), uakt);
     assert!(
         flow_on(&world)
@@ -10218,19 +10262,19 @@ async fn rb_closes_more_than_sixteen_deployments_in_hosting_execs_of_at_most_six
     );
     assert_eq!(removed["closed"].as_array().unwrap().len(), 20);
     assert_eq!(removed["close_transactions"].as_array().unwrap().len(), 2);
-    // The first batch is simulated before the delete and again before it is signed.
-    assert_eq!(counts_of_in_simulations(&world, &close), [16, 16, 4]);
+    // Every batch is simulated before the delete, and each again before it is signed.
+    assert_eq!(counts_of_in_simulations(&world, &close), [16, 4, 16, 4]);
     assert!(world.market.deployments().iter().all(|held| !held.open));
 }
 
 #[scenario]
 async fn a_failed_second_batch_of_closes_leaves_its_deployments_open_and_repeating_closes_them() {
     let world = world_with_twenty_deployments().await;
-    // The first batch before the delete, the delete and the first batch pass (a hosting exec of 16
+    // Both batches before the delete, the delete and the first batch pass (a hosting exec of 16
     // closes uses 740 000 gas), the second asks for more gas than the plan assumed.
     world
         .node
-        .script_simulated_gas(vec![800_000, 100_000, 800_000, 90_000_000]);
+        .script_simulated_gas(vec![800_000, 100_000, 100_000, 800_000, 90_000_000]);
 
     let answer = rb(&world, "alice").await.unwrap();
 
@@ -10474,11 +10518,11 @@ async fn the_plan_of_rb_refuses_a_missing_hosting_grant_and_a_grant_that_ends_in
 #[scenario]
 async fn a_failed_first_batch_of_closes_sends_no_second_batch() {
     let world = world_with_twenty_deployments().await;
-    // The first batch before the delete and the delete pass, the first batch then asks for more
-    // gas than the plan assumed.
+    // Both batches before the delete and the delete pass, the first batch then asks for more gas
+    // than the plan assumed.
     world
         .node
-        .script_simulated_gas(vec![800_000, 100_000, 90_000_000, 100_000]);
+        .script_simulated_gas(vec![800_000, 100_000, 100_000, 90_000_000, 100_000]);
     let before = broadcast(&world);
 
     let answer = rb(&world, "alice").await.unwrap();
@@ -10839,9 +10883,11 @@ async fn the_gas_of_rb_follows_the_path_of_each_transaction_and_a_delete_grant_m
 async fn the_deposits_of_every_depositor_of_an_escrow_come_back() {
     let world = world_with_logs().await;
     let held = world.market.deployments();
-    world
-        .market
-        .top_up_deployment(&held[0].owner, held[0].dseq, 3_000_000);
+    world.market.deposit_entry(
+        &held[0].owner,
+        held[0].dseq,
+        x_ports_substitute::escrow::EscrowEntry::of_balance(&held[0].owner, 3_000_000, 9),
+    );
 
     let planned = rb_plan(&world, "alice").await.unwrap();
 
@@ -11450,7 +11496,7 @@ async fn a_close_that_the_chain_refuses_is_not_counted_as_closed() {
     // nothing.
     world
         .node
-        .script_simulated_gas(vec![800_000, 100_000, 800_000, 60_000]);
+        .script_simulated_gas(vec![800_000, 60_000, 100_000, 800_000, 60_000]);
 
     let answer = rb(&world, "alice").await.expect("an answer");
 
@@ -11994,4 +12040,353 @@ async fn rb_declares_no_refusal_it_can_never_return() {
             );
         }
     }
+}
+
+// Step 14b: the entries of an escrow make the gas of its deposits and closes (aura-node 28f7d023).
+
+/// A stranger's deposits into the escrow of the deployment `index`: each is an entry of its own.
+fn dust(world: &ExampleWorld, index: usize, entries: usize) {
+    let held = world.market.deployments();
+    for _ in 0..entries {
+        world.market.deposit_entry(
+            &held[index].owner,
+            held[index].dseq,
+            x_ports_substitute::escrow::EscrowEntry::of_balance("aura1stranger", 1, 9),
+        );
+    }
+}
+
+#[scenario]
+async fn the_gas_the_plan_of_rb_assumes_for_a_close_follows_the_entries_of_each_escrow() {
+    use x_router_s3::escrow::Entries;
+    use x_router_s3::gas::ManagerStep;
+
+    let world = world_with_logs().await;
+    let alone = rb_plan(&world, "alice").await.unwrap();
+    assert_eq!(
+        shown_gas(&alone, 1),
+        the_most(ManagerStep::CloseDeployments.expected_gas(Path::Direct, 2)),
+        "two escrows with their own deposit stay at the chain's measured bound: {alone}"
+    );
+
+    dust(&world, 0, 40);
+    let dusted = rb_plan(&world, "alice").await.unwrap();
+
+    assert_eq!(
+        shown_gas(&dusted, 1),
+        the_most(
+            ManagerStep::CloseDeployments
+                .expected_gas_over(Path::Direct, &[Entries::plain(41), Entries::plain(1)])
+        ),
+        "{dusted}"
+    );
+    assert_ne!(
+        digest_of(&alone),
+        digest_of(&dusted),
+        "the entries are chain state, so the plan's digest follows them"
+    );
+}
+
+#[scenario]
+async fn a_close_of_an_escrow_a_stranger_dusted_is_signed_within_the_bound_of_its_entries() {
+    use x_router_s3::escrow::Entries;
+    use x_router_s3::gas::ManagerStep;
+
+    let world = world_with_logs().await;
+    dust(&world, 0, 40);
+    let planned = rb_plan(&world, "alice").await.unwrap();
+    let old_bound = ManagerStep::CloseDeployments.expected_gas(Path::Direct, 2);
+    let bound = ManagerStep::CloseDeployments
+        .expected_gas_over(Path::Direct, &[Entries::plain(41), Entries::plain(1)]);
+    assert!(bound > old_bound);
+    // The first close before the delete, the delete, the first close again: a hosting exec of two
+    // closes that uses more than the bound of two escrows with their own deposit and not more
+    // than the bound of the entries they hold.
+    let used = old_bound + 10_000;
+    assert!(used <= bound);
+    world.node.script_simulated_gas(vec![used, 120_000, used]);
+
+    let removed = rb_with_digest(&world, digest_of(&planned), "alice")
+        .await
+        .unwrap();
+
+    assert_eq!(removed["failure"], json!(null), "{removed}");
+    assert_eq!(
+        removed["close_transactions"][0]["gas_wanted"],
+        json!(used * 3 / 2),
+        "the gas of the simulation times the adjustment, under the bound of the entries"
+    );
+}
+
+#[scenario]
+async fn a_close_that_asks_for_more_than_the_bound_of_the_entries_is_refused_before_the_delete() {
+    use x_router_s3::escrow::Entries;
+    use x_router_s3::gas::ManagerStep;
+
+    let world = world_with_logs().await;
+    dust(&world, 0, 40);
+    let bound = ManagerStep::CloseDeployments
+        .expected_gas_over(Path::Direct, &[Entries::plain(41), Entries::plain(1)]);
+    world.node.script_simulated_gas(vec![bound + 1]);
+    let before = broadcast(&world);
+
+    let refused = rb(&world, "alice").await.unwrap_err();
+
+    assert_eq!(refused.code, "gas_over_expected", "{refused:?}");
+    assert!(
+        refused
+            .message
+            .contains(&format!("more than the {bound} the plan assumed")),
+        "the refusal names the bound of the entries, not the fixed one: {refused:?}"
+    );
+    assert_eq!(broadcast(&world), before);
+}
+
+#[scenario]
+async fn an_escrow_too_dusted_for_a_block_beside_another_is_closed_in_a_batch_of_its_own() {
+    use x_router_s3::escrow::Entries;
+    use x_router_s3::gas::ManagerStep;
+
+    let world = world_with_logs().await;
+    // Dusted enough that its close alone asks for more gas than the delete does.
+    dust(&world, 0, 80);
+    let both = ManagerStep::CloseDeployments
+        .expected_gas_over(Path::Direct, &[Entries::plain(81), Entries::plain(1)]);
+    let alone =
+        ManagerStep::CloseDeployments.expected_gas_over(Path::Direct, &[Entries::plain(81)]);
+    // A block takes the dusted escrow alone and not the dusted one beside the other, whose
+    // gas the plan shows times 3/2.
+    let limit = the_most(alone);
+    assert!(the_most(both) > limit);
+    world.node.set_block_max_gas(i64::try_from(limit).unwrap());
+
+    let planned = rb_plan(&world, "alice").await.unwrap();
+
+    let steps: Vec<_> = planned["transactions"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|each| each["what"].as_str().unwrap())
+        .collect();
+    assert_eq!(
+        steps,
+        ["delete_bucket", "close_deployments", "close_deployments"],
+        "{planned}"
+    );
+    assert_eq!(shown_gas(&planned, 1), limit, "{planned}");
+    assert_eq!(
+        shown_gas(&planned, 2),
+        the_most(
+            ManagerStep::CloseDeployments.expected_gas_over(Path::Direct, &[Entries::plain(1)])
+        ),
+        "{planned}"
+    );
+}
+
+// Step 14b-1, fix round: an escrow whose entries no slope bounds is refused in the plan; the money
+// of the plan is the hosting account's alone; every batch of closes is simulated before the delete.
+
+/// One entry of `owner` in the escrow of the deployment `index`.
+fn entry_in(
+    world: &ExampleWorld,
+    index: usize,
+    owner: &str,
+    source: aura_chain_sdk::aura::base::deposit::v1::Source,
+    denom: &str,
+    amount: u128,
+) {
+    let held = world.market.deployments();
+    world.market.deposit_entry(
+        &held[index].owner,
+        held[index].dseq,
+        x_ports_substitute::escrow::EscrowEntry::of(owner, source, denom, amount, 9),
+    );
+}
+
+#[scenario]
+async fn a_grant_entry_in_an_escrow_refuses_the_plan_of_rb_as_unbounded() {
+    use aura_chain_sdk::aura::base::deposit::v1::Source;
+
+    let world = world_with_logs().await;
+    entry_in(&world, 1, "aura1granter", Source::Grant, "uact", 1);
+    let before = broadcast(&world);
+
+    let refused = rb_plan(&world, "alice").await.unwrap_err();
+
+    assert_eq!(refused.code, "escrow_entry_unbounded", "{refused:?}");
+    let dseq = world.market.deployments()[1].dseq;
+    assert!(
+        refused.message.contains(&format!("deployment {dseq}")),
+        "{refused:?}"
+    );
+    assert!(
+        refused.message.contains("aura1granter") && refused.message.contains("grant"),
+        "the refusal names the entry: {refused:?}"
+    );
+    assert!(refused.message.contains("escrow cut"), "{refused:?}");
+    let by_command = rb(&world, "alice").await.unwrap_err();
+    assert_eq!(by_command.code, "escrow_entry_unbounded");
+    assert_eq!(broadcast(&world), before, "nothing was signed");
+}
+
+#[scenario]
+async fn an_entry_of_an_unknown_source_refuses_the_plan_of_rb_as_unbounded() {
+    use aura_chain_sdk::aura::base::deposit::v1::Source;
+
+    let world = world_with_logs().await;
+    entry_in(&world, 0, "aura1stranger", Source::Invalid, "uact", 1);
+
+    let refused = rb_plan(&world, "alice").await.unwrap_err();
+
+    assert_eq!(refused.code, "escrow_entry_unbounded", "{refused:?}");
+    assert!(refused.message.contains("unknown source"), "{refused:?}");
+}
+
+#[scenario]
+async fn a_huge_entry_in_an_ibc_denomination_refuses_the_plan_of_rb_as_unbounded_and_not_as_unreadable()
+ {
+    use aura_chain_sdk::aura::base::deposit::v1::Source;
+
+    let world = world_with_logs().await;
+    entry_in(
+        &world,
+        0,
+        "aura1stranger",
+        Source::Balance,
+        "ibc/27394FB092D2ECCD56123C74F36E4C1F926001CEADA9CA97EA622B25F41E5EB2",
+        300_000_000_000_000_000_000,
+    );
+
+    let refused = rb_plan(&world, "alice").await.unwrap_err();
+
+    assert_eq!(refused.code, "escrow_entry_unbounded", "{refused:?}");
+    assert!(refused.message.contains("ibc/27394FB0"), "{refused:?}");
+}
+
+#[scenario]
+async fn the_plan_of_rb_counts_only_the_hosting_accounts_uact_as_coming_back_to_it() {
+    use aura_chain_sdk::aura::base::deposit::v1::Source;
+
+    let world = world_with_logs().await;
+    let alone = rb_plan(&world, "alice").await.unwrap();
+    entry_in(
+        &world,
+        0,
+        "aura1stranger",
+        Source::Balance,
+        "uact",
+        7_000_000,
+    );
+    entry_in(&world, 0, "aura1stranger", Source::Balance, "uakt", 5);
+
+    let planned = rb_plan(&world, "alice").await.unwrap();
+
+    assert_eq!(
+        planned["money"]["deployment_deposits_back"], alone["money"]["deployment_deposits_back"],
+        "a stranger's entries return to the stranger, not to the hosting account: {planned}"
+    );
+    assert_eq!(
+        planned["deployments"][0]["deposit"],
+        alone["deployments"][0]["deposit"]
+    );
+    assert_eq!(
+        planned["deployments"][0]["entries_of_others"],
+        json!(2),
+        "{planned}"
+    );
+    assert_eq!(
+        alone["deployments"][0]["entries_of_others"],
+        json!(0),
+        "{alone}"
+    );
+    assert!(
+        planned["plan"]["steps"]
+            .to_string()
+            .contains("return to their depositors"),
+        "{planned}"
+    );
+}
+
+#[scenario]
+async fn a_dusted_escrow_in_the_second_batch_refuses_rb_before_the_delete() {
+    use x_router_s3::escrow::Entries;
+    use x_router_s3::gas::ManagerStep;
+
+    let world = world_with_logs().await;
+    dust(&world, 1, 80);
+    let alone =
+        ManagerStep::CloseDeployments.expected_gas_over(Path::Direct, &[Entries::plain(81)]);
+    let both = ManagerStep::CloseDeployments
+        .expected_gas_over(Path::Direct, &[Entries::plain(1), Entries::plain(81)]);
+    let limit = the_most(alone);
+    assert!(the_most(both) > limit);
+    world.node.set_block_max_gas(i64::try_from(limit).unwrap());
+    // The first batch simulates within its bound, the second over its own, the delete within its.
+    world
+        .node
+        .script_simulated_gas(vec![100_000, alone + 1, 120_000]);
+    let before = broadcast(&world);
+
+    let refused = rb(&world, "alice").await.unwrap_err();
+
+    assert_eq!(refused.code, "gas_over_expected", "{refused:?}");
+    assert!(
+        refused
+            .message
+            .contains(ManagerStep::CloseDeployments.text())
+            && refused.message.contains(&format!("more than the {alone}")),
+        "the second batch's close is the one refused: {refused:?}"
+    );
+    assert_eq!(
+        broadcast(&world),
+        before,
+        "nothing was signed: the bucket stays whole"
+    );
+}
+
+#[scenario]
+async fn a_lone_escrow_over_the_gas_of_a_block_refuses_rb_before_anything_is_signed() {
+    use x_router_s3::escrow::Entries;
+    use x_router_s3::gas::ManagerStep;
+
+    let world = world_with_logs().await;
+    dust(&world, 0, 80);
+    let alone =
+        ManagerStep::CloseDeployments.expected_gas_over(Path::Direct, &[Entries::plain(81)]);
+    world
+        .node
+        .set_block_max_gas(i64::try_from(the_most(alone) - 1).unwrap());
+    let before = broadcast(&world);
+
+    let refused = rb(&world, "alice").await.unwrap_err();
+
+    assert_eq!(refused.code, "transaction_over_block_gas", "{refused:?}");
+    assert_eq!(broadcast(&world), before);
+}
+
+#[scenario]
+async fn a_balance_entry_in_uakt_is_bounded_by_the_slope_of_another_denomination() {
+    use aura_chain_sdk::aura::base::deposit::v1::Source;
+    use x_router_s3::escrow::Entries;
+    use x_router_s3::gas::ManagerStep;
+
+    let world = world_with_logs().await;
+    entry_in(&world, 0, "aura1stranger", Source::Balance, "uakt", 5);
+
+    let planned = rb_plan(&world, "alice").await.unwrap();
+
+    assert_eq!(
+        shown_gas(&planned, 1),
+        the_most(ManagerStep::CloseDeployments.expected_gas_over(
+            Path::Direct,
+            &[
+                Entries {
+                    balance: 1,
+                    denom: 1
+                },
+                Entries::plain(1)
+            ]
+        )),
+        "{planned}"
+    );
 }

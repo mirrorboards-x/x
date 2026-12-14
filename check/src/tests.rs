@@ -2436,7 +2436,10 @@ pub const TESTS: &[ListedTest] = &[
                    i odmawia `nothing_to_update`, `list_given_and_cleared`, `expiry_too_short` \
                    i `primary_unusable`, zanim cokolwiek zostanie podpisane. Krok z pułapem gazu \
                    podpisuje symulację razy mnożnik sieci, najwyżej pułap, a plan pokazuje \
-                   pułap jako górną granicę opłaty.",
+                   pułap jako górną granicę opłaty. Pułap zamknięcia w `rb` rośnie z wpisami \
+                   escrow czytanymi z łańcucha, paczki mieszczą się w limicie gazu bloku, \
+                   każdą paczkę `rb` symuluje przed usunięciem bucketu, a za pieniądze konta \
+                   hostingowego liczy tylko jego własne wpisy w uact.",
         level: 1,
         decisions: &["X-19", "X-48"],
         places: &[
@@ -3503,6 +3506,130 @@ pub const TESTS: &[ListedTest] = &[
             Place::Scenario {
                 file: "routers/x-router-s3/tests/scenarios.rs",
                 name: "rb_declares_no_refusal_it_can_never_return",
+            },
+            Place::Scenario {
+                file: "routers/x-router-s3/tests/scenarios.rs",
+                name: "the_gas_the_plan_of_rb_assumes_for_a_close_follows_the_entries_of_each_escrow",
+            },
+            Place::Scenario {
+                file: "routers/x-router-s3/tests/scenarios.rs",
+                name: "a_close_of_an_escrow_a_stranger_dusted_is_signed_within_the_bound_of_its_entries",
+            },
+            Place::Scenario {
+                file: "routers/x-router-s3/tests/scenarios.rs",
+                name: "a_close_that_asks_for_more_than_the_bound_of_the_entries_is_refused_before_the_delete",
+            },
+            Place::Scenario {
+                file: "routers/x-router-s3/tests/scenarios.rs",
+                name: "an_escrow_too_dusted_for_a_block_beside_another_is_closed_in_a_batch_of_its_own",
+            },
+            Place::Scenario {
+                file: "framework/x-ports-substitute/tests/market.rs",
+                name: "a_lease_draws_its_price_every_block_and_the_close_pays_the_provider_and_refunds_the_rest",
+            },
+            Place::Scenario {
+                file: "framework/x-ports-substitute/tests/market.rs",
+                name: "an_escrow_a_lease_has_drained_pays_the_provider_all_and_returns_nothing",
+            },
+            Place::Scenario {
+                file: "framework/x-ports-substitute/tests/market.rs",
+                name: "a_deposit_is_an_entry_of_its_depositor_that_the_close_pays_back_with_the_first",
+            },
+            Place::Scenario {
+                file: "framework/x-ports-substitute/tests/market.rs",
+                name: "a_deposit_into_an_escrow_that_is_closed_or_is_not_there_is_refused_by_the_escrow",
+            },
+            Place::Scenario {
+                file: "framework/x-ports-substitute/tests/market.rs",
+                name: "a_deposit_into_an_account_stored_as_open_adds_an_entry_and_settles_nothing_even_when_its_funds_ran_dry",
+            },
+            Place::Test {
+                file: "routers/x-router-s3/src/gas.rs",
+                name: "every_bound_over_escrows_is_at_least_the_chains_limit_of_every_row_with_its_entries",
+            },
+            Place::Test {
+                file: "routers/x-router-s3/src/gas.rs",
+                name: "an_escrow_with_the_entries_the_chain_measured_or_fewer_has_the_measured_bound",
+            },
+            Place::Test {
+                file: "routers/x-router-s3/src/gas.rs",
+                name: "each_entry_beyond_the_measured_ones_adds_its_slope_to_its_own_escrow",
+            },
+            Place::Test {
+                file: "routers/x-router-s3/src/gas.rs",
+                name: "the_swap_of_the_funding_is_bounded_by_the_chains_limit_of_its_row",
+            },
+            Place::Test {
+                file: "routers/x-router-s3/src/escrow.rs",
+                name: "a_balance_entry_in_uact_or_uakt_is_of_the_kind_its_denomination_makes_it",
+            },
+            Place::Test {
+                file: "routers/x-router-s3/src/escrow.rs",
+                name: "an_entry_from_a_grant_of_an_unknown_source_or_in_another_denomination_is_unbounded",
+            },
+            Place::Scenario {
+                file: "routers/x-router-s3/tests/scenarios.rs",
+                name: "a_grant_entry_in_an_escrow_refuses_the_plan_of_rb_as_unbounded",
+            },
+            Place::Scenario {
+                file: "routers/x-router-s3/tests/scenarios.rs",
+                name: "an_entry_of_an_unknown_source_refuses_the_plan_of_rb_as_unbounded",
+            },
+            Place::Scenario {
+                file: "routers/x-router-s3/tests/scenarios.rs",
+                name: "a_huge_entry_in_an_ibc_denomination_refuses_the_plan_of_rb_as_unbounded_and_not_as_unreadable",
+            },
+            Place::Scenario {
+                file: "routers/x-router-s3/tests/scenarios.rs",
+                name: "the_plan_of_rb_counts_only_the_hosting_accounts_uact_as_coming_back_to_it",
+            },
+            Place::Scenario {
+                file: "routers/x-router-s3/tests/scenarios.rs",
+                name: "a_dusted_escrow_in_the_second_batch_refuses_rb_before_the_delete",
+            },
+            Place::Scenario {
+                file: "routers/x-router-s3/tests/scenarios.rs",
+                name: "a_lone_escrow_over_the_gas_of_a_block_refuses_rb_before_anything_is_signed",
+            },
+            Place::Scenario {
+                file: "routers/x-router-s3/tests/scenarios.rs",
+                name: "a_balance_entry_in_uakt_is_bounded_by_the_slope_of_another_denomination",
+            },
+            Place::Scenario {
+                file: "framework/x-ports-substitute/tests/market.rs",
+                name: "a_lease_its_provider_closed_draws_nothing_after_its_close",
+            },
+            Place::Scenario {
+                file: "framework/x-ports-substitute/tests/market.rs",
+                name: "the_payment_of_a_lease_truncates_what_it_draws_to_whole_uact",
+            },
+            Place::Scenario {
+                file: "framework/x-ports-substitute/tests/market.rs",
+                name: "an_escrow_draws_its_oldest_entry_first_and_pays_each_depositor_back_its_own_remainder",
+            },
+            Place::Scenario {
+                file: "framework/x-ports-substitute/tests/market.rs",
+                name: "only_uact_is_drawn_and_an_entry_in_another_denomination_comes_back_whole",
+            },
+            Place::Scenario {
+                file: "framework/x-ports-substitute/tests/market.rs",
+                name: "an_owners_close_closes_the_lease_unspecified_or_as_insufficient_funds_when_it_overdraws",
+            },
+            Place::Scenario {
+                file: "framework/x-ports-substitute/tests/market.rs",
+                name: "the_deployments_query_shows_the_escrow_of_a_closed_deployment_with_every_denomination_and_the_negative_funds_of_an_overdraft",
+            },
+            Place::Scenario {
+                file: "framework/x-ports-substitute/tests/market.rs",
+                name: "the_escrow_that_runs_out_pays_the_provider_all_it_held_and_refunds_the_other_denominations",
+            },
+            Place::Scenario {
+                file: "framework/x-ports-substitute/tests/market.rs",
+                name: "a_deposit_into_an_account_stored_as_overdrawn_pays_its_debt_refunds_the_rest_and_closes_it",
+            },
+            Place::Scenario {
+                file: "framework/x-ports-substitute/tests/market.rs",
+                name: "an_account_deposit_checks_its_sources_and_balance_before_the_account_and_names_the_chains_code",
             },
             Place::Test {
                 file: "framework/x-ports-substitute/src/xs3.rs",

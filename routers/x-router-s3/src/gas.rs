@@ -7,6 +7,31 @@
 use serde::Serialize;
 use utoipa::ToSchema;
 
+use crate::escrow::Entries;
+
+/// What an entry of each kind adds to the gas of a step, on both paths.
+#[derive(Debug, Clone, Copy)]
+pub struct EntrySlopes {
+    /// An entry paid from a balance in `uact`.
+    pub balance: u64,
+    /// An entry paid from a balance in `uakt`: the slope of another denomination, which bounds the
+    /// shared denomination too.
+    pub denom: u64,
+}
+
+impl EntrySlopes {
+    /// The gas of `entries` beyond the first `measured` ones, which the step's base holds as
+    /// entries from a balance: the sum of their slopes less that of `measured` balance entries.
+    fn beyond(&self, entries: &Entries, measured: u64) -> u64 {
+        let all = entries
+            .balance
+            .saturating_mul(self.balance)
+            .saturating_add(entries.denom.saturating_mul(self.denom));
+
+        all.saturating_sub(measured.min(entries.total()).saturating_mul(self.balance))
+    }
+}
+
 /// How the transaction reaches the chain, which the chain measured apart: a message inside a
 /// `MsgExec` costs more than the same message sent by the key that signs it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -108,11 +133,61 @@ mod measured {
 /// (8 active, 8 RETAINED) are the most one `MsgHostingExec` carries (`MaxHostingMsgs`). Its gas
 /// follows the number of closes by about 660 000 each directly and 690 000 through `MsgExec`.
 mod measured_teardown {
+    use super::EntrySlopes;
+
+    /// The entries each escrow held in the rows above: the deployment's own deposit and the
+    /// payer's top-up. A close of an escrow with fewer is no cheaper here, one with more costs
+    /// [`PER_ENTRY_CLOSED`] each.
+    pub const ENTRIES_MEASURED: u64 = 2;
     pub const UPDATE_SETTINGS: (u64, u64) = (3_370_000, 3_410_000);
     pub const DELETE_BASE: (u64, u64) = (2_620_000, 2_670_000);
     pub const PER_REPLICA_LEAVING: (u64, u64) = (45_000, 45_000);
     pub const CLOSE_DEPLOYMENTS_BASE: (u64, u64) = (90_000, 130_000);
     pub const PER_DEPLOYMENT_CLOSED: (u64, u64) = (660_000, 690_000);
+    /// What each entry of an escrow adds to its close, by kind, as the chain measured it
+    /// (aura-node 4fd23651, `fundGasLimits`, simulated gas per entry: 16 680 from a balance in
+    /// `uact`, 22 180 in a denomination other than `uact`, the upper bound with a new denomination
+    /// each, which bounds `uakt`) times the margin of 1.5, rounded up. An entry from a grant, of an
+    /// unknown source or in a denomination other than `uact` and `uakt` has no bound: the plan
+    /// refuses the escrow that holds one (`escrow_entry_unbounded`, until the network's escrow cut
+    /// removes them). The delegated path adds no slope. An entry beyond [`ENTRIES_MEASURED`] costs its kind's slope.
+    pub const PER_ENTRY_CLOSED: EntrySlopes = EntrySlopes {
+        balance: 25_200,
+        denom: 33_300,
+    };
+}
+
+/// The bounds of the deposits of `bucket fund` and of the top-ups of `mb`, from the limits the
+/// chain measured: aura-node 28f7d023 (`fundGasLimits` in `app/xs3_bucket_fund_gas_test.go`),
+/// `MsgHostingExec` with `MsgAccountDeposit` into `n` escrows of replicas whose leases pay at the
+/// maximum price, the first replica declared. The chain's limit is 1.5 times the heaviest gas
+/// measured in the row. An escrow holds its own deposit, or the deposits of 31 other depositors
+/// beside it (32 entries); the limits grow by about 4 500 an entry for each escrow.
+///
+/// | n | direct, 1 entry | direct, 32 | through `MsgExec`, 1 | through `MsgExec`, 32 |
+/// |---|---|---|---|---|
+/// | 1 | 140 000 | 280 000 | 300 000 | 430 000 |
+/// | 2 | 210 000 | 480 000 | 380 000 | 660 000 |
+/// | 8 | 580 000 | 1 680 000 | 910 000 | 2 010 000 |
+/// | 16 | 1 080 000 | 3 290 000 | 1 600 000 | 3 810 000 |
+///
+/// The swap of AKT to ACT before them, `MsgHostingExec{MsgMintACT}` of the active key (BU-30), has
+/// the limit 140 000 and no other path.
+mod measured_funding {
+    use super::EntrySlopes;
+
+    pub const DEPOSIT_BASE: (u64, u64) = (80_000, 210_000);
+    pub const PER_ESCROW_DEPOSITED: (u64, u64) = (70_000, 90_000);
+    /// What each entry of an escrow beyond the first adds to a deposit into it, by kind
+    /// (aura-node 4fd23651, simulated gas per entry: 2 970 from a balance in `uact`, 10 990 in a
+    /// denomination other than `uact`, the upper bound with a new denomination each, which bounds
+    /// `uakt`) times the margin of 1.5, rounded up so that every row of `fundGasLimits` with
+    /// entries from a balance is under its bound. The delegated path adds no slope.
+    pub const PER_ENTRY_DEPOSITED: EntrySlopes = EntrySlopes {
+        balance: 4_550,
+        denom: 16_500,
+    };
+    pub const MINT_ACT: u64 = 140_000;
 }
 
 /// The most messages one `MsgHostingExec` carries (identity `MaxHostingMsgs`): `rb` closes the
@@ -137,7 +212,16 @@ pub enum ManagerStep {
     /// the hook of the lease, moves its replica out of the bucket. Its gas follows the number of
     /// deployments in the batch.
     CloseDeployments,
+    /// One `MsgHostingExec` of `bucket fund` or `mb` with `MsgAccountDeposit` into the escrows of
+    /// a batch of at most [`MAX_HOSTING_MESSAGES`] replicas' deployments. Its gas follows the
+    /// number of escrows and the entries each holds.
+    DepositEscrows,
 }
+
+/// The gas of the swap of AKT to ACT that `mb --prepay` and `bucket fund` send before their
+/// deposits: `MsgHostingExec{MsgMintACT}` of the organization's active key, which is the only
+/// path (BU-30). The chain's limit of the row, aura-node 28f7d023.
+pub const MINT_ACT_GAS: u64 = measured_funding::MINT_ACT;
 
 impl ManagerStep {
     /// What the step does, for a message.
@@ -146,19 +230,24 @@ impl ManagerStep {
             Self::UpdateSettings => "updating the settings of the bucket",
             Self::DeleteBucket => "deleting the bucket",
             Self::CloseDeployments => "closing the deployments of the replicas",
+            Self::DepositEscrows => "depositing into the escrows of the replicas",
         }
     }
 
     /// The gas the plan assumes for the step by `path`: for `count` replicas in the bucket for
-    /// the deletion, and for `count` deployments in the batch for the close. An update's gas does
-    /// not grow with the replicas by more than the chain's limit already allows.
+    /// the deletion, and for `count` escrows in the batch for the close and the deposit, each
+    /// holding the entries the chain measured. An update's gas does not grow with the replicas by
+    /// more than the chain's limit already allows. A batch of escrows whose entries are known
+    /// takes [`Self::expected_gas_over`] instead.
     pub fn expected_gas(self, path: Path, count: u64) -> u64 {
+        use measured_funding::{DEPOSIT_BASE, PER_ESCROW_DEPOSITED};
         use measured_teardown::*;
 
         let (base, each) = match self {
             Self::UpdateSettings => (UPDATE_SETTINGS, (0, 0)),
             Self::DeleteBucket => (DELETE_BASE, PER_REPLICA_LEAVING),
             Self::CloseDeployments => (CLOSE_DEPLOYMENTS_BASE, PER_DEPLOYMENT_CLOSED),
+            Self::DepositEscrows => (DEPOSIT_BASE, PER_ESCROW_DEPOSITED),
         };
         let pick = |(direct, exec): (u64, u64)| match path {
             Path::Direct => direct,
@@ -166,6 +255,28 @@ impl ManagerStep {
         };
 
         pick(base) + pick(each) * count
+    }
+
+    /// The gas the plan assumes for a close or a deposit into `escrows`, each as many entries as
+    /// it holds: [`Self::expected_gas`] for that many escrows as the chain measured them, and for
+    /// each entry beyond what it measured the slope of the step (see [`measured_teardown`] and
+    /// [`measured_funding`]). A step that does not touch escrows has the gas of
+    /// [`Self::expected_gas`] for the number of them.
+    pub fn expected_gas_over(self, path: Path, escrows: &[Entries]) -> u64 {
+        use measured_funding::PER_ENTRY_DEPOSITED;
+        use measured_teardown::{ENTRIES_MEASURED, PER_ENTRY_CLOSED};
+
+        let count = u64::try_from(escrows.len()).unwrap_or(u64::MAX);
+        let (measured, slope) = match self {
+            Self::CloseDeployments => (ENTRIES_MEASURED, PER_ENTRY_CLOSED),
+            Self::DepositEscrows => (1, PER_ENTRY_DEPOSITED),
+            Self::UpdateSettings | Self::DeleteBucket => return self.expected_gas(path, count),
+        };
+        let beyond: u64 = escrows
+            .iter()
+            .map(|entries| slope.beyond(entries, measured))
+            .sum();
+        self.expected_gas(path, count).saturating_add(beyond)
     }
 }
 
@@ -333,6 +444,149 @@ mod tests {
             under.len(),
             under.join("\n")
         );
+    }
+
+    /// Every row of `fundGasLimits` (aura-node 4fd23651, 29 rows, 28f7d023's 19 and the 10 of the
+    /// kinds) that follows the entries of an escrow from a balance in `uact`: `(step, path,
+    /// escrows, entries of each, limit)`. The escrow holds its own deposit and the others the row
+    /// names; a close is the probe of one deployment. The swap's row is `MINT_ACT_GAS`. The 8 rows
+    /// of entries from a grant and in a new denomination are not pinned: such an escrow is
+    /// refused (`escrow_entry_unbounded`), not bounded, until the network's escrow cut removes
+    /// those entries.
+    fn rows() -> Vec<(ManagerStep, Path, u64, Entries, u64)> {
+        use ManagerStep::{CloseDeployments as Close, DepositEscrows as Deposit};
+        let own = |others: Entries| Entries {
+            balance: 1 + others.balance,
+            ..others
+        };
+        let balance = |others| own(Entries::plain(others));
+        let mut rows = Vec::new();
+        for (path, limits) in [
+            (
+                Path::Direct,
+                [
+                    140_000, 210_000, 580_000, 1_080_000, 280_000, 480_000, 1_680_000, 3_290_000,
+                ],
+            ),
+            (
+                Path::Exec,
+                [
+                    300_000, 380_000, 910_000, 1_600_000, 430_000, 660_000, 2_010_000, 3_810_000,
+                ],
+            ),
+        ] {
+            for (index, limit) in limits.into_iter().enumerate() {
+                let escrows = [1, 2, 8, 16][index % 4];
+                let entries = if index < 4 { balance(0) } else { balance(31) };
+                rows.push((Deposit, path, escrows, entries, limit));
+            }
+        }
+        rows.extend([
+            (Deposit, Path::Direct, 1, balance(7), 180_000),
+            (Close, Path::Direct, 1, balance(0), 450_000),
+            (Close, Path::Direct, 1, balance(7), 630_000),
+            (Close, Path::Direct, 1, balance(31), 1_230_000),
+        ]);
+
+        rows
+    }
+
+    #[test]
+    fn every_bound_over_escrows_is_at_least_the_chains_limit_of_every_row_with_its_entries() {
+        let rows = rows();
+        assert_eq!(
+            rows.len(),
+            20,
+            "29 rows of the table, less the swap's and the 8 refused"
+        );
+        let under: Vec<String> = rows
+            .iter()
+            .filter_map(|&(step, path, escrows, entries, limit)| {
+                let held = vec![entries; usize::try_from(escrows).unwrap()];
+                let bound = step.expected_gas_over(path, &held);
+
+                (bound < limit).then(|| {
+                    format!(
+                        "{step:?} by {path:?}, {escrows} escrows of {entries:?}: {bound} is \
+                         under the chain's limit {limit}"
+                    )
+                })
+            })
+            .collect();
+
+        assert!(
+            under.is_empty(),
+            "{} rows:\n{}",
+            under.len(),
+            under.join("\n")
+        );
+    }
+
+    #[test]
+    fn an_escrow_with_the_entries_the_chain_measured_or_fewer_has_the_measured_bound() {
+        // The close was measured with 2 entries in each escrow, the deposit with 1.
+        for (step, measured) in [
+            (ManagerStep::CloseDeployments, 2),
+            (ManagerStep::DepositEscrows, 1),
+        ] {
+            for entries in 0..=measured {
+                assert_eq!(
+                    step.expected_gas_over(Path::Exec, &[Entries::plain(entries); 3]),
+                    step.expected_gas(Path::Exec, 3),
+                    "{step:?} with {entries} entries"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn each_entry_beyond_the_measured_ones_adds_its_slope_to_its_own_escrow() {
+        let close = |escrows: &[Entries]| {
+            ManagerStep::CloseDeployments.expected_gas_over(Path::Direct, escrows)
+        };
+        let deposit = |escrows: &[Entries]| {
+            ManagerStep::DepositEscrows.expected_gas_over(Path::Direct, escrows)
+        };
+        let two = [Entries::plain(2), Entries::plain(2)];
+        let dusted = [Entries::plain(12), Entries::plain(2)];
+
+        assert_eq!(close(&dusted) - close(&two), 10 * 25_200);
+        assert_eq!(
+            deposit(&[Entries::plain(11), Entries::plain(1)]) - deposit(&[Entries::plain(1); 2]),
+            10 * 4_550
+        );
+        // Each kind has its own slope: an entry in `uakt` costs more than one in `uact`.
+        let of = |entries| (close(&[entries]), deposit(&[entries]));
+        let (c0, d0) = of(Entries::plain(5));
+        let (cd, dd) = of(Entries {
+            balance: 4,
+            denom: 1,
+        });
+        assert_eq!((cd - c0, dd - d0), (33_300 - 25_200, 16_500 - 4_550));
+        // An escrow with fewer entries than the chain measured is not cheaper, but one entry of
+        // the dearer kind among them is charged its slope beyond the balance's.
+        let one_akt = Entries {
+            balance: 0,
+            denom: 1,
+        };
+        assert_eq!(
+            close(&[one_akt]) - close(&[Entries::plain(1)]),
+            33_300 - 25_200
+        );
+        assert_eq!(
+            deposit(&[one_akt]) - deposit(&[Entries::plain(1)]),
+            16_500 - 4_550
+        );
+        // Only the escrows of a batch with entries pay for them.
+        assert_eq!(
+            ManagerStep::DeleteBucket.expected_gas_over(Path::Direct, &[Entries::plain(40)]),
+            ManagerStep::DeleteBucket.expected_gas(Path::Direct, 1)
+        );
+    }
+
+    #[test]
+    fn the_swap_of_the_funding_is_bounded_by_the_chains_limit_of_its_row() {
+        assert_eq!(MINT_ACT_GAS, 140_000);
     }
 
     #[test]

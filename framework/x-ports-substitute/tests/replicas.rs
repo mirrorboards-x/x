@@ -1229,6 +1229,19 @@ fn jump_to(world: &ExampleWorld, seconds: i64) {
     });
 }
 
+/// What the lease of the deployment `dseq` drew from its escrow until it closed: its price a block
+/// for the blocks the substitute ran between the lease and its close.
+fn drawn_by_the_lease_of(world: &ExampleWorld, dseq: u64) -> u128 {
+    let leases = world.market.leases();
+    let lease = leases
+        .iter()
+        .find(|lease| lease.id.as_ref().is_some_and(|id| id.dseq == dseq))
+        .unwrap();
+    let price: u128 = lease.price.as_ref().unwrap().amount.parse().unwrap();
+
+    price / 1_000_000_000_000_000_000 * u128::try_from(lease.closed_on - lease.created_at).unwrap()
+}
+
 #[scenario]
 async fn a_closed_deployment_removes_the_replica_of_a_bucket_without_a_leader_and_pays_everything_back()
  {
@@ -1245,9 +1258,12 @@ async fn a_closed_deployment_removes_the_replica_of_a_bucket_without_a_leader_an
     let held = replicas(&world, &signer).await;
     assert_eq!(held.len(), 1);
     assert_eq!(held[0].lease, Some(lease_of(6, "provider-c")));
+    // The lease drew its 8 uact a block from the deposit until the close, and the provider got it.
+    let drawn = drawn_by_the_lease_of(&world, 5);
+    assert!(drawn > 0);
     assert_eq!(
         balance_of(&world, &hosting, "uact") - uact,
-        8 * GRACE + 5_000_000
+        8 * GRACE + 5_000_000 - drawn
     );
     assert_eq!(balance_of(&world, &module, "uact"), 7 * GRACE);
     assert!(!world.market.deployments()[0].open);
@@ -1275,7 +1291,14 @@ async fn a_closed_deployment_retains_the_replica_of_a_bucket_with_a_leader_and_t
         held[0].retained_until.as_ref().unwrap().seconds,
         left + GRACE_SECONDS
     );
-    assert_eq!(balance_of(&world, &hosting, "uact") - uact, 5_000_000);
+    // The lease drew its 8 uact a block from the deposit until the close, and the provider got it.
+    let drawn = drawn_by_the_lease_of(&world, 5);
+    assert!(drawn > 0);
+    assert_eq!(
+        balance_of(&world, &hosting, "uact") - uact,
+        5_000_000 - drawn
+    );
+    assert_eq!(balance_of(&world, &provider, "uact") - paid, drawn);
     assert_eq!(balance_of(&world, &module, "uact"), (8 + 7) * GRACE);
 
     jump_to(&world, left + GRACE_SECONDS - 1);
@@ -1286,8 +1309,14 @@ async fn a_closed_deployment_retains_the_replica_of_a_bucket_with_a_leader_and_t
     // is still there, so the bucket is too.
     let held = replicas(&world, &signer).await;
     assert_eq!(held.len(), 1);
-    assert_eq!(balance_of(&world, &provider, "uact") - paid, 8 * GRACE);
-    assert_eq!(balance_of(&world, &hosting, "uact") - uact, 5_000_000);
+    assert_eq!(
+        balance_of(&world, &provider, "uact") - paid,
+        8 * GRACE + drawn
+    );
+    assert_eq!(
+        balance_of(&world, &hosting, "uact") - uact,
+        5_000_000 - drawn
+    );
     assert!(!world.xs3.bucket(1).unwrap().destroyed);
 }
 

@@ -34,6 +34,7 @@ pub mod bme;
 pub mod chain_node;
 pub mod clock;
 pub mod connection;
+pub mod escrow;
 pub mod example_world;
 pub mod files;
 pub mod hosting;

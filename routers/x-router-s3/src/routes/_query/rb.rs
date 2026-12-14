@@ -15,6 +15,7 @@ use x_ports::clock::UnixTime;
 
 use crate::bucket::{BucketState, Lease, ReplicaState, coin_of, identity_of, retained_until};
 use crate::closing;
+use crate::escrow::Entries;
 use crate::gas::{MAX_HOSTING_MESSAGES, ManagerStep, Path};
 use crate::hosting::{GrantState, Hosting};
 use crate::managed;
@@ -65,11 +66,14 @@ pub struct OpenDeployment {
     /// The provider of the lease of its replica; `null` for a deployment no replica holds a lease
     /// of.
     pub provider: Option<String>,
-    /// What its escrow holds in `uact`, as the chain's last settlement of it left it (the
-    /// escrow settles when something touches it, not in every block, so it moves with that and
-    /// not with the time of a block): what the close returns, less what the lease owes its
-    /// provider until the close.
+    /// What the entries of the hosting account in its escrow hold in `uact`, as the chain's last
+    /// settlement of it left it (the escrow settles when something touches it, not in every
+    /// block, so it moves with that and not with the time of a block): what the close returns
+    /// to the hosting account, less what the lease owes its provider until the close.
     pub deposit: Coin,
+    /// How many entries of other depositors the escrow holds. The close pays each back to its
+    /// depositor, not to the hosting account, and the plan reads no amount of them.
+    pub entries_of_others: SafeInteger,
 }
 
 /// When something returns.
@@ -304,8 +308,9 @@ pub(crate) async fn planned(
     let hosting_address = hosting_account(organization.id);
     let hash = deployment_hash(held.id);
     let mut deployments = Vec::new();
-    let mut closes = Vec::new();
+    let mut closes: Vec<(TxMessage, Entries)> = Vec::new();
     let mut deposits = 0_u128;
+    let mut others_total = 0_u64;
     for entry in active_deployments(chain, &hosting_address)
         .await
         .map_err(Failure::from)?
@@ -324,13 +329,37 @@ pub(crate) async fn planned(
             .ok_or_else(|| {
                 NODE_ANSWER_UNREADABLE.failure("the chain answered no escrow of an open deployment")
             })?;
+        // The entries come first: one no slope bounds refuses the plan before any amount of the
+        // escrow is read, so a stranger's entry never makes the answer unreadable.
+        let entries = Entries::of(account).map_err(|entry| Error::EscrowEntryUnbounded {
+            deployment: id.dseq.to_string(),
+            entry: entry.describe(),
+        })?;
+        // Only what the hosting account paid in `uact` returns to it; each other entry returns
+        // to its depositor, and its amount is never read.
         let mut deposit = 0_u128;
+        let mut entries_of_others = 0_u32;
         for depositor in &account.deposits {
-            if let Some(balance) = &depositor.balance {
-                deposit += whole_units(&balance.amount)?;
+            let own_act = depositor.owner == hosting_address.to_string()
+                && depositor
+                    .balance
+                    .as_ref()
+                    .is_some_and(|balance| balance.denom == ACT);
+            match (&depositor.balance, own_act) {
+                (Some(balance), true) => {
+                    deposit = deposit
+                        .checked_add(whole_units(&balance.amount)?)
+                        .ok_or_else(|| {
+                            NODE_ANSWER_UNREADABLE.failure("deposits that add to more than a u128")
+                        })?;
+                }
+                _ => entries_of_others = entries_of_others.saturating_add(1),
             }
         }
-        deposits += deposit;
+        others_total += u64::from(entries_of_others);
+        deposits = deposits.checked_add(deposit).ok_or_else(|| {
+            NODE_ANSWER_UNREADABLE.failure("deposits that add to more than a u128")
+        })?;
         let provider = planned_replicas
             .iter()
             .find(|replica| {
@@ -338,11 +367,12 @@ pub(crate) async fn planned(
                     && replica.lease.dseq.as_str() == id.dseq.to_string()
             })
             .map(|replica| replica.lease.provider.clone());
-        closes.push(closing::message(&id.owner, id.dseq));
+        closes.push((closing::message(&id.owner, id.dseq), entries));
         deployments.push(OpenDeployment {
             dseq: DecimalString::from(id.dseq),
             provider,
             deposit: act(deposit)?,
+            entries_of_others: SafeInteger::from(entries_of_others),
         });
     }
 
@@ -377,12 +407,34 @@ pub(crate) async fn planned(
         None => None,
     };
     // The deployments are closed in batches of at most `MaxHostingMsgs`, each its own transaction.
+    // A batch holds at most `MaxHostingMsgs` closes and, when the block has a gas limit, no more
+    // than the limit takes by the entries of its escrows: an escrow a stranger dusted may need a
+    // transaction of its own (a lone escrow over the limit is refused by the check below).
+    let block_limit = chain.block_max_gas().await?;
+    let path = hosting.path();
     let mut closing_steps = Vec::new();
-    for batch in closes.chunks(MAX_HOSTING_MESSAGES) {
-        let count = u64::try_from(batch.len()).unwrap_or(u64::MAX);
-        let bound = ManagerStep::CloseDeployments.expected_gas(hosting.path(), count);
+    let mut batch: Vec<(TxMessage, Entries)> = Vec::new();
+    let mut pending = closes.iter().peekable();
+    while let Some(each) = pending.next() {
+        batch.push(each.clone());
+        let fits_next = pending.peek().is_some_and(|next| {
+            let mut with = batch
+                .iter()
+                .map(|(_, entries)| *entries)
+                .collect::<Vec<_>>();
+            with.push(next.1);
+            // A step asks for its bound (G2), so the bound is what the block must take.
+            let wanted = ManagerStep::CloseDeployments.expected_gas_over(path, &with);
 
-        closing_steps.push((bound, chain.estimate_of_gas_wanted(bound)?, batch.to_vec()));
+            batch.len() < MAX_HOSTING_MESSAGES && block_limit.is_none_or(|limit| wanted <= limit)
+        });
+        if !fits_next {
+            let entries: Vec<Entries> = batch.iter().map(|(_, entries)| *entries).collect();
+            let bound = ManagerStep::CloseDeployments.expected_gas_over(path, &entries);
+            let messages: Vec<TxMessage> = batch.drain(..).map(|(message, _)| message).collect();
+
+            closing_steps.push((bound, chain.estimate_of_gas_wanted(bound)?, messages));
+        }
     }
     let mut costed: Vec<(ManagerStep, &Estimate)> = Vec::new();
     if let Some((_, estimate)) = &delete_step {
@@ -530,9 +582,12 @@ pub(crate) async fn planned(
             "then close {} of the {} open deployments that carry the bucket's hash (XS-8) with {}, \
              all in one MsgHostingExec of the hosting account {} (ID-74), batch {} of {batches} (a \
              MsgHostingExec carries {MAX_HOSTING_MESSAGES} messages at most); {signer_text}, asking \
-             at most {} gas (the step's bound, the chain's measurement times 1.5, capped as above: \
-             simulated right before the command signs it) for a fee of at most {} {}: the deployments' deposits, {deposits} {ACT} at most \
-             in all, return to the hosting account",
+             at most {} gas (the step's bound, the chain's measurement times 1.5 plus what each \
+             entry of the escrows beyond the measured ones adds, capped as above: simulated right \
+             before the command signs it) for a fee of at most {} {}: the deployments' deposits \
+             of the hosting account, {deposits} {ACT} at most in all, return to the hosting \
+             account, and the {others} entries of other depositors in the escrows return to \
+             their depositors",
             batch.len(),
             closes.len(),
             closing::WHAT_IT_DOES,
@@ -541,6 +596,7 @@ pub(crate) async fn planned(
             estimate.gas_wanted(),
             estimate.fee().amount,
             estimate.fee().denom,
+            others = others_total,
         ));
     }
     if deleting && held.term == 0 {

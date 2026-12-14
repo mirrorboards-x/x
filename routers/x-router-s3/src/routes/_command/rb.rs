@@ -118,6 +118,14 @@ pub enum Error {
         balance: String,
     },
 
+    /// An escrow of a replica's deployment holds an entry that no gas bound covers.
+    #[refusal(
+        conflict,
+        code = "escrow_entry_unbounded",
+        message = "the escrow of the deployment {deployment} holds {entry}, whose close no gas bound covers (an entry from a grant, of an unknown source or in a denomination other than uact and uakt): the network's escrow cut removes such entries, so repeat the command after it; nothing was signed"
+    )]
+    EscrowEntryUnbounded { deployment: String, entry: String },
+
     /// A transaction asks for more gas than a block of the chain takes.
     #[refusal(
         conflict,
@@ -246,7 +254,7 @@ async fn landed(reading: &ChainRead, bucket_id: u64) -> Landed {
 /// `MsgHostingExec` (ID-74): the plan is the plan query's, and a plan that changed since the
 /// person saw it is `plan_changed` before anything is signed. The delete comes first: it and the
 /// close reach a replica through the same `leave()`, and the other order would leave the bucket
-/// whole when the key cannot delete it. Every refusal comes before the delete, the first batch of
+/// whole when the key cannot delete it. Every refusal comes before the delete, every batch of
 /// closes simulated against the state before it included. Once the delete is in a block, or may
 /// be, whatever stops the close is an answer, not an error (D1): a delete whose outcome is
 /// unknown is read back once, and goes on when the bucket is deleted.
@@ -288,12 +296,13 @@ pub async fn handler(
     // stopped after it).
     let transaction = match (&delete, &plan.delete_signer) {
         (Some(deletion), Some(signer)) => {
-            // The close of the first batch is simulated against the state before the delete,
-            // which it is valid against: a refusal of it (the delegated key's scope, a close the
-            // chain refuses, gas above the plan's) comes before the delete, which cannot be undone.
-            if let Some(first) = closing.first() {
-                let batch = plan.hosting.exec(&first.messages);
-                match estimate_to_sign(&reading, &signers, first.bound, &batch).await {
+            // The close of every batch is simulated against the state before the delete, which
+            // each is valid against: a refusal of one (the delegated key's scope, a close the
+            // chain refuses, gas above the plan's) comes before the delete, which cannot be
+            // undone, so the bucket is never left deleted with a close that was bound to fail.
+            for each in &closing {
+                let batch = plan.hosting.exec(&each.messages);
+                match estimate_to_sign(&reading, &signers, each.bound, &batch).await {
                     Ok(_) => {}
                     Err(Unsigned::Refused(error)) => return Err(Failure::from(error).into()),
                     Err(Unsigned::OverExpected { gas, expected }) => {

@@ -553,6 +553,23 @@ impl Bank<'_> {
         )
     }
 
+    /// What the account `address` holds of `denom`, its spendable balance (the node models no
+    /// locked coins).
+    pub fn balance(&self, address: &Address, denom: &str) -> u128 {
+        self.state
+            .borrow()
+            .accounts
+            .get(address.as_str())
+            .and_then(|account| {
+                account
+                    .balances
+                    .iter()
+                    .find(|(held, _)| held == denom)
+                    .map(|(_, amount)| *amount)
+            })
+            .unwrap_or(0)
+    }
+
     /// Whether the account `address` holds any coin of the `denoms`: the hosting account's
     /// balance that blocks the deletion and the takeover of its identity (ID-35, ID-71), which
     /// counts the two denominations of the account only (ID-73). The node models no

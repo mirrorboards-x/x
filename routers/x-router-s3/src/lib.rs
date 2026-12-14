@@ -72,6 +72,7 @@
 pub mod bucket;
 pub mod closing;
 pub mod continuation;
+pub mod escrow;
 pub mod funding;
 pub mod gas;
 pub mod hosting;

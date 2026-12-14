@@ -15,8 +15,9 @@
 //! reclamation window the order's minimum and the market's bounds allow; a bid the chain would
 //! refuse is not made. A lease takes an open bid of an open order, and the other open bids of
 //! the order are lost. A provider withdraws an open bid with `MsgCloseBid`. A closed deployment
-//! returns the deposit to its owner and closes its order, every bid (a lease's too) and so
-//! the lease, and no provider bids on the order after it.
+//! settles its escrow (the lease's draws go to its provider, each entry goes back to its
+//! depositor) and closes its order, every bid (a lease's too) and so the lease, and no provider
+//! bids on the order after it.
 //!
 //! A lease closes the other open bids of its order and a close of the deployment closes all its
 //! open ones and its lease's, each refunding its bid's deposit to its provider (the deposit is 0
@@ -28,8 +29,9 @@
 //! one) with their groups and in pages, and the leases query the leases of an owner and a
 //! deployment in every state: a lease is made by `MsgCreateLease` and closed with its deployment
 //! (`Querier.Deployments`, `Querier.Leases`). Their drift: both walk the stored list by owner and
-//! sequence, whatever the filters (the chain walks the state index when it has no owner); a
-//! deployment has no escrow account.
+//! sequence, whatever the filters (the chain walks the state index when it has no owner). A
+//! deployment's escrow account is [`crate::escrow::EscrowAccount`], and `MsgAccountDeposit` adds
+//! an entry to it as the keeper does (`keeper.go:398`).
 //!
 //! A lease holds the reclamation window of its bid. A provider starts the reclamation
 //! (`MsgLeaseStartReclaim`: the lease is `reclaiming`, with a deadline of the block's time and the
@@ -37,12 +39,11 @@
 //! the bid and the order and pauses the deployment's group: the deployment stays active with a
 //! closed lease and no order. The escrow of a deployment that runs out
 //! ([`SubstituteMarket::run_out_escrow`]) closes the lease as `insufficient_funds`, then the
-//! deployment and its group; what the escrow held is spent (no payment is modelled, so the
-//! provider is not paid it).
+//! deployment and its group; what the escrow held is spent (the provider is paid it).
 //!
-//! Drift from `aura-node`: no payment per block, so a lease costs nothing and the whole deposit
-//! comes back on a close (the chain pays the provider what the lease ran first); no escrow
-//! account of a bid; a deposit comes only from the owner's balance (no grant); no
+//! Drift from `aura-node`: no escrow account of a bid; a deposit's grant source gives nothing (the
+//! node models no `DepositAuthorization`); the run-out hook leaves a debt of one block of the lease; a deposit comes only from the signer's
+//! balance (no grant), and the escrow's own drift is in [`crate::escrow`]; no
 //! `MsgUpdateDeployment`, groups or `MsgCloseLease`; an invalid group is `GroupSpec invalid` (the
 //! chain returns an unregistered error); a deployment's sequence of 0 is `invalid request`; one group per deployment; the market's
 //! bounds of a reclamation window are the SDK's defaults, 1 hour to 30 days, until a test sets
@@ -62,6 +63,8 @@ use aura_chain_sdk::aura::deployment::v1beta4::{
     MsgCreateDeploymentResponse, Params as DeploymentParams, QueryDeploymentResponse,
     QueryDeploymentsResponse, QueryParamsResponse, group,
 };
+use aura_chain_sdk::aura::escrow::id::v1::Scope;
+use aura_chain_sdk::aura::escrow::v1::{MsgAccountDeposit, MsgAccountDepositResponse};
 use aura_chain_sdk::aura::market::v1::{
     BidId, Lease, LeaseClosedReason, LeaseId, Reclamation, lease,
 };
@@ -85,11 +88,31 @@ use crate::chain_node::{
     Bank, GrpcCode, NodeError, NodeRefusal, RestoreState, SDK_INVALID_ADDRESS, SDK_INVALID_REQUEST,
     SubstituteNode, paginate, sdk_address,
 };
+use crate::escrow::{EscrowAccount, EscrowEntry, EscrowState};
 use crate::hosting::mount_message;
 
 const DEPLOYMENT: &str = "deployment";
+const ESCROW: &str = "escrow";
 const MARKET: &str = "market";
 
+pub const ESCROW_ACCOUNT_CLOSED: NodeError =
+    module_error(ESCROW, 2, "account closed", GrpcCode::FailedPrecondition);
+pub const ESCROW_ACCOUNT_NOT_FOUND: NodeError =
+    module_error(ESCROW, 3, "account not found", GrpcCode::NotFound);
+pub const ESCROW_INVALID_ID: NodeError =
+    module_error(ESCROW, 12, "invalid ID", GrpcCode::InvalidArgument);
+pub const ESCROW_INVALID_DEPOSIT: NodeError =
+    module_error(ESCROW, 16, "invalid deposit", GrpcCode::InvalidArgument);
+/// `deposit.ErrInvalidDepositSource`, registered under the codespace `aura`.
+pub const INVALID_DEPOSIT_SOURCE: NodeError = module_error(
+    "aura",
+    4,
+    "invalid deposit source",
+    GrpcCode::InvalidArgument,
+);
+/// `mv1.ErrInvalidDeposit`, which `AuthorizeDeposits` returns when the sources cannot pay.
+pub const MARKET_INVALID_DEPOSIT: NodeError =
+    module_error(MARKET, 28, "deposit invalid", GrpcCode::InvalidArgument);
 pub const DEPLOYMENT_EXISTS: NodeError =
     module_error(DEPLOYMENT, 3, "Deployment exists", GrpcCode::AlreadyExists);
 pub const DEPLOYMENT_NOT_FOUND: NodeError =
@@ -261,11 +284,8 @@ pub struct StoredDeployment {
     pub hash: Vec<u8>,
     pub group: GroupSpec,
     pub reclamation_min_window: Option<Duration>,
-    /// What its escrow holds in `uact`: 0 once it is closed.
-    pub escrow: u128,
-    /// The top-ups the escrow holds, each as a depositor of its own beside the owner's first
-    /// deposit (`MsgDepositDeployment`); `escrow` holds their sum too.
-    pub top_ups: Vec<u128>,
+    /// Its escrow account: the entries of its depositors, what its lease draws, its state.
+    pub account: EscrowAccount,
     pub open: bool,
     /// The height of the block that made it.
     pub created_at: u64,
@@ -273,6 +293,13 @@ pub struct StoredDeployment {
     /// The state of its group: open, paused when a provider closed the lease of its bid, closed,
     /// or closed for want of funds.
     group_state: group::State,
+}
+
+impl StoredDeployment {
+    /// What its escrow holds in whole `uact`, as of its last settlement: 0 once it is closed.
+    pub fn escrow(&self) -> u128 {
+        self.account.whole()
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -542,6 +569,15 @@ impl SubstituteMarket {
 
         mount_message(
             node,
+            Some(aura.hosted()),
+            &market.state,
+            |message: &MsgAccountDeposit| message.signer.clone(),
+            validate_account_deposit,
+            account_deposit,
+        );
+
+        mount_message(
+            node,
             None,
             &market.state,
             |message: &MsgCloseBid| message.id.clone().unwrap_or_default().provider,
@@ -717,8 +753,7 @@ impl SubstituteMarket {
             hash,
             group,
             reclamation_min_window: None,
-            escrow: 0,
-            top_ups: Vec::new(),
+            account: EscrowAccount::empty(owner, height),
             open: true,
             created_at: height,
             order: OrderState::Closed,
@@ -726,25 +761,30 @@ impl SubstituteMarket {
         });
     }
 
-    /// A top-up of the escrow of the open deployment `dseq` of `owner` by `amount` in `uact`, as
-    /// `MsgDepositDeployment` leaves it: one more depositor in the escrow account, whose balance
-    /// the close of the deployment returns with the first deposit. A test makes it without a
-    /// transaction.
-    pub fn top_up_deployment(&self, owner: &str, dseq: u64, amount: u128) {
+    /// A deposit by anyone into the escrow account of the open deployment `dseq` of `owner`, as
+    /// `MsgAccountDeposit` leaves it: one more entry, last, that the close pays back to its
+    /// depositor. A test makes it without a transaction, so it moves no coins; an entry in another
+    /// denomination or from a grant is one the chain's own `AuthorizeDeposits` would make.
+    pub fn deposit_entry(&self, owner: &str, dseq: u64, entry: EscrowEntry) {
         let mut state = self.state.borrow_mut();
         let held = state
             .deployments
             .iter_mut()
             .find(|held| held.owner == owner && held.dseq == dseq && held.open)
-            .expect("a top-up is for an open deployment");
-        held.escrow += amount;
-        held.top_ups.push(amount);
+            .expect("a deposit is for an open deployment");
+        held.account.deposit(entry);
     }
 
     /// A lease as a test writes it, which no handler made: a state of the store the chain's own
     /// handlers never reach (two leases that last at one deployment), for the guards that read it.
     pub fn script_lease(&self, lease: Lease) {
         self.state.borrow_mut().leases.push(lease);
+    }
+
+    /// Every lease, in the order they were made, closed ones too: its price, the height it was
+    /// made at and the height it closed at.
+    pub fn leases(&self) -> Vec<Lease> {
+        self.state.borrow().leases.clone()
     }
 
     /// Every deployment, in the order they were made.
@@ -862,8 +902,6 @@ impl SubstituteMarket {
     }
 }
 
-/// A stored deployment as `Query/Deployments` gives it: the deployment, its one group and no
-/// escrow account (drift).
 /// The lease of a bid, in the form of the market.
 fn lease_id_of(id: &BidId) -> LeaseId {
     LeaseId {
@@ -894,30 +932,11 @@ fn lease_closed(hooks: &Rc<RefCell<Vec<LeaseClosedHook>>>, bank: &Bank<'_>, clos
     }
 }
 
-/// The escrow account of an open deployment as the chain's query shows it: the deposit its owner
-/// made, in atoms of a `DecCoin` (18 places).
+/// The escrow account of an open deployment as the chain's query shows it.
 fn escrow_of(held: &StoredDeployment) -> Option<aura_chain_sdk::aura::escrow::types::v1::Account> {
-    use aura_chain_sdk::aura::escrow::types::v1::{Account, AccountState, Depositor, State};
-
-    held.open.then(|| Account {
+    Some(aura_chain_sdk::aura::escrow::types::v1::Account {
         id: None,
-        state: Some(AccountState {
-            owner: held.owner.clone(),
-            state: State::Open as i32,
-            deposits: std::iter::once(held.escrow - held.top_ups.iter().sum::<u128>())
-                .chain(held.top_ups.iter().copied())
-                .map(|amount| Depositor {
-                    owner: held.owner.clone(),
-                    height: i64::try_from(held.created_at).unwrap_or(i64::MAX),
-                    source: aura_chain_sdk::aura::base::deposit::v1::Source::Balance as i32,
-                    balance: Some(DecCoin {
-                        denom: SETTLEMENT_DENOM.to_owned(),
-                        amount: (amount * ATOMS).to_string(),
-                    }),
-                })
-                .collect(),
-            ..Default::default()
-        }),
+        state: Some(held.account.as_state()),
     })
 }
 
@@ -1160,13 +1179,12 @@ fn create_deployment(
     bank.take(&owner, &deposit.denom, amount)?;
 
     state.deployments.push(StoredDeployment {
+        account: EscrowAccount::create(&id.owner, amount, bank.height()),
         owner: id.owner,
         dseq: id.dseq,
         hash: message.hash.to_vec(),
         group: message.groups[0].clone(),
         reclamation_min_window: reclamation.flatten(),
-        escrow: amount,
-        top_ups: Vec::new(),
         open: true,
         created_at: bank.height(),
         order: OrderState::Open,
@@ -1203,10 +1221,17 @@ fn close_deployment(
     if !held.open {
         return Err(DEPLOYMENT_CLOSED.wrap(""));
     }
-    bank.pay(&id.owner, SETTLEMENT_DENOM, held.escrow);
-    held.escrow = 0;
+    held.account.close(bank.height(), bank);
+    // `OnEscrowAccountClosed` and `OnEscrowPaymentClosed`: an account the close overdrew closes
+    // the lease and the group as `insufficient_funds`, any other as closed with the reason
+    // `unspecified`.
+    let overdrawn = held.account.state == EscrowState::Overdrawn;
     held.open = false;
-    held.group_state = group::State::Closed;
+    held.group_state = if overdrawn {
+        group::State::InsufficientFunds
+    } else {
+        group::State::Closed
+    };
     held.order = OrderState::Closed;
     let State {
         bids,
@@ -1222,9 +1247,17 @@ fn close_deployment(
                 .as_ref()
                 .is_some_and(|lease| lease.owner == id.owner && lease.dseq == id.dseq)
     }) {
-        each.state = lease::State::Closed as i32;
+        each.state = if overdrawn {
+            lease::State::InsufficientFunds
+        } else {
+            lease::State::Closed
+        } as i32;
         each.closed_on = i64::try_from(bank.height()).unwrap_or(i64::MAX);
-        each.reason = aura_chain_sdk::aura::market::v1::LeaseClosedReason::LeaseClosedOwner as i32;
+        each.reason = if overdrawn {
+            LeaseClosedReason::InsufficientFunds
+        } else {
+            LeaseClosedReason::Unspecified
+        } as i32;
         closed.push(each.id.clone().unwrap_or_default());
     }
     for each in bids.iter_mut().filter(|each| {
@@ -1243,6 +1276,118 @@ fn close_deployment(
     lease_closed(&hooks, bank, &closed);
 
     Ok(MsgCloseDeploymentResponse {})
+}
+
+/// The deployment an escrow id names: `<owner>/<dseq>` in the scope of deployments.
+fn deployment_of(id: &aura_chain_sdk::aura::escrow::id::v1::Account) -> Option<(String, u64)> {
+    let (owner, dseq) = id.xid.split_once('/')?;
+    if id.scope != Scope::Deployment as i32 {
+        return None;
+    }
+
+    Some((owner.to_owned(), dseq.parse().ok()?))
+}
+
+/// `MsgAccountDeposit.ValidateBasic`: the signer, the id, a deposit that is not zero, and sources
+/// that are a balance or a grant, each once and at least one.
+fn validate_account_deposit(message: &MsgAccountDeposit) -> Result<(), NodeRefusal> {
+    use aura_chain_sdk::aura::base::deposit::v1::Source;
+
+    check_owner(&message.signer)?;
+    let id = message.id.clone().unwrap_or_default();
+    if deployment_of(&id).is_none() {
+        return Err(ESCROW_INVALID_ID.wrap(format!("{:?}", id.xid)));
+    }
+    let deposit = message.deposit.clone().unwrap_or_default();
+    let amount: u128 = deposit
+        .amount
+        .clone()
+        .unwrap_or_default()
+        .amount
+        .parse()
+        .unwrap_or(0);
+    if amount == 0 {
+        return Err(ESCROW_INVALID_DEPOSIT.wrap(""));
+    }
+    if deposit.sources.is_empty() {
+        return Err(INVALID_DEPOSIT_SOURCE.wrap("empty deposit sources"));
+    }
+    for (index, source) in deposit.sources.iter().enumerate() {
+        if *source != Source::Balance as i32 && *source != Source::Grant as i32 {
+            return Err(INVALID_DEPOSIT_SOURCE.wrap(format!("empty deposit source type {source}")));
+        }
+        if deposit.sources[..index].contains(source) {
+            return Err(
+                INVALID_DEPOSIT_SOURCE.wrap(format!("duplicate deposit source type {source}"))
+            );
+        }
+    }
+
+    Ok(())
+}
+
+/// `msgServer.AccountDeposit`: `AuthorizeDeposits` first (each source in its order gives what it
+/// can toward the amount: the signer's spendable balance for a balance; the node models no
+/// `DepositAuthorization`, so a grant gives nothing, drift), and `market` code 28 when they fall
+/// short; then `keeper.AccountDeposit` (`keeper.go:398`): an account that is not there is
+/// refused, and one stored as closed; otherwise the signer's coins become an entry of the
+/// account. An account stored as open takes the entry and settles nothing, however long its funds
+/// have run dry, so the next settlement draws from all of them; one stored as overdrawn settles,
+/// pays its debt and refunds what is left, and closes when the debt is paid.
+fn account_deposit(
+    state: &Rc<RefCell<State>>,
+    signer: &Address,
+    bank: &Bank<'_>,
+    message: MsgAccountDeposit,
+) -> Result<MsgAccountDepositResponse, NodeRefusal> {
+    use aura_chain_sdk::aura::base::deposit::v1::Source;
+
+    let id = message.id.clone().unwrap_or_default();
+    let (owner, dseq) = deployment_of(&id).ok_or_else(|| ESCROW_INVALID_ID.wrap(""))?;
+    let deposit = message.deposit.clone().unwrap_or_default();
+    let coin = deposit.amount.clone().unwrap_or_default();
+    let amount: u128 = coin.amount.parse().unwrap_or(0);
+    let mut remainder = amount;
+    let mut entries = Vec::new();
+    for source in &deposit.sources {
+        if *source == Source::Balance as i32 {
+            let taken = remainder.min(bank.balance(signer, &coin.denom));
+            if taken > 0 {
+                entries.push(EscrowEntry::of(
+                    signer.as_str(),
+                    Source::Balance,
+                    &coin.denom,
+                    taken,
+                    bank.height(),
+                ));
+                remainder -= taken;
+            }
+        }
+        if remainder == 0 {
+            break;
+        }
+    }
+    if remainder > 0 {
+        return Err(MARKET_INVALID_DEPOSIT.wrap("insufficient balance"));
+    }
+    let mut state = state.borrow_mut();
+    let held = state
+        .deployments
+        .iter_mut()
+        .find(|held| held.owner == owner && held.dseq == dseq)
+        .ok_or_else(|| ESCROW_ACCOUNT_NOT_FOUND.wrap(""))?;
+    if held.account.state == EscrowState::Closed {
+        return Err(ESCROW_ACCOUNT_CLOSED.wrap(""));
+    }
+    for entry in entries {
+        bank.take(signer, &entry.denom, entry.atoms / crate::escrow::ATOMS)?;
+        held.account.deposit(entry);
+    }
+    if held.account.state == EscrowState::Overdrawn {
+        held.account.settle_debt(bank);
+    }
+
+    Ok(MsgAccountDepositResponse {})
 }
 
 /// `msgServer.CreateLease`: the bid wins, the order is matched, and the other open bids of the
@@ -1266,6 +1411,11 @@ fn create_lease(
         .iter()
         .position(|held| held.id.as_ref() == Some(&id))
         .ok_or_else(|| BID_NOT_FOUND.wrap(""))?;
+    let rate: u128 = state.bids[won]
+        .price
+        .as_ref()
+        .and_then(|price| price.amount.parse().ok())
+        .unwrap_or(0);
     if state.bids[won].state != bid::State::Open as i32 {
         return Err(BID_NOT_OPEN.wrap(""));
     }
@@ -1276,6 +1426,10 @@ fn create_lease(
         .filter(|held| held.order == OrderState::Open)
         .ok_or_else(|| ORDER_NOT_OPEN.wrap(""))?;
     deployment.order = OrderState::Matched;
+    // `PaymentCreate`: the account settles, and the lease draws its price a block from then on.
+    deployment
+        .account
+        .start_payment(bank.height(), &id.provider, rate);
     let State {
         bids,
         held_deposits,
@@ -1413,6 +1567,13 @@ fn close_bid(
             held.group_state = group::State::Paused;
         }
         held.order = OrderState::Closed;
+        // `PaymentClose`: the account settles to this block, the provider is paid and the
+        // payment closed, so the lease draws nothing after it.
+        held.account.close_payment(bank.height(), bank);
+        if held.account.state == EscrowState::Overdrawn {
+            held.open = false;
+            held.group_state = group::State::InsufficientFunds;
+        }
     }
     lease.state = lease::State::Closed as i32;
     lease.closed_on = i64::try_from(bank.height()).unwrap_or(i64::MAX);
@@ -1535,7 +1696,7 @@ fn run_out(
             each.state = bid::State::Closed as i32;
         }
     }
-    held.escrow = 0;
+    held.account.spend_all(bank);
     held.open = false;
     held.order = OrderState::Closed;
     held.group_state = group::State::InsufficientFunds;

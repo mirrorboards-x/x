@@ -1198,7 +1198,8 @@
         "enum": [
           "update_settings",
           "delete_bucket",
-          "close_deployments"
+          "close_deployments",
+          "deposit_escrows"
         ],
         "type": "string"
       },
@@ -2148,13 +2149,18 @@
           },
           "deposit": {
             "$ref": "#/components/schemas/Coin",
-            "description": "What its escrow holds in `uact`, as the chain's last settlement of it left it (the\nescrow settles when something touches it, not in every block, so it moves with that and\nnot with the time of a block): what the close returns, less what the lease owes its\nprovider until the close."
+            "description": "What the entries of the hosting account in its escrow hold in `uact`, as the chain's last\nsettlement of it left it (the escrow settles when something touches it, not in every\nblock, so it moves with that and not with the time of a block): what the close returns\nto the hosting account, less what the lease owes its provider until the close."
+          },
+          "entries_of_others": {
+            "$ref": "#/components/schemas/KoreaSafeInteger",
+            "description": "How many entries of other depositors the escrow holds. The close pays each back to its\ndepositor, not to the hosting account, and the plan reads no amount of them."
           }
         },
         "required": [
           "dseq",
           "provider",
-          "deposit"
+          "deposit",
+          "entries_of_others"
         ],
         "type": "object"
       },
@@ -2187,7 +2193,7 @@
           "code": {
             "anyOf": [
               {
-                "description": "`key_without_identity` (not_found): The acting key is the active key of no identity.\n`bucket_organization_mismatch` (bad_request): The bucket is of another organization than the acting key's.\n`bucket_stale` (conflict): The bucket belongs to the seller of its organization after a takeover (XS-57).\n`identity_disabled` (conflict): The identity of the bucket or the acting key's is disabled.\n`bucket_manager_not_allowed` (forbidden): The acting key may not send the message of the bucket's manager: the keeper takes its signer as the active key of the bucket's identity (XS-41), and inside a `MsgExec` that is the granter.\n`hosting_grant_missing` (forbidden): No grant of `MsgHostingExec` from the organization's active key lets the acting key close the deployments of the replicas (aura-spec ID-74, ID-80): x refuses it before it deletes the bucket, so no bucket is left deleted with its deployments open.\n`grant_expires_too_soon` (forbidden): A grant the command needs ends before the command's longest run.\n`signer_funds_insufficient` (bad_request): The key whose fees the transactions take cannot pay them.\n`transaction_over_block_gas` (conflict): A transaction asks for more gas than a block of the chain takes.\n`gas_over_expected` (conflict): The simulation of the delete uses more gas than the plan assumed.",
+                "description": "`key_without_identity` (not_found): The acting key is the active key of no identity.\n`bucket_organization_mismatch` (bad_request): The bucket is of another organization than the acting key's.\n`bucket_stale` (conflict): The bucket belongs to the seller of its organization after a takeover (XS-57).\n`identity_disabled` (conflict): The identity of the bucket or the acting key's is disabled.\n`bucket_manager_not_allowed` (forbidden): The acting key may not send the message of the bucket's manager: the keeper takes its signer as the active key of the bucket's identity (XS-41), and inside a `MsgExec` that is the granter.\n`hosting_grant_missing` (forbidden): No grant of `MsgHostingExec` from the organization's active key lets the acting key close the deployments of the replicas (aura-spec ID-74, ID-80): x refuses it before it deletes the bucket, so no bucket is left deleted with its deployments open.\n`grant_expires_too_soon` (forbidden): A grant the command needs ends before the command's longest run.\n`signer_funds_insufficient` (bad_request): The key whose fees the transactions take cannot pay them.\n`escrow_entry_unbounded` (conflict): An escrow of a replica's deployment holds an entry that no gas bound covers.\n`transaction_over_block_gas` (conflict): A transaction asks for more gas than a block of the chain takes.\n`gas_over_expected` (conflict): The simulation of the delete uses more gas than the plan assumed.",
                 "enum": [
                   "key_without_identity",
                   "bucket_organization_mismatch",
@@ -2197,6 +2203,7 @@
                   "hosting_grant_missing",
                   "grant_expires_too_soon",
                   "signer_funds_insufficient",
+                  "escrow_entry_unbounded",
                   "transaction_over_block_gas",
                   "gas_over_expected"
                 ],
@@ -2378,7 +2385,7 @@
           "code": {
             "anyOf": [
               {
-                "description": "`key_without_identity` (not_found): The acting key is the active key of no identity.\n`bucket_organization_mismatch` (bad_request): The bucket is of another organization than the acting key's.\n`bucket_stale` (conflict): The bucket belongs to the seller of its organization after a takeover (XS-57).\n`identity_disabled` (conflict): The identity of the bucket or the acting key's is disabled.\n`bucket_manager_not_allowed` (forbidden): The acting key may not send the message of the bucket's manager: the keeper takes its signer as the active key of the bucket's identity (XS-41), and inside a `MsgExec` that is the granter.\n`hosting_grant_missing` (forbidden): No grant of `MsgHostingExec` from the organization's active key lets the acting key close the deployments of the replicas (aura-spec ID-74, ID-80): x refuses it before it deletes the bucket, so no bucket is left deleted with its deployments open.\n`grant_expires_too_soon` (forbidden): A grant the command needs ends before the command's longest run.\n`signer_funds_insufficient` (bad_request): The key whose fees the transactions take cannot pay them.\n`transaction_over_block_gas` (conflict): A transaction asks for more gas than a block of the chain takes.\n`gas_over_expected` (conflict): The simulation of the delete uses more gas than the plan assumed.",
+                "description": "`key_without_identity` (not_found): The acting key is the active key of no identity.\n`bucket_organization_mismatch` (bad_request): The bucket is of another organization than the acting key's.\n`bucket_stale` (conflict): The bucket belongs to the seller of its organization after a takeover (XS-57).\n`identity_disabled` (conflict): The identity of the bucket or the acting key's is disabled.\n`bucket_manager_not_allowed` (forbidden): The acting key may not send the message of the bucket's manager: the keeper takes its signer as the active key of the bucket's identity (XS-41), and inside a `MsgExec` that is the granter.\n`hosting_grant_missing` (forbidden): No grant of `MsgHostingExec` from the organization's active key lets the acting key close the deployments of the replicas (aura-spec ID-74, ID-80): x refuses it before it deletes the bucket, so no bucket is left deleted with its deployments open.\n`grant_expires_too_soon` (forbidden): A grant the command needs ends before the command's longest run.\n`signer_funds_insufficient` (bad_request): The key whose fees the transactions take cannot pay them.\n`escrow_entry_unbounded` (conflict): An escrow of a replica's deployment holds an entry that no gas bound covers.\n`transaction_over_block_gas` (conflict): A transaction asks for more gas than a block of the chain takes.\n`gas_over_expected` (conflict): The simulation of the delete uses more gas than the plan assumed.",
                 "enum": [
                   "key_without_identity",
                   "bucket_organization_mismatch",
@@ -2388,6 +2395,7 @@
                   "hosting_grant_missing",
                   "grant_expires_too_soon",
                   "signer_funds_insufficient",
+                  "escrow_entry_unbounded",
                   "transaction_over_block_gas",
                   "gas_over_expected"
                 ],
@@ -3667,7 +3675,7 @@
     },
     "/command/rb": {
       "post": {
-        "description": "Deletes a bucket (`MsgDeleteBucket`, signed by the active key of the bucket's identity or through its grant) and then closes the deployment of each of its replicas, at most 16 in a `MsgHostingExec` (ID-74): the plan is the plan query's, and a plan that changed since the person saw it is `plan_changed` before anything is signed. The delete comes first: it and the close reach a replica through the same `leave()`, and the other order would leave the bucket whole when the key cannot delete it. Every refusal comes before the delete, the first batch of closes simulated against the state before it included. Once the delete is in a block, or may be, whatever stops the close is an answer, not an error (D1): a delete whose outcome is unknown is read back once, and goes on when the bucket is deleted.",
+        "description": "Deletes a bucket (`MsgDeleteBucket`, signed by the active key of the bucket's identity or through its grant) and then closes the deployment of each of its replicas, at most 16 in a `MsgHostingExec` (ID-74): the plan is the plan query's, and a plan that changed since the person saw it is `plan_changed` before anything is signed. The delete comes first: it and the close reach a replica through the same `leave()`, and the other order would leave the bucket whole when the key cannot delete it. Every refusal comes before the delete, every batch of closes simulated against the state before it included. Once the delete is in a block, or may be, whatever stops the close is an answer, not an error (D1): a delete whose outcome is unknown is read back once, and goes on when the bucket is deleted.",
         "operationId": "s3.command.rb",
         "requestBody": {
           "content": {
