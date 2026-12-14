@@ -30,8 +30,9 @@
 //! deployment in every state: a lease is made by `MsgCreateLease` and closed with its deployment
 //! (`Querier.Deployments`, `Querier.Leases`). Their drift: both walk the stored list by owner and
 //! sequence, whatever the filters (the chain walks the state index when it has no owner). A
-//! deployment's escrow account is [`crate::escrow::EscrowAccount`], and `MsgAccountDeposit` adds
-//! an entry to it as the keeper does (`keeper.go:398`).
+//! deployment's escrow account is [`crate::escrow::EscrowAccount`], and `MsgAccountDeposit` merges
+//! into the entry of its depositor, source and denomination, or adds one, as the keeper does
+//! (`AccountDeposit`, `keeper.go:479` of aed68a15).
 //!
 //! A lease holds the reclamation window of its bid. A provider starts the reclamation
 //! (`MsgLeaseStartReclaim`: the lease is `reclaiming`, with a deadline of the block's time and the
@@ -83,7 +84,7 @@ use x_ports::chain::deployment::{DEPLOYMENTS, PARAMS};
 use x_ports::chain::market::{BIDS, LEASES, PARAMS as MARKET_PARAMS};
 use x_ports::chain::provider::PROVIDER;
 
-use crate::aura::{SETTLEMENT_DENOM, SubstituteAura, module_error};
+use crate::aura::{DENOM, SETTLEMENT_DENOM, SubstituteAura, module_error};
 use crate::chain_node::{
     Bank, GrpcCode, NodeError, NodeRefusal, RestoreState, SDK_INVALID_ADDRESS, SDK_INVALID_REQUEST,
     SubstituteNode, paginate, sdk_address,
@@ -219,8 +220,11 @@ const HASH_LENGTH: usize = 32;
 /// The market's bounds of a reclamation window, the SDK's defaults.
 const MIN_WINDOW: Duration = Duration::from_secs(60 * 60);
 const MAX_WINDOW: Duration = Duration::from_secs(30 * 24 * 60 * 60);
-/// What a deployment's deposit is not below, as the params of the genesis give it.
-pub const MIN_DEPOSIT: u128 = 5_000_000;
+/// What a deployment's deposit in `uact` is not below, as the params of the genesis give it.
+pub const MIN_DEPOSIT: u128 = 500_000;
+/// The same in `uakt`: `MinDeposits` of `DefaultParams` of the SDK's deployment module, which the
+/// genesis of aura-node aed68a15 takes (`x/deployment/genesis.go`) and aura-ax does not override.
+pub const MIN_DEPOSIT_AKT: u128 = 500_000;
 
 /// What a scripted provider does with an order it matches.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -311,7 +315,9 @@ enum OrderState {
 
 #[derive(Clone)]
 struct State {
+    /// `MinDeposits` of the deployment params, in `uact` and in `uakt`.
     min_deposit: u128,
+    min_deposit_akt: u128,
     providers: BTreeMap<String, Vec<Attribute>>,
     scripts: BTreeMap<String, ScriptedBid>,
     deployments: Vec<StoredDeployment>,
@@ -350,6 +356,7 @@ impl SubstituteMarket {
         let market = Self {
             state: Rc::new(RefCell::new(State {
                 min_deposit: MIN_DEPOSIT,
+                min_deposit_akt: MIN_DEPOSIT_AKT,
                 providers: BTreeMap::new(),
                 scripts: BTreeMap::new(),
                 deployments: Vec::new(),
@@ -395,10 +402,16 @@ impl SubstituteMarket {
         node.answer_query(PARAMS, move |_request| {
             Ok(QueryParamsResponse {
                 params: Some(DeploymentParams {
-                    min_deposits: vec![Coin {
-                        denom: SETTLEMENT_DENOM.to_owned(),
-                        amount: state.borrow().min_deposit.to_string(),
-                    }],
+                    min_deposits: vec![
+                        Coin {
+                            denom: SETTLEMENT_DENOM.to_owned(),
+                            amount: state.borrow().min_deposit.to_string(),
+                        },
+                        Coin {
+                            denom: DENOM.to_owned(),
+                            amount: state.borrow().min_deposit_akt.to_string(),
+                        },
+                    ],
                 }),
             })
         });
@@ -727,6 +740,12 @@ impl SubstituteMarket {
         self.state.borrow_mut().min_deposit = amount;
     }
 
+    /// Sets the least deposit in `uakt`, the other denomination of `MinDeposits`, which a third
+    /// party's deposit into an escrow that holds `uakt` must reach.
+    pub fn set_min_deposit_akt(&self, amount: u128) {
+        self.state.borrow_mut().min_deposit_akt = amount;
+    }
+
     /// Another deployment of the hosting account `owner`, made at the block `height` with the
     /// sequence `dseq` (for the case of two `mb` of one organization that read the same latest
     /// height and so make the same sequences): it is open and has no escrow, order or bids, and
@@ -762,9 +781,12 @@ impl SubstituteMarket {
     }
 
     /// A deposit by anyone into the escrow account of the open deployment `dseq` of `owner`, as
-    /// `MsgAccountDeposit` leaves it: one more entry, last, that the close pays back to its
-    /// depositor. A test makes it without a transaction, so it moves no coins; an entry in another
-    /// denomination or from a grant is one the chain's own `AuthorizeDeposits` would make.
+    /// `MsgAccountDeposit` leaves it: it merges into the entry of its depositor, source and
+    /// denomination or is one more, last, that the close pays back to its depositor. A test makes
+    /// it without a transaction, so it moves no coins and meets only the rules of the entries (the
+    /// merge and the cap of 16), not those of the message (the denomination, the minimum, the
+    /// source of a third party); an entry from a grant is the owner's own K-59 deposit. It panics
+    /// when the cap refuses the entry, since a test places only what the chain keeps.
     pub fn deposit_entry(&self, owner: &str, dseq: u64, entry: EscrowEntry) {
         let mut state = self.state.borrow_mut();
         let held = state
@@ -772,7 +794,9 @@ impl SubstituteMarket {
             .iter_mut()
             .find(|held| held.owner == owner && held.dseq == dseq && held.open)
             .expect("a deposit is for an open deployment");
-        held.account.deposit(entry);
+        held.account
+            .deposit(entry)
+            .expect("a test places no more entries than the cap of the chain");
     }
 
     /// A lease as a test writes it, which no handler made: a state of the store the chain's own
@@ -1326,14 +1350,16 @@ fn validate_account_deposit(message: &MsgAccountDeposit) -> Result<(), NodeRefus
     Ok(())
 }
 
-/// `msgServer.AccountDeposit`: `AuthorizeDeposits` first (each source in its order gives what it
-/// can toward the amount: the signer's spendable balance for a balance; the node models no
-/// `DepositAuthorization`, so a grant gives nothing, drift), and `market` code 28 when they fall
-/// short; then `keeper.AccountDeposit` (`keeper.go:398`): an account that is not there is
-/// refused, and one stored as closed; otherwise the signer's coins become an entry of the
-/// account. An account stored as open takes the entry and settles nothing, however long its funds
-/// have run dry, so the next settlement draws from all of them; one stored as overdrawn settles,
-/// pays its debt and refunds what is left, and closes when the debt is paid.
+/// `msgServer.AccountDeposit`: `AuthorizeDeposits` first: it reads the account (one that is not
+/// there is refused), checks the rules of the deposit (`checkDepositRules`, the escrow cut), and
+/// each source in its order gives what it can toward the amount: the signer's spendable balance for
+/// a balance; the node models no `DepositAuthorization`, so a grant gives nothing, drift; `market`
+/// code 28 when they fall short. Then `keeper.AccountDeposit` (`keeper.go:479` of aed68a15): an account stored
+/// as closed is refused; otherwise the signer's coins become an entry of the account, merged into
+/// its depositor's and refused past the cap. An account stored as open takes the entry and settles
+/// nothing, however long its funds have run dry, so the next settlement draws from all of them;
+/// one stored as overdrawn settles, pays its debt and refunds what is left, and closes when the
+/// debt is paid.
 fn account_deposit(
     state: &Rc<RefCell<State>>,
     signer: &Address,
@@ -1347,6 +1373,49 @@ fn account_deposit(
     let deposit = message.deposit.clone().unwrap_or_default();
     let coin = deposit.amount.clone().unwrap_or_default();
     let amount: u128 = coin.amount.parse().unwrap_or(0);
+    let mut state = state.borrow_mut();
+    let minimum = if coin.denom == SETTLEMENT_DENOM {
+        Some(state.min_deposit)
+    } else if coin.denom == DENOM {
+        Some(state.min_deposit_akt)
+    } else {
+        None
+    };
+    let held = state
+        .deployments
+        .iter_mut()
+        .find(|held| held.owner == owner && held.dseq == dseq)
+        .ok_or_else(|| ESCROW_ACCOUNT_NOT_FOUND.wrap(""))?;
+    // `checkDepositRules`: the denominations of `MinDeposits` only, and a third party deposits
+    // from its balance alone, in a denomination the account holds, at least the minimum.
+    let Some(minimum) = minimum else {
+        return Err(ESCROW_INVALID_DEPOSIT.wrap(format!(
+            "{} is not a denomination of MinDeposits, which are the only ones the owner may \
+             deposit and the third parties may deposit into",
+            coin.denom
+        )));
+    };
+    if signer.as_str() != held.account.owner {
+        if deposit.sources != [Source::Balance as i32] {
+            return Err(ESCROW_INVALID_DEPOSIT.wrap(format!(
+                "a third-party deposit comes from the balance alone, not from {:?}",
+                deposit.sources
+            )));
+        }
+        if !held.account.holds(&coin.denom) {
+            return Err(ESCROW_INVALID_DEPOSIT.wrap(format!(
+                "the account holds no {}, a third party deposits only in denominations the \
+                 account holds",
+                coin.denom
+            )));
+        }
+        if amount < minimum {
+            return Err(ESCROW_INVALID_DEPOSIT.wrap(format!(
+                "third-party deposit below the minimum {minimum}{}",
+                coin.denom
+            )));
+        }
+    }
     let mut remainder = amount;
     let mut entries = Vec::new();
     for source in &deposit.sources {
@@ -1370,18 +1439,18 @@ fn account_deposit(
     if remainder > 0 {
         return Err(MARKET_INVALID_DEPOSIT.wrap("insufficient balance"));
     }
-    let mut state = state.borrow_mut();
-    let held = state
-        .deployments
-        .iter_mut()
-        .find(|held| held.owner == owner && held.dseq == dseq)
-        .ok_or_else(|| ESCROW_ACCOUNT_NOT_FOUND.wrap(""))?;
     if held.account.state == EscrowState::Closed {
         return Err(ESCROW_ACCOUNT_CLOSED.wrap(""));
     }
     for entry in entries {
-        bank.take(signer, &entry.denom, entry.atoms / crate::escrow::ATOMS)?;
-        held.account.deposit(entry);
+        let (taken, denom) = (entry.atoms / crate::escrow::ATOMS, entry.denom.clone());
+        held.account.deposit(entry).map_err(|capped| {
+            ESCROW_INVALID_DEPOSIT.wrap(format!(
+                "the account holds {capped} entries outside the owner's balance \
+                 (MaxDepositEntries)"
+            ))
+        })?;
+        bank.take(signer, &denom, taken)?;
     }
     if held.account.state == EscrowState::Overdrawn {
         held.account.settle_debt(bank);

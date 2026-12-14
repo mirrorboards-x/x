@@ -297,10 +297,10 @@ pub enum Error {
     )]
     NearUnknown { reason: String },
 
-    /// The hosting account lacks AKT: for the deposit of the bucket when the module names it in
-    /// AKT, and for the most the swap that makes up the ACT it lacks may burn. The same code and
-    /// shape as the refusal of `service create` (aura-spec SV-9), with the amount and what it is
-    /// for.
+    /// The hosting account lacks AKT: for the deposit of the bucket, which the module takes in AKT
+    /// alone (C-3), and for the most the swap that makes up the ACT it lacks may burn. The same
+    /// code and shape as the refusal of `service create` (aura-spec SV-9), with the amount and what
+    /// it is for.
     #[refusal(
         bad_request,
         code = "hosting_account_funds_insufficient",

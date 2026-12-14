@@ -1990,3 +1990,34 @@ async fn bad_identity_and_service_query_input_is_invalid_argument() {
     .unwrap();
     assert!(none.identities.is_empty());
 }
+
+/// C-3: the bucket deposit is in `uakt` alone (`DepositDenom` of the SDK, `Params.Validate` of
+/// aura-chain-sdk cd8e8e06): a proposal that names another denomination is refused with
+/// `ErrInvalidParams`, so no chain ever answers one.
+#[scenario]
+#[should_panic(expected = "is not in uakt")]
+async fn params_with_a_bucket_deposit_in_uact_are_refused_as_the_chain_refuses_them() {
+    let (world, _) = world();
+
+    world.xs3.set_params(Params {
+        bucket_deposit: Some(aura_chain_sdk::cosmos::base::v1beta1::Coin {
+            denom: "uact".to_owned(),
+            amount: "1000000".to_owned(),
+        }),
+        ..default_params()
+    });
+}
+
+/// The deposit may be 0 in `uakt` (`Params.Validate` allows an amount of 0).
+#[scenario]
+async fn params_with_a_bucket_deposit_of_nothing_in_uakt_are_taken() {
+    let (world, _) = world();
+
+    world.xs3.set_params(Params {
+        bucket_deposit: Some(aura_chain_sdk::cosmos::base::v1beta1::Coin {
+            denom: "uakt".to_owned(),
+            amount: "0".to_owned(),
+        }),
+        ..default_params()
+    });
+}

@@ -1,10 +1,13 @@
 //! The escrow account of a deployment on the substitute node, as aura-node's `x/escrow` keeps it
 //! (`keeper.go`: `AccountCreate`, `AccountDeposit`, `fetchDepositsToAccount`, `accountSettle`,
-//! `deductFromBalance`, `saveAccount`): every deposit is an entry of its depositor that stays
-//! until the lease's payments draw it empty, oldest first, or the close pays what is left of it
-//! back to that depositor. The escrow has no end blocker, so a lease draws only when something
-//! settles the account: a close, a withdraw or the creation of a payment; a deposit into an open
-//! account adds an entry and settles nothing.
+//! `deductFromBalance`, `saveAccount`): a deposit is an entry of its depositor that stays until
+//! the lease's payments draw it empty, oldest first, or the close pays what is left of it back to
+//! that depositor. Since the escrow cut (aed68a15) a deposit merges into the entry of its
+//! depositor, source and denomination, which keeps its place and height, and an account holds at
+//! most [`MAX_DEPOSIT_ENTRIES`] entries beside the owner's own balance entries. The escrow has no
+//! end blocker, so a lease draws only when something settles the account: a close, a withdraw or
+//! the creation of a payment; a deposit into an open account merges into an entry or adds one and
+//! settles nothing.
 //!
 //! Amounts are atoms of a `DecCoin` (18 places), as the chain keeps them. Only `uact` funds a
 //! payment; an entry in another denomination is kept and refunded and pays nothing.
@@ -28,6 +31,10 @@ use crate::chain_node::Bank;
 
 /// The atoms of a decimal: 18 places.
 pub const ATOMS: u128 = 1_000_000_000_000_000_000;
+
+/// `MaxDepositEntries` of the escrow keeper: the entries of an account that are not the owner's
+/// deposits from its balance (a third party's, or from a grant).
+pub const MAX_DEPOSIT_ENTRIES: usize = 16;
 
 /// One deposit: who made it, where its coins came from, and what is left of it.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -131,12 +138,43 @@ impl EscrowAccount {
         self.funds() / ATOMS
     }
 
-    /// `fetchDepositsToAccount`: the entry joins the others, last.
-    pub fn deposit(&mut self, entry: EscrowEntry) {
-        if !self.denoms.contains(&entry.denom) {
+    /// Whether `entry` is one of the owner's deposits from its balance, outside the cap.
+    fn is_owners_balance(&self, entry: &EscrowEntry) -> bool {
+        entry.owner == self.owner && entry.source == Source::Balance
+    }
+
+    /// Whether the account has taken a deposit in `denom` (a `funds` of it exists).
+    pub fn holds(&self, denom: &str) -> bool {
+        self.denoms.iter().any(|held| held == denom)
+    }
+
+    /// `fetchDepositsToAccount`: the entry merges into the one of its depositor, source and
+    /// denomination, or joins the others, last. A new entry that is not the owner's balance entry
+    /// is refused, with the number of entries that count, when the account holds
+    /// [`MAX_DEPOSIT_ENTRIES`] of them.
+    pub fn deposit(&mut self, entry: EscrowEntry) -> Result<(), usize> {
+        let same = self.entries.iter().position(|held| {
+            held.owner == entry.owner && held.source == entry.source && held.denom == entry.denom
+        });
+        if same.is_none() && !self.is_owners_balance(&entry) {
+            let capped = self
+                .entries
+                .iter()
+                .filter(|held| !self.is_owners_balance(held))
+                .count();
+            if capped >= MAX_DEPOSIT_ENTRIES {
+                return Err(capped);
+            }
+        }
+        if !self.holds(&entry.denom) {
             self.denoms.push(entry.denom.clone());
         }
-        self.entries.push(entry);
+        match same {
+            Some(index) => self.entries[index].atoms += entry.atoms,
+            None => self.entries.push(entry),
+        }
+
+        Ok(())
     }
 
     /// `accountSettle`: the lease draws its rate for every block since the last settlement from

@@ -31,7 +31,7 @@ use x_ports::chain::deployment::DEPLOYMENTS;
 use x_ports::chain::identity::hosting_account;
 use x_ports::chain::market::{BIDS, LEASES};
 use x_ports_substitute::ExampleWorld;
-use x_ports_substitute::market::{MIN_DEPOSIT, ScriptedBid};
+use x_ports_substitute::market::{MIN_DEPOSIT, MIN_DEPOSIT_AKT, ScriptedBid};
 use x_scenario::scenario;
 
 use common::{address, any_of, ask, balance_of, hosted, refusal, world};
@@ -1734,7 +1734,8 @@ async fn an_escrow_a_lease_has_drained_pays_the_provider_all_and_returns_nothing
 }
 
 #[scenario]
-async fn a_deposit_is_an_entry_of_its_depositor_that_the_close_pays_back_with_the_first() {
+async fn the_owners_deposits_merge_into_the_entry_of_its_creation_and_the_close_pays_it_back_whole()
+{
     let (world, signer) = funded();
     hosted(
         &world,
@@ -1790,7 +1791,9 @@ async fn a_deposit_is_an_entry_of_its_depositor_that_the_close_pays_back_with_th
         .map(|entry| entry.balance.clone().unwrap().amount)
         .collect();
     let atoms = |amount: u128| (amount * 1_000_000_000_000_000_000).to_string();
-    assert_eq!(held, [atoms(MIN_DEPOSIT), atoms(3_000_000), atoms(1_000)]);
+    // The owner's deposits from its balance merge into the entry of the creation (the escrow
+    // cut, aura-node aed68a15 R1): one entry, in its place.
+    assert_eq!(held, [atoms(MIN_DEPOSIT + 3_001_000)]);
     assert_eq!(account.funds[0].amount, atoms(MIN_DEPOSIT + 3_001_000));
     let close = MsgCloseDeployment {
         id: creation(5, 0).id,
@@ -1855,9 +1858,9 @@ async fn a_deposit_into_an_account_stored_as_open_adds_an_entry_and_settles_noth
     let before = balance_of(&world, &provider, "uact");
     leased(&world, &signer, 5, 100).await;
     // The 100 uact are drawn 13 blocks after the lease, but nothing settles the account, and
-    // `AccountDeposit` (keeper.go:398-446) settles only an account stored as overdrawn
-    // (`if acc.State.State == etypes.StateOverdrawn`, :410); an account stored as open, which no
-    // settlement has found overdrawn, takes the entry and is saved.
+    // `AccountDeposit` (keeper.go:479-527 of aed68a15) settles only an account stored as
+    // overdrawn (`if acc.State.State == etypes.StateOverdrawn`, :493); an account stored as open,
+    // which no settlement has found overdrawn, takes the deposit and is saved.
     next_blocks(&world, 20);
     hosted(
         &world,
@@ -2092,15 +2095,23 @@ async fn the_payment_of_a_lease_truncates_what_it_draws_to_whole_uact() {
 #[scenario]
 async fn an_escrow_draws_its_oldest_entry_first_and_pays_each_depositor_back_its_own_remainder() {
     let (world, signer) = funded();
+    third_parties(&world, &["bob"]);
     let bob = address_of("bob");
     let before = balance_of(&world, &bob, "uact");
     leased(&world, &signer, 5, MIN_DEPOSIT).await;
-    let held = world.market.deployments();
-    world.market.deposit_entry(
-        &held[0].owner,
-        held[0].dseq,
-        x_ports_substitute::escrow::EscrowEntry::of_balance(bob.as_str(), 5_000, 9),
-    );
+    // The escrow takes a third party's deposit at the minimum, as the chain does.
+    deposit_by(
+        &world,
+        &signer,
+        "bob",
+        5,
+        "uact",
+        MIN_DEPOSIT,
+        vec![Source::Balance as i32],
+    )
+    .await
+    .unwrap();
+    assert_eq!(balance_of(&world, &bob, "uact"), before - MIN_DEPOSIT);
     next_blocks(&world, 10);
 
     close_deployment(&world, &signer, 5).await;
@@ -2109,8 +2120,8 @@ async fn an_escrow_draws_its_oldest_entry_first_and_pays_each_depositor_back_its
     let drawn = 8 * u128::try_from(closed - made).unwrap();
     assert!(drawn < MIN_DEPOSIT);
     assert_eq!(
-        balance_of(&world, &bob, "uact") - before,
-        5_000,
+        balance_of(&world, &bob, "uact"),
+        before,
         "the newer entry of another depositor comes back whole to that depositor"
     );
     assert_eq!(
@@ -2123,6 +2134,8 @@ async fn an_escrow_draws_its_oldest_entry_first_and_pays_each_depositor_back_its
 #[scenario]
 async fn only_uact_is_drawn_and_an_entry_in_another_denomination_comes_back_whole() {
     let (world, signer) = funded();
+    third_parties(&world, &["bob"]);
+    hosting_holds(&world, 20_000_000, 1_000_000);
     world.market.set_min_deposit(100);
     let provider = address_of("provider-b");
     let bob = address_of("bob");
@@ -2130,19 +2143,38 @@ async fn only_uact_is_drawn_and_an_entry_in_another_denomination_comes_back_whol
     let akt_before = balance_of(&world, &bob, "uakt");
     let provider_akt = balance_of(&world, &provider, "uakt");
     leased(&world, &signer, 5, 100).await;
-    let held = world.market.deployments();
-    world.market.deposit_entry(
-        &held[0].owner,
-        held[0].dseq,
-        x_ports_substitute::escrow::EscrowEntry::of(bob.as_str(), Source::Balance, "uakt", 7, 9),
-    );
+    // The owner takes `uakt` into the account first, so that a third party may deposit in it.
+    deposit_of(&world, &signer, 5, "uakt", 7).await;
+    deposit_by(
+        &world,
+        &signer,
+        "bob",
+        5,
+        "uakt",
+        MIN_DEPOSIT_AKT,
+        vec![Source::Balance as i32],
+    )
+    .await
+    .unwrap();
+    // The transaction's fee is in `uakt` too: the deposit and the fee left the account.
+    let akt_after_deposit = balance_of(&world, &bob, "uakt");
+    assert!(akt_before - akt_after_deposit >= MIN_DEPOSIT_AKT);
     // 8 uact a block draw the 100 uact in 13 blocks.
     next_blocks(&world, 20);
 
     close_deployment(&world, &signer, 5).await;
 
     assert_eq!(balance_of(&world, &provider, "uact") - before, 100);
-    assert_eq!(balance_of(&world, &bob, "uakt") - akt_before, 7);
+    assert_eq!(
+        balance_of(&world, &bob, "uakt"),
+        akt_after_deposit + MIN_DEPOSIT_AKT,
+        "the third party's entry comes back whole"
+    );
+    assert_eq!(
+        balance_of(&world, &hosting_account(1), "uakt"),
+        1_000_000,
+        "the owner's comes back to the hosting account"
+    );
     assert_eq!(
         balance_of(&world, &provider, "uakt"),
         provider_akt,
@@ -2223,20 +2255,22 @@ async fn an_owners_close_closes_the_lease_unspecified_or_as_insufficient_funds_w
 async fn the_deployments_query_shows_the_escrow_of_a_closed_deployment_with_every_denomination_and_the_negative_funds_of_an_overdraft()
  {
     let (world, signer) = funded();
+    third_parties(&world, &["bob"]);
+    hosting_holds(&world, 20_000_000, 1_000_000);
     world.market.set_min_deposit(100);
     leased(&world, &signer, 5, 100).await;
-    let held = world.market.deployments();
-    world.market.deposit_entry(
-        &held[0].owner,
-        held[0].dseq,
-        x_ports_substitute::escrow::EscrowEntry::of(
-            address_of("bob").as_str(),
-            Source::Balance,
-            "uakt",
-            7,
-            9,
-        ),
-    );
+    deposit_of(&world, &signer, 5, "uakt", 7).await;
+    deposit_by(
+        &world,
+        &signer,
+        "bob",
+        5,
+        "uakt",
+        MIN_DEPOSIT_AKT,
+        vec![Source::Balance as i32],
+    )
+    .await
+    .unwrap();
     next_blocks(&world, 20);
 
     close_deployment(&world, &signer, 5).await;
@@ -2277,18 +2311,28 @@ async fn the_deployments_query_shows_the_escrow_of_a_closed_deployment_with_ever
 async fn the_escrow_that_runs_out_pays_the_provider_all_it_held_and_refunds_the_other_denominations()
  {
     let (world, signer) = funded();
+    third_parties(&world, &["bob"]);
+    hosting_holds(&world, 20_000_000, 1_000_000);
     world.market.set_min_deposit(100);
     let provider = address_of("provider-b");
     let bob = address_of("bob");
     let before = balance_of(&world, &provider, "uact");
     let akt_before = balance_of(&world, &bob, "uakt");
     leased(&world, &signer, 5, 100).await;
-    let held = world.market.deployments();
-    world.market.deposit_entry(
-        &held[0].owner,
-        held[0].dseq,
-        x_ports_substitute::escrow::EscrowEntry::of(bob.as_str(), Source::Balance, "uakt", 7, 9),
-    );
+    deposit_of(&world, &signer, 5, "uakt", 7).await;
+    deposit_by(
+        &world,
+        &signer,
+        "bob",
+        5,
+        "uakt",
+        MIN_DEPOSIT_AKT,
+        vec![Source::Balance as i32],
+    )
+    .await
+    .unwrap();
+    let akt_after_deposit = balance_of(&world, &bob, "uakt");
+    assert!(akt_before - akt_after_deposit >= MIN_DEPOSIT_AKT);
     let market = world.market.clone();
     let of = hosting_account(1).to_string();
     world.node.on_end_block(move |_height, bank| {
@@ -2301,7 +2345,16 @@ async fn the_escrow_that_runs_out_pays_the_provider_all_it_held_and_refunds_the_
         100,
         "the provider is paid all the account held"
     );
-    assert_eq!(balance_of(&world, &bob, "uakt") - akt_before, 7);
+    assert_eq!(
+        balance_of(&world, &bob, "uakt"),
+        akt_after_deposit + MIN_DEPOSIT_AKT,
+        "the third party's `uakt` is refunded"
+    );
+    assert_eq!(
+        balance_of(&world, &hosting_account(1), "uakt"),
+        1_000_000,
+        "and the owner's"
+    );
 }
 
 #[scenario]
@@ -2344,7 +2397,7 @@ async fn a_deposit_into_an_account_stored_as_overdrawn_pays_its_debt_refunds_the
 }
 
 #[scenario]
-async fn an_account_deposit_checks_its_sources_and_balance_before_the_account_and_names_the_chains_code()
+async fn an_account_deposit_checks_its_account_then_its_sources_and_balance_and_names_the_chains_code()
  {
     let (world, signer) = funded();
     hosted(
@@ -2395,13 +2448,455 @@ async fn an_account_deposit_checks_its_sources_and_balance_before_the_account_an
         ("market".to_owned(), 28),
         "a balance that does not cover it"
     );
-    // The balance is checked before the account: a missing one is not reported first.
+    // The account is read first (`AuthorizeDeposits` reads it for its owner and funds): a missing
+    // one is reported before the balance is.
     assert_eq!(
         code_of(with(vec![Source::Balance as i32], 6, 1_000_000_000)).await,
-        ("market".to_owned(), 28)
+        ("escrow".to_owned(), 3)
     );
     assert_eq!(
         code_of(with(vec![Source::Balance as i32], 6, 1_000)).await,
         ("escrow".to_owned(), 3)
     );
+}
+
+// Step 14b-2: the escrow cut (aura-node aed68a15): which entries an escrow takes and how they merge.
+
+/// The accounts that deposit as third parties, with `uact` and `uakt` and the fee.
+fn third_parties(world: &ExampleWorld, labels: &[&str]) {
+    for (index, label) in labels.iter().enumerate() {
+        world.node.set_account(
+            &address_of(label),
+            x_ports_substitute::chain_node::NodeAccount::base(
+                70 + u64::try_from(index).unwrap(),
+                0,
+                vec![
+                    ("uact".to_owned(), 100_000_000),
+                    ("uakt".to_owned(), 10_000_000),
+                ],
+            ),
+        );
+    }
+}
+
+/// `MsgAccountDeposit` of `amount` `denom` into the escrow of the deployment `dseq`, signed by the
+/// test key `by`, that is a third party of the hosting account.
+async fn deposit_by(
+    world: &ExampleWorld,
+    signer: &std::rc::Rc<x_ports_substitute::SubstituteSigner>,
+    by: &str,
+    dseq: u64,
+    denom: &str,
+    amount: u128,
+    sources: Vec<i32>,
+) -> Result<x_ports::chain::Submitted, x_ports::chain::ChainError> {
+    let mut message = deposit_into(dseq, amount);
+    message.signer = address_of(by).to_string();
+    message.deposit = Some(Deposit {
+        amount: Some(common::coin(denom, amount)),
+        sources,
+    });
+
+    common::send(
+        world,
+        signer,
+        by,
+        vec![x_ports::chain::TxMessage::of(&message)],
+    )
+    .await
+}
+
+/// The hosting account of the identity 1 holds `uact` and `uakt`, and nothing else.
+fn hosting_holds(world: &ExampleWorld, uact: u128, uakt: u128) {
+    world.node.set_account(
+        &hosting_account(1),
+        x_ports_substitute::chain_node::NodeAccount::base(
+            901,
+            0,
+            vec![("uact".to_owned(), uact), ("uakt".to_owned(), uakt)],
+        ),
+    );
+}
+
+/// `MsgAccountDeposit` of `amount` `denom` by the owner, the hosting account, from its balance.
+async fn deposit_of(
+    world: &ExampleWorld,
+    signer: &std::rc::Rc<x_ports_substitute::SubstituteSigner>,
+    dseq: u64,
+    denom: &str,
+    amount: u128,
+) {
+    let mut message = deposit_into(dseq, amount);
+    message.deposit.as_mut().unwrap().amount = Some(common::coin(denom, amount));
+    hosted(world, signer, "alice", 1, vec![any_of(&message)])
+        .await
+        .unwrap();
+}
+
+/// The entries of the escrow of the deployment `dseq`: depositor, source, denomination and whole
+/// units.
+async fn entries_of(
+    world: &ExampleWorld,
+    signer: &std::rc::Rc<x_ports_substitute::SubstituteSigner>,
+    dseq: u64,
+) -> Vec<(String, i32, String, String)> {
+    let atoms = 1_000_000_000_000_000_000_u128;
+
+    escrow_shown(world, signer, dseq)
+        .await
+        .unwrap()
+        .deposits
+        .iter()
+        .map(|entry| {
+            let balance = entry.balance.clone().unwrap();
+            (
+                entry.owner.clone(),
+                entry.source,
+                balance.denom,
+                (balance.amount.parse::<u128>().unwrap() / atoms).to_string(),
+            )
+        })
+        .collect()
+}
+
+#[scenario]
+async fn the_owners_uact_and_uakt_deposits_are_one_entry_each_and_no_other_denomination_is_taken() {
+    let (world, signer) = funded();
+    world.node.set_account(
+        &hosting_account(1),
+        x_ports_substitute::chain_node::NodeAccount::base(
+            901,
+            0,
+            vec![
+                ("uact".to_owned(), 20_000_000),
+                ("uakt".to_owned(), 5_000_000),
+                ("ibc/AB".to_owned(), 5_000_000),
+            ],
+        ),
+    );
+    hosted(
+        &world,
+        &signer,
+        "alice",
+        1,
+        vec![any_of(&creation(5, MIN_DEPOSIT))],
+    )
+    .await
+    .unwrap();
+    let owner = hosting_account(1).to_string();
+    let balance = Source::Balance as i32;
+
+    let mut akt = deposit_into(5, 300);
+    akt.deposit.as_mut().unwrap().amount = Some(common::coin("uakt", 300));
+    let mut more_akt = deposit_into(5, 200);
+    more_akt.deposit.as_mut().unwrap().amount = Some(common::coin("uakt", 200));
+    hosted(
+        &world,
+        &signer,
+        "alice",
+        1,
+        vec![
+            any_of(&akt),
+            any_of(&deposit_into(5, 1_000)),
+            any_of(&more_akt),
+        ],
+    )
+    .await
+    .unwrap();
+
+    assert_eq!(
+        entries_of(&world, &signer, 5).await,
+        [
+            (
+                owner.clone(),
+                balance,
+                "uact".to_owned(),
+                (MIN_DEPOSIT + 1_000).to_string()
+            ),
+            (owner.clone(), balance, "uakt".to_owned(), "500".to_owned()),
+        ],
+        "one entry for each denomination, in the order each came"
+    );
+    let mut foreign = deposit_into(5, 1);
+    foreign.deposit.as_mut().unwrap().amount = Some(common::coin("ibc/AB", 1));
+    let (codespace, code, log) =
+        refusal(hosted(&world, &signer, "alice", 1, vec![any_of(&foreign)]).await);
+    assert_eq!((codespace.as_str(), code), ("escrow", 16), "{log}");
+    assert!(log.contains("MinDeposits"), "{log}");
+}
+
+#[scenario]
+async fn a_third_party_deposits_from_its_balance_in_a_held_denomination_at_least_the_minimum_merged_per_depositor()
+ {
+    let (world, signer) = funded();
+    third_parties(&world, &["bob"]);
+    world.market.set_min_deposit(100);
+    hosted(&world, &signer, "alice", 1, vec![any_of(&creation(5, 100))])
+        .await
+        .unwrap();
+    let bob = address_of("bob");
+    let balance = Source::Balance as i32;
+    let grant = Source::Grant as i32;
+    let refused = |outcome| {
+        let (codespace, code, log) = refusal(outcome);
+        assert_eq!((codespace.as_str(), code), ("escrow", 16), "{log}");
+        log
+    };
+
+    let below = deposit_by(&world, &signer, "bob", 5, "uact", 99, vec![balance]).await;
+    assert!(refused(below).contains("below the minimum"));
+    let not_held = deposit_by(&world, &signer, "bob", 5, "uakt", 1_000, vec![balance]).await;
+    assert!(refused(not_held).contains("holds no uakt"));
+    let by_grant = deposit_by(&world, &signer, "bob", 5, "uact", 1_000, vec![grant]).await;
+    assert!(refused(by_grant).contains("balance alone"));
+    // The order of the checks, told by the text of the refusal, whose code is one: the
+    // denomination of `MinDeposits` first, then the sources, then the denomination the account
+    // holds, then the minimum.
+    let foreign_by_grant = deposit_by(&world, &signer, "bob", 5, "ibc/AB", 1, vec![grant]).await;
+    assert!(refused(foreign_by_grant).contains("MinDeposits"));
+    let unheld_by_grant = deposit_by(&world, &signer, "bob", 5, "uakt", 1, vec![grant]).await;
+    assert!(refused(unheld_by_grant).contains("balance alone"));
+    let unheld_and_small = deposit_by(&world, &signer, "bob", 5, "uakt", 1, vec![balance]).await;
+    assert!(refused(unheld_and_small).contains("holds no uakt"));
+    let both = deposit_by(
+        &world,
+        &signer,
+        "bob",
+        5,
+        "uact",
+        1_000,
+        vec![balance, grant],
+    )
+    .await;
+    assert!(refused(both).contains("balance alone"));
+    assert_eq!(
+        entries_of(&world, &signer, 5).await.len(),
+        1,
+        "nothing was taken"
+    );
+
+    deposit_by(&world, &signer, "bob", 5, "uact", 100, vec![balance])
+        .await
+        .unwrap();
+    deposit_by(&world, &signer, "bob", 5, "uact", 250, vec![balance])
+        .await
+        .unwrap();
+
+    let entries = entries_of(&world, &signer, 5).await;
+    assert_eq!(entries.len(), 2, "{entries:?}");
+    assert_eq!(
+        entries[1],
+        (
+            bob.to_string(),
+            balance,
+            "uact".to_owned(),
+            "350".to_owned()
+        ),
+        "bob's two deposits are one entry"
+    );
+    assert_eq!(balance_of(&world, &bob, "uact"), 100_000_000 - 350);
+}
+
+/// The genesis of `aed68a15` takes `DefaultParams` of the deployment module of the SDK
+/// (`x/deployment/genesis.go`), whose `MinDeposits` are 500 000 `uakt` and 500 000 `uact`; the
+/// localnet of aura-ax overrides neither.
+#[scenario]
+async fn the_least_deposit_of_a_deployment_is_500000_in_uact_and_in_uakt_as_the_genesis_gives_it() {
+    use aura_chain_sdk::aura::deployment::v1beta4::QueryParamsRequest;
+    use x_ports::chain::deployment::PARAMS;
+
+    let (world, signer) = funded();
+
+    let params = ask(&world, &signer, PARAMS, QueryParamsRequest {})
+        .await
+        .unwrap()
+        .params
+        .unwrap();
+
+    let minimums: Vec<(String, String)> = params
+        .min_deposits
+        .iter()
+        .map(|coin| (coin.denom.clone(), coin.amount.clone()))
+        .collect();
+    assert_eq!(
+        minimums,
+        [
+            ("uact".to_owned(), "500000".to_owned()),
+            ("uakt".to_owned(), "500000".to_owned())
+        ]
+    );
+    assert_eq!((MIN_DEPOSIT, MIN_DEPOSIT_AKT), (500_000, 500_000));
+    // The deployment itself takes no less than the minimum in `uact`.
+    let refused = hosted(
+        &world,
+        &signer,
+        "alice",
+        1,
+        vec![any_of(&creation(5, 499_999))],
+    )
+    .await;
+    assert_eq!(refusal(refused).1, 20, "Deposit too low");
+    hosted(
+        &world,
+        &signer,
+        "alice",
+        1,
+        vec![any_of(&creation(5, 500_000))],
+    )
+    .await
+    .unwrap();
+}
+
+#[scenario]
+async fn a_third_party_deposit_follows_the_minimum_of_its_own_denomination() {
+    let (world, signer) = funded();
+    third_parties(&world, &["bob"]);
+    hosting_holds(&world, 20_000_000, 1_000_000);
+    // The two minimums differ, so that a deposit measured by the other denomination's is told.
+    world.market.set_min_deposit(700_000);
+    hosted(
+        &world,
+        &signer,
+        "alice",
+        1,
+        vec![any_of(&creation(5, 700_000))],
+    )
+    .await
+    .unwrap();
+    deposit_of(&world, &signer, 5, "uakt", 1).await;
+    let balance = vec![Source::Balance as i32];
+
+    let (codespace, code, log) =
+        refusal(deposit_by(&world, &signer, "bob", 5, "uakt", 499_999, balance.clone()).await);
+    assert_eq!((codespace.as_str(), code), ("escrow", 16), "{log}");
+    assert!(log.contains("below the minimum 500000uakt"), "{log}");
+    let (codespace, code, log) =
+        refusal(deposit_by(&world, &signer, "bob", 5, "uact", 699_999, balance.clone()).await);
+    assert_eq!((codespace.as_str(), code), ("escrow", 16), "{log}");
+    assert!(log.contains("below the minimum 700000uact"), "{log}");
+    assert_eq!(entries_of(&world, &signer, 5).await.len(), 2, "no entry");
+
+    deposit_by(&world, &signer, "bob", 5, "uakt", 500_000, balance.clone())
+        .await
+        .unwrap();
+    deposit_by(&world, &signer, "bob", 5, "uact", 700_000, balance)
+        .await
+        .unwrap();
+
+    let entries = entries_of(&world, &signer, 5).await;
+    assert_eq!(entries.len(), 4, "{entries:?}");
+    assert_eq!(entries[2].2, "uakt");
+    assert_eq!(entries[2].3, "500000");
+    assert_eq!(entries[3].2, "uact");
+    assert_eq!(entries[3].3, "700000");
+}
+
+#[scenario]
+async fn an_escrow_takes_sixteen_entries_beside_the_owners_balance_entries_and_the_owner_can_still_top_up()
+ {
+    let (world, _) = funded();
+    let signer = std::rc::Rc::new(x_ports_substitute::SubstituteSigner::with_keys(&[
+        "alice", "bob", "carol",
+    ]));
+    third_parties(&world, &["bob", "carol"]);
+    world.market.set_min_deposit(100);
+    hosted(&world, &signer, "alice", 1, vec![any_of(&creation(5, 100))])
+        .await
+        .unwrap();
+    let balance = Source::Balance as i32;
+    deposit_by(&world, &signer, "bob", 5, "uact", 100, vec![balance])
+        .await
+        .unwrap();
+    // Fifteen entries of the owner's own grants (K-59): with bob's they are 16.
+    let held = world.market.deployments();
+    for granter in 0..15 {
+        world.market.deposit_entry(
+            &held[0].owner,
+            held[0].dseq,
+            x_ports_substitute::escrow::EscrowEntry::of(
+                &format!("aura1granter{granter}"),
+                Source::Grant,
+                "uact",
+                1,
+                9,
+            ),
+        );
+    }
+    assert_eq!(entries_of(&world, &signer, 5).await.len(), 17);
+
+    // A new depositor would be the 17th beside the owner's: refused.
+    let refused =
+        refusal(deposit_by(&world, &signer, "carol", 5, "uact", 100, vec![balance]).await);
+    assert_eq!(
+        (refused.0.as_str(), refused.1),
+        ("escrow", 16),
+        "{}",
+        refused.2
+    );
+    assert!(refused.2.contains("MaxDepositEntries"), "{}", refused.2);
+    assert_eq!(
+        balance_of(&world, &address_of("carol"), "uact"),
+        100_000_000,
+        "no coin moved"
+    );
+    // The depositor that holds one merges into it, and the owner tops up its own entries.
+    deposit_by(&world, &signer, "bob", 5, "uact", 100, vec![balance])
+        .await
+        .unwrap();
+    hosted(
+        &world,
+        &signer,
+        "alice",
+        1,
+        vec![any_of(&deposit_into(5, 1_000))],
+    )
+    .await
+    .unwrap();
+    // The owner's balance entry in a denomination it did not hold is outside the cap too.
+    let mut akt = deposit_into(5, 7);
+    akt.deposit.as_mut().unwrap().amount = Some(common::coin("uakt", 7));
+    common::fund_hosting(&world, 1, "uakt", 100);
+    hosted(&world, &signer, "alice", 1, vec![any_of(&akt)])
+        .await
+        .unwrap();
+
+    let entries = entries_of(&world, &signer, 5).await;
+    assert_eq!(entries.len(), 18, "{entries:?}");
+    assert_eq!(entries[1].3, "200", "bob's entry merged");
+}
+
+#[scenario]
+async fn a_grant_entry_of_a_granter_merges_per_granter_and_comes_back_to_that_granter() {
+    let (world, signer) = funded();
+    hosted(
+        &world,
+        &signer,
+        "alice",
+        1,
+        vec![any_of(&creation(5, MIN_DEPOSIT))],
+    )
+    .await
+    .unwrap();
+    let held = world.market.deployments();
+    let granter = address_of("bob");
+    let before = balance_of(&world, &granter, "uact");
+    for amount in [40, 2] {
+        world.market.deposit_entry(
+            &held[0].owner,
+            held[0].dseq,
+            x_ports_substitute::escrow::EscrowEntry::of(
+                granter.as_str(),
+                Source::Grant,
+                "uact",
+                amount,
+                9,
+            ),
+        );
+    }
+
+    let entries = entries_of(&world, &signer, 5).await;
+    assert_eq!(entries.len(), 2, "{entries:?}");
+    assert_eq!(entries[1].3, "42");
+    close_deployment(&world, &signer, 5).await;
+    assert_eq!(balance_of(&world, &granter, "uact") - before, 42);
 }

@@ -1,103 +1,56 @@
 //! What the router reads of the escrow account of a replica's deployment (aura-node `x/escrow`):
 //! how many entries it holds, which is what its gas follows.
 //!
-//! Every deposit into an escrow is an entry of its own, whoever makes it and however small, until
-//! the lease's payments draw it empty, oldest first, or the close pays it back to the depositor
-//! (`fetchDepositsToAccount`, `deductFromBalance`, `saveAccount`). Every deposit, settlement and
-//! close reads and writes all of them, so the gas of a deposit and of a close grows with the
-//! number of entries, which a stranger can raise at a cost of about 250 `uakt` an entry. The plan
-//! therefore counts the entries of each escrow it touches, as the chain's state says, and the
-//! digest may depend on that count: it is chain state, not a simulation (G2).
+//! Every deposit, settlement and close reads and writes all the entries of an account, so the gas
+//! of a deposit and of a close grows with their number. Since the escrow cut (aura-node aed68a15)
+//! the number is bounded: the owner's deposits from its balance merge into one entry for each
+//! denomination (`uact` and `uakt`, the only ones it may deposit), and the other entries, a third
+//! party's and a grant's, are at most 16 (`MaxDepositEntries`), one for each depositor, source and
+//! denomination. The plan counts the entries of each escrow it touches, as the chain's state says,
+//! and the digest may depend on that count: it is chain state, not a simulation (G2).
 //!
-//! Only an entry paid from a balance, in `uact` or in `uakt`, has a slope that bounds it. An entry
-//! from a grant costs what the grant's size makes it, which its granter chooses, and an entry of
-//! an unknown source or in any other denomination has no measured slope either: such an escrow is
-//! refused by the plan (`escrow_entry_unbounded`) until the network's escrow cut removes those
-//! entries.
+//! The slopes of [`crate::gas`] are those of entries paid from a balance. An entry of the owner's
+//! own grant (K-59: a deposit with the source grant walks every grant given to the owner) costs
+//! more at its close than the slope says, and no bound covers it; it is counted as the balance
+//! entry of its denomination, and the simulation of every batch of closes that `rb` runs before
+//! the deletion refuses a close that goes over its bound.
 
-use aura_chain_sdk::aura::base::deposit::v1::Source;
-use aura_chain_sdk::aura::escrow::types::v1::{AccountState, Depositor};
+use aura_chain_sdk::aura::escrow::types::v1::AccountState;
 
-use crate::swap::{ACT, AKT};
+use crate::swap::ACT;
 
 /// The entries an escrow holds, by what each costs (aura-node 4fd23651 measured the slope of
-/// each kind, see [`crate::gas`]).
+/// each kind, aed68a15 its rows, see [`crate::gas`]).
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct Entries {
-    /// Entries paid from a balance in `uact`.
+    /// Entries in `uact`.
     pub balance: u64,
-    /// Entries paid from a balance in `uakt`: they cost the slope of the heavier case, an entry
-    /// in another denomination (the chain measured the shared denomination at about the `uact`
-    /// slope plus 1 640 once).
+    /// Entries in another denomination, `uakt` after the cut: they cost the slope of the heavier
+    /// case, an entry in another denomination (the chain measured the shared denomination at about
+    /// the `uact` slope plus 1 640 once).
     pub denom: u64,
 }
 
-/// An entry no slope bounds: the escrow holding it is refused by the plan.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Unbounded {
-    pub depositor: String,
-    /// `grant`, `an unknown source` or `balance`.
-    pub source: &'static str,
-    pub denom: String,
-}
-
-impl Unbounded {
-    /// The entry as the refusal names it.
-    pub fn describe(&self) -> String {
-        format!(
-            "an entry of {} from {} in {}",
-            self.depositor,
-            self.source,
-            if self.denom.is_empty() {
-                "no denomination"
-            } else {
-                &self.denom
-            }
-        )
-    }
-}
-
 impl Entries {
-    /// The entries of the escrow `state`, one for each depositor it lists, or the first entry no
-    /// slope bounds: one from a grant or of a source that is not a balance, or in a denomination
-    /// other than `uact` and `uakt`. The amounts are never read.
-    pub fn of(state: &AccountState) -> Result<Self, Unbounded> {
+    /// The entries of the escrow `state`, one for each depositor it lists; the amounts are never
+    /// read.
+    pub fn of(state: &AccountState) -> Self {
         let mut entries = Self::default();
         for depositor in &state.deposits {
-            match Self::kind_of(depositor)? {
-                Kind::Balance => entries.balance += 1,
-                Kind::Shared => entries.denom += 1,
+            match depositor
+                .balance
+                .as_ref()
+                .map(|balance| balance.denom.as_str())
+            {
+                Some(ACT) => entries.balance += 1,
+                _ => entries.denom += 1,
             }
         }
 
-        Ok(entries)
+        entries
     }
 
-    fn kind_of(depositor: &Depositor) -> Result<Kind, Unbounded> {
-        let denom = depositor
-            .balance
-            .as_ref()
-            .map(|balance| balance.denom.clone())
-            .unwrap_or_default();
-        let unbounded = |source: &'static str| Unbounded {
-            depositor: depositor.owner.clone(),
-            source,
-            denom: denom.clone(),
-        };
-        if depositor.source == Source::Grant as i32 {
-            return Err(unbounded("a grant"));
-        }
-        if depositor.source != Source::Balance as i32 {
-            return Err(unbounded("an unknown source"));
-        }
-        match denom.as_str() {
-            ACT => Ok(Kind::Balance),
-            AKT => Ok(Kind::Shared),
-            _ => Err(unbounded("a balance")),
-        }
-    }
-
-    /// `count` entries paid from a balance in `uact`.
+    /// `count` entries in `uact`.
     pub const fn plain(count: u64) -> Self {
         Self {
             balance: count,
@@ -110,16 +63,14 @@ impl Entries {
     }
 }
 
-enum Kind {
-    Balance,
-    Shared,
-}
-
 #[cfg(test)]
 mod tests {
+    use aura_chain_sdk::aura::base::deposit::v1::Source;
+    use aura_chain_sdk::aura::escrow::types::v1::Depositor;
     use aura_chain_sdk::cosmos::base::v1beta1::DecCoin;
 
     use super::*;
+    use crate::swap::AKT;
 
     fn depositor(source: Source, denom: &str) -> Depositor {
         Depositor {
@@ -141,13 +92,12 @@ mod tests {
     }
 
     #[test]
-    fn a_balance_entry_in_uact_or_uakt_is_of_the_kind_its_denomination_makes_it() {
+    fn an_entry_in_uact_or_in_another_denomination_is_of_the_kind_its_denomination_makes_it() {
         let entries = Entries::of(&state(vec![
             depositor(Source::Balance, ACT),
             depositor(Source::Balance, AKT),
-            depositor(Source::Balance, ACT),
-        ]))
-        .unwrap();
+            depositor(Source::Grant, ACT),
+        ]));
 
         assert_eq!(
             entries,
@@ -157,41 +107,6 @@ mod tests {
             }
         );
         assert_eq!(entries.total(), 3);
-        assert_eq!(
-            Entries::of(&AccountState::default()),
-            Ok(Entries::default())
-        );
-    }
-
-    #[test]
-    fn an_entry_from_a_grant_of_an_unknown_source_or_in_another_denomination_is_unbounded() {
-        let refused = |deposit| Entries::of(&state(vec![depositor(Source::Balance, ACT), deposit]));
-
-        for (deposit, source, denom) in [
-            (depositor(Source::Grant, ACT), "a grant", ACT),
-            (depositor(Source::Grant, AKT), "a grant", AKT),
-            (depositor(Source::Grant, "ibc/AB"), "a grant", "ibc/AB"),
-            (depositor(Source::Invalid, ACT), "an unknown source", ACT),
-            (depositor(Source::Invalid, AKT), "an unknown source", AKT),
-            (depositor(Source::Balance, "ibc/AB"), "a balance", "ibc/AB"),
-            (
-                Depositor {
-                    balance: None,
-                    ..depositor(Source::Balance, ACT)
-                },
-                "a balance",
-                "",
-            ),
-        ] {
-            assert_eq!(
-                refused(deposit),
-                Err(Unbounded {
-                    depositor: "aura1depositor".to_owned(),
-                    source,
-                    denom: denom.to_owned(),
-                }),
-                "{source} in {denom:?}"
-            );
-        }
+        assert_eq!(Entries::of(&AccountState::default()), Entries::default());
     }
 }

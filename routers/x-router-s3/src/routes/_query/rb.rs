@@ -22,7 +22,7 @@ use crate::managed;
 use crate::manager::Manager;
 use crate::replica::deployment_hash;
 use crate::steps::{CostRefusal, PlannedStep, check_costs};
-use crate::swap::ACT;
+use crate::swap::{ACT, AKT};
 
 pub use crate::routes::_command::rb::{Error, Request};
 
@@ -71,8 +71,14 @@ pub struct OpenDeployment {
     /// block, so it moves with that and not with the time of a block): what the close returns
     /// to the hosting account, less what the lease owes its provider until the close.
     pub deposit: Coin,
-    /// How many entries of other depositors the escrow holds. The close pays each back to its
-    /// depositor, not to the hosting account, and the plan reads no amount of them.
+    /// What the entries of the hosting account in its escrow hold in `uakt` (the owner may deposit
+    /// in either denomination the deployment params name): the close returns it to the hosting
+    /// account whole, since only `uact` pays a lease.
+    pub deposit_akt: Coin,
+    /// How many entries the close pays back to someone else than the hosting account: the other
+    /// depositors' and the grants' (each goes to its depositor, and the plan reads no amount of
+    /// them), and any entry of the hosting account in a denomination other than `uact` and `uakt`,
+    /// which no chain takes from an owner today.
     pub entries_of_others: SafeInteger,
 }
 
@@ -91,12 +97,16 @@ pub enum ReturnsAt {
     AlreadyReturned,
 }
 
-/// The money of the command, in `uact` and in the denomination of the bucket's deposit.
+/// The money of the command, in `uact` and in `uakt`, the denomination of the bucket's deposit.
 #[derive(Debug, Serialize, ToSchema)]
 #[schema(as = S3RbMoney)]
 pub struct Money {
-    /// The deposits of the open deployments that return to the hosting account when they close.
+    /// The deposits of the open deployments in `uact` that return to the hosting account when they
+    /// close.
     pub deployment_deposits_back: Coin,
+    /// The deposits of the open deployments in `uakt` that return to the hosting account when they
+    /// close.
+    pub deployment_deposits_akt_back: Coin,
     /// The reserves that return to the hosting account at once.
     pub reserves_back: Coin,
     /// The reserves that go to the providers after the grace period and do not come back
@@ -185,11 +195,17 @@ fn whole_units(atoms: &str) -> Result<u128, Failure> {
     Ok(atoms / 1_000_000_000_000_000_000)
 }
 
-fn act(amount: u128) -> Result<Coin, Failure> {
+fn coin_in(denom: &str, amount: u128) -> Result<Coin, Failure> {
     coin_of(Some(aura_chain_sdk::cosmos::base::v1beta1::Coin {
-        denom: ACT.to_owned(),
+        denom: denom.to_owned(),
         amount: amount.to_string(),
     }))
+}
+
+/// `held` and the whole units of `atoms`, checked.
+fn plus_units(held: u128, atoms: &str) -> Result<u128, Failure> {
+    held.checked_add(whole_units(atoms)?)
+        .ok_or_else(|| NODE_ANSWER_UNREADABLE.failure("deposits that add to more than a u128"))
 }
 
 fn plus_seconds(time: UnixTime, seconds: i64) -> UnixTime {
@@ -309,7 +325,7 @@ pub(crate) async fn planned(
     let hash = deployment_hash(held.id);
     let mut deployments = Vec::new();
     let mut closes: Vec<(TxMessage, Entries)> = Vec::new();
-    let mut deposits = 0_u128;
+    let (mut deposits, mut deposits_akt) = (0_u128, 0_u128);
     let mut others_total = 0_u64;
     for entry in active_deployments(chain, &hosting_address)
         .await
@@ -329,35 +345,28 @@ pub(crate) async fn planned(
             .ok_or_else(|| {
                 NODE_ANSWER_UNREADABLE.failure("the chain answered no escrow of an open deployment")
             })?;
-        // The entries come first: one no slope bounds refuses the plan before any amount of the
-        // escrow is read, so a stranger's entry never makes the answer unreadable.
-        let entries = Entries::of(account).map_err(|entry| Error::EscrowEntryUnbounded {
-            deployment: id.dseq.to_string(),
-            entry: entry.describe(),
-        })?;
-        // Only what the hosting account paid in `uact` returns to it; each other entry returns
-        // to its depositor, and its amount is never read.
-        let mut deposit = 0_u128;
+        let entries = Entries::of(account);
+        // What the hosting account paid returns to it, in each denomination it paid in; each other
+        // entry returns to its depositor, and its amount is never read.
+        let hosting_text = hosting_address.to_string();
+        let (mut deposit, mut deposit_akt) = (0_u128, 0_u128);
         let mut entries_of_others = 0_u32;
         for depositor in &account.deposits {
-            let own_act = depositor.owner == hosting_address.to_string()
-                && depositor
-                    .balance
-                    .as_ref()
-                    .is_some_and(|balance| balance.denom == ACT);
-            match (&depositor.balance, own_act) {
-                (Some(balance), true) => {
-                    deposit = deposit
-                        .checked_add(whole_units(&balance.amount)?)
-                        .ok_or_else(|| {
-                            NODE_ANSWER_UNREADABLE.failure("deposits that add to more than a u128")
-                        })?;
+            match depositor.balance.as_ref() {
+                Some(balance) if depositor.owner == hosting_text && balance.denom == ACT => {
+                    deposit = plus_units(deposit, &balance.amount)?;
+                }
+                Some(balance) if depositor.owner == hosting_text && balance.denom == AKT => {
+                    deposit_akt = plus_units(deposit_akt, &balance.amount)?;
                 }
                 _ => entries_of_others = entries_of_others.saturating_add(1),
             }
         }
         others_total += u64::from(entries_of_others);
         deposits = deposits.checked_add(deposit).ok_or_else(|| {
+            NODE_ANSWER_UNREADABLE.failure("deposits that add to more than a u128")
+        })?;
+        deposits_akt = deposits_akt.checked_add(deposit_akt).ok_or_else(|| {
             NODE_ANSWER_UNREADABLE.failure("deposits that add to more than a u128")
         })?;
         let provider = planned_replicas
@@ -371,7 +380,8 @@ pub(crate) async fn planned(
         deployments.push(OpenDeployment {
             dseq: DecimalString::from(id.dseq),
             provider,
-            deposit: act(deposit)?,
+            deposit: coin_in(ACT, deposit)?,
+            deposit_akt: coin_in(AKT, deposit_akt)?,
             entries_of_others: SafeInteger::from(entries_of_others),
         });
     }
@@ -585,9 +595,9 @@ pub(crate) async fn planned(
              at most {} gas (the step's bound, the chain's measurement times 1.5 plus what each \
              entry of the escrows beyond the measured ones adds, capped as above: simulated right \
              before the command signs it) for a fee of at most {} {}: the deployments' deposits \
-             of the hosting account, {deposits} {ACT} at most in all, return to the hosting \
-             account, and the {others} entries of other depositors in the escrows return to \
-             their depositors",
+             of the hosting account, {deposits} {ACT} at most and {deposits_akt} {AKT} in all, \
+             return to the hosting account, and the {others} entries of other depositors in the \
+             escrows return to their depositors",
             batch.len(),
             closes.len(),
             closing::WHAT_IT_DOES,
@@ -655,9 +665,10 @@ pub(crate) async fn planned(
         replicas: planned_replicas,
         deployments,
         money: Money {
-            deployment_deposits_back: act(deposits)?,
-            reserves_back: act(back)?,
-            reserves_to_providers: act(to_providers)?,
+            deployment_deposits_back: coin_in(ACT, deposits)?,
+            deployment_deposits_akt_back: coin_in(AKT, deposits_akt)?,
+            reserves_back: coin_in(ACT, back)?,
+            reserves_to_providers: coin_in(ACT, to_providers)?,
             bucket_deposit,
             bucket_deposit_returns: returns,
         },

@@ -28,6 +28,7 @@ replicas:
 
 money:
   deployment_deposits_back: denom: uact, amount: 0
+  deployment_deposits_akt_back: denom: uakt, amount: 0
   reserves_back: denom: uact, amount: 0
   reserves_to_providers: denom: uact, amount: 0
   bucket_deposit: denom: uakt, amount: 1000000

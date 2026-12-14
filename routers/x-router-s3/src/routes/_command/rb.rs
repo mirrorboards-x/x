@@ -118,14 +118,6 @@ pub enum Error {
         balance: String,
     },
 
-    /// An escrow of a replica's deployment holds an entry that no gas bound covers.
-    #[refusal(
-        conflict,
-        code = "escrow_entry_unbounded",
-        message = "the escrow of the deployment {deployment} holds {entry}, whose close no gas bound covers (an entry from a grant, of an unknown source or in a denomination other than uact and uakt): the network's escrow cut removes such entries, so repeat the command after it; nothing was signed"
-    )]
-    EscrowEntryUnbounded { deployment: String, entry: String },
-
     /// A transaction asks for more gas than a block of the chain takes.
     #[refusal(
         conflict,

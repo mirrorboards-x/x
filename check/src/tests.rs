@@ -2439,7 +2439,9 @@ pub const TESTS: &[ListedTest] = &[
                    pułap jako górną granicę opłaty. Pułap zamknięcia w `rb` rośnie z wpisami \
                    escrow czytanymi z łańcucha, paczki mieszczą się w limicie gazu bloku, \
                    każdą paczkę `rb` symuluje przed usunięciem bucketu, a za pieniądze konta \
-                   hostingowego liczy tylko jego własne wpisy w uact.",
+                   hostingowego liczy tylko jego własne wpisy w uact i uakt. Depozyt bucketu \
+                   jest zawsze w uakt, więc do niedoboru ACT nie wchodzi, a escrow zastępczego \
+                   węzła przyjmuje wpłaty według cięcia escrow łańcucha.",
         level: 1,
         decisions: &["X-19", "X-48"],
         places: &[
@@ -3520,10 +3522,6 @@ pub const TESTS: &[ListedTest] = &[
                 name: "a_close_that_asks_for_more_than_the_bound_of_the_entries_is_refused_before_the_delete",
             },
             Place::Scenario {
-                file: "routers/x-router-s3/tests/scenarios.rs",
-                name: "an_escrow_too_dusted_for_a_block_beside_another_is_closed_in_a_batch_of_its_own",
-            },
-            Place::Scenario {
                 file: "framework/x-ports-substitute/tests/market.rs",
                 name: "a_lease_draws_its_price_every_block_and_the_close_pays_the_provider_and_refunds_the_rest",
             },
@@ -3533,7 +3531,7 @@ pub const TESTS: &[ListedTest] = &[
             },
             Place::Scenario {
                 file: "framework/x-ports-substitute/tests/market.rs",
-                name: "a_deposit_is_an_entry_of_its_depositor_that_the_close_pays_back_with_the_first",
+                name: "the_owners_deposits_merge_into_the_entry_of_its_creation_and_the_close_pays_it_back_whole",
             },
             Place::Scenario {
                 file: "framework/x-ports-substitute/tests/market.rs",
@@ -3557,39 +3555,91 @@ pub const TESTS: &[ListedTest] = &[
             },
             Place::Test {
                 file: "routers/x-router-s3/src/gas.rs",
+                name: "a_close_of_an_escrow_with_two_entries_costs_one_slope_more_than_with_one",
+            },
+            Place::Test {
+                file: "routers/x-router-s3/src/gas.rs",
+                name: "the_bounds_of_the_grant_rows_and_the_worst_rows_are_exact",
+            },
+            Place::Test {
+                file: "routers/x-router-s3/src/gas.rs",
+                name: "the_two_rows_of_sixteen_closes_with_full_escrows_are_not_covered_by_the_bound",
+            },
+            Place::Test {
+                file: "routers/x-router-s3/src/gas.rs",
                 name: "the_swap_of_the_funding_is_bounded_by_the_chains_limit_of_its_row",
             },
             Place::Test {
                 file: "routers/x-router-s3/src/escrow.rs",
-                name: "a_balance_entry_in_uact_or_uakt_is_of_the_kind_its_denomination_makes_it",
-            },
-            Place::Test {
-                file: "routers/x-router-s3/src/escrow.rs",
-                name: "an_entry_from_a_grant_of_an_unknown_source_or_in_another_denomination_is_unbounded",
+                name: "an_entry_in_uact_or_in_another_denomination_is_of_the_kind_its_denomination_makes_it",
             },
             Place::Scenario {
                 file: "routers/x-router-s3/tests/scenarios.rs",
-                name: "a_grant_entry_in_an_escrow_refuses_the_plan_of_rb_as_unbounded",
+                name: "an_owners_own_grant_entries_are_counted_and_a_close_over_their_bound_is_refused_before_anything_is_signed",
             },
             Place::Scenario {
                 file: "routers/x-router-s3/tests/scenarios.rs",
-                name: "an_entry_of_an_unknown_source_refuses_the_plan_of_rb_as_unbounded",
+                name: "closes_that_do_not_fit_one_block_are_batched_to_fit_and_every_batch_is_simulated_before_the_delete",
             },
             Place::Scenario {
                 file: "routers/x-router-s3/tests/scenarios.rs",
-                name: "a_huge_entry_in_an_ibc_denomination_refuses_the_plan_of_rb_as_unbounded_and_not_as_unreadable",
+                name: "a_batch_whose_bound_is_the_blocks_gas_exactly_stays_together_and_one_gas_less_splits",
             },
             Place::Scenario {
                 file: "routers/x-router-s3/tests/scenarios.rs",
-                name: "the_plan_of_rb_counts_only_the_hosting_accounts_uact_as_coming_back_to_it",
+                name: "a_bucket_deposit_in_uakt_adds_to_the_burn_ceiling_in_the_akt_check_and_stays_out_of_the_act_shortfall",
             },
             Place::Scenario {
                 file: "routers/x-router-s3/tests/scenarios.rs",
-                name: "a_dusted_escrow_in_the_second_batch_refuses_rb_before_the_delete",
+                name: "mb_takes_a_bucket_deposit_in_another_denomination_than_uakt_as_node_answer_unreadable",
+            },
+            Place::Scenario {
+                file: "framework/x-ports-substitute/tests/xs3.rs",
+                name: "params_with_a_bucket_deposit_in_uact_are_refused_as_the_chain_refuses_them",
+            },
+            Place::Scenario {
+                file: "framework/x-ports-substitute/tests/xs3.rs",
+                name: "params_with_a_bucket_deposit_of_nothing_in_uakt_are_taken",
+            },
+            Place::Scenario {
+                file: "framework/x-ports-substitute/tests/market.rs",
+                name: "the_owners_uact_and_uakt_deposits_are_one_entry_each_and_no_other_denomination_is_taken",
+            },
+            Place::Scenario {
+                file: "framework/x-ports-substitute/tests/market.rs",
+                name: "the_least_deposit_of_a_deployment_is_500000_in_uact_and_in_uakt_as_the_genesis_gives_it",
+            },
+            Place::Scenario {
+                file: "framework/x-ports-substitute/tests/market.rs",
+                name: "a_third_party_deposits_from_its_balance_in_a_held_denomination_at_least_the_minimum_merged_per_depositor",
+            },
+            Place::Scenario {
+                file: "framework/x-ports-substitute/tests/market.rs",
+                name: "a_third_party_deposit_follows_the_minimum_of_its_own_denomination",
+            },
+            Place::Scenario {
+                file: "framework/x-ports-substitute/tests/market.rs",
+                name: "an_escrow_takes_sixteen_entries_beside_the_owners_balance_entries_and_the_owner_can_still_top_up",
+            },
+            Place::Scenario {
+                file: "framework/x-ports-substitute/tests/market.rs",
+                name: "a_grant_entry_of_a_granter_merges_per_granter_and_comes_back_to_that_granter",
             },
             Place::Scenario {
                 file: "routers/x-router-s3/tests/scenarios.rs",
-                name: "a_lone_escrow_over_the_gas_of_a_block_refuses_rb_before_anything_is_signed",
+                name: "the_plan_of_rb_counts_only_the_hosting_accounts_own_entries_as_coming_back_to_it_in_their_denomination",
+            },
+            Place::Scenario {
+                file: "routers/x-router-s3/tests/scenarios.rs",
+                name: "a_block_too_small_for_the_close_of_a_dusted_escrow_refuses_rb_naming_the_delete_first",
+            },
+            Place::Scenario {
+                file: "routers/x-router-s3/tests/scenarios.rs",
+                name: "a_lone_escrow_over_the_gas_of_a_block_refuses_the_repeat_of_rb_naming_its_close",
+            },
+            Place::Scenario {
+                file: "routers/x-router-s3/tests/scenarios.rs",
+                name: "closes_are_batched_by_the_bound_of_the_entries_of_their_escrows",
             },
             Place::Scenario {
                 file: "routers/x-router-s3/tests/scenarios.rs",
@@ -3629,7 +3679,7 @@ pub const TESTS: &[ListedTest] = &[
             },
             Place::Scenario {
                 file: "framework/x-ports-substitute/tests/market.rs",
-                name: "an_account_deposit_checks_its_sources_and_balance_before_the_account_and_names_the_chains_code",
+                name: "an_account_deposit_checks_its_account_then_its_sources_and_balance_and_names_the_chains_code",
             },
             Place::Test {
                 file: "framework/x-ports-substitute/src/xs3.rs",

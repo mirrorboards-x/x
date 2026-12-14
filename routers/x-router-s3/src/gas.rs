@@ -116,7 +116,7 @@ mod measured {
 }
 
 /// The bounds of the steps of `rb` and `bucket update`, from the limits the chain measured:
-/// aura-node 3f49b06f (`teardownGasLimits` in `app/xs3_bucket_teardown_gas_test.go`), each row on
+/// aura-node aed68a15 (`teardownGasLimits` in `app/xs3_bucket_teardown_gas_test.go`), each row on
 /// the heaviest state the command can meet (the bucket with 32 replica records, the largest
 /// settings and a primary, the escrows topped up, a delegated key's first transaction). The chain's
 /// limit of a row is 1.5 times the heaviest gas measured in it, so each constant below is at least
@@ -127,18 +127,26 @@ mod measured {
 /// | `MsgUpdateBucket`, largest settings, `min_copies` 1 to 2 | 1 / 2 / 8 | 3 370 000 / 3 370 000 / 3 360 000 | 3 410 000 at each |
 /// | `MsgDeleteBucket`, VOTING replicas, a leader | 1 / 2 / 8 | 2 660 000 / 2 700 000 / 2 940 000 | 2 710 000 / 2 750 000 / 2 990 000 |
 /// | `MsgDeleteBucket`, LEARNING replicas, term 0 | 1 / 2 / 8 | 2 640 000 / 2 690 000 / 2 950 000 | 2 690 000 / 2 730 000 / 3 000 000 |
-/// | `MsgCloseDeployment` of n deployments | 1 / 2 / 8 / 16 | 750 000 / 1 410 000 / 5 360 000 / 10 630 000 | 820 000 / 1 510 000 / 5 610 000 / 11 090 000 |
+/// | `MsgCloseDeployment` of n deployments | 1 / 2 / 8 / 16 | 750 000 / 1 410 000 / 5 350 000 / 10 630 000 | 820 000 / 1 510 000 / 5 610 000 / 11 080 000 |
 ///
 /// The close is measured with 31 to 24 RETAINED replicas beside the active ones, and 16 closes
 /// (8 active, 8 RETAINED) are the most one `MsgHostingExec` carries (`MaxHostingMsgs`). Its gas
 /// follows the number of closes by about 660 000 each directly and 690 000 through `MsgExec`.
+///
+/// The cut's two rows that close 16 deployments with full escrows (an owner entry in `uakt` and 16
+/// grant entries in each) are not covered by the bound, on purpose: it is 17 634 000 directly and
+/// 18 154 000 through `MsgExec` for them, under the chain's limits of those rows. The grant
+/// entries of the owner's own grant deposits (K-59) come from a deposit with the source grant
+/// that the owner chooses, and the simulation of every batch of closes, which `rb` runs before the
+/// deletion, refuses the batch that goes over its bound before anything is signed. The rows of one
+/// close with 7 or 16 grant entries, and the worst one, are covered (see the tests).
 mod measured_teardown {
     use super::EntrySlopes;
 
-    /// The entries each escrow held in the rows above: the deployment's own deposit and the
-    /// payer's top-up. A close of an escrow with fewer is no cheaper here, one with more costs
-    /// [`PER_ENTRY_CLOSED`] each.
-    pub const ENTRIES_MEASURED: u64 = 2;
+    /// The entries each escrow held in the rows above: the deployment's own deposit, into which
+    /// the payer's top-up merges since the escrow cut (aura-node aed68a15). A close of an escrow
+    /// with fewer is no cheaper here, one with more costs [`PER_ENTRY_CLOSED`] each.
+    pub const ENTRIES_MEASURED: u64 = 1;
     pub const UPDATE_SETTINGS: (u64, u64) = (3_370_000, 3_410_000);
     pub const DELETE_BASE: (u64, u64) = (2_620_000, 2_670_000);
     pub const PER_REPLICA_LEAVING: (u64, u64) = (45_000, 45_000);
@@ -147,10 +155,13 @@ mod measured_teardown {
     /// What each entry of an escrow adds to its close, by kind, as the chain measured it
     /// (aura-node 4fd23651, `fundGasLimits`, simulated gas per entry: 16 680 from a balance in
     /// `uact`, 22 180 in a denomination other than `uact`, the upper bound with a new denomination
-    /// each, which bounds `uakt`) times the margin of 1.5, rounded up. An entry from a grant, of an
-    /// unknown source or in a denomination other than `uact` and `uakt` has no bound: the plan
-    /// refuses the escrow that holds one (`escrow_entry_unbounded`, until the network's escrow cut
-    /// removes them). The delegated path adds no slope. An entry beyond [`ENTRIES_MEASURED`] costs its kind's slope.
+    /// each, which bounds `uakt`) times the margin of 1.5, rounded up; aed68a15's probe rows hold:
+    /// the close of one deployment is 450 000 with its own entry, 630 000 with 7 entries of third
+    /// parties and 850 000 with 16. An escrow holds at most the owner's 2 entries and 16 others
+    /// (the escrow cut), so the bound of a close is finite; an entry of the owner's own grant
+    /// costs more than its slope (K-59), and the simulation of the close before the deletion
+    /// refuses a close over its bound. The delegated path adds no slope. An entry beyond
+    /// [`ENTRIES_MEASURED`] costs its kind's slope.
     pub const PER_ENTRY_CLOSED: EntrySlopes = EntrySlopes {
         balance: 25_200,
         denom: 33_300,
@@ -158,21 +169,23 @@ mod measured_teardown {
 }
 
 /// The bounds of the deposits of `bucket fund` and of the top-ups of `mb`, from the limits the
-/// chain measured: aura-node 28f7d023 (`fundGasLimits` in `app/xs3_bucket_fund_gas_test.go`),
+/// chain measured: aura-node aed68a15 (`fundGasLimits` in `app/xs3_bucket_fund_gas_test.go`),
 /// `MsgHostingExec` with `MsgAccountDeposit` into `n` escrows of replicas whose leases pay at the
 /// maximum price, the first replica declared. The chain's limit is 1.5 times the heaviest gas
-/// measured in the row. An escrow holds its own deposit, or the deposits of 31 other depositors
-/// beside it (32 entries); the limits grow by about 4 500 an entry for each escrow.
+/// measured in the row. An escrow holds its own deposit, or beside it the entries of 16 third
+/// parties from their balances (`MaxDepositEntries`, the most it takes); the limits grow by about
+/// 4 900 an entry for each escrow.
 ///
-/// | n | direct, 1 entry | direct, 32 | through `MsgExec`, 1 | through `MsgExec`, 32 |
+/// | n | direct, 1 entry | direct, 17 | through `MsgExec`, 1 | through `MsgExec`, 17 |
 /// |---|---|---|---|---|
-/// | 1 | 140 000 | 280 000 | 300 000 | 430 000 |
-/// | 2 | 210 000 | 480 000 | 380 000 | 660 000 |
-/// | 8 | 580 000 | 1 680 000 | 910 000 | 2 010 000 |
-/// | 16 | 1 080 000 | 3 290 000 | 1 600 000 | 3 810 000 |
+/// | 1 | 150 000 | 220 000 | 300 000 | 370 000 |
+/// | 2 | 210 000 | 360 000 | 390 000 | 540 000 |
+/// | 8 | 590 000 | 1 210 000 | 920 000 | 1 540 000 |
+/// | 16 | 1 090 000 | 2 340 000 | 1 620 000 | 2 870 000 |
 ///
-/// The swap of AKT to ACT before them, `MsgHostingExec{MsgMintACT}` of the active key (BU-30), has
-/// the limit 140 000 and no other path.
+/// One more row, n = 1 directly with 7 other entries: 180 000. The swap of AKT to ACT before them,
+/// `MsgHostingExec{MsgMintACT}` of the active key (BU-30), has the limit 140 000 and no other
+/// path.
 mod measured_funding {
     use super::EntrySlopes;
 
@@ -181,10 +194,12 @@ mod measured_funding {
     /// What each entry of an escrow beyond the first adds to a deposit into it, by kind
     /// (aura-node 4fd23651, simulated gas per entry: 2 970 from a balance in `uact`, 10 990 in a
     /// denomination other than `uact`, the upper bound with a new denomination each, which bounds
-    /// `uakt`) times the margin of 1.5, rounded up so that every row of `fundGasLimits` with
-    /// entries from a balance is under its bound. The delegated path adds no slope.
+    /// `uakt`) times the margin of 1.5; the `uact` slope is raised to 4 900 for aed68a15's rows
+    /// through `MsgExec`, whose limits grow by up to 4 883 an entry in each escrow (n = 16, 16
+    /// entries), so that every row of `fundGasLimits` with entries from a balance is under its
+    /// bound on both paths.
     pub const PER_ENTRY_DEPOSITED: EntrySlopes = EntrySlopes {
-        balance: 4_550,
+        balance: 4_900,
         denom: 16_500,
     };
     pub const MINT_ACT: u64 = 140_000;
@@ -387,7 +402,7 @@ mod tests {
         );
     }
 
-    /// Every row of `teardownGasLimits` (aura-node 3f49b06f): `(step, path, count, limit)`. The
+    /// Every row of `teardownGasLimits` (aura-node aed68a15): `(step, path, count, limit)`. The
     /// chain's limit is 1.5 times its heaviest measured gas, so a bound under it is under what
     /// the chain measured with its margin.
     const TEARDOWN_ROWS: &[(ManagerStep, Path, u64, u64)] = &[
@@ -414,12 +429,12 @@ mod tests {
         // The close of the deployments after the deletion, 16 being 8 active and 8 RETAINED.
         (ManagerStep::CloseDeployments, Path::Direct, 1, 750_000),
         (ManagerStep::CloseDeployments, Path::Direct, 2, 1_410_000),
-        (ManagerStep::CloseDeployments, Path::Direct, 8, 5_360_000),
+        (ManagerStep::CloseDeployments, Path::Direct, 8, 5_350_000),
         (ManagerStep::CloseDeployments, Path::Direct, 16, 10_630_000),
         (ManagerStep::CloseDeployments, Path::Exec, 1, 820_000),
         (ManagerStep::CloseDeployments, Path::Exec, 2, 1_510_000),
         (ManagerStep::CloseDeployments, Path::Exec, 8, 5_610_000),
-        (ManagerStep::CloseDeployments, Path::Exec, 16, 11_090_000),
+        (ManagerStep::CloseDeployments, Path::Exec, 16, 11_080_000),
     ];
 
     #[test]
@@ -446,13 +461,12 @@ mod tests {
         );
     }
 
-    /// Every row of `fundGasLimits` (aura-node 4fd23651, 29 rows, 28f7d023's 19 and the 10 of the
-    /// kinds) that follows the entries of an escrow from a balance in `uact`: `(step, path,
-    /// escrows, entries of each, limit)`. The escrow holds its own deposit and the others the row
-    /// names; a close is the probe of one deployment. The swap's row is `MINT_ACT_GAS`. The 8 rows
-    /// of entries from a grant and in a new denomination are not pinned: such an escrow is
-    /// refused (`escrow_entry_unbounded`), not bounded, until the network's escrow cut removes
-    /// those entries.
+    /// Every row of `fundGasLimits` (aura-node aed68a15) that follows the entries of an escrow from
+    /// a balance in `uact`: `(step, path, escrows, entries of each, limit)`. The escrow holds its
+    /// own deposit and the others the row names; a close is the probe of one deployment. The
+    /// swap's row is `MINT_ACT_GAS`. The rows of entries from grants are not pinned: an entry of
+    /// the owner's own grant has no slope (K-59), and the simulation before the deletion refuses
+    /// the close that goes over its bound.
     fn rows() -> Vec<(ManagerStep, Path, u64, Entries, u64)> {
         use ManagerStep::{CloseDeployments as Close, DepositEscrows as Deposit};
         let own = |others: Entries| Entries {
@@ -465,27 +479,38 @@ mod tests {
             (
                 Path::Direct,
                 [
-                    140_000, 210_000, 580_000, 1_080_000, 280_000, 480_000, 1_680_000, 3_290_000,
+                    150_000, 210_000, 590_000, 1_090_000, 220_000, 360_000, 1_210_000, 2_340_000,
                 ],
             ),
             (
                 Path::Exec,
                 [
-                    300_000, 380_000, 910_000, 1_600_000, 430_000, 660_000, 2_010_000, 3_810_000,
+                    300_000, 390_000, 920_000, 1_620_000, 370_000, 540_000, 1_540_000, 2_870_000,
                 ],
             ),
         ] {
             for (index, limit) in limits.into_iter().enumerate() {
                 let escrows = [1, 2, 8, 16][index % 4];
-                let entries = if index < 4 { balance(0) } else { balance(31) };
+                let entries = if index < 4 { balance(0) } else { balance(16) };
                 rows.push((Deposit, path, escrows, entries, limit));
             }
         }
+        // The rows of entries from grants to the owner (the cut's `fundGasLimits`), which the plan
+        // counts as entries of their denomination; the worst row is the owner's deposit, an owner
+        // entry in `uakt` and 16 grant entries.
+        let worst = Entries {
+            balance: 17,
+            denom: 1,
+        };
         rows.extend([
             (Deposit, Path::Direct, 1, balance(7), 180_000),
             (Close, Path::Direct, 1, balance(0), 450_000),
             (Close, Path::Direct, 1, balance(7), 630_000),
-            (Close, Path::Direct, 1, balance(31), 1_230_000),
+            (Close, Path::Direct, 1, balance(16), 850_000),
+            (Close, Path::Direct, 1, balance(7), 760_000),
+            (Close, Path::Direct, 1, balance(16), 1_150_000),
+            (Deposit, Path::Direct, 1, worst, 230_000),
+            (Close, Path::Direct, 1, worst, 1_170_000),
         ]);
 
         rows
@@ -496,8 +521,9 @@ mod tests {
         let rows = rows();
         assert_eq!(
             rows.len(),
-            20,
-            "29 rows of the table, less the swap's and the 8 refused"
+            24,
+            "the rows of the table that follow balance entries or grants of one denomination, less \
+             the swap's and the two full escrows' of 16 closes"
         );
         let under: Vec<String> = rows
             .iter()
@@ -524,9 +550,9 @@ mod tests {
 
     #[test]
     fn an_escrow_with_the_entries_the_chain_measured_or_fewer_has_the_measured_bound() {
-        // The close was measured with 2 entries in each escrow, the deposit with 1.
+        // The close and the deposit were measured with 1 entry in each escrow.
         for (step, measured) in [
-            (ManagerStep::CloseDeployments, 2),
+            (ManagerStep::CloseDeployments, 1),
             (ManagerStep::DepositEscrows, 1),
         ] {
             for entries in 0..=measured {
@@ -553,7 +579,7 @@ mod tests {
         assert_eq!(close(&dusted) - close(&two), 10 * 25_200);
         assert_eq!(
             deposit(&[Entries::plain(11), Entries::plain(1)]) - deposit(&[Entries::plain(1); 2]),
-            10 * 4_550
+            10 * 4_900
         );
         // Each kind has its own slope: an entry in `uakt` costs more than one in `uact`.
         let of = |entries| (close(&[entries]), deposit(&[entries]));
@@ -562,7 +588,7 @@ mod tests {
             balance: 4,
             denom: 1,
         });
-        assert_eq!((cd - c0, dd - d0), (33_300 - 25_200, 16_500 - 4_550));
+        assert_eq!((cd - c0, dd - d0), (33_300 - 25_200, 16_500 - 4_900));
         // An escrow with fewer entries than the chain measured is not cheaper, but one entry of
         // the dearer kind among them is charged its slope beyond the balance's.
         let one_akt = Entries {
@@ -575,12 +601,70 @@ mod tests {
         );
         assert_eq!(
             deposit(&[one_akt]) - deposit(&[Entries::plain(1)]),
-            16_500 - 4_550
+            16_500 - 4_900
         );
         // Only the escrows of a batch with entries pay for them.
         assert_eq!(
             ManagerStep::DeleteBucket.expected_gas_over(Path::Direct, &[Entries::plain(40)]),
             ManagerStep::DeleteBucket.expected_gas(Path::Direct, 1)
+        );
+    }
+
+    #[test]
+    fn a_close_of_an_escrow_with_two_entries_costs_one_slope_more_than_with_one() {
+        // The close was measured with the entry of the owner's merged deposit alone, so the
+        // second entry is the first one beyond it, and costs its slope.
+        for path in [Path::Direct, Path::Exec] {
+            let close = |entries| {
+                ManagerStep::CloseDeployments.expected_gas_over(path, &[Entries::plain(entries)])
+            };
+
+            assert_eq!(close(2) - close(1), 25_200, "{path:?}");
+            assert_eq!(
+                close(1),
+                ManagerStep::CloseDeployments.expected_gas(path, 1)
+            );
+        }
+    }
+
+    #[test]
+    fn the_bounds_of_the_grant_rows_and_the_worst_rows_are_exact() {
+        use ManagerStep::{CloseDeployments as Close, DepositEscrows as Deposit};
+        let worst = Entries {
+            balance: 17,
+            denom: 1,
+        };
+        let bound = |step: ManagerStep, entries| step.expected_gas_over(Path::Direct, &[entries]);
+
+        // The owner's own entry and 7 or 16 grant entries.
+        assert_eq!(bound(Deposit, Entries::plain(8)), 184_300);
+        assert_eq!(bound(Deposit, Entries::plain(17)), 228_400);
+        assert_eq!(bound(Deposit, worst), 244_900);
+        assert_eq!(bound(Close, Entries::plain(8)), 926_400);
+        assert_eq!(bound(Close, Entries::plain(17)), 1_153_200);
+        assert_eq!(bound(Close, worst), 1_186_500);
+    }
+
+    /// The two rows of the cut's `teardownGasLimits` that close 16 deployments with full escrows
+    /// (an owner entry in `uakt` and 16 grant entries in each): the bound of 16 such closes is
+    /// 17 634 000 directly and 18 154 000 through `MsgExec`, under the chain's limits of those
+    /// rows, on purpose. The entries of the owner's own grants (K-59) come only from a deposit
+    /// with the source grant, which the owner chooses and which the simulation of every batch
+    /// of closes before the deletion refuses when it goes over its bound.
+    #[test]
+    fn the_two_rows_of_sixteen_closes_with_full_escrows_are_not_covered_by_the_bound() {
+        let full = Entries {
+            balance: 17,
+            denom: 1,
+        };
+
+        assert_eq!(
+            ManagerStep::CloseDeployments.expected_gas_over(Path::Direct, &[full; 16]),
+            17_634_000
+        );
+        assert_eq!(
+            ManagerStep::CloseDeployments.expected_gas_over(Path::Exec, &[full; 16]),
+            18_154_000
         );
     }
 

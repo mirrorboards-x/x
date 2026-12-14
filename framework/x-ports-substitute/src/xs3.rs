@@ -2001,6 +2001,13 @@ fn validate_params(params: &Params) -> Result<(), NodeRefusal> {
     if deposit.denom.is_empty() || deposit.amount.parse::<u128>().is_err() {
         return refuse(format!("bucket_deposit: {deposit:?}"));
     }
+    // `DepositDenom` of the SDK: `uakt` alone (C-3), whatever the amount, 0 included.
+    if deposit.denom != DENOM {
+        return refuse(format!(
+            "bucket_deposit {}{} is not in {DENOM}",
+            deposit.amount, deposit.denom
+        ));
+    }
     let grace = params.grace_period.unwrap_or_default();
     if !(60..=90 * 24 * 60 * 60).contains(&grace.seconds) {
         return refuse(format!(

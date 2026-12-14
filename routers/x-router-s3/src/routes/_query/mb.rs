@@ -98,9 +98,9 @@ pub struct Warning {
 #[derive(Debug, Serialize, ToSchema)]
 #[schema(as = S3Funding)]
 pub struct Funding {
-    /// What the steps take from the hosting account in ACT: the deposit of the bucket when the
-    /// module names it in ACT, the deposit of each replica's deployment, and the ceiling of each
-    /// replica's reserve, the price of its group times `grace_reserve_blocks` (XS-15).
+    /// What the steps take from the hosting account in ACT: the deposit of each replica's
+    /// deployment and the ceiling of each replica's reserve, the price of its group times
+    /// `grace_reserve_blocks` (XS-15). The bucket's deposit is in AKT (C-3) and is no part of it.
     pub act_needed: DecimalString,
     /// What the hosting account can spend in ACT now.
     pub act_held: DecimalString,
@@ -224,7 +224,8 @@ pub struct Response {
     pub funding: Funding,
     /// The transactions of the command, in order, with their gas and fee.
     pub transactions: Vec<PlannedTransaction>,
-    /// What the hosting account pays for the bucket itself, in the module's denomination.
+    /// What the hosting account pays for the bucket itself, in AKT (`uakt`), the only
+    /// denomination of the module's deposit (C-3).
     pub deposit: Coin,
     /// The most each replica's group costs a block, `--max-price`.
     pub max_price: String,
@@ -916,10 +917,26 @@ pub(crate) async fn planned(
     // The hosting account pays for the steps (ID-73, XS-59); what it lacks in ACT a swap of AKT
     // supplies. Everything it needs is known before anything is signed, so a transaction that
     // lacks the funds does not follow a swap that took them.
-    let deposit = chain_params
-        .bucket_deposit
-        .clone()
-        .ok_or_else(|| NODE_ANSWER_UNREADABLE.failure("the chain answered no bucket deposit"))?;
+    // The bucket's deposit is in AKT alone (C-3, `DepositDenom` of the SDK, which the module's
+    // params validation holds every proposal to): the hosting account pays it in AKT, and a chain
+    // that names it in another denomination is none XS3 knows.
+    let deposit = match chain_params.bucket_deposit.clone() {
+        None => {
+            return Err(NODE_ANSWER_UNREADABLE
+                .failure("the chain answered no bucket deposit")
+                .into());
+        }
+        Some(deposit) if deposit.denom != AKT => {
+            return Err(NODE_ANSWER_UNREADABLE
+                .failure(format!(
+                    "the chain answered a bucket deposit in {}, and the module takes it in {AKT} \
+                     alone",
+                    deposit.denom
+                ))
+                .into());
+        }
+        Some(deposit) => deposit,
+    };
     let hosting_account = hosting_account(organization_identity.id);
     let replicas = 1 + backups.len();
     // What the chain holds of the places already, which a repeat of `mb` does not make or pay
@@ -1069,12 +1086,9 @@ pub(crate) async fn planned(
             let purpose = match (amount > 0, swap_part > 0) {
                 (true, true) => format!(
                     "{amount} {denom} for the bucket's deposit and {swap_part} {denom}, the most \
-                     the swap that supplies the ACT of the deposit may burn"
+                     the swap that supplies the ACT of the replicas' deposits and the ceilings of \
+                     their reserves may burn"
                 ),
-                (false, true) if to_do.create => "the most the swap that supplies the ACT of the \
-                    bucket's deposit, the replicas' deposits and the ceilings of their reserves \
-                    may burn"
-                    .to_owned(),
                 (false, true) => "the most the swap that supplies the ACT of the replicas' \
                     deposits and the ceilings of their reserves may burn"
                     .to_owned(),
@@ -1507,7 +1521,8 @@ pub(crate) async fn planned(
     if to_do.create {
         steps.push(format!(
             "create the bucket {address} of the identity {} with MsgCreateBucket through \
-             MsgHostingExec, the hosting account paying the deposit of {} {} (ID-74, XS-59): custody \
+             MsgHostingExec, the hosting account paying the bucket's deposit of {} {}, in AKT, the \
+             only denomination the module takes it in (ID-74, XS-59, C-3): custody \
              {}, require_tee {require_tee}, min_copies {min_copies}; {signer_text}, asking {}{} gas{} \
              for a fee of {}{} {}",
             identity.name,
