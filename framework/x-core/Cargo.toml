@@ -39,6 +39,10 @@ sha2 = "0.10"
 utoipa = "5"
 
 [dev-dependencies]
+# The oracle of the differential test of the DER reader of `tls_roots` (own-crypto audit item
+# #18): the library's header parser against x's own. A dev-dependency only, so it stays out of the
+# production and the browser graph.
+asn1-rs = { version = "0.7", default-features = false }
 # The certificates of the tests of `tls_roots`.
 rcgen = { version = "0.14", default-features = false, features = ["crypto", "pem", "ring"] }
 futures = { version = "0.3", default-features = false, features = ["std", "executor"] }

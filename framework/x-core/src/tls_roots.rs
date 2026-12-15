@@ -1,5 +1,13 @@
 //! The extra TLS trust roots of a network (decision X-10): the PEM text checked as a set of
 //! certificates, and what a person sees of each root.
+//!
+//! The DER of a root's name constraints is read by this module's own `Reader`, not by a library
+//! (own-crypto audit item #18, lead's decision of 2026-12-15). The `NameConstraints` of
+//! `x509-parser` drops the rules this module keeps (the exact tag of each type of name, the
+//! refusal of an empty list, of a mask that is no prefix and of text beyond printable ASCII), and
+//! its header parser alone would bring 21 crates into the browser's graph. The library is the
+//! oracle instead: the differential test `the_reader_agrees_with_the_header_parser_of_asn1_rs`
+//! holds `Reader` against `asn1_rs::Header` (a dev-dependency only) on generated inputs.
 
 use std::net::{Ipv4Addr, Ipv6Addr};
 
@@ -960,5 +968,193 @@ mod tests {
         // takes, and the reader does not skip it.
         assert!(name_constraints_of(&contents).is_ok());
         assert!(name_constraints_of(&tlv(0x30, &contents)).is_err());
+    }
+
+    // ---- the reader against the library ----
+
+    /// A splitmix64 generator: deterministic, no dependency.
+    struct Rng(u64);
+
+    impl Rng {
+        fn next(&mut self) -> u64 {
+            self.0 = self.0.wrapping_add(0x9E37_79B9_7F4A_7C15);
+            let mut z = self.0;
+            z = (z ^ (z >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
+            z = (z ^ (z >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
+
+            z ^ (z >> 31)
+        }
+
+        fn below(&mut self, bound: u64) -> u64 {
+            self.next() % bound
+        }
+    }
+
+    /// The number of generated inputs of the differential test.
+    const READER_CASES: u64 = 120_000;
+    /// The seed of the whole run; the seed of case `n` is `READER_SEED + n`.
+    const READER_SEED: u64 = 0x18_0000_0000_0001;
+
+    /// One input: bytes of 0 to 4, or a tag, a length in one of its forms (minimal, padded to
+    /// 1 to 4 length bytes, indefinite, `0xFF`, cut short) with the lengths around the edges, and
+    /// contents that are whole, short, or followed by more.
+    fn reader_input(seed: u64) -> Vec<u8> {
+        let mut rng = Rng(seed);
+        if rng.below(8) == 0 {
+            let length = rng.below(5) as usize;
+
+            return (0..length).map(|_| rng.next() as u8).collect();
+        }
+        let tag = match rng.below(8) {
+            0 => rng.next() as u8,
+            1 => 0x1F,
+            2 => 0x9F,
+            3 => 0xBF,
+            4 => 0xA0,
+            5 => 0x82,
+            _ => 0x30,
+        };
+        const EDGES: [usize; 16] = [
+            0, 1, 2, 126, 127, 128, 129, 255, 256, 257, 0xFFFD, 0xFFFE, 0xFFFF, 0x1_0000, 0x1_0001,
+            0x100_0000,
+        ];
+        let length = if rng.below(4) == 0 {
+            rng.below(0x2_0000) as usize
+        } else {
+            EDGES[rng.below(EDGES.len() as u64) as usize]
+        };
+        let mut input = vec![tag];
+        let wide = |input: &mut Vec<u8>, count: usize| {
+            let bytes = (length as u64).to_be_bytes();
+            input.extend_from_slice(&bytes[8 - count..]);
+        };
+        match rng.below(9) {
+            0 if length < 128 => input.push(length as u8),
+            0 | 1 => {
+                input.push(0x81);
+                wide(&mut input, 1);
+            }
+            2 => {
+                input.push(0x82);
+                wide(&mut input, 2);
+            }
+            3 => {
+                input.push(0x83);
+                wide(&mut input, 3);
+            }
+            4 => {
+                input.push(0x84);
+                wide(&mut input, 4);
+            }
+            5 => input.push(0x80),
+            6 => input.push(0xFF),
+            7 => {
+                // The length bytes are cut short.
+                input.push(0x80 | (1 + rng.below(4)) as u8);
+                let cut = rng.below(3) as usize;
+                input.extend(std::iter::repeat_n(0x01, cut));
+            }
+            _ => input.push(rng.below(128) as u8),
+        }
+        let held = match rng.below(4) {
+            0 => length.saturating_sub(1),
+            1 => length + rng.below(3) as usize,
+            2 => rng.below(4) as usize,
+            _ => length,
+        }
+        .min(0x1_0003);
+        input.extend((0..held).map(|index| (index as u8) ^ 0x61));
+
+        input
+    }
+
+    #[test]
+    fn the_reader_agrees_with_the_header_parser_of_asn1_rs() {
+        use asn1_rs::{Any, FromDer, Length};
+
+        // (both accept, both refuse, x refuses a stricter case, high tag number).
+        let mut counts = [0_u64; 4];
+        for case in 0..READER_CASES {
+            let seed = READER_SEED + case;
+            let input = reader_input(seed);
+            let context = format!(
+                "seed {seed:#x}, input {:02x?}",
+                &input[..input.len().min(12)]
+            );
+            let ours = Reader::tlv(&input);
+            let library = Any::from_der(&input);
+
+            // A tag of the high number form (low bits all ones) is a rule of x's: the reader
+            // hands it on as one byte and `name_constraints_of` refuses it as no known tag.
+            if input.first().is_some_and(|tag| tag & 0x1F == 0x1F) {
+                if let Ok((tag, _, _)) = ours {
+                    assert_eq!(tag, input[0], "{context}");
+                }
+                counts[3] += 1;
+                continue;
+            }
+            match (ours, library) {
+                (Ok((tag, content, rest)), Ok((library_rest, any))) => {
+                    let header = any.header;
+                    let library_tag = (header.class() as u8) << 6
+                        | u8::from(header.constructed()) << 5
+                        | u8::try_from(header.tag().0).unwrap();
+                    assert_eq!(tag, library_tag, "tag, {context}");
+                    assert_eq!(
+                        Length::Definite(content.len()),
+                        header.length(),
+                        "length, {context}"
+                    );
+                    assert_eq!(content, any.data, "content, {context}");
+                    assert_eq!(rest, library_rest, "rest, {context}");
+                    assert_eq!(
+                        input.len() - rest.len() - content.len(),
+                        input.len() - library_rest.len() - any.data.len(),
+                        "header size, {context}"
+                    );
+                    counts[0] += 1;
+                }
+                (Ok(_), Err(error)) => {
+                    panic!("x accepts what the library refuses ({error}), {context}")
+                }
+                (Err(_), Err(_)) => counts[1] += 1,
+                (Err(_), Ok((library_rest, any))) => {
+                    // x refuses what the library takes only for a rule of its own: a length that
+                    // is not minimal, or one of the limit of webpki or more.
+                    let Length::Definite(length) = any.header.length() else {
+                        panic!("the library takes an indefinite length, {context}");
+                    };
+                    let length_bytes = input.len() - library_rest.len() - any.data.len() - 1;
+                    let minimal = match length {
+                        0..=0x7F => length_bytes == 1,
+                        0x80..=0xFF => length_bytes == 2,
+                        0x100..=0xFFFF => length_bytes == 3,
+                        _ => false,
+                    };
+                    assert!(
+                        !minimal || length >= Reader::LENGTH_LIMIT,
+                        "x refuses a minimal length below the limit, {context}"
+                    );
+                    counts[2] += 1;
+                }
+            }
+        }
+        assert!(
+            counts.iter().all(|count| *count > 1000),
+            "every kind of case is met: {counts:?}"
+        );
+        assert_eq!(counts.iter().sum::<u64>(), READER_CASES);
+    }
+
+    #[test]
+    fn an_indefinite_length_is_refused_in_a_list_and_in_a_subtree() {
+        let refused = "have name constraints that are bad DER: \
+                       a length is no minimal definite length of up to two bytes";
+        for der in [
+            [0xA0, 0x80, 0x30, 0x05, 0x82, 0x03, 0x6C, 0x61, 0x6E].as_slice(),
+            [0xA0, 0x07, 0x30, 0x80, 0x82, 0x03, 0x6C, 0x61, 0x6E].as_slice(),
+        ] {
+            assert_eq!(name_constraints_of(der).unwrap_err(), refused, "{der:02x?}");
+        }
     }
 }

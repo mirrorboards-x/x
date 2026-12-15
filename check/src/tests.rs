@@ -1997,6 +1997,14 @@ pub const TESTS: &[ListedTest] = &[
                 name: "the_extension_as_webpki_hands_it_over_is_the_contents_without_a_header",
             },
             Place::Test {
+                file: "framework/x-core/src/tls_roots.rs",
+                name: "the_reader_agrees_with_the_header_parser_of_asn1_rs",
+            },
+            Place::Test {
+                file: "framework/x-core/src/tls_roots.rs",
+                name: "an_indefinite_length_is_refused_in_a_list_and_in_a_subtree",
+            },
+            Place::Test {
                 file: "framework/x-core/src/network.rs",
                 name: "a_root_whose_name_constraints_cannot_be_read_is_refused_by_check",
             },
