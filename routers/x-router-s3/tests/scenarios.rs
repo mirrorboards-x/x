@@ -14867,3 +14867,193 @@ async fn the_close_of_a_paused_deployment_is_bound_by_the_entries_of_its_escrow(
     };
     assert_eq!(code, json!("replicas_gas_over_expected"), "{refused:?}");
 }
+
+// Step leftovers L1: what the answers of `rb` say when its last reads fail, and the closes of a
+// repeat of `mb` that a stranger's entries must not inflate.
+
+/// The node, except that the read of a bucket by its identifier is never answered once `silent`
+/// says so.
+struct BucketReadSilent {
+    node: Rc<x_ports_substitute::SubstituteNode>,
+    silent: Box<dyn Fn() -> bool>,
+}
+
+impl x_ports_substitute::SubstituteServer for BucketReadSilent {
+    fn answer(
+        &self,
+        call: &x_ports_substitute::network::ReceivedCall,
+    ) -> x_ports_substitute::network::ServerAnswer {
+        let parsed: Value = serde_json::from_slice(&call.body).unwrap_or(Value::Null);
+        if parsed["method"] == json!("abci_query")
+            && parsed["params"]["path"] == json!(x_ports::chain::xs3::BUCKET.path())
+            && (self.silent)()
+        {
+            return x_ports_substitute::network::ServerAnswer::Silent;
+        }
+
+        self.node.answer(call)
+    }
+}
+
+/// The read of the bucket 1 by its identifier fails once the bucket is deleted: the read after
+/// the closes.
+fn bucket_read_fails_after_the_delete(world: &ExampleWorld) {
+    let xs3 = world.xs3.clone();
+    let rpc = world.networks()[0].rpc.clone();
+    world.network.place(
+        &rpc,
+        Rc::new(BucketReadSilent {
+            node: world.node.clone(),
+            silent: Box::new(move || {
+                xs3.bucket(1)
+                    .is_some_and(|bucket| bucket.deleted || bucket.destroyed)
+            }),
+        }),
+    );
+}
+
+#[scenario]
+async fn a_failed_close_and_a_failed_read_of_the_bucket_after_it_are_both_in_the_failure() {
+    let world = world_with_logs().await;
+    world.xs3.script_settings(1, |bucket| bucket.term = 1);
+    bucket_read_fails_after_the_delete(&world);
+    // The batch before the delete and the delete pass, the close asks for more gas than the plan
+    // assumed.
+    world
+        .node
+        .script_simulated_gas(vec![100_000, 100_000, 90_000_000]);
+
+    let answer = rb(&world, "alice").await.expect("an answer, not an error");
+
+    assert_eq!(answer["state"], json!(null), "{answer}");
+    assert_eq!(answer["failure"]["code"], json!("gas_over_expected"));
+    let message = answer["failure"]["message"].as_str().unwrap();
+    assert!(
+        message.contains("would use 90000000 gas"),
+        "the close's failure: {message}"
+    );
+    assert!(
+        message.contains("the read of the bucket for its state failed too"),
+        "the failure that left `state` null: {message}"
+    );
+}
+
+#[scenario]
+async fn a_close_that_landed_with_an_answer_that_cannot_be_read_names_its_transaction() {
+    let world = world_with_logs().await;
+    world
+        .aura
+        .garble_hosted_response::<aura_chain_sdk::aura::deployment::v1beta4::MsgCloseDeployment>()
+        .unwrap();
+
+    let answer = rb(&world, "alice").await.expect("an answer, not an error");
+
+    assert_eq!(answer["closed"].as_array().unwrap().len(), 2, "{answer}");
+    assert_eq!(
+        answer["failure"]["code"],
+        json!("node_answer_unreadable"),
+        "{answer}"
+    );
+    let message = answer["failure"]["message"].as_str().unwrap();
+    assert!(
+        names_a_transaction_hash(message),
+        "the close is on the chain, so its transaction is named: {message}"
+    );
+}
+
+#[scenario]
+async fn the_close_of_a_paused_deployment_that_asks_too_much_is_named_the_close_of_a_paused_one() {
+    let world = ExampleWorld::without_buckets();
+    world.market.set_min_deposit(5_000_000);
+    make(&world, json!({}), "alice").await.unwrap();
+    let held = world.market.deployments()[0].clone();
+    provider_closes_the_lease_of(&world, held.dseq);
+    hosting_with_funds_to_spare(&world);
+    let planned = plan(&world, json!({}), "alice").await.unwrap();
+    let measured = Step::CloseDeployment.expected_gas(Path::Direct, 1, 20);
+    world.node.script_simulated_gas(vec![measured + 1]);
+
+    let made = make(&world, json!({"plan_digest": digest_of(&planned)}), "alice")
+        .await
+        .unwrap();
+
+    assert_eq!(
+        made["failure"]["code"],
+        json!("replicas_gas_over_expected"),
+        "{made}"
+    );
+    let message = made["failure"]["message"].as_str().unwrap();
+    assert!(
+        message.contains("closing the paused deployment of a place"),
+        "{message}"
+    );
+    assert!(!message.contains("without a bid"), "{message}");
+}
+
+#[scenario]
+async fn a_dusted_escrow_of_a_place_that_closes_nothing_does_not_raise_the_checks_of_the_closes() {
+    let [deployments, lease_a, lease_b, declare, _] = bounds_of_two(Path::Direct, Path::Direct);
+    let world = ExampleWorld::without_buckets();
+    world
+        .node
+        .script_simulated_gas(vec![100_000, deployments, lease_a, lease_b, declare + 1]);
+    make(&world, json!({}), "alice").await.unwrap();
+    let held = world.market.deployments()[0].clone();
+    provider_closes_the_lease_of(&world, held.dseq);
+    hosting_with_funds_to_spare(&world);
+    // The backup's escrow holds 16 strangers' entries and is closed by no step of the repeat.
+    dust(&world, 1, 16);
+
+    let planned = plan(&world, json!({}), "alice").await.unwrap();
+
+    let of = |what: &str| -> Vec<&Value> {
+        planned["transactions"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|each| each["what"] == json!(what))
+            .collect()
+    };
+    let fee = |what: &str| -> u128 {
+        of(what)
+            .into_iter()
+            .map(|each| amount_of(&each["fee"]))
+            .max()
+            .unwrap_or(0)
+    };
+    // The block takes the heaviest transaction the plan shows, and the key pays what it shows.
+    let heaviest = planned["transactions"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(gas_of)
+        .max()
+        .unwrap();
+    world
+        .node
+        .set_block_max_gas(i64::try_from(heaviest).unwrap());
+    let total = fee("create_deployments")
+        + fee("close_deployment")
+        + fee("create_lease").max(fee("close_deployment"))
+        + fee("declare_replicas")
+        + fee("update_bucket");
+    let alice = substitute_public_key("alice").address();
+    let mut account = world.node.account(&alice).unwrap();
+    account.balances = vec![("uakt".to_owned(), total)];
+    world.node.set_account(&alice, account.clone());
+
+    let fits = plan(&world, json!({}), "alice").await;
+
+    assert!(
+        fits.is_ok(),
+        "the stranger's entries are no close of this call: {fits:?}"
+    );
+    account.balances = vec![("uakt".to_owned(), total - 1)];
+    world.node.set_account(&alice, account);
+    let refused = plan(&world, json!({}), "alice").await.unwrap_err();
+    assert_eq!(refused.code, "signer_funds_insufficient", "{refused:?}");
+    assert!(
+        refused.message.contains(&format!("{total} uakt")),
+        "{refused:?}"
+    );
+}
