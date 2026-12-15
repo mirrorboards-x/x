@@ -23,7 +23,8 @@ trap stop_server EXIT INT TERM
 
 echo "== the network's test server"
 cargo build --locked -p x-ports-conformance --bin x-ports-test-server
-"$ROOT/target/debug/x-ports-test-server" >"$SERVER_OUTPUT" &
+# Cargo puts the binary under CARGO_TARGET_DIR when it is set, as in a job on a check host.
+"${CARGO_TARGET_DIR:-$ROOT/target}/debug/x-ports-test-server" >"$SERVER_OUTPUT" &
 SERVER_PID=$!
 
 # The server writes its address as its first line once it listens.
