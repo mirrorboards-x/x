@@ -529,9 +529,12 @@ pub(crate) struct ReplicaEstimates {
     pub create: Estimate,
     pub create_deployments: Estimate,
     pub lease: Estimate,
-    /// The dearest close of a replica, which the checks of the block's gas and of the fees take
-    /// for every close; each place's own is in `closes_of_paused` and `closes_without_bid`.
-    pub close: Estimate,
+    /// The dearest of the closes of the paused deployments this call sends, which the check of
+    /// the block's gas takes; each place's own is in `closes_of_paused`.
+    pub dearest_close_of_paused: Estimate,
+    /// The dearest of the closes this call may send in place of a lease, which the checks of the
+    /// block's gas and of the fees take; each place's own is in `closes_without_bid`.
+    pub dearest_close_without_bid: Estimate,
     /// The close of the paused deployment of each place, bound by the entries of its escrow.
     pub closes_of_paused: Vec<Estimate>,
     /// The close of the deployment of each place that gets no bid, bound by the entries of its
@@ -1073,8 +1076,9 @@ pub(crate) async fn planned(
         .collect();
     let payments = Payments::of(to_do.create.then_some(&deposit), &costs)?;
     // What the close of a paused deployment gives back to the hosting account: the entries of
-    // its own in `uact`, as `rb`'s plan counts them, for each other entry goes back to its
-    // depositor. The closes come right after the top-ups and before the new deployments, so what
+    // its own in `uact`, for each other entry goes back to its depositor. `rb`'s plan truncates
+    // each entry to whole units and fails on an overflow, this sums the atoms, truncates the sum
+    // and saturates: the two are equal under aed68a15, which takes entries of whole units only. The closes come right after the top-ups and before the new deployments, so what
     // the new deployments and the reserves take is counted less it. An escrow stored as overdrawn
     // or closed returns nothing.
     let refunds = held
@@ -1371,8 +1375,8 @@ pub(crate) async fn planned(
     };
     // A close is bound by the entries of the escrow it returns: those the chain holds for a
     // deployment that exists, and the owner's one for a deployment this call makes.
-    let close_over = |entries: Entries| {
-        chain.estimate_of_gas_wanted(Step::CloseDeployment.expected_gas_over(
+    let close_over = |step: Step, entries: Entries| {
+        chain.estimate_of_gas_wanted(step.expected_gas_over(
             hosted,
             replicas,
             order_max_bids,
@@ -1388,31 +1392,43 @@ pub(crate) async fn planned(
     let closes_of_paused = held
         .places
         .iter()
-        .map(|place| close_over(entries_of(place)))
+        .map(|place| close_over(Step::ClosePausedDeployment, entries_of(place)))
         .collect::<Result<Vec<_>, _>>()?;
     let closes_without_bid = held
         .places
         .iter()
         .enumerate()
         .map(|(index, place)| {
-            close_over(if to_do.deploy.contains(&index) {
-                Entries::plain(1)
-            } else {
-                entries_of(place)
-            })
+            close_over(
+                Step::CloseDeployment,
+                if to_do.deploy.contains(&index) {
+                    Entries::plain(1)
+                } else {
+                    entries_of(place)
+                },
+            )
         })
         .collect::<Result<Vec<_>, _>>()?;
-    let dearest = closes_of_paused
-        .iter()
-        .chain(&closes_without_bid)
-        .max_by_key(|estimate| estimate.gas_wanted())
-        .cloned()
-        .map_or_else(|| assumed(Step::CloseDeployment, hosted), Ok)?;
+    // Only the closes this call can send count: the escrow of a place that closes nothing, which a
+    // stranger may have dusted, raises no check. Without any, the check of the step is not made.
+    let dearest_of = |places: &[usize], estimates: &[Estimate], step: Step| {
+        places
+            .iter()
+            .map(|place| &estimates[*place])
+            .max_by_key(|estimate| estimate.gas_wanted())
+            .cloned()
+            .map_or_else(|| assumed(step, hosted), Ok)
+    };
+    let dearest_close_of_paused =
+        dearest_of(&to_do.close, &closes_of_paused, Step::ClosePausedDeployment)?;
+    let dearest_close_without_bid =
+        dearest_of(&to_do.bid, &closes_without_bid, Step::CloseDeployment)?;
     let replica_estimates = ReplicaEstimates {
         create: create_estimate,
         create_deployments: assumed(Step::CreateDeployments, hosted)?,
         lease: assumed(Step::CreateLease, hosted)?,
-        close: dearest,
+        dearest_close_of_paused,
+        dearest_close_without_bid,
         closes_of_paused,
         closes_without_bid,
         declare: assumed(Step::DeclareReplicas, hosted)?,
@@ -1440,7 +1456,7 @@ pub(crate) async fn planned(
             (
                 !to_do.close.is_empty(),
                 "the close of a paused deployment",
-                &replica_estimates.close,
+                &replica_estimates.dearest_close_of_paused,
             ),
             (
                 !to_do.bid.is_empty(),
@@ -1450,7 +1466,7 @@ pub(crate) async fn planned(
             (
                 !to_do.bid.is_empty(),
                 "the conditional close of a deployment",
-                &replica_estimates.close,
+                &replica_estimates.dearest_close_without_bid,
             ),
             (
                 !to_do.declare.is_empty(),
@@ -1500,8 +1516,14 @@ pub(crate) async fn planned(
     .map(fee_of)
     .sum::<u128>()
         + deposit_estimates.iter().map(fee_of).sum::<u128>()
-        + u128::try_from(to_do.bid.len()).unwrap_or(u128::MAX)
-            * fee_of(&replica_estimates.lease).max(fee_of(&replica_estimates.close))
+        + to_do
+            .bid
+            .iter()
+            .map(|place| {
+                fee_of(&replica_estimates.lease)
+                    .max(fee_of(&replica_estimates.closes_without_bid[*place]))
+            })
+            .sum::<u128>()
         + to_do
             .close
             .iter()
@@ -1872,7 +1894,7 @@ pub(crate) async fn planned(
              any lease; \
              {signer_text}, each {} ({G2_NOTE}; the key's fee check counts the dearer of \
              a replica's close and lease)",
-            fee_of(&replica_estimates.close),
+            fee_of(&replica_estimates.dearest_close_without_bid),
         ));
     }
     if !to_do.bid.is_empty() {

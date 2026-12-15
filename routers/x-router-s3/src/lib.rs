@@ -39,24 +39,25 @@
 //!   (XS-39, XS-15). Its plan shows, from the chain's rules (`DeleteBucket`, `leave`,
 //!   `destroyBucket`), what is closed and which deposits return; which reserves return at once (a
 //!   bucket without a leader) and which go to the providers after the grace period and do not come
-//!   back (XS-59, XS-7); and when the bucket's deposit and its name return (XS-5). The command sends
-//!   `MsgDeleteBucket`, which the active key of the bucket's identity signs, itself or through its
-//!   grant ([`manager`]), and then the closes, at most 16 deployments in a `MsgHostingExec` ([`closing`]). The first
-//!   batch of closes is simulated before the delete, so a refusal of it comes before it. Once the delete
-//!   is in a block, or may be (a read of the bucket says), whatever stops the close is an answer that lists
-//!   the deployments still open and those that may be. The plan holds no time of a block: the grace period
-//!   of an active replica is a duration from the block of the delete.
+//!   back (XS-59, XS-7); and when the bucket's deposit and its name return (XS-5). The command
+//!   sends `MsgDeleteBucket`, which the active key of the bucket's identity signs, itself or
+//!   through its grant ([`manager`]), and then the closes, at most 16 deployments in a
+//!   `MsgHostingExec` ([`closing`]). The first batch of closes is simulated before the delete, so
+//!   a refusal of it comes before it. Once the delete is in a block, or may be (a read of the
+//!   bucket says), whatever stops the close is an answer that lists the deployments still open
+//!   and those that may be. The plan holds no time of a block: the grace period of an active
+//!   replica is a duration from the block of the delete.
 //! - `s3 bucket update xs3://<target> --<setting> …` replaces the settings the request gives, with
 //!   the chain's value for the others and for the primary (`MsgUpdateBucket` replaces the whole set
 //!   and has no compare-and-set), after the keeper's own checks ([`settings`]) and the rule of `x`
-//!   that the expiry of `runs/` is 8 days at least (`expiry_too_short`); settings equal to the bucket's own
-//!   are `nothing_to_update`. The same signer as for `rb`.
+//!   that the expiry of `runs/` is 8 days at least (`expiry_too_short`); settings equal to the
+//!   bucket's own are `nothing_to_update`. The same signer as for `rb`.
 //!
 //! The gas of `rb` and `bucket update` is the step's bound, the chain's measurement times 1.5
-//! ([`gas::ManagerStep`]); `rb`
-//! closes the deployments in batches of at most 16 per `MsgHostingExec`. A plan shows the gas and the fee
-//! of each transaction as the most it takes; the command simulates the transaction right before it signs
-//! and signs the gas of that simulation times the network's adjustment, not more than the bound
+//! ([`gas::ManagerStep`]); `rb` closes the deployments in batches of at most 16 per
+//! `MsgHostingExec`. A plan shows the gas and the fee of each transaction as the most it takes;
+//! the command simulates the transaction right before it signs and signs the gas of that
+//! simulation times the network's adjustment, not more than the bound
 //! ([`steps::estimate_to_sign`], which `mb` uses too).
 //!
 //! A bucket is named in one form, `xs3://<target>`, where `<target>` is an address
@@ -98,7 +99,8 @@ korea_core::neutral_router! {
     ports: ports::S3PortsRead,
     command_ports: ports::S3Ports,
     namespace: "s3",
-    description: "List the buckets of XS3, show their state, replicas and keys, make one, update its settings and delete it.",
+    description: "List the buckets of XS3, show their state, replicas and keys, make one, \
+                  update its settings and delete it.",
     groups: {
         "bucket": "One bucket of XS3: its state, its replicas and the keys the chain holds of it.",
     },

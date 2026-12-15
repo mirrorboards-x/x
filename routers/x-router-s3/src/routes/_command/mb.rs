@@ -1343,15 +1343,12 @@ impl Sending<'_> {
     /// `expected`, which follows the entries of its escrow.
     async fn send_close(
         &self,
+        step: Step,
         expected: u64,
         inner: &[TxMessage],
     ) -> Result<Submitted, StepFailure> {
-        self.send_bounded(
-            Step::CloseDeployment,
-            expected,
-            self.plan.hosting.exec(inner),
-        )
-        .await
+        self.send_bounded(step, expected, self.plan.hosting.exec(inner))
+            .await
     }
 
     /// One transaction of one message, simulated first: gas above what the plan assumed for the
@@ -1523,7 +1520,10 @@ impl Sending<'_> {
                 }),
             });
             let bound = self.estimates.close_of_paused_bound(*place);
-            match self.send_close(bound, &[close]).await {
+            match self
+                .send_close(Step::ClosePausedDeployment, bound, &[close])
+                .await
+            {
                 Ok(submitted) => {
                     progress.states.insert(dseq, DeploymentState::Closed);
                     progress.transactions.push(submitted.transaction()?);
@@ -1719,7 +1719,10 @@ impl Sending<'_> {
                 }),
             });
             let bound = self.estimates.close_without_bid_bound(place);
-            match self.send_close(bound, &[close]).await {
+            match self
+                .send_close(Step::CloseDeployment, bound, &[close])
+                .await
+            {
                 Ok(submitted) => {
                     // Listed before the transaction's numbers are shown, which can fail: a close
                     // that shows `closed` is always in `missing_bids`.

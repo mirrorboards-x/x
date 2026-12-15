@@ -10,8 +10,9 @@
 //! grace is the delete's block plus the grace period, and a close in a later block moves it
 //! not at all. `MsgCloseLease` leaves the group open, so the market
 //! opens a new order that providers may bid on again (OSeq + 1) and the deployment's deposit
-//! stays in escrow, while `MsgCloseDeployment` closes the groups and leases and returns the
-//! escrow to the hosting account. ID-74 lets `MsgHostingExec` carry the close of a deployment.
+//! stays in escrow, while `MsgCloseDeployment` closes the groups and leases and returns what
+//! the escrow holds to each of its depositors, the hosting account's own entries to the hosting
+//! account. ID-74 lets `MsgHostingExec` carry the close of a deployment.
 //! Changing the choice means changing this module and nothing else.
 
 use aura_chain_sdk::aura::deployment::v1::DeploymentId;

@@ -4,8 +4,10 @@
 //! `reference_vectors` does: a router has the tests `contract` and `scenarios` only (R-4).
 //! Natively and as WASM: `bin/test-scenarios.sh hosts/x-host-browser bucket_prefixes`.
 //!
-//! - every case is run through the check of the router `s3` before signing, in the field the case
-//!   names, and is accepted or refused as `settings_invalid` with the field named in the message;
+//! - every case whose prefixes are text is run through the check of the router `s3` before
+//!   signing, in the field the case names, and is accepted or refused as `settings_invalid` with
+//!   the field named in the message; a case with a prefix whose bytes are no UTF-8 cannot reach
+//!   the check and is only checked against the file's verdict, `invalid`;
 //! - a repeated prefix is refused in every field, byte for byte, with no normalisation, and an
 //!   overlap of two different prefixes is no refusal (lead, 2026-12-15).
 

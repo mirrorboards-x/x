@@ -1357,6 +1357,8 @@ impl SubstituteNode {
                     chain_id: state.chain_id.clone(),
                     account_number: account.account_number,
                 };
+                // `key` is a `PublicKey`, always a point of secp256k1 (CR-4): the key parses, and
+                // only the signature can fail here.
                 let verified = EcdsaSignature::from_slice(&signature)
                     .ok()
                     .zip(VerifyingKey::from_sec1_bytes(key.as_bytes()).ok())

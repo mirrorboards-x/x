@@ -413,7 +413,11 @@ pub async fn handler(
                         close_transactions.push(transaction);
                         None
                     }
-                    Err(unreadable) => Some(MadeFailure::of_failure(unreadable)),
+                    Err(unreadable) => Some(MadeFailure::of_landed_unreadable(
+                        "the close of the deployments",
+                        &submitted.hash,
+                        unreadable,
+                    )),
                 }
             }
             // A block took it with code 0: the closes ran, and only its answer is unreadable.
@@ -460,23 +464,38 @@ pub async fn handler(
     let mut after = closed.split_off(closed_count.min(closed.len()));
     let still_open = after.split_off(unknown_count.min(after.len()));
     let may_still_be_open = after;
+    // `state` is null when the bucket cannot be read, and the failure says why: the read's own
+    // words follow the failure that came first, which keeps its code.
+    let mut unread = |read: Failure| {
+        let read = MadeFailure::of_failure(read);
+        failure = Some(match failure.take() {
+            Some(first) => MadeFailure {
+                message: format!(
+                    "{}; the read of the bucket for its state failed too: {}",
+                    first.message, read.message
+                ),
+                ..first
+            },
+            None => read,
+        });
+    };
     let state = match bucket(&reading, plan_bucket_id).await {
         Ok(Some(record)) => match BucketState::of(&record.bucket) {
             Ok(state) => Some(state),
             Err(read) => {
-                failure.get_or_insert(MadeFailure::of_failure(read));
+                unread(read);
                 None
             }
         },
         Ok(None) => {
-            failure.get_or_insert(MadeFailure::of_failure(
+            unread(
                 x_ports::chain::failures::NODE_ANSWER_UNREADABLE
                     .failure("the chain has no bucket of the identifier it deleted"),
-            ));
+            );
             None
         }
         Err(error) => {
-            failure.get_or_insert(MadeFailure::of_failure(Failure::from(error)));
+            unread(Failure::from(error));
             None
         }
     };

@@ -29,7 +29,8 @@ pub const RUNS_LEAST_DAYS: u32 = 8;
 pub enum Invalid {
     /// The rule of `x` for every prefix under `runs/` (XS-79, XJ-48).
     ExpiryTooShort { prefix: String, days: u32 },
-    /// The keeper's `ErrInvalidBucket`, in its own words.
+    /// The settings the chain's `ErrInvalidBucket` refuses, in the words of `x`: the field, the
+    /// rule broken and the prefix or the bound it names.
     Settings(String),
 }
 

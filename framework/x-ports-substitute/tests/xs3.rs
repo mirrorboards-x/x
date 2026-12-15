@@ -2064,16 +2064,19 @@ async fn the_prefixes_of_a_bucket_are_accepted_or_refused_as_the_vectors_say() {
         // A prefix given as hex whose bytes are no UTF-8 cannot be a `String` of the message:
         // the vectors must call the case invalid (FORMAT.md section 30).
         let prefixes: Option<Vec<String>> = match case.get("prefixes_hex") {
-            Some(hex_list) => hex_list
-                .as_array()
-                .expect("prefixes_hex is a list")
-                .iter()
-                .map(|prefix| {
-                    let bytes = hex::decode(prefix.as_str().expect("a prefix is hex text"))
-                        .unwrap_or_else(|_| panic!("lower-case hex in {case}"));
-                    String::from_utf8(bytes).ok()
-                })
-                .collect(),
+            Some(hex_list) => {
+                assert!(case.get("prefixes").is_none(), "one of the two: {case}");
+                hex_list
+                    .as_array()
+                    .expect("prefixes_hex is a list")
+                    .iter()
+                    .map(|prefix| {
+                        let bytes = hex::decode(prefix.as_str().expect("a prefix is hex text"))
+                            .unwrap_or_else(|_| panic!("lower-case hex in {case}"));
+                        String::from_utf8(bytes).ok()
+                    })
+                    .collect()
+            }
             None => Some(
                 case["prefixes"]
                     .as_array()

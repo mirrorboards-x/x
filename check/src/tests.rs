@@ -3946,7 +3946,7 @@ pub const TESTS: &[ListedTest] = &[
             },
             Place::Scenario {
                 file: "routers/x-router-s3/tests/scenarios.rs",
-                name: "a_key_that_may_not_swap_plans_a_repeat_whose_swap_that_waits_covers_what_it_pays",
+                name: "a_key_that_may_not_swap_plans_a_new_bucket_whose_swap_that_waits_covers_what_it_pays",
             },
             Place::Scenario {
                 file: "routers/x-router-s3/tests/scenarios.rs",
@@ -3974,7 +3974,7 @@ pub const TESTS: &[ListedTest] = &[
             },
             Place::Scenario {
                 file: "routers/x-router-s3/tests/scenarios.rs",
-                name: "a_delegated_key_whose_scope_lacks_the_deposit_is_refused_by_fund_and_by_the_top_up_as_by_rb",
+                name: "a_delegated_key_whose_scope_lacks_the_deposit_is_refused_by_fund_and_the_top_up_as_by_rb",
             },
             Place::Scenario {
                 file: "routers/x-router-s3/tests/scenarios.rs",

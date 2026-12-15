@@ -60,6 +60,9 @@ pub enum Step {
     /// One `MsgHostingExec` for the close of the deployment of one replica that got no bid: it
     /// closes every open bid of the order and refunds its deposit.
     CloseDeployment,
+    /// One `MsgHostingExec` for the close of the paused deployment of a place, which the
+    /// provider's close of its lease left: the gas of [`Self::CloseDeployment`].
+    ClosePausedDeployment,
     /// One `MsgHostingExec` for the declaration of every replica that has a lease and no replica
     /// yet: its gas follows their number.
     DeclareReplicas,
@@ -346,6 +349,7 @@ impl Step {
             Self::CreateDeployments => "creating the deployments",
             Self::CreateLease => "creating a lease",
             Self::CloseDeployment => "closing the deployment of a replica without a bid",
+            Self::ClosePausedDeployment => "closing the paused deployment of a place",
             Self::DeclareReplicas => "declaring the replicas",
             Self::UpdateBucket => "setting the primary of the bucket",
         }
@@ -366,7 +370,9 @@ impl Step {
             Self::CreateBucket => (CREATE, (0, 0), 0),
             Self::CreateDeployments => (DEPLOYMENTS_BASE, PER_DEPLOYMENT, replicas),
             Self::CreateLease => (LEASE_BASE, PER_LOSING_BID, order_max_bids.saturating_sub(1)),
-            Self::CloseDeployment => (CLOSE_BASE, PER_OPEN_BID, order_max_bids),
+            Self::CloseDeployment | Self::ClosePausedDeployment => {
+                (CLOSE_BASE, PER_OPEN_BID, order_max_bids)
+            }
             Self::DeclareReplicas => (DECLARE_BASE, PER_DECLARATION, replicas),
             Self::UpdateBucket => (PRIMARY_BASE, PER_REPLICA_IN_PRIMARY, replicas),
         };
@@ -387,7 +393,9 @@ impl Step {
         use measured_teardown::{ENTRIES_MEASURED, PER_ENTRY_CLOSED};
 
         let beyond = match self {
-            Self::CloseDeployment => PER_ENTRY_CLOSED.beyond(entries, ENTRIES_MEASURED),
+            Self::CloseDeployment | Self::ClosePausedDeployment => {
+                PER_ENTRY_CLOSED.beyond(entries, ENTRIES_MEASURED)
+            }
             _ => 0,
         };
 

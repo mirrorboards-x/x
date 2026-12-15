@@ -45,6 +45,8 @@ fn verified_one(
         return Err(invalid("holds a signature with a high s"));
     }
 
+    // A `PublicKey` is always a point of secp256k1 (CR-4), so this does not refuse in practice;
+    // it stays a refusal rather than a panic.
     let verifying = VerifyingKey::from_sec1_bytes(requested.as_bytes())
         .map_err(|_| invalid("is for no secp256k1 key"))?;
     verifying.verify(bytes, &signature).map_err(|_| {

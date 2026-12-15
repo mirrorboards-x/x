@@ -63,6 +63,8 @@ fn check_signature(
     if signature.normalize_s() != signature {
         return Err(invalid("its signature has a high s"));
     }
+    // A `PublicKey` is always a point of secp256k1 (CR-4), so this does not refuse in practice;
+    // it stays a refusal rather than a panic.
     let key = VerifyingKey::from_sec1_bytes(public_key.as_bytes())
         .map_err(|_| invalid("the network's public key is no point of secp256k1"))?;
 
