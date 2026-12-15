@@ -3287,7 +3287,10 @@ name = "x-host-flutter"
 version = "0.1.0"
 dependencies = [
  "async-trait",
+ "aura-chain-sdk",
  "futures",
+ "pbjson-types",
+ "prost",
  "serde_json",
  "tokio",
  "x-core",
@@ -3296,8 +3299,10 @@ dependencies = [
  "x-flow",
  "x-host-browser",
  "x-ports",
+ "x-ports-conformance",
  "x-ports-substitute",
  "x-ports-system",
+ "x-ports-xvault",
  "x-router-account",
  "x-router-chain",
  "x-router-grant",
@@ -3305,6 +3310,8 @@ dependencies = [
  "x-router-key",
  "x-router-s3",
  "x-router-service",
+ "xvault-client",
+ "xvault-host-test",
 ]
 
 [[package]]

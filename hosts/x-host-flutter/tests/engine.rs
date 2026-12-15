@@ -22,6 +22,7 @@ use x_ports::port_set::SimplePorts;
 use x_ports::signer::{Approval, Approved, KeyInfo, Signer, SignerRead};
 use x_ports_substitute::ExampleWorld;
 use x_ports_substitute::network::ServerAnswer;
+use xvault_host_test::TestVault;
 
 /// The time a stopping engine gives its calls, as `x-host-flutter` sets it.
 const CLOSING_TIME: Duration = Duration::from_secs(5);
@@ -338,7 +339,8 @@ fn a_call_after_a_stop_is_engine_stopped_and_a_second_stop_returns() {
 
 #[test]
 fn the_engine_on_the_systems_ports_answers_what_reaches_no_network() {
-    let engine = FlutterEngine::start(&localnet_json()).unwrap();
+    let vault = TestVault::start().unwrap();
+    let engine = FlutterEngine::start(&localnet_json(), vault.harness().memory()).unwrap();
     let keys = json!({"call": {
         "id": 1,
         "operation": "key.query.list",
@@ -360,13 +362,19 @@ fn the_engine_on_the_systems_ports_answers_what_reaches_no_network() {
     let elsewhere = json_of(&block_on(engine.call(elsewhere.to_string(), nobody())));
     engine.stop();
 
-    assert_eq!(keys, json!({"id": 1, "result": {"keys": []}}));
+    assert_eq!(keys["id"], 1);
+    assert_eq!(
+        keys["result"]["keys"].as_array().map(Vec::len),
+        Some(2),
+        "{keys}"
+    );
     assert_eq!(elsewhere["error"]["code"], "network_unknown", "{elsewhere}");
 }
 
 #[test]
 fn wrong_networks_are_refused_at_the_start() {
-    let refused = FlutterEngine::start("[{\"name\": \"localnet\"}]")
+    let vault = TestVault::start().unwrap();
+    let refused = FlutterEngine::start("[{\"name\": \"localnet\"}]", vault.harness().memory())
         .err()
         .expect("the engine does not start");
 

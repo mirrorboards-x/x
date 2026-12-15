@@ -195,6 +195,24 @@ pub const PROGRAM_COMMANDS: &[&[&str]] = &[&["version"], &["completion"], &["net
 /// The feature of the terminal that brings the localnet keys (decision X-13).
 pub const LOCALNET_KEYS_FEATURE: &str = "localnet-keys";
 
+/// The Flutter host, which takes the vault's protocol client and no other crate of the vault
+/// (decision X-63).
+pub const FLUTTER_HOST: &str = "x-host-flutter";
+
+/// What names a crate of the vault: `xvault-client`, `xvault-core`, `xvault-host-test`.
+pub const VAULT_CRATE_PREFIX: &str = "xvault-";
+
+/// The vault's protocol client: the one crate of the vault the Flutter host takes, without the
+/// feature that brings the daemon's socket (decisions X-63 and X-26).
+pub const VAULT_CLIENT: &str = "xvault-client";
+
+/// The feature of the client that brings the daemon's socket.
+pub const VAULT_CLIENT_SOCKET_FEATURE: &str = "socket";
+
+/// The vault's test vault, which the Flutter host's tests take as a development dependency (R-14
+/// sees to it that no release contains it).
+pub const VAULT_TEST_CRATE: &str = "xvault-host-test";
+
 /// The crates of tests that a release never contains (decisions X-13, X-24 and X-26): x's own,
 /// and the vault's test vault, which only the tests of the vault's signer take.
 pub const TEST_CRATES: &[&str] = &[

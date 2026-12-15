@@ -24,12 +24,13 @@ use x_engine::protocol::CallMessage;
 use x_engine::{Engine, networks_of_json};
 use x_flow::CallFlow;
 use x_ports::port_set::SimplePorts;
-use x_ports::signer::NoSigner;
 use x_ports_system::{
     SystemClock, SystemConnection, SystemConnectionOptions, SystemFiles, SystemNetwork,
     SystemNetworkOptions, SystemRandomness,
 };
+use xvault_client::memory::MemoryConnector;
 
+use crate::vault::vault_signer;
 use crate::with_the_apps_routers;
 
 /// What the engine runs on: the simple ports and the networks of the app.
@@ -73,8 +74,15 @@ enum ToEngine {
 
 impl FlutterEngine {
     /// The engine on the system's ports with the networks of `networks`, a JSON array of network
-    /// descriptions the app gives; refused when one is wrong or the network port cannot start.
-    pub fn start(networks: &str) -> Result<Self, String> {
+    /// descriptions the app gives, and the vault behind `connector`, a clone of the connector of
+    /// the app's vault: the engine signs through it, over the memory link (decision X-63). Refused
+    /// when a network is wrong or the network port cannot start.
+    ///
+    /// The vault starts first and the engine stops first. A call made after the vault stopped
+    /// ends with `daemon_not_running`; a call still waiting when the vault stops ends with
+    /// `answer_unreadable`, as the link closed without a reply. The engine writes only to paths
+    /// a call names.
+    pub fn start(networks: &str, connector: MemoryConnector) -> Result<Self, String> {
         let networks = networks_of_json(networks).map_err(|failure| failure.to_string())?;
 
         Self::start_on(Box::new(move || {
@@ -91,7 +99,7 @@ impl FlutterEngine {
                     files: Rc::new(SystemFiles::new()),
                     connection: Rc::new(connection),
                     randomness: Arc::new(SystemRandomness::new()),
-                    signer: Rc::new(NoSigner),
+                    signer: Rc::new(vault_signer(connector)),
                 },
                 networks,
             })

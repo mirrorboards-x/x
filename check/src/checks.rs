@@ -6,6 +6,7 @@ pub mod chain_types;
 pub mod clippy_lists;
 pub mod conformance;
 pub mod examples;
+pub mod flutter_vault;
 pub mod layers;
 pub mod layout;
 pub mod port_interfaces;

@@ -12,9 +12,9 @@
 //! finding is itself a finding of R-15.
 
 use crate::checks::{
-    call_flow, chain_types, clippy_lists, conformance, examples, layers, layout, port_interfaces,
-    release, release_pins, request_fields, router_dependencies, router_list, router_state,
-    stream_files, system_randomness, terminal_commands,
+    call_flow, chain_types, clippy_lists, conformance, examples, flutter_vault, layers, layout,
+    port_interfaces, release, release_pins, request_fields, router_dependencies, router_list,
+    router_state, stream_files, system_randomness, terminal_commands,
 };
 use crate::context::Context;
 use crate::report::{Finding, ToolError};
@@ -319,6 +319,18 @@ pub const RULES: &[Rule] = &[
               stream with a plan, its reading ports for one without (X-33, X-7)",
         check: Check::Tool(stream_files::check),
     },
+    Rule {
+        number: 24,
+        sentence: "`x-host-flutter` nie zależy od kratek skarbca poza klientem protokołu \
+                   `xvault-client`, a klient nie ma cechy `socket`; kratka skarbca testowego \
+                   `xvault-host-test` jest tylko zależnością rozwojową.",
+        decisions: &["X-63", "X-26"],
+        fix: "take the vault's protocol client alone, without its `socket` feature, and the test \
+              vault as a dev-dependency only: the Flutter host talks to the vault over the memory \
+              link of the app's process, and the app's one native library takes the vault's \
+              host (X-63)",
+        check: Check::Tool(flutter_vault::check),
+    },
 ];
 
 /// An exception: one finding the specification allows.
@@ -341,8 +353,8 @@ pub const EXCEPTIONS: &[Exception] = &[
         about: "`NoSigner`",
         decision: "X-18",
         reason: "NoSigner is the framework's signer of a host that holds no key (the terminal's \
-                 command line, built before any key is asked for; the browser and Flutter until \
-                 the vault reaches them): it holds no key and reaches no surroundings, so the \
+                 command line, built before any key is asked for; the browser until the vault \
+                 reaches it): it holds no key and reaches no surroundings, so the \
                  signer's suite, whose promises are about a key the signer holds, has nothing to \
                  run on",
     },

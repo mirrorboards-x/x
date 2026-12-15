@@ -87,13 +87,14 @@ ports/
                         worker or Node; its files and connection ports are the refusals of
                         x-ports
   x-ports-localnet-keys/  the localnet keys, for tests only (cargo feature localnet-keys)
-  x-ports-xvault/       the vault xvault over its daemon's socket, and the terminal's two
-                        sources of keys: the vault and the localnet keys
+  x-ports-xvault/       the vault xvault over its daemon's socket or the memory link, and the
+                        terminal's two sources of keys: the vault and the localnet keys
   x-ports-delegated-key/  one delegated key from the vault's export file, for CI
 hosts/
   x-host-terminal/      the program x
   x-host-browser/       the engine as a WASM module (wasm-bindgen): `new Engine(networks)`
-  x-host-flutter/       the engine in an app's process, on the system's ports
+  x-host-flutter/       the engine in an app's process, on the system's ports, signing through
+                        the vault of the same process over the memory link
 contracts/              the contract snapshot of every router
 check/                  x-check, the rule checker: the rules R-n, the tests T-n, x-spec's tables
 release/mirror.toml     the pinned sources of a release: x's closure in the mirror, at commits
@@ -182,8 +183,8 @@ take (R-22).
 ## The browser and Flutter
 
 Both hosts are thin wrappers of one engine, `x-engine` (x-spec, decision X-23): the call flow on
-the host's ports, on one thread, with the routers of the terminal and a signer that holds no key
-yet. The page or the app gives the network descriptions at the start, as a JSON array of
+the host's ports, on one thread, with the routers of the terminal. The Flutter host signs through
+the vault of the app's process over the memory link; the browser's signer holds no key yet. The page or the app gives the network descriptions at the start, as a JSON array of
 objects with `name`, `chain_id`, `rpc`, `fee_denom`, `gas_price`, `gas_adjustment`, `kind` and,
 optionally, `keys` (`url`, `sealing_key`, `public_key`; leave the field out rather than `null`);
 no network is built in. Every call is one message, and gets one reply:
@@ -205,7 +206,10 @@ engine cannot read gets an error `message_invalid`, with `id` `null` when its id
   of the reply's text; `onItem` is a function that gets the text of each `item` message of a
   stream before the promise resolves, or `undefined`) and `engine.cancel(message)`, on `fetch` and
   the browser's clock.
-- Flutter: `FlutterEngine::start(networks)`, `engine.call(message, items).await` (`items` is the
+- Flutter: `FlutterEngine::start(networks, connector)` (`connector` is a clone of the connector of
+  the app's vault, `xvault_client::memory::MemoryConnector`: the engine signs through the vault
+  over the memory link, in the app's process; the vault starts first and the engine stops first),
+  `engine.call(message, items).await` (`items` is the
   sending end of a `futures` channel that gets the text of each `item` message of a stream),
   `engine.cancel(message).await` and `engine.stop()`, on the system's ports, the engine on a
   thread of its own. `call` and `cancel` send their message at once, so a cancel right after a

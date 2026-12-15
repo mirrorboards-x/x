@@ -3974,6 +3974,64 @@ pub const TESTS: &[ListedTest] = &[
             },
         ],
     },
+    ListedTest {
+        number: 31,
+        sentence: "Host Fluttera (X-63) podpisuje przez skarbiec w procesie aplikacji, łączem \
+                   w pamięci: port podpisu przechodzi zestaw zgodności podpisu na skarbcu \
+                   testowym, transakcja podpisana przez skarbiec ląduje, odmowa skarbca wraca \
+                   jako odmowa wywołania, a zatrzymanie skarbca kończy czekające wywołanie bez \
+                   zawieszenia (`answer_unreadable`), a późniejsze `daemon_not_running`. \
+                   Sprawdzarka (R-24) odrzuca zależność hosta od kratek skarbca poza klientem \
+                   protokołu bez cechy `socket`, także przez kratki `x`, które host bierze.",
+        level: 2,
+        decisions: &["X-63"],
+        places: &[
+            Place::Test {
+                file: "hosts/x-host-flutter/tests/conformance.rs",
+                name: "the_flutter_host_s_signing_port_conforms_over_the_memory_link",
+            },
+            Place::Test {
+                file: "hosts/x-host-flutter/tests/conformance.rs",
+                name: "the_flutter_host_s_port_is_the_vault_s_signer",
+            },
+            Place::Test {
+                file: "hosts/x-host-flutter/tests/vault.rs",
+                name: "the_engine_the_app_starts_lists_the_vault_s_keys_over_the_memory_link",
+            },
+            Place::Test {
+                file: "hosts/x-host-flutter/tests/vault.rs",
+                name: "a_command_is_signed_by_the_vault_over_the_memory_link",
+            },
+            Place::Test {
+                file: "hosts/x-host-flutter/tests/vault.rs",
+                name: "a_refusal_in_the_vault_s_window_ends_the_call_with_the_vault_s_code",
+            },
+            Place::Test {
+                file: "hosts/x-host-flutter/tests/vault.rs",
+                name: "a_vault_that_stopped_is_daemon_not_running_in_the_reply",
+            },
+            Place::Test {
+                file: "hosts/x-host-flutter/tests/vault.rs",
+                name: "a_call_waiting_for_the_vault_when_it_stops_ends_with_answer_unreadable",
+            },
+            Place::Test {
+                file: "check/tests/rules.rs",
+                name: "r24_refuses_the_flutter_host_taking_the_vault_beyond_its_client",
+            },
+            Place::Test {
+                file: "check/tests/rules.rs",
+                name: "r24_refuses_the_socket_a_feature_of_the_flutter_host_turns_on",
+            },
+            Place::Test {
+                file: "check/tests/rules.rs",
+                name: "r24_refuses_the_vault_the_flutter_host_reaches_through_a_member_of_x",
+            },
+            Place::Test {
+                file: "check/tests/rules.rs",
+                name: "r24_finds_the_flutter_host_missing",
+            },
+        ],
+    },
 ];
 
 pub fn listed_test(number: u16) -> Option<&'static ListedTest> {

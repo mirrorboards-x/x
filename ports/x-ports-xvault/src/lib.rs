@@ -1,7 +1,8 @@
 //! The signer port of the vault xvault (decision X-26, xvault-spec XV-26): [`XvaultSigner`]
-//! lists the vault's keys and asks the vault to approve, through the daemon `xvault serve` and
-//! its client [`xvault_client`], over a unix socket. The host gives the client: where the socket
-//! is, the environment says, and only a host reads it (decision X-8).
+//! lists the vault's keys and asks the vault to approve, through its client [`xvault_client`],
+//! over the link the host gives: the daemon `xvault serve` over a unix socket (the terminal; where
+//! the socket is, the environment says, and only a host reads it, decision X-8), or the vault in
+//! the app's process over the memory link (Flutter, decision X-63).
 //!
 //! - A key's listing is its label, its public key, the one chain it signs for
 //!   ([`SignsFor::Chain`], XV-20) and, for a delegated key, its scope: its identity and the
@@ -49,13 +50,14 @@ use xvault_client::{Client, Role};
 use crate::answer::verified;
 use crate::codes::{failure_of, open_failure_of};
 
-/// The signer of the vault whose daemon answers the client's socket.
+/// The signer of the vault the client reaches: the daemon over its socket, or the vault of the
+/// same process over the memory link.
 pub struct XvaultSigner {
     client: Client,
 }
 
 impl XvaultSigner {
-    /// The signer of the daemon `client` reaches.
+    /// The signer of the vault `client` reaches.
     pub fn new(client: Client) -> Self {
         Self { client }
     }

@@ -1,7 +1,10 @@
 # The Flutter host of x (x-spec, "Silnik przeglądarki i Fluttera", decision X-23): x-engine in
 # the app's process, on a thread of its own with a single-threaded runtime, on the system's
-# ports, with the routers of the terminal. Its API is an async Rust function a bridge of
-# flutter_rust_bridge can wrap later; there is no bridge, no Dart and no mobile build yet.
+# ports and the vault of the same process, with the routers of the terminal. It signs through
+# the vault over the memory link, the vault's protocol in memory (decisions X-63, XV-73). A
+# library of Rust without a native library of its own: the app's one library takes it by path.
+# Its API is an async Rust function a bridge of flutter_rust_bridge can wrap later; there is no
+# bridge, no Dart and no mobile build yet.
 [package]
 name = "x-host-flutter"
 version.workspace = true
@@ -23,6 +26,8 @@ x-engine = { path = "../../framework/x-engine" }
 x-flow = { path = "../../framework/x-flow" }
 x-ports = { path = "../../framework/x-ports" }
 x-ports-system = { path = "../../ports/x-ports-system" }
+# The signing port and the vault's bucket keys, one signer (decision X-26).
+x-ports-xvault = { path = "../../ports/x-ports-xvault" }
 # The routers this host mounts, one line each, the terminal's.
 x-router-account = { path = "../../routers/x-router-account" }
 x-router-chain = { path = "../../routers/x-router-chain" }
@@ -31,6 +36,9 @@ x-router-identity = { path = "../../routers/x-router-identity" }
 x-router-key = { path = "../../routers/x-router-key" }
 x-router-s3 = { path = "../../routers/x-router-s3" }
 x-router-service = { path = "../../routers/x-router-service" }
+# The vault's protocol client and nothing else of the vault (R-24), without the daemon's socket:
+# the memory link of the app's process.
+xvault-client = { path = "../../../../mirrorboards-xvault/xvault/clients/xvault-client" }
 
 [dev-dependencies]
 x-fixture-router = { path = "../../framework/x-fixture-router" }
@@ -41,3 +49,11 @@ serde_json = "1"
 # tests/shapes.rs (T-10): the browser's engine beside this one, on the same calls.
 x-host-browser = { path = "../x-host-browser" }
 x-ports-substitute = { path = "../../framework/x-ports-substitute" }
+# tests/conformance.rs and tests/vault.rs: the suite of the signer port and the engine on the test
+# vault of the test's own process, the one crate of the vault besides the client (R-24). The
+# messages of the opening's rotation are in tests/common/vault.rs.
+aura-chain-sdk = { path = "../../../../mirrorboards-aura/aura-chain-sdk/rs" }
+pbjson-types = "0.7"
+prost = "0.13"
+x-ports-conformance = { path = "../../framework/x-ports-conformance" }
+xvault-host-test = { path = "../../../../mirrorboards-xvault/xvault/hosts/xvault-host-test" }

@@ -25,12 +25,12 @@ fn nobody() -> UnboundedSender<String> {
     unbounded().0
 }
 
-/// `key.query.list` on the localnet, which reaches no node.
+/// `key.query.list`, which reaches no network.
 fn key_list_call(id: i64) -> String {
     json!({"call": {
         "id": id,
         "operation": "key.query.list",
-        "network": "localnet",
+        "network": null,
         "key": null,
         "consent": "none",
         "request": {}
@@ -38,29 +38,35 @@ fn key_list_call(id: i64) -> String {
     .to_string()
 }
 
-/// `identity.command.create` of `name` on the localnet, acted by the key `key`, consent given.
-fn identity_create_call(id: i64, key: &str, name: &str) -> String {
+/// `identity.command.create` of the vault's own identity, acted by the vault's control key, the
+/// vault's active key as the identity's active key: the vault signs what makes its own keys the
+/// keys of an identity (XV-14), and nothing else. Consent given.
+fn identity_create_call(id: i64, vault: &TestVault) -> String {
     json!({"call": {
         "id": id,
         "operation": "identity.command.create",
         "network": "localnet",
-        "key": key,
+        "key": vault.control_key().label,
         "consent": "given",
-        "request": {"name": name}
+        "request": {
+            "name": xvault_host_test::TEST_IDENTITY,
+            "active_key": vault.active_key().label,
+            "active_key_funds": "1000000"
+        }
     }})
     .to_string()
 }
 
-/// The app's engine on the world of the examples, whose chain knows the vault's active key as an
+/// The app's engine on the world of the examples, whose chain knows the vault's control key as an
 /// account with funds, and whose signer is the vault behind `vault`'s memory link.
 fn engine_on_the_vault(vault: &TestVault) -> FlutterEngine {
     let connector = vault.harness().memory();
-    let active = vault_key(vault.active_key()).address();
+    let control = vault_key(vault.control_key()).address();
 
     FlutterEngine::start_on(Box::new(move || {
         let world = ExampleWorld::new();
         world.node.set_account(
-            &active,
+            &control,
             NodeAccount::base(20, 0, vec![("uakt".to_owned(), 1_000_000_000)]),
         );
         let mut simple = world.simple_ports();
@@ -108,14 +114,17 @@ fn a_command_is_signed_by_the_vault_over_the_memory_link() {
     let engine = engine_on_the_vault(&vault);
     vault.window().take_shown();
 
-    let reply = json_of(&block_on(engine.call(
-        identity_create_call(2, &vault.active_key().label, "vault-team"),
-        nobody(),
-    )));
+    let reply = json_of(&block_on(
+        engine.call(identity_create_call(2, &vault), nobody()),
+    ));
     engine.stop();
 
     assert_eq!(reply["id"], 2);
-    assert_eq!(reply["result"]["name"], "vault-team", "{reply}");
+    assert_eq!(
+        reply["result"]["name"],
+        xvault_host_test::TEST_IDENTITY,
+        "{reply}"
+    );
     assert!(
         reply["result"]["transaction"]["hash"].is_string(),
         "{reply}"
@@ -142,10 +151,9 @@ fn a_refusal_in_the_vault_s_window_ends_the_call_with_the_vault_s_code() {
     let engine = engine_on_the_vault(&vault);
     vault.window().answer(Answer::Refuse);
 
-    let reply = json_of(&block_on(engine.call(
-        identity_create_call(3, &vault.active_key().label, "refused-team"),
-        nobody(),
-    )));
+    let reply = json_of(&block_on(
+        engine.call(identity_create_call(3, &vault), nobody()),
+    ));
     engine.stop();
 
     assert_eq!(reply["id"], 3);

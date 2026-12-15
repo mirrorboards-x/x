@@ -1,8 +1,9 @@
 # The signer port of the vault xvault (decision X-26, xvault-spec XV-26): the keys and the
-# approvals of the daemon `xvault serve`, through its client over a unix socket, each answer
+# approvals of the vault, through its client over a link the host gives: the daemon's unix socket
+# for the terminal, the memory link of the app's process for Flutter (decision X-63), each answer
 # verified before x gives out its signature. Beside it, the terminal's two sources of keys, the
-# vault and the localnet keys (decision X-27). The terminal takes it on macOS and Linux; the
-# browser and Flutter never do.
+# vault and the localnet keys (decision X-27). The terminal and Flutter take it; the browser
+# never does.
 [package]
 name = "x-ports-xvault"
 version.workspace = true
@@ -19,9 +20,10 @@ async-trait = "0.1"
 k256 = { version = "0.14", default-features = false, features = ["ecdsa", "sha256"] }
 x-core = { path = "../../framework/x-core" }
 x-ports = { path = "../../framework/x-ports" }
-# The vault's protocol, only from its own client in the mirror (decision X-26), never copied;
-# `socket`: its transport over the daemon's Unix socket.
-xvault-client = { path = "../../../../mirrorboards-xvault/xvault/clients/xvault-client", features = ["socket"] }
+# The vault's protocol, only from its own client in the mirror (decision X-26), never copied. The
+# link is the host's: the terminal turns on the client's `socket` for the daemon, Flutter takes
+# the memory link, which the client always has.
+xvault-client = { path = "../../../../mirrorboards-xvault/xvault/clients/xvault-client" }
 
 [dev-dependencies]
 # The messages of a delegated key's transaction: `MsgExec` and what it carries.
@@ -36,6 +38,8 @@ tempfile = "3"
 tokio = { version = "1", features = ["io-util", "net", "rt", "time"] }
 x-ports-conformance = { path = "../../framework/x-ports-conformance" }
 x-ports-substitute = { path = "../../framework/x-ports-substitute" }
+# `socket`: the tests that call a daemon on a socket of the test.
+xvault-client = { path = "../../../../mirrorboards-xvault/xvault/clients/xvault-client", features = ["socket"] }
 # The test vault: the daemon in the test's process on substitute ports (XV-26). A test crate,
 # which a release never contains (R-14).
 xvault-host-test = { path = "../../../../mirrorboards-xvault/xvault/hosts/xvault-host-test" }
