@@ -4234,37 +4234,6 @@ pub const TESTS: &[ListedTest] = &[
             },
         ],
     },
-    ListedTest {
-        number: 33,
-        sentence: "HPKE `x` (RFC 9180, zestaw z XS-28 i SE-6) przechodzi wektor A.2.1, jedyny \
-                   wektor trybu bazowego tego zestawu, i daje te same bajty co biblioteka `hpke` \
-                   0.15.2 w obu kierunkach: dla losowych ziaren, kluczy, `info`, `aad` i treści \
-                   ta sama para kluczy, to samo `enc` i ten sam szyfrogram, a każda strona \
-                   otwiera to, co zapieczętowała druga, także dla klucza odbiorcy i `enc` \
-                   spoza własnej derywacji (bit 255, punkty małego rzędu). Własna kompozycja \
-                   zostaje, bo wymazuje sekrety pośrednie, których biblioteka nie wymazuje \
-                   (audyt własnej kryptografii, decyzja `lead` z 2026-12-15).",
-        level: 2,
-        decisions: &["X-5", "X-6"],
-        places: &[
-            Place::Scenario {
-                file: "framework/x-hpke/tests/rfc9180_vectors.rs",
-                name: "seals_the_encryption_of_sequence_number_0",
-            },
-            Place::Scenario {
-                file: "framework/x-hpke/tests/rfc9180_vectors.rs",
-                name: "opens_the_encryption_of_sequence_number_0",
-            },
-            Place::Scenario {
-                file: "framework/x-hpke/tests/differential.rs",
-                name: "x_hpke_and_rust_hpke_agree_on_a_thousand_generated_cases",
-            },
-            Place::Scenario {
-                file: "framework/x-hpke/tests/differential.rs",
-                name: "x_hpke_and_rust_hpke_agree_on_a_public_key_and_an_enc_from_outside",
-            },
-        ],
-    },
 ];
 
 pub fn listed_test(number: u16) -> Option<&'static ListedTest> {

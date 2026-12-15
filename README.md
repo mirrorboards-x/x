@@ -66,7 +66,6 @@ framework/
   x-core/               call context, network as data, keys and addresses, effects, errors
   x-ports/              network, clock, files, connection, randomness and signer ports;
                         the chain port over CometBFT RPC
-  x-hpke/               HPKE (RFC 9180) with the one suite of XS-28 and SE-6
   x-flow/               the one call flow
   x-fixture-router/     the framework's test router: the streams (T-26)
   x-engine/             the engine of the browser and Flutter: the flow behind JSON messages

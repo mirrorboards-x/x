@@ -98,7 +98,6 @@ pub fn router_type(scope: &str) -> String {
 /// no host's work, Korea, aura-chain-sdk and the short list of crates without surroundings.
 pub const ROUTER_DEPENDENCIES: &[&str] = &[
     "x-core",
-    "x-hpke",
     "x-ports",
     "korea-core",
     "aura-chain-sdk",
@@ -116,7 +115,8 @@ pub const ROUTER_DEPENDENCIES: &[&str] = &[
 /// module gives, as the module's specification names them. The scope is the router's, and the
 /// crates are allowed as a normal and as a development dependency of that router alone; no
 /// other router takes them. A scope need not be in `ROUTERS` yet: it joins there with its code.
-pub const ROUTER_MODULE_DEPENDENCIES: &[(&str, &[&str])] = &[("s3", &["xs3-format", "xs3-client"])];
+pub const ROUTER_MODULE_DEPENDENCIES: &[(&str, &[&str])] =
+    &[("s3", &["xs3-format", "xs3-client", "xs3-hpke"])];
 
 /// The crates the router of the package `name` takes as its module's, none for any other package.
 pub fn module_dependencies(name: &str) -> &'static [&'static str] {
