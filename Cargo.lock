@@ -438,6 +438,7 @@ dependencies = [
  "block-buffer 0.12.2",
  "crypto-common 0.2.2",
  "inout 0.2.6",
+ "zeroize",
 ]
 
 [[package]]
@@ -1799,6 +1800,7 @@ checksum = "6e2d0073b297041425c7c3df6eb4792d598a15323fe63346852b092eca02904c"
 dependencies = [
  "cpufeatures 0.3.1",
  "universal-hash 0.6.1",
+ "zeroize",
 ]
 
 [[package]]
@@ -3675,9 +3677,11 @@ name = "xs3-format"
 version = "0.1.0"
 dependencies = [
  "chacha20poly1305",
+ "cipher 0.5.2",
  "crc",
  "hkdf 0.13.0",
  "hmac 0.13.0",
+ "poly1305",
  "sha2 0.11.3",
  "subtle",
  "zeroize",
