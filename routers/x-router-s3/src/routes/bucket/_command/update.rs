@@ -309,7 +309,19 @@ pub async fn handler(
     };
     let transaction = plan.signer.message(TxMessage::of(&message));
     let (transaction, mut failure) = match sender.send(bound, transaction).await {
-        Ok(submitted) => (Some(submitted.transaction()?), None),
+        // The settings are replaced: a number of its answer over 2^53 is part of the answer,
+        // which names the transaction.
+        Ok(submitted) => match submitted.transaction() {
+            Ok(transaction) => (Some(transaction), None),
+            Err(unreadable) => (
+                None,
+                Some(MadeFailure::of_landed_unreadable(
+                    "the update of the settings",
+                    &submitted.hash,
+                    unreadable,
+                )),
+            ),
+        },
         Err(
             StepFailure::NotSent(failure)
             | StepFailure::Refused(failure)
@@ -340,7 +352,13 @@ pub async fn handler(
     };
     // The transaction is in a block: whatever fails now is part of the answer.
     let settings = match bucket(&reading, message.bucket_id).await {
-        Ok(Some(record)) => Settings::of_chain(&record.bucket)?,
+        Ok(Some(record)) => match Settings::of_chain(&record.bucket) {
+            Ok(settings) => settings,
+            Err(unreadable) => {
+                failure.get_or_insert(MadeFailure::of_failure(unreadable));
+                plan.after
+            }
+        },
         Ok(None) => {
             failure.get_or_insert(MadeFailure::of_failure(
                 x_ports::chain::failures::NODE_ANSWER_UNREADABLE

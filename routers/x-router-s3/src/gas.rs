@@ -373,6 +373,27 @@ impl Step {
 
         pick(base) + pick(each) * count
     }
+
+    /// [`Self::expected_gas`] for the close of a deployment whose escrow holds `entries`: the
+    /// measured close holds the owner's one entry, and each entry beyond it costs its slope. The
+    /// other steps do not touch an escrow, and have the gas of [`Self::expected_gas`].
+    pub fn expected_gas_over(
+        self,
+        path: Path,
+        replicas: u64,
+        order_max_bids: u64,
+        entries: &Entries,
+    ) -> u64 {
+        use measured_teardown::{ENTRIES_MEASURED, PER_ENTRY_CLOSED};
+
+        let beyond = match self {
+            Self::CloseDeployment => PER_ENTRY_CLOSED.beyond(entries, ENTRIES_MEASURED),
+            _ => 0,
+        };
+
+        self.expected_gas(path, replicas, order_max_bids)
+            .saturating_add(beyond)
+    }
 }
 
 #[cfg(test)]
@@ -553,12 +574,15 @@ mod tests {
         );
     }
 
-    /// Every row of `fundGasLimits` (aura-node aed68a15) that follows the entries of an escrow from
-    /// a balance in `uact`: `(step, path, escrows, entries of each, limit)`. The escrow holds its
-    /// own deposit and the others the row names; a close is the probe of one deployment. The
-    /// swap's row is `MINT_ACT_GAS`. The rows of entries from grants are not pinned: an entry of
-    /// the owner's own grant has no slope (K-59), and the simulation before the deletion refuses
-    /// the close that goes over its bound.
+    /// Every row of `fundGasLimits` (aura-node aed68a15) but three: `(step, path, escrows,
+    /// entries of each, limit)`. The escrow holds its own deposit and the others the row names; a
+    /// close is the probe of one deployment. Left out are the swap's row, which is
+    /// `MINT_ACT_GAS`, and the two deposits from grants (180 000 with 7 grant entries, 220 000
+    /// with 16), whose entries the plan counts as balance entries, so that the balance rows of
+    /// the same entries cover them. The other rows of entries from grants are here, counted as
+    /// entries of their denomination: an entry of the owner's own grant has no slope of its own
+    /// (K-59), and the simulation before the deletion refuses the close that goes over its
+    /// bound.
     fn rows() -> Vec<(ManagerStep, Path, u64, Entries, u64)> {
         use ManagerStep::{CloseDeployments as Close, DepositEscrows as Deposit};
         let own = |others: Entries| Entries {
@@ -614,8 +638,8 @@ mod tests {
         assert_eq!(
             rows.len(),
             24,
-            "the rows of the table that follow balance entries or grants of one denomination, less \
-             the swap's and the two full escrows' of 16 closes"
+            "the 27 rows of `fundGasLimits`, less the swap's and the two deposits from grants \
+             (180 000 with 7 grant entries, 220 000 with 16)"
         );
         let under: Vec<String> = rows
             .iter()
@@ -749,15 +773,16 @@ mod tests {
             balance: 17,
             denom: 1,
         };
+        // The chain's limits of the two rows (aed68a15, `teardownGasLimits`).
+        for (path, bound, limit) in [
+            (Path::Direct, 17_634_000, 22_180_000),
+            (Path::Exec, 18_154_000, 22_640_000),
+        ] {
+            let held = ManagerStep::CloseDeployments.expected_gas_over(path, &[full; 16]);
 
-        assert_eq!(
-            ManagerStep::CloseDeployments.expected_gas_over(Path::Direct, &[full; 16]),
-            17_634_000
-        );
-        assert_eq!(
-            ManagerStep::CloseDeployments.expected_gas_over(Path::Exec, &[full; 16]),
-            18_154_000
-        );
+            assert_eq!(held, bound, "{path:?}");
+            assert!(held < limit, "{path:?}: {held} is under the limit {limit}");
+        }
     }
 
     #[test]

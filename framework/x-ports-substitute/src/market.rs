@@ -40,16 +40,20 @@
 //! the bid and the order and pauses the deployment's group: the deployment stays active with a
 //! closed lease and no order. The escrow of a deployment that runs out
 //! ([`SubstituteMarket::run_out_escrow`]) closes the lease as `insufficient_funds`, then the
-//! deployment and its group; what the escrow held is spent (the provider is paid it).
+//! deployment and its group; what the escrow held is spent (the provider is paid it). The escrow's
+//! hook tells the module `xs3` of each lease that closes (`OnLeaseClosed`, see
+//! [`SubstituteMarket::on_lease_closed`]), whichever way it closes, and the replica at it leaves
+//! there.
 //!
-//! Drift from `aura-node`: no escrow account of a bid; a deposit's grant source gives nothing (the
-//! node models no `DepositAuthorization`); the run-out hook leaves a debt of one block of the lease; a deposit comes only from the signer's
-//! balance (no grant), and the escrow's own drift is in [`crate::escrow`]; no
+//! Drift from `aura-node`: no escrow account of a bid; a deposit comes only from the signer's
+//! balance, since the node models no `DepositAuthorization` (a grant source gives nothing); the
+//! escrow's own drift, the run-out hook's debt included, is in [`crate::escrow`]; no
 //! `MsgUpdateDeployment`, groups or `MsgCloseLease`; an invalid group is `GroupSpec invalid` (the
-//! chain returns an unregistered error); a deployment's sequence of 0 is `invalid request`; one group per deployment; the market's
-//! bounds of a reclamation window are the SDK's defaults, 1 hour to 30 days, until a test sets
-//! them; a bid counts toward `OrderMaxBids` while it is lost too (the chain counts open, active
-//! and closed bids); the node's `block.max_gas` is -1 until a test sets it.
+//! chain returns an unregistered error); a deployment's sequence of 0 is `invalid request`; one
+//! group per deployment; the market's bounds of a reclamation window are the SDK's defaults, 1
+//! hour to 30 days, until a test sets them; a bid counts toward `OrderMaxBids` while it is lost
+//! too (the chain counts open, active and closed bids); the node's `block.max_gas` is -1 until a
+//! test sets it.
 
 use std::cell::RefCell;
 use std::collections::BTreeMap;
@@ -89,7 +93,7 @@ use crate::chain_node::{
     Bank, GrpcCode, NodeError, NodeRefusal, RestoreState, SDK_INVALID_ADDRESS, SDK_INVALID_REQUEST,
     SubstituteNode, paginate, sdk_address,
 };
-use crate::escrow::{EscrowAccount, EscrowEntry, EscrowState, PaymentClosed};
+use crate::escrow::{EscrowAccount, EscrowEntry, EscrowState, PaymentClosed, PaymentRefused};
 use crate::hosting::mount_message;
 
 const DEPLOYMENT: &str = "deployment";
@@ -98,6 +102,9 @@ const MARKET: &str = "market";
 
 pub const ESCROW_ACCOUNT_CLOSED: NodeError =
     module_error(ESCROW, 2, "account closed", GrpcCode::FailedPrecondition);
+/// `ErrAccountOverdrawn` of `x/escrow`.
+pub const ESCROW_ACCOUNT_OVERDRAWN: NodeError =
+    module_error(ESCROW, 4, "account overdrawn", GrpcCode::FailedPrecondition);
 pub const ESCROW_ACCOUNT_NOT_FOUND: NodeError =
     module_error(ESCROW, 3, "account not found", GrpcCode::NotFound);
 /// `ErrPaymentClosed` of `x/escrow`.
@@ -343,7 +350,8 @@ struct State {
     lease_hooks: Rc<RefCell<Vec<LeaseClosedHook>>>,
 }
 
-/// A hook of a closed lease: it gets the bank and the lease in the form of `xs3`, whose `bseq` is 0.
+/// A hook of a closed lease: it gets the bank and the lease in the form of `xs3`, whose `bseq` is
+/// 0.
 pub(crate) type LeaseClosedHook = Rc<dyn Fn(&Bank<'_>, &XsLeaseId)>;
 
 /// The modules `deployment`, `market` and `provider`, mounted on one node.
@@ -405,14 +413,15 @@ impl SubstituteMarket {
         node.answer_query(PARAMS, move |_request| {
             Ok(QueryParamsResponse {
                 params: Some(DeploymentParams {
+                    // In the order of the genesis: `uakt`, then `uact`.
                     min_deposits: vec![
-                        Coin {
-                            denom: SETTLEMENT_DENOM.to_owned(),
-                            amount: state.borrow().min_deposit.to_string(),
-                        },
                         Coin {
                             denom: DENOM.to_owned(),
                             amount: state.borrow().min_deposit_akt.to_string(),
+                        },
+                        Coin {
+                            denom: SETTLEMENT_DENOM.to_owned(),
+                            amount: state.borrow().min_deposit.to_string(),
                         },
                     ],
                 }),
@@ -718,7 +727,8 @@ impl SubstituteMarket {
 
     /// Stores the state of the escrow of the deployment `dseq` of `owner` as it is, a state of
     /// the store the chain's handlers never leave an active deployment in (an account stored as
-    /// overdrawn or closed), for the guards that read it.
+    /// overdrawn or closed), for the guards that read it. It is drift on purpose: the debt of such
+    /// an account is 0 here, and a lease is refused on it as on the chain's overdrawn account.
     pub fn script_escrow_state(&self, owner: &str, dseq: u64, state: EscrowState) {
         let mut guard = self.state.borrow_mut();
         let held = guard
@@ -1425,8 +1435,8 @@ fn validate_account_deposit(message: &MsgAccountDeposit) -> Result<(), NodeRefus
 /// there is refused), checks the rules of the deposit (`checkDepositRules`, the escrow cut), and
 /// each source in its order gives what it can toward the amount: the signer's spendable balance for
 /// a balance; the node models no `DepositAuthorization`, so a grant gives nothing, drift; `market`
-/// code 28 when they fall short. Then `keeper.AccountDeposit` (`keeper.go:479` of aed68a15): an account stored
-/// as closed is refused; otherwise the signer's coins become an entry of the account, merged into
+/// code 28 when they fall short. Then `keeper.AccountDeposit` (`keeper.go:479` of aed68a15): an
+/// account stored as closed is refused; otherwise the signer's coins become an entry of the account, merged into
 /// its depositor's and refused past the cap. An account stored as open takes the entry and settles
 /// nothing, however long its funds have run dry, so the next settlement draws from all of them;
 /// one stored as overdrawn settles, pays its debt and refunds what is left, and closes when the
@@ -1565,11 +1575,16 @@ fn create_lease(
         .find(|held| held.owner == id.owner && held.dseq == id.dseq)
         .filter(|held| held.order == OrderState::Open)
         .ok_or_else(|| ORDER_NOT_OPEN.wrap(""))?;
-    deployment.order = OrderState::Matched;
-    // `PaymentCreate`: the account settles, and the lease draws its price a block from then on.
+    // `PaymentCreate`: the account settles, and the lease draws its price a block from then on;
+    // an account stored as closed or overdrawn, or overdrawn by the settlement, refuses it.
     deployment
         .account
-        .start_payment(bank.height(), &id.provider, rate);
+        .start_payment(bank.height(), &id.provider, rate)
+        .map_err(|refused| match refused {
+            PaymentRefused::AccountClosed => ESCROW_ACCOUNT_CLOSED.wrap(""),
+            PaymentRefused::AccountOverdrawn => ESCROW_ACCOUNT_OVERDRAWN.wrap(""),
+        })?;
+    deployment.order = OrderState::Matched;
     let State {
         bids,
         held_deposits,

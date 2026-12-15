@@ -69,11 +69,17 @@ pub struct OpenDeployment {
     /// What the entries of the hosting account in its escrow hold in `uact`, as the chain's last
     /// settlement of it left it (the escrow settles when something touches it, not in every
     /// block, so it moves with that and not with the time of a block): what the close returns
-    /// to the hosting account, less what the lease owes its provider until the close.
+    /// to the hosting account, less what the lease owes its provider until the close. A provider's
+    /// withdraw settles the escrow and moves this amount, so a plan read before it is
+    /// `plan_changed` after it: the digest holds the amount, as it holds every other chain
+    /// state the plan shows.
     pub deposit: Coin,
     /// What the entries of the hosting account in its escrow hold in `uakt` (the owner may deposit
-    /// in either denomination the deployment params name): the close returns it to the hosting
-    /// account whole, since only `uact` pays a lease.
+    /// in either denomination the deployment params name), as the last settlement left it: the
+    /// close returns it to the hosting account, at most, since only `uact` pays a lease, except
+    /// that the settlement a close runs first pays the provider from it when the BME module is
+    /// halted and the oracle has a price (`settleFromAktFallback` of aura-node's escrow keeper).
+    /// A provider's withdraw moves it, as it moves `deposit`.
     pub deposit_akt: Coin,
     /// How many entries the close pays back to someone else than the hosting account: the other
     /// depositors' and the grants' (each goes to its depositor, and the plan reads no amount of
@@ -105,7 +111,8 @@ pub struct Money {
     /// close.
     pub deployment_deposits_back: Coin,
     /// The deposits of the open deployments in `uakt` that return to the hosting account when they
-    /// close.
+    /// close, at most (`settleFromAktFallback` may pay the provider from them, see
+    /// [`OpenDeployment::deposit_akt`]).
     pub deployment_deposits_akt_back: Coin,
     /// The reserves that return to the hosting account at once.
     pub reserves_back: Coin,
@@ -576,9 +583,14 @@ pub(crate) async fn planned(
              MsgHostingExec carries {MAX_HOSTING_MESSAGES} messages at most); {signer_text}, \
              asking at most {} gas for a fee of at most {} {} ({G2_NOTE}; for these closes the \
              bound adds what each entry of the escrows beyond the measured ones costs): the \
-             deployments' deposits of the hosting account, {deposits} {ACT} at most and \
-             {deposits_akt} {AKT} in all, return to the hosting account, and the {others} entries \
-             of other depositors in the escrows return to their depositors",
+             deployments' deposits of the hosting account, {deposits} {ACT} and {deposits_akt} \
+             {AKT} at most, return to the hosting account, and the {others} entries of other \
+             depositors in the escrows return to their depositors; the amounts are what the \
+             escrows held at their last settlement, so a withdraw of a provider before the command \
+             moves them and the plan is then `plan_changed`; the {ACT} are less what each lease \
+             owes its provider until the close, and the {AKT} are less what the settlement of the \
+             close pays the provider from them when the BME module is halted and the oracle has a \
+             price (settleFromAktFallback)",
             batch.len(),
             closes.len(),
             closing::WHAT_IT_DOES,

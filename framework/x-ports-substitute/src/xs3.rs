@@ -1422,6 +1422,10 @@ impl Module {
             return;
         }
         pay_reserve(bank, refund.as_str(), &replicas[i]);
+        self.state.borrow_mut().declared_at.remove(&(
+            bucket.id,
+            lease_path(&replicas[i].lease.clone().unwrap_or_default()),
+        ));
         replicas.remove(i);
     }
 

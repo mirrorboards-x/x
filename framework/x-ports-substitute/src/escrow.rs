@@ -15,12 +15,28 @@
 //! A lease draws `TruncateDec(rate x blocks)`, whole `uact`, and `PaymentClose` (a provider's
 //! `MsgCloseBid`) settles to its block, pays the provider and stops the draws.
 //!
-//! Drift from `aura-node`: one payment per account (a deployment has one lease); the AKT fallback
-//! of an overdrawn settlement is not modelled; a grant entry is refunded to its granter and the
-//! grant's limit is not given back; the funds of the query count only the denominations the
-//! account took, and `transferred` is kept for `uact` only; an account the lease overdraws owes
-//! the rest as `debt` (the chain's negative `funds`), and the run-out hook, which no settlement
-//! drives, leaves a debt of one block of the lease.
+//! Drift from `aura-node` (each point checked in the keeper of aed68a15):
+//! - one payment per account (a deployment has one lease), where the keeper keeps one for each
+//!   lease of the account;
+//! - the AKT fallback of an overdrawn settlement (`settleFromAktFallback`, which pays the provider
+//!   from the account's `uakt` when the BME module is halted and the oracle has a price) is not
+//!   modelled, so a halted module's settlement overdraws here where the chain settles;
+//! - a grant entry is refunded to its granter and the grant's limit is not given back;
+//! - the funds of the query count only the denominations the account took, and `transferred` is
+//!   kept for `uact` only;
+//! - an account the lease overdraws owes the rest as `debt` (the chain's negative `funds`), and
+//!   the run-out hook, which no settlement drives, stands for the first settlement that finds the
+//!   account short: the lease draws every block until the first whose draw is more than the
+//!   account holds, and the debt is that draw less what the account held. The chain's debt is
+//!   what the settlement that found it short drew, and grows with every block the settlement
+//!   came late, which no hook knows;
+//! - [`crate::market::SubstituteMarket::script_escrow_state`] stores a state (`overdrawn`,
+//!   `closed`) that the chain's handlers leave only on a deployment they close, on an active
+//!   one, for the guards that read it.
+//!
+//! Checked and not drift: `PaymentClose` refuses a payment that is closed (`ErrPaymentClosed`) and
+//! settles one that is overdrawn, as [`EscrowAccount::close_payment`] does; the provider's close
+//! of a lease that is not active is refused by the market before it reaches the escrow.
 
 use aura_chain_sdk::aura::base::deposit::v1::Source;
 use aura_chain_sdk::aura::escrow::types::v1::{AccountState, Balance, Depositor, State};
@@ -78,6 +94,15 @@ struct Payment {
 /// `ErrPaymentClosed`: the payment of the account is not open.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct PaymentClosed;
+
+/// Why `PaymentCreate` refuses to start a lease on an account.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PaymentRefused {
+    /// `ErrAccountClosed`.
+    AccountClosed,
+    /// `ErrAccountOverdrawn`.
+    AccountOverdrawn,
+}
 
 /// The state of an account as the chain's `etypes.State` names it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -212,15 +237,32 @@ impl EscrowAccount {
         }
     }
 
-    /// `PaymentCreate`: the account settles, then the lease draws `rate` atoms a block for
-    /// `provider`.
-    pub fn start_payment(&mut self, height: u64, provider: &str, rate: u128) {
-        self.settle(height);
-        self.payment = Some(Payment {
+    /// `PaymentCreate`: an account stored as closed is refused (`ErrAccountClosed`), then the
+    /// account settles, and one the settlement overdraws, or that is stored as overdrawn already,
+    /// is refused (`ErrAccountOverdrawn`) and keeps what it held; otherwise the lease draws `rate`
+    /// atoms a block for `provider`.
+    pub fn start_payment(
+        &mut self,
+        height: u64,
+        provider: &str,
+        rate: u128,
+    ) -> Result<(), PaymentRefused> {
+        if self.state == EscrowState::Closed {
+            return Err(PaymentRefused::AccountClosed);
+        }
+        let mut settled = self.clone();
+        settled.settle(height);
+        if settled.state == EscrowState::Overdrawn {
+            return Err(PaymentRefused::AccountOverdrawn);
+        }
+        settled.payment = Some(Payment {
             provider: provider.to_owned(),
             rate,
             balance: 0,
         });
+        *self = settled;
+
+        Ok(())
     }
 
     /// What the lease draws a block, in atoms; 0 without a lease.
@@ -319,14 +361,16 @@ impl EscrowAccount {
         }
     }
 
-    /// The escrow ran out (a test's hook): the provider is paid all the `uact` the account held,
-    /// the account is overdrawn and owes at least one more block of the lease (`debt`), and the
-    /// entries in other denominations go back to their depositors (`saveAccount` of an overdrawn
-    /// account).
+    /// The escrow ran out (a test's hook), as the first settlement that finds it short would
+    /// leave it: the lease draws every block until the first whose draw, `TruncateDec` of the rate
+    /// times the blocks (whole `uact`), is more than the account holds; the provider is paid all
+    /// the `uact` the account held, the account is overdrawn and owes the rest of that draw
+    /// (`debt`), and the entries in other denominations go back to their depositors
+    /// (`saveAccount` of an overdrawn account).
     pub fn spend_all(&mut self, bank: &Bank<'_>) {
         let held = self.funds();
         self.entries.retain(|entry| entry.denom != SETTLEMENT_DENOM);
-        self.debt = self.debt.max(self.rate());
+        self.debt = self.debt.max(self.least_debt(held));
         if let Some(payment) = &mut self.payment {
             payment.balance += held;
         }
@@ -334,6 +378,21 @@ impl EscrowAccount {
         self.withdraw(bank);
         self.state = EscrowState::Overdrawn;
         self.refund(bank);
+    }
+
+    /// What the account owes when the lease draws every block until a draw is more than `held`
+    /// atoms (a whole number of `uact`): that draw less `held`; 0 without a lease.
+    fn least_debt(&self, held: u128) -> u128 {
+        let rate = self.rate();
+        if rate == 0 {
+            return 0;
+        }
+        // The least number of blocks whose draw, `rate * blocks / ATOMS` whole units, is above the
+        // units held.
+        let over = (held / ATOMS + 1) * ATOMS;
+        let blocks = over.div_ceil(rate);
+
+        (rate * blocks / ATOMS * ATOMS).saturating_sub(held)
     }
 
     /// What the account holds in `denom`, in atoms, below zero by what an overdraft owes in

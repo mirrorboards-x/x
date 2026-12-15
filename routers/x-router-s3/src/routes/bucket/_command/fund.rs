@@ -71,6 +71,15 @@ pub enum Error {
     )]
     BucketDestroyed { address: String },
 
+    /// The bucket is deleted: its replicas keep their data through the grace period while the
+    /// deployments they sit at close or are closed (`x s3 rb`), so no escrow is left to fund.
+    #[refusal(
+        conflict,
+        code = "bucket_deleted",
+        message = "the bucket {address} is deleted and its replicas are closing: there is nothing to fund; nothing was signed"
+    )]
+    BucketDeleted { address: String },
+
     /// The identity of the bucket or the acting key's is disabled.
     #[refusal(
         conflict,

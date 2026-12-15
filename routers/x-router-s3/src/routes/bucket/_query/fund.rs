@@ -9,7 +9,7 @@ use x_ports::chain::bank::spendable_balance;
 use x_ports::chain::bme::PendingSwap;
 use x_ports::chain::identity::{hosting_account, organization_id};
 use x_ports::chain::subject::organization_of;
-use x_ports::chain::{ChainRead, Estimate, TxMessage};
+use x_ports::chain::{ChainLimits, ChainRead, Estimate, TxMessage};
 
 use crate::bucket::{coin_of, identity_of};
 use crate::escrow::{self, Entries, Stored};
@@ -133,6 +133,14 @@ pub(crate) async fn planned(
     let held = &identified.record.bucket;
     if held.destroyed {
         return Err(Error::BucketDestroyed {
+            address: identified.address.clone(),
+        }
+        .into());
+    }
+    // A deleted bucket's replicas are retained and their deployments closed or closing, so the
+    // refusal comes before any escrow is read.
+    if held.deleted {
+        return Err(Error::BucketDeleted {
             address: identified.address.clone(),
         }
         .into());
@@ -352,13 +360,11 @@ pub(crate) async fn planned(
     if let (true, GrantState::Present, Some(expires)) =
         (!made.is_empty(), hosting.grant, hosting.grant_expires())
     {
-        let limits = chain.limits();
-        let run = limits.block_wait * u32::try_from(costed.len()).unwrap_or(u32::MAX)
-            + if quoted.is_some() || !covered.pending.is_empty() {
-                limits.swap_wait
-            } else {
-                std::time::Duration::ZERO
-            };
+        let run = longest_run(
+            chain.limits(),
+            costed.len(),
+            covered.pending.len() + usize::from(quoted.is_some()),
+        );
         let now = chain.last_block_time().await?;
         let until = x_ports::clock::UnixTime {
             seconds: now
@@ -492,6 +498,13 @@ pub(crate) async fn planned(
     })
 }
 
+/// The longest the command may run: a block wait for each of its `transactions`, and a swap wait
+/// for the swaps it waits for.
+fn longest_run(limits: ChainLimits, transactions: usize, swaps: usize) -> std::time::Duration {
+    limits.block_wait * u32::try_from(transactions).unwrap_or(u32::MAX)
+        + limits.swap_wait * u32::try_from(swaps).unwrap_or(u32::MAX)
+}
+
 /// The plan of `s3 bucket fund`: what the command would deposit, from the chain's reads; the
 /// person confirms it, and the command refuses a plan that changed (`plan_changed`).
 #[operation(
@@ -504,4 +517,22 @@ pub async fn handler(
     request: Request,
 ) -> Result<Response, Refused<Error>> {
     Ok(planned(context, &ports.chain, &request).await?.plan)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The command waits for each swap that waits, one after the other, and for its own: the
+    /// longest run holds one wait of the swaps for each of them.
+    #[test]
+    fn the_longest_run_holds_a_swap_wait_for_each_swap_it_waits_for() {
+        let limits = ChainLimits::default();
+        let run = |swaps: usize| longest_run(limits, 2, swaps);
+        let blocks = 2 * limits.block_wait;
+
+        assert_eq!(run(0), blocks);
+        assert_eq!(run(1), blocks + limits.swap_wait);
+        assert_eq!(run(3), blocks + 3 * limits.swap_wait);
+    }
 }

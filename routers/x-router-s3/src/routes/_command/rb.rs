@@ -130,7 +130,7 @@ pub enum Error {
         limit: u64,
     },
 
-    /// The simulation of the delete uses more gas than the plan assumed.
+    /// The simulation of the delete or of a close uses more gas than the plan assumed.
     #[refusal(
         conflict,
         code = "gas_over_expected",
@@ -197,9 +197,10 @@ pub struct Response {
     /// when the command is repeated.
     pub bucket_ref: String,
     /// The bucket's state as the chain holds it after the deletion: `deleted` while the grace
-    /// period of its replicas runs, `destroyed` at once for a bucket that had no leader; as `x`
-    /// expects it when the read of the chain's record failed (`failure` says so).
-    pub state: BucketState,
+    /// period of its replicas runs, `destroyed` at once for a bucket that had no leader; `null`
+    /// when the state is unknown, because the outcome of the delete or the read of the chain's
+    /// record failed (`failure` says why), and `x` claims no state it did not read.
+    pub state: Option<BucketState>,
     /// The `MsgDeleteBucket` transaction, signed by the active key of the bucket's identity.
     /// `null` when the bucket was deleted already and the command only closed deployments, and
     /// when the delete is on the chain but its answer could not be read (`failure` names its hash).
@@ -315,7 +316,19 @@ pub async fn handler(
                 )
                 .await;
             match sent {
-                Ok(submitted) => Some(submitted.transaction()?),
+                // The delete is on the chain: a number of its answer over 2^53 is part of the
+                // answer, which names the transaction, and the closes go on.
+                Ok(submitted) => match submitted.transaction() {
+                    Ok(transaction) => Some(transaction),
+                    Err(unreadable) => {
+                        failure = Some(MadeFailure::of_landed_unreadable(
+                            "the deletion of the bucket",
+                            &submitted.hash,
+                            unreadable,
+                        ));
+                        None
+                    }
+                },
                 Err(StepFailure::NotSent(failure) | StepFailure::Refused(failure)) => {
                     return Err(failure.into());
                 }
@@ -356,7 +369,7 @@ pub async fn handler(
                             return Ok(Response {
                                 address: plan.address,
                                 bucket_ref,
-                                state: plan.state_after,
+                                state: None,
                                 transaction: None,
                                 close_transactions: Vec::new(),
                                 closed: Vec::new(),
@@ -434,7 +447,12 @@ pub async fn handler(
             }),
         };
         if let Some(found) = failed {
-            failure = Some(found);
+            // The failure of a delete that landed with an answer x lost comes first, and the
+            // close's does not hide it: the answer keeps the delete's transaction named.
+            failure = Some(match failure.take() {
+                Some(delete) => delete.then(found),
+                None => found,
+            });
             break;
         }
     }
@@ -444,16 +462,22 @@ pub async fn handler(
     let may_still_be_open = after;
     let state = match bucket(&reading, plan_bucket_id).await {
         Ok(Some(record)) => match BucketState::of(&record.bucket) {
-            Ok(state) => state,
+            Ok(state) => Some(state),
             Err(read) => {
                 failure.get_or_insert(MadeFailure::of_failure(read));
-                plan.state_after
+                None
             }
         },
-        Ok(None) => plan.state_after,
+        Ok(None) => {
+            failure.get_or_insert(MadeFailure::of_failure(
+                x_ports::chain::failures::NODE_ANSWER_UNREADABLE
+                    .failure("the chain has no bucket of the identifier it deleted"),
+            ));
+            None
+        }
         Err(error) => {
             failure.get_or_insert(MadeFailure::of_failure(Failure::from(error)));
-            plan.state_after
+            None
         }
     };
     let unfinished = (!still_open.is_empty() || !may_still_be_open.is_empty())

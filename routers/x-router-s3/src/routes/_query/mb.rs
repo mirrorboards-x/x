@@ -31,7 +31,8 @@ use xs3_format::{ADDRESS_MAX_LENGTH, BUCKET_NAME_MAX_LENGTH, BucketTarget};
 
 use crate::bucket::{Custody, ReplicaMode, coin_of, identity_of};
 use crate::continuation::{
-    DeploymentStatus, Done, Held, Places, Request as BucketRequest, ToDo, bucket_of_request,
+    DeploymentStatus, Done, Held, HeldPlace, Places, Request as BucketRequest, ToDo,
+    bucket_of_request,
 };
 use crate::escrow::{self, Entries, Stored};
 use crate::funding::{Payments, ReplicaCost};
@@ -528,7 +529,15 @@ pub(crate) struct ReplicaEstimates {
     pub create: Estimate,
     pub create_deployments: Estimate,
     pub lease: Estimate,
+    /// The dearest close of a replica, which the checks of the block's gas and of the fees take
+    /// for every close; each place's own is in `closes_of_paused` and `closes_without_bid`.
     pub close: Estimate,
+    /// The close of the paused deployment of each place, bound by the entries of its escrow.
+    pub closes_of_paused: Vec<Estimate>,
+    /// The close of the deployment of each place that gets no bid, bound by the entries of its
+    /// escrow when the deployment exists already (a repeat), and by the owner's one entry when
+    /// this call makes it.
+    pub closes_without_bid: Vec<Estimate>,
     pub declare: Estimate,
     pub update: Estimate,
     pub replicas: u64,
@@ -550,6 +559,16 @@ impl ReplicaEstimates {
             Step::UpdateBucket => self.updated,
             _ => self.hosted,
         }
+    }
+
+    /// The gas the plan assumed for the close of the paused deployment of `place`.
+    pub fn close_of_paused_bound(&self, place: usize) -> u64 {
+        self.closes_of_paused[place].gas_wanted()
+    }
+
+    /// The gas the plan assumed for the close of the deployment of `place` that gets no bid.
+    pub fn close_without_bid_bound(&self, place: usize) -> u64 {
+        self.closes_without_bid[place].gas_wanted()
     }
 
     /// The gas the plan assumed for `step`, which a simulation must not exceed.
@@ -1350,11 +1369,52 @@ pub(crate) async fn planned(
 
         chain.estimate_of_gas_wanted(step.expected_gas(path, count, order_max_bids))
     };
+    // A close is bound by the entries of the escrow it returns: those the chain holds for a
+    // deployment that exists, and the owner's one for a deployment this call makes.
+    let close_over = |entries: Entries| {
+        chain.estimate_of_gas_wanted(Step::CloseDeployment.expected_gas_over(
+            hosted,
+            replicas,
+            order_max_bids,
+            &entries,
+        ))
+    };
+    let entries_of = |place: &HeldPlace| {
+        place
+            .escrow
+            .as_ref()
+            .map_or(Entries::plain(1), |escrow| escrow.entries)
+    };
+    let closes_of_paused = held
+        .places
+        .iter()
+        .map(|place| close_over(entries_of(place)))
+        .collect::<Result<Vec<_>, _>>()?;
+    let closes_without_bid = held
+        .places
+        .iter()
+        .enumerate()
+        .map(|(index, place)| {
+            close_over(if to_do.deploy.contains(&index) {
+                Entries::plain(1)
+            } else {
+                entries_of(place)
+            })
+        })
+        .collect::<Result<Vec<_>, _>>()?;
+    let dearest = closes_of_paused
+        .iter()
+        .chain(&closes_without_bid)
+        .max_by_key(|estimate| estimate.gas_wanted())
+        .cloned()
+        .map_or_else(|| assumed(Step::CloseDeployment, hosted), Ok)?;
     let replica_estimates = ReplicaEstimates {
         create: create_estimate,
         create_deployments: assumed(Step::CreateDeployments, hosted)?,
         lease: assumed(Step::CreateLease, hosted)?,
-        close: assumed(Step::CloseDeployment, hosted)?,
+        close: dearest,
+        closes_of_paused,
+        closes_without_bid,
         declare: assumed(Step::DeclareReplicas, hosted)?,
         update: assumed(Step::UpdateBucket, updated)?,
         replicas,
@@ -1442,7 +1502,11 @@ pub(crate) async fn planned(
         + deposit_estimates.iter().map(fee_of).sum::<u128>()
         + u128::try_from(to_do.bid.len()).unwrap_or(u128::MAX)
             * fee_of(&replica_estimates.lease).max(fee_of(&replica_estimates.close))
-        + u128::try_from(to_do.close.len()).unwrap_or(u128::MAX) * fee_of(&replica_estimates.close);
+        + to_do
+            .close
+            .iter()
+            .map(|place| fee_of(&replica_estimates.closes_of_paused[*place]))
+            .sum::<u128>();
     let payer = key.acting_address();
     let payer_holds = spendable_balance(chain, &payer, &fee_denom).await?;
     if payer_holds < fees {
@@ -1487,7 +1551,7 @@ pub(crate) async fn planned(
     for place in &to_do.close {
         listed_transactions.push((
             TransactionKind::CloseDeployment,
-            Some(&replica_estimates.close),
+            Some(&replica_estimates.closes_of_paused[*place]),
             true,
             false,
             Some(u32::try_from(*place).unwrap_or(u32::MAX)),
@@ -1501,19 +1565,15 @@ pub(crate) async fn planned(
         None,
     ));
     // The closes come before the leases: they return what their escrows hold.
-    for (kind, estimate, conditional) in [
-        (
-            TransactionKind::CloseDeployment,
-            &replica_estimates.close,
-            true,
-        ),
-        (
-            TransactionKind::CreateLease,
-            &replica_estimates.lease,
-            false,
-        ),
+    for (kind, conditional) in [
+        (TransactionKind::CloseDeployment, true),
+        (TransactionKind::CreateLease, false),
     ] {
         for place in &to_do.bid {
+            let estimate = match kind {
+                TransactionKind::CloseDeployment => &replica_estimates.closes_without_bid[*place],
+                _ => &replica_estimates.lease,
+            };
             listed_transactions.push((
                 kind,
                 Some(estimate),
@@ -1744,7 +1804,7 @@ pub(crate) async fn planned(
              group, so no bid can come to it, and the place is deployed again below; \
              {signer_text}, {} ({G2_NOTE})",
             crate::replica::place_name(*place),
-            fee_of(&replica_estimates.close),
+            fee_of(&replica_estimates.closes_of_paused[*place]),
         ));
     }
     let places = std::iter::once(("primary", &primary))

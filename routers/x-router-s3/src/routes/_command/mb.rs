@@ -611,6 +611,30 @@ impl MadeFailure {
         Self::of(failure)
     }
 
+    /// The failure of a transaction a block took whose answer `x` cannot show (a number over
+    /// 2^53): the message names the transaction, which is on the chain.
+    pub(crate) fn of_landed_unreadable(what: &str, hash: &str, failure: Failure) -> Self {
+        let found = Self::of(failure);
+
+        Self {
+            message: format!(
+                "{what} is on the chain in the transaction {hash}, and its answer cannot be \
+                 shown: {}",
+                found.message
+            ),
+            ..found
+        }
+    }
+
+    /// This failure, which came first, and the `later` one that followed it: the code and the
+    /// message of the later, and the message of this one after it, so that neither is lost.
+    pub(crate) fn then(self, later: Self) -> Self {
+        Self {
+            message: format!("{}; earlier: {}", later.message, self.message),
+            ..later
+        }
+    }
+
     fn of(refused: impl Into<Refused<Error>>) -> Self {
         let error = refused.into().into_call_error();
 
@@ -1315,10 +1339,35 @@ impl Sending<'_> {
         self.send(step, self.plan.hosting.exec(inner)).await
     }
 
+    /// One `MsgHostingExec` of the close of a deployment, bound by what the plan assumed for it:
+    /// `expected`, which follows the entries of its escrow.
+    async fn send_close(
+        &self,
+        expected: u64,
+        inner: &[TxMessage],
+    ) -> Result<Submitted, StepFailure> {
+        self.send_bounded(
+            Step::CloseDeployment,
+            expected,
+            self.plan.hosting.exec(inner),
+        )
+        .await
+    }
+
     /// One transaction of one message, simulated first: gas above what the plan assumed for the
     /// step means the fee it showed does not cover it, and the key signs nothing more.
     async fn send(&self, step: Step, transaction: TxMessage) -> Result<Submitted, StepFailure> {
-        let expected = self.estimates.bound(step);
+        self.send_bounded(step, self.estimates.bound(step), transaction)
+            .await
+    }
+
+    /// [`Self::send`] with the gas `expected` instead of the step's bound.
+    async fn send_bounded(
+        &self,
+        step: Step,
+        expected: u64,
+        transaction: TxMessage,
+    ) -> Result<Submitted, StepFailure> {
         let to_sign =
             match estimate_to_sign(self.reading, self.signers, expected, &transaction).await {
                 Ok(estimate) => estimate,
@@ -1473,7 +1522,8 @@ impl Sending<'_> {
                     dseq,
                 }),
             });
-            match self.send_hosted(Step::CloseDeployment, &[close]).await {
+            let bound = self.estimates.close_of_paused_bound(*place);
+            match self.send_close(bound, &[close]).await {
                 Ok(submitted) => {
                     progress.states.insert(dseq, DeploymentState::Closed);
                     progress.transactions.push(submitted.transaction()?);
@@ -1661,14 +1711,15 @@ impl Sending<'_> {
         without_bid: Vec<(usize, u64, MissingBid)>,
     ) -> Result<(), Refused<Error>> {
         let owner = self.plan.hosting.account.as_str();
-        for (_, dseq, missing) in without_bid {
+        for (place, dseq, missing) in without_bid {
             let close = TxMessage::of(&MsgCloseDeployment {
                 id: Some(DeploymentId {
                     owner: owner.to_owned(),
                     dseq,
                 }),
             });
-            match self.send_hosted(Step::CloseDeployment, &[close]).await {
+            let bound = self.estimates.close_without_bid_bound(place);
+            match self.send_close(bound, &[close]).await {
                 Ok(submitted) => {
                     // Listed before the transaction's numbers are shown, which can fail: a close
                     // that shows `closed` is always in `missing_bids`.

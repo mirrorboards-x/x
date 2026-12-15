@@ -2448,7 +2448,9 @@ pub const TESTS: &[ListedTest] = &[
                    zapisanego jako przekroczone albo zamknięte i podaje paczkę o nieznanym \
                    wyniku osobno, a `bucket show` pokazuje zapas escrow każdej repliki. \
                    Oczekującą zamianę plan liczy po cenie wyroczni, a po czekaniu polecenie \
-                   zamienia tylko to, czego wciąż brakuje, najwyżej pułap.",
+                   zamienia tylko to, czego wciąż brakuje, najwyżej pułap. Po wylądowanej \
+                   transakcji odpowiedź nazywa to, co wylądowało, nieznany stan bucketu to \
+                   `null`, a `bucket fund` usuniętego bucketu odmawia `bucket_deleted`.",
         level: 1,
         decisions: &["X-19", "X-48"],
         places: &[
@@ -3911,6 +3913,50 @@ pub const TESTS: &[ListedTest] = &[
             Place::Test {
                 file: "routers/x-router-s3/src/routes/_query/mb.rs",
                 name: "the_longest_run_holds_a_swap_wait_for_each_swap_that_waits",
+            },
+            Place::Scenario {
+                file: "routers/x-router-s3/tests/scenarios.rs",
+                name: "a_close_that_fails_after_a_delete_whose_answer_was_lost_still_names_the_delete",
+            },
+            Place::Scenario {
+                file: "routers/x-router-s3/tests/scenarios.rs",
+                name: "fund_of_a_deleted_bucket_is_bucket_deleted_before_any_escrow_is_read",
+            },
+            Place::Scenario {
+                file: "routers/x-router-s3/tests/scenarios.rs",
+                name: "a_delegated_key_whose_scope_lacks_the_deposit_is_refused_by_fund_and_by_the_top_up_as_by_rb",
+            },
+            Place::Scenario {
+                file: "routers/x-router-s3/tests/scenarios.rs",
+                name: "a_second_batch_of_fund_the_chain_refuses_is_an_answer_with_the_first_funded",
+            },
+            Place::Scenario {
+                file: "routers/x-router-s3/tests/scenarios.rs",
+                name: "the_close_bound_of_an_escrow_with_the_owners_entry_and_one_stranger_has_one_slope",
+            },
+            Place::Scenario {
+                file: "routers/x-router-s3/tests/scenarios.rs",
+                name: "the_akt_check_of_a_repeat_leaves_out_the_deposit_of_a_bucket_that_exists",
+            },
+            Place::Scenario {
+                file: "framework/x-ports-substitute/tests/market.rs",
+                name: "the_escrow_that_runs_out_owes_the_draw_of_the_first_block_it_could_not_pay_for",
+            },
+            Place::Scenario {
+                file: "framework/x-ports-substitute/tests/market.rs",
+                name: "a_lease_on_an_account_stored_as_closed_or_overdrawn_is_refused_and_makes_no_lease",
+            },
+            Place::Scenario {
+                file: "framework/x-ports-substitute/tests/xs3.rs",
+                name: "params_with_a_bucket_deposit_of_nothing_in_uact_are_refused_as_the_chain_refuses_them",
+            },
+            Place::Scenario {
+                file: "routers/x-router-s3/tests/scenarios.rs",
+                name: "the_close_of_a_paused_deployment_is_bound_by_the_entries_of_its_escrow",
+            },
+            Place::Test {
+                file: "routers/x-router-s3/src/routes/bucket/_query/fund.rs",
+                name: "the_longest_run_holds_a_swap_wait_for_each_swap_it_waits_for",
             },
         ],
     },
