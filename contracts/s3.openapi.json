@@ -116,19 +116,22 @@
         "properties": {
           "characters": {
             "description": "The characters of the address, with its dot.",
-            "format": "int32",
+            "format": "uint32",
+            "maximum": 4294967295,
             "minimum": 0,
             "type": "integer"
           },
           "limit": {
             "description": "The most S3 allows: 63.",
-            "format": "int32",
+            "format": "uint32",
+            "maximum": 4294967295,
             "minimum": 0,
             "type": "integer"
           },
           "room_for_name": {
             "description": "How many characters the organization leaves for the name, at most 32.",
-            "format": "int32",
+            "format": "uint32",
+            "maximum": 4294967295,
             "minimum": 0,
             "type": "integer"
           }
@@ -713,7 +716,8 @@
           },
           "max_recipients": {
             "description": "The most recipients a bucket may wrap a key for (the module's `max_recipients`).",
-            "format": "int32",
+            "format": "uint32",
+            "maximum": 4294967295,
             "minimum": 0,
             "type": "integer"
           },
@@ -826,7 +830,8 @@
             "$ref": "#/components/schemas/S3Retention"
           },
           "min_copies": {
-            "format": "int32",
+            "format": "uint32",
+            "maximum": 4294967295,
             "minimum": 0,
             "type": "integer"
           },
@@ -994,7 +999,8 @@
             "description": "The term of the leader; 0 until the bucket had one."
           },
           "min_copies": {
-            "format": "int32",
+            "format": "uint32",
+            "maximum": 4294967295,
             "minimum": 0,
             "type": "integer"
           },
@@ -1284,7 +1290,8 @@
           },
           "noncurrent_versions": {
             "description": "How many versions of a key the bucket keeps besides the current one, 0 for no limit\n(XS-36), at most 10000.",
-            "format": "int32",
+            "format": "uint32",
+            "maximum": 4294967295,
             "minimum": 0,
             "type": [
               "integer",
@@ -1293,7 +1300,8 @@
           },
           "noncurrent_days": {
             "description": "How many days a version that is not the current one is kept, 0 for no limit (XS-36), at\nmost 3650.",
-            "format": "int32",
+            "format": "uint32",
+            "maximum": 4294967295,
             "minimum": 0,
             "type": [
               "integer",
@@ -1302,7 +1310,8 @@
           },
           "min_copies": {
             "description": "`1` or `2`: the copies a committed write lies on at least (XS-75). Raising it from 1 to 2\nmakes the full guarantee cover only the writes confirmed after 30 seconds.",
-            "format": "int32",
+            "format": "uint32",
+            "maximum": 4294967295,
             "minimum": 0,
             "type": [
               "integer",
@@ -1310,21 +1319,21 @@
             ]
           },
           "append_only_prefix": {
-            "description": "A prefix of keys that only grow (XS-81), once for each, at most 16; they replace the\nbucket's list. A prefix has 1 to 1024 bytes, ends with `/`, has no `.` or `..` segment and\nis given once.",
+            "description": "A prefix of keys that only grow (XS-81), once for each, at most 16; they replace the\nbucket's list. A prefix has 1 to 1024 bytes, ends with `/`, has no `.` or `..` segment, has\nno control character and is given once.",
             "items": {
               "type": "string"
             },
             "type": "array"
           },
           "expiry": {
-            "description": "An expiry rule `<prefix>:<days>` (XS-79), e.g. `runs/:8`, once for each; they replace the\nbucket's list, at most 16. The prefix has 1 to 1024 bytes, ends with `/`, has no `.` or\n`..` segment and is given once, whatever its days; the days are from 1 to 3650; the rule of\nthe prefix `runs/` has at least 8 days (XJ-48).",
+            "description": "An expiry rule `<prefix>:<days>` (XS-79), e.g. `runs/:8`, once for each; they replace the\nbucket's list, at most 16. The prefix has 1 to 1024 bytes, ends with `/`, has no `.` or\n`..` segment, has no control character and is given once, whatever its days; the days are\nfrom 1 to 3650; the rule of the prefix `runs/` has at least 8 days (XJ-48).",
             "items": {
               "type": "string"
             },
             "type": "array"
           },
           "notification_prefix": {
-            "description": "A prefix of keys whose changes the bucket notifies (XS-84), once for each, at most 16; they\nreplace the bucket's list. A prefix has 1 to 1013 bytes, ends with `/`, has no `.` or `..`\nsegment and is given once.",
+            "description": "A prefix of keys whose changes the bucket notifies (XS-84), once for each, at most 16; they\nreplace the bucket's list. A prefix has 1 to 1013 bytes, ends with `/`, has no `.` or `..`\nsegment, has no control character and is given once.",
             "items": {
               "type": "string"
             },
@@ -1461,7 +1470,8 @@
             "type": "string"
           },
           "days": {
-            "format": "int32",
+            "format": "uint32",
+            "maximum": 4294967295,
             "minimum": 0,
             "type": "integer"
           }
@@ -1569,12 +1579,14 @@
             "$ref": "#/components/schemas/KoreaDecimalString"
           },
           "gseq": {
-            "format": "int32",
+            "format": "uint32",
+            "maximum": 4294967295,
             "minimum": 0,
             "type": "integer"
           },
           "oseq": {
-            "format": "int32",
+            "format": "uint32",
+            "maximum": 4294967295,
             "minimum": 0,
             "type": "integer"
           },
@@ -1582,7 +1594,8 @@
             "type": "string"
           },
           "bseq": {
-            "format": "int32",
+            "format": "uint32",
+            "maximum": 4294967295,
             "minimum": 0,
             "type": "integer"
           }
@@ -2065,7 +2078,8 @@
             "$ref": "#/components/schemas/S3Quota"
           },
           "min_copies": {
-            "format": "int32",
+            "format": "uint32",
+            "maximum": 4294967295,
             "minimum": 0,
             "type": "integer"
           },
@@ -2423,7 +2437,8 @@
           },
           "min_copies": {
             "description": "`1` or `2` (XS-75); without it 1.",
-            "format": "int32",
+            "format": "uint32",
+            "maximum": 4294967295,
             "minimum": 0,
             "type": [
               "integer",
@@ -2472,7 +2487,8 @@
           },
           "min_copies": {
             "description": "The copies a committed write lies on at least (XS-75), as the chain holds it; as `x` sent\nit when the read of the chain's record failed.",
-            "format": "int32",
+            "format": "uint32",
+            "maximum": 4294967295,
             "minimum": 0,
             "type": "integer"
           },
@@ -2594,13 +2610,15 @@
           },
           "price_threshold_bps": {
             "description": "How far the price may fall before the ceiling no longer holds: 1% (owner's decision H1).",
-            "format": "int32",
+            "format": "uint32",
+            "maximum": 4294967295,
             "minimum": 0,
             "type": "integer"
           },
           "mint_spread_bps": {
             "description": "The module's spread of a mint, in basis points.",
-            "format": "int32",
+            "format": "uint32",
+            "maximum": 4294967295,
             "minimum": 0,
             "type": "integer"
           },
@@ -2724,7 +2742,8 @@
           },
           "replica": {
             "description": "The replica a lease or a close is for, 0 for the primary; `null` for the others.",
-            "format": "int32",
+            "format": "uint32",
+            "maximum": 4294967295,
             "minimum": 0,
             "type": [
               "integer",
@@ -3366,12 +3385,14 @@
           },
           "count": {
             "description": "The one unit of the group: its count, CPU in millicores and memory in bytes, the chain's\nminimum.",
-            "format": "int32",
+            "format": "uint32",
+            "maximum": 4294967295,
             "minimum": 0,
             "type": "integer"
           },
           "cpu_millicores": {
-            "format": "int32",
+            "format": "uint32",
+            "maximum": 4294967295,
             "minimum": 0,
             "type": "integer"
           },
@@ -3387,7 +3408,8 @@
           },
           "reclamation_days": {
             "description": "The reclamation window the deployment asks for, in days.",
-            "format": "int32",
+            "format": "uint32",
+            "maximum": 4294967295,
             "minimum": 0,
             "type": "integer"
           },
@@ -3463,13 +3485,15 @@
         "properties": {
           "noncurrent_versions": {
             "description": "0 is no limit.",
-            "format": "int32",
+            "format": "uint32",
+            "maximum": 4294967295,
             "minimum": 0,
             "type": "integer"
           },
           "noncurrent_days": {
             "description": "0 is no limit.",
-            "format": "int32",
+            "format": "uint32",
+            "maximum": 4294967295,
             "minimum": 0,
             "type": "integer"
           }

@@ -46,7 +46,8 @@
         "properties": {
           "number": {
             "description": "The number, from 1.",
-            "format": "int32",
+            "format": "uint32",
+            "maximum": 4294967295,
             "minimum": 0,
             "type": "integer"
           }
@@ -62,13 +63,15 @@
         "properties": {
           "to": {
             "description": "The number to count to, from 1.",
-            "format": "int32",
+            "format": "uint32",
+            "maximum": 4294967295,
             "minimum": 0,
             "type": "integer"
           },
           "fail_at": {
             "description": "The number at which the stream fails instead of giving it.",
-            "format": "int32",
+            "format": "uint32",
+            "maximum": 4294967295,
             "minimum": 0,
             "type": [
               "integer",
@@ -89,7 +92,8 @@
         "properties": {
           "count": {
             "description": "How many numbers the stream gave.",
-            "format": "int32",
+            "format": "uint32",
+            "maximum": 4294967295,
             "minimum": 0,
             "type": "integer"
           }
@@ -144,7 +148,8 @@
         "properties": {
           "number": {
             "description": "The number, from 1.",
-            "format": "int32",
+            "format": "uint32",
+            "maximum": 4294967295,
             "minimum": 0,
             "type": "integer"
           }
@@ -159,7 +164,8 @@
         "properties": {
           "number": {
             "description": "The number, from 1.",
-            "format": "int32",
+            "format": "uint32",
+            "maximum": 4294967295,
             "minimum": 0,
             "type": "integer"
           },
@@ -180,7 +186,8 @@
         "properties": {
           "to": {
             "description": "The number to count to, from 1, at most 100.",
-            "format": "int32",
+            "format": "uint32",
+            "maximum": 4294967295,
             "minimum": 0,
             "type": "integer"
           }
@@ -245,7 +252,8 @@
         "properties": {
           "bucket": {
             "description": "The number of the bucket on the chain, an owner bucket with a key.",
-            "format": "int32",
+            "format": "uint32",
+            "maximum": 4294967295,
             "minimum": 0,
             "type": "integer"
           }
@@ -264,7 +272,8 @@
           "epochs": {
             "description": "From the current epoch down, as the vault answered.",
             "items": {
-              "format": "int32",
+              "format": "uint32",
+              "maximum": 4294967295,
               "minimum": 0,
               "type": "integer"
             },
@@ -321,7 +330,8 @@
         "properties": {
           "number": {
             "description": "The number, from 1; the file now holds it.",
-            "format": "int32",
+            "format": "uint32",
+            "maximum": 4294967295,
             "minimum": 0,
             "type": "integer"
           }
@@ -393,13 +403,15 @@
           },
           "count": {
             "description": "How many times to write it, once for each number from 1.",
-            "format": "int32",
+            "format": "uint32",
+            "maximum": 4294967295,
             "minimum": 0,
             "type": "integer"
           },
           "fail_at": {
             "description": "The number at which the stream fails instead of writing.",
-            "format": "int32",
+            "format": "uint32",
+            "maximum": 4294967295,
             "minimum": 0,
             "type": [
               "integer",
@@ -432,7 +444,8 @@
         "properties": {
           "written": {
             "description": "How many writes are done.",
-            "format": "int32",
+            "format": "uint32",
+            "maximum": 4294967295,
             "minimum": 0,
             "type": "integer"
           }
@@ -595,7 +608,8 @@
         "properties": {
           "number": {
             "description": "The number, from the request's `from`.",
-            "format": "int32",
+            "format": "uint32",
+            "maximum": 4294967295,
             "minimum": 0,
             "type": "integer"
           }
@@ -611,7 +625,8 @@
         "properties": {
           "from": {
             "description": "The number to start from.",
-            "format": "int32",
+            "format": "uint32",
+            "maximum": 4294967295,
             "minimum": 0,
             "type": "integer"
           }

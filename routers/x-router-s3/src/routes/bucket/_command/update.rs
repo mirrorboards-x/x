@@ -33,19 +33,19 @@ pub struct Request {
     /// makes the full guarantee cover only the writes confirmed after 30 seconds.
     pub min_copies: Option<u32>,
     /// A prefix of keys that only grow (XS-81), once for each, at most 16; they replace the
-    /// bucket's list. A prefix has 1 to 1024 bytes, ends with `/`, has no `.` or `..` segment and
-    /// is given once.
+    /// bucket's list. A prefix has 1 to 1024 bytes, ends with `/`, has no `.` or `..` segment, has
+    /// no control character and is given once.
     #[serde(default)]
     pub append_only_prefix: Vec<String>,
     /// An expiry rule `<prefix>:<days>` (XS-79), e.g. `runs/:8`, once for each; they replace the
     /// bucket's list, at most 16. The prefix has 1 to 1024 bytes, ends with `/`, has no `.` or
-    /// `..` segment and is given once, whatever its days; the days are from 1 to 3650; the rule of
-    /// the prefix `runs/` has at least 8 days (XJ-48).
+    /// `..` segment, has no control character and is given once, whatever its days; the days are
+    /// from 1 to 3650; the rule of the prefix `runs/` has at least 8 days (XJ-48).
     #[serde(default)]
     pub expiry: Vec<String>,
     /// A prefix of keys whose changes the bucket notifies (XS-84), once for each, at most 16; they
     /// replace the bucket's list. A prefix has 1 to 1013 bytes, ends with `/`, has no `.` or `..`
-    /// segment and is given once.
+    /// segment, has no control character and is given once.
     #[serde(default)]
     pub notification_prefix: Vec<String>,
     /// Empties the list of append-only prefixes; refused together with `--append-only-prefix`.

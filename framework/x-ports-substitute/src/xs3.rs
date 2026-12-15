@@ -2112,7 +2112,8 @@ fn validate_settings(
 }
 
 /// One list of prefixes: at most `most` of them, each of 1 to `prefix_most` bytes, ending in `/`,
-/// with no segment `.` or `..`, and none twice (identical bytes, no normalisation).
+/// with no segment `.` or `..`, no C0 control character (U+0000 to U+001F) and no DEL (U+007F), and
+/// none twice (identical bytes, no normalisation).
 fn validate_prefixes<'a>(
     field: &str,
     prefixes: impl Iterator<Item = &'a str>,
@@ -2131,10 +2132,15 @@ fn validate_prefixes<'a>(
         let segments_ok = prefix
             .split('/')
             .all(|segment| segment != "." && segment != "..");
-        if prefix.is_empty() || prefix.len() > prefix_most || !prefix.ends_with('/') || !segments_ok
+        let has_control = prefix.bytes().any(|byte| byte < 0x20 || byte == 0x7f);
+        if prefix.is_empty()
+            || prefix.len() > prefix_most
+            || !prefix.ends_with('/')
+            || !segments_ok
+            || has_control
         {
             return Err(INVALID_BUCKET.wrap(format!(
-                "{field}: the prefix {prefix:?} must have 1 to {prefix_most} bytes, end with / and have no . or .. segment"
+                "{field}: the prefix {prefix:?} must have 1 to {prefix_most} bytes, end with /, have no . or .. segment and have no control character"
             )));
         }
         if !seen.insert(prefix) {

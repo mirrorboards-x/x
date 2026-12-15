@@ -9,7 +9,7 @@ use aura_chain_sdk::aura::xs3::v1::{
 };
 use xs3_format::{
     APPEND_ONLY_MOST, APPEND_ONLY_PREFIX_MOST, EXPIRY_MOST, EXPIRY_PREFIX_MOST, NOTIFICATION_MOST,
-    NOTIFICATION_PREFIX_MOST, bucket_prefixes_within_bounds,
+    NOTIFICATION_PREFIX_MOST, prefixes_within_bounds,
 };
 
 /// The largest `noncurrent_versions` (`MaxNoncurrentVersions`).
@@ -167,7 +167,7 @@ fn prefixes<'a>(
     most: usize,
     prefix_most: usize,
 ) -> Result<(), Invalid> {
-    if bucket_prefixes_within_bounds(list.clone(), most, prefix_most) {
+    if prefixes_within_bounds(list.clone(), most, prefix_most) {
         return Ok(());
     }
     let refused = |rule: String| Err(Invalid::Settings(format!("{field}: {rule}")));
@@ -177,9 +177,9 @@ fn prefixes<'a>(
     }
     let mut seen = std::collections::BTreeSet::new();
     for prefix in list {
-        if !xs3_format::bucket_prefix_within_bounds(prefix, prefix_most) {
+        if !xs3_format::prefix_within_bounds(prefix, prefix_most) {
             return refused(format!(
-                "the prefix {prefix:?} must have 1 to {prefix_most} bytes, end with / and have no . or .. segment"
+                "the prefix {prefix:?} must have 1 to {prefix_most} bytes, end with /, have no . or .. segment and have no control character"
             ));
         }
         if !seen.insert(prefix) {
