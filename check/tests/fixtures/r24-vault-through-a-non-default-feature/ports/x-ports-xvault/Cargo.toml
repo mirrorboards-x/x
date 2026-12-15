@@ -1,0 +1,12 @@
+[package]
+name = "x-ports-xvault"
+version.workspace = true
+edition.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+x-core = { path = "../../framework/x-core" }
+xvault-aura = "0.1"
+xvault-client = "0.1"

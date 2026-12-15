@@ -304,7 +304,13 @@ fn r4_lets_a_dart_package_keep_its_lock_its_build_artifacts_and_nested_tests() {
     let run = r4_on_the_good_tree(|tree| {
         let package = tree.join("hosts/x-host-flutter/dart");
         fs::remove_file(package.join("test/x_host_flutter_test.dart")).unwrap();
-        for directory in [".dart_tool", "build/out", "test/nested/deeper"] {
+        for directory in [
+            ".dart_tool",
+            ".dart_tool/android",
+            "build/out",
+            "build/ios",
+            "test/nested/deeper",
+        ] {
             fs::create_dir_all(package.join(directory)).unwrap();
         }
         fs::write(package.join(".dart_tool/package_config.json"), "{}\n").unwrap();
@@ -339,6 +345,48 @@ fn r4_refuses_platform_directories_anywhere_in_a_dart_package() {
             run.output
         );
     }
+}
+
+/// Build artifacts are skipped at the top of the package only: a directory called `build` or
+/// `.dart_tool` deeper down is code, and platform code in it counts.
+#[test]
+fn r4_looks_for_platform_directories_inside_artifact_names_below_the_top() {
+    let run = r4_on_the_good_tree(|tree| {
+        let package = tree.join("hosts/x-host-flutter/dart");
+        for directory in ["lib/build/android", "test/.dart_tool/ios"] {
+            fs::create_dir_all(package.join(directory)).unwrap();
+            fs::write(package.join(directory).join("file.dart"), "library;\n").unwrap();
+        }
+    });
+
+    assert_eq!(run.exit_code, Some(1), "{}", run.output);
+    for directory in ["lib/build/android", "test/.dart_tool/ios"] {
+        assert!(
+            run.findings.iter().any(|finding| finding.contains(&format!(
+                "hosts/x-host-flutter/dart/{directory}: platform code in a pure Dart package"
+            ))),
+            "{directory}: {}",
+            run.output
+        );
+    }
+}
+
+#[test]
+fn r4_refuses_a_dart_test_that_is_a_plain_file() {
+    let run = r4_on_the_good_tree(|tree| {
+        let tests = tree.join("hosts/x-host-flutter/dart/test");
+        fs::remove_dir_all(&tests).unwrap();
+        fs::write(&tests, "not a directory\n").unwrap();
+    });
+
+    assert_eq!(run.exit_code, Some(1), "{}", run.output);
+    assert!(
+        run.findings
+            .iter()
+            .any(|finding| finding.contains("hosts/x-host-flutter/dart/test: is not a directory")),
+        "{}",
+        run.output
+    );
 }
 
 #[test]
@@ -597,6 +645,104 @@ fn r21_refuses_the_systems_randomness_in_the_framework() {
     );
 }
 
+/// The normal build of a framework crate, with every feature, takes what its members take: a
+/// crate of the system's randomness behind a member counts for the crate that builds the member.
+#[test]
+fn r21_refuses_the_systems_randomness_a_framework_crate_reaches_through_a_member() {
+    refuses(
+        "r21-getrandom-through-a-member",
+        21,
+        &[
+            "framework/x-flow/Cargo.toml:10: `x-flow`, the framework, reaches `getrandom`, the \
+             system's randomness, through the members of x (x-flow → x-core → getrandom)",
+            "`x-core`, the framework, takes `getrandom`, the system's randomness, as a normal",
+        ],
+        |_| {},
+    );
+}
+
+/// Features unify over a build: `rand_core` that one member takes with `os_rng` has it for the
+/// crate that takes it plain, too.
+#[test]
+fn r21_refuses_the_system_feature_of_rand_core_a_member_turns_on_for_the_build() {
+    refuses(
+        "r21-rand-core-unified-through-a-member",
+        21,
+        &[
+            "framework/x-flow/Cargo.toml:10: `x-flow`, the framework, builds `rand_core` with the \
+             system's randomness (`os_rng`)",
+            "`x-core`, the framework, takes `rand_core` with the system's randomness",
+        ],
+        |_| {},
+    );
+}
+
+/// Runs R-21 alone on the overlay: the fixtures below put a port beside the framework, which R-2
+/// refuses and which is not what they are about.
+fn refuses_r21_alone(overlay: &str, expected: &[&str]) {
+    let assembled = assemble(Some(overlay));
+    let run = run_on(&assembled.tree, &[21]);
+    let _ = fs::remove_dir_all(&assembled.mirror);
+
+    assert_eq!(run.exit_code, Some(1), "{overlay}:\n{}", run.output);
+    for text in expected {
+        assert!(
+            run.findings.iter().any(|finding| finding.contains(text)),
+            "{overlay} has no finding with `{text}`:\n{}",
+            run.output
+        );
+    }
+}
+
+/// Every feature of the crate is on: a feature that is no default one brings in an optional port,
+/// and the port takes `getrandom`.
+#[test]
+fn r21_refuses_the_systems_randomness_an_optional_member_a_feature_brings_in() {
+    refuses_r21_alone(
+        "r21-optional-port-through-a-feature",
+        &[
+            "framework/x-flow/Cargo.toml:15: `x-flow`, the framework, reaches `getrandom`, the \
+             system's randomness, through the members of x (x-flow → x-ports-system → getrandom)",
+        ],
+    );
+}
+
+/// A feature of the crate that asks a feature of a member, which asks `rand_core/os_rng`: the
+/// build has `rand_core` with it, though no dependency line of the crate says so.
+#[test]
+fn r21_refuses_the_rand_core_feature_a_member_asks_through_its_own_features_table() {
+    refuses_r21_alone(
+        "r21-rand-core-through-a-members-feature",
+        &[
+            "framework/x-flow/Cargo.toml:13: `x-flow`, the framework, builds `rand_core` with the \
+             system's randomness (`os_rng`)",
+        ],
+    );
+}
+
+/// `rand_core` 0.6 reads the system's randomness with its `std` feature.
+#[test]
+fn r21_refuses_the_std_feature_of_rand_core() {
+    refuses(
+        "r21-rand-core-06-std",
+        21,
+        &["`x-scenario`, the framework, takes `rand_core` with the system's randomness"],
+        |_| {},
+    );
+}
+
+/// `std` of `rand_core` 0.9 is only `getrandom?/std`: it reads nothing of the system, so it is no
+/// finding, unlike the `std` of 0.6.
+#[test]
+fn r21_lets_the_framework_take_the_std_feature_of_rand_core_09() {
+    let assembled = assemble(Some("r21-rand-core-09-std"));
+    let run = run_on(&assembled.tree, &[21]);
+    let _ = fs::remove_dir_all(&assembled.mirror);
+
+    assert_eq!(run.exit_code, Some(0), "{}", run.output);
+    assert!(run.findings.is_empty(), "{}", run.output);
+}
+
 #[test]
 fn r22_refuses_a_repository_of_the_closure_the_pins_miss() {
     refuses(
@@ -749,6 +895,87 @@ fn r24_refuses_the_vault_the_flutter_host_reaches_through_a_member_of_x() {
              feature `socket`",
             "`x-host-flutter` reaches `xvault-core`, a crate of the vault other than its \
              protocol client (x-host-flutter → x-ports-xvault → xvault-core)",
+        ],
+        |_| {},
+    );
+}
+
+/// The walk takes every feature of the host: a feature that is not a default one brings in a
+/// member, and that member the vault's aura crate.
+#[test]
+fn r24_refuses_the_vault_a_non_default_feature_of_the_flutter_host_brings_in() {
+    refuses(
+        "r24-vault-through-a-non-default-feature",
+        24,
+        &[
+            "ports/x-ports-xvault/Cargo.toml:11: `x-host-flutter` reaches `xvault-aura`, a crate \
+             of the vault other than its protocol client (x-host-flutter → x-ports-xvault → \
+             xvault-aura)",
+        ],
+        |_| {},
+    );
+}
+
+/// A member in the host's build takes no crate of the vault but the client in a build script's
+/// dependencies either.
+#[test]
+fn r24_refuses_a_build_dependency_on_the_vault_in_a_member_of_the_flutter_hosts_build() {
+    refuses(
+        "r24-vault-through-a-member-build-dependency",
+        24,
+        &[
+            "ports/x-ports-xvault/Cargo.toml:14: `x-ports-xvault` takes `xvault-format` as a \
+             build dependency, a crate of the vault other than its protocol client (in the build \
+             of `x-host-flutter`)",
+        ],
+        |_| {},
+    );
+}
+
+/// A member that renames the vault's crate has its finding at the line of the rename.
+#[test]
+fn r24_gives_the_line_of_a_renamed_dependency_of_a_member() {
+    refuses(
+        "r24-vault-through-a-renamed-dependency",
+        24,
+        &[
+            "ports/x-ports-xvault/Cargo.toml:11: `x-host-flutter` reaches `xvault-core`, a crate \
+             of the vault other than its protocol client (x-host-flutter → x-ports-xvault → \
+             xvault-core)",
+        ],
+        |_| {},
+    );
+}
+
+/// The test vault is for the host's tests only: a member that takes it in the host's build is a
+/// finding, as is the client's socket in a member's own feature and in the host's own
+/// development dependency.
+#[test]
+fn r24_refuses_the_test_vault_and_the_socket_in_the_places_a_host_could_hide_them() {
+    refuses(
+        "r24-test-vault-through-a-member",
+        24,
+        &[
+            "ports/x-ports-xvault/Cargo.toml:12: `x-host-flutter` reaches `xvault-host-test`, a \
+             crate of the vault other than its protocol client",
+        ],
+        |_| {},
+    );
+    refuses(
+        "r24-socket-through-a-member-feature",
+        24,
+        &[
+            "ports/x-ports-xvault/Cargo.toml:14: `x-ports-xvault` takes `xvault-client` with the \
+             feature `socket`",
+        ],
+        |_| {},
+    );
+    refuses(
+        "r24-socket-on-the-hosts-dev-dependency",
+        24,
+        &[
+            "`x-host-flutter` takes `xvault-client` with the feature `socket`, the daemon's \
+             socket, as a dev dependency",
         ],
         |_| {},
     );
