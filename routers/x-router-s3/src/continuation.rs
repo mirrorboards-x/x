@@ -39,6 +39,7 @@ use x_ports::chain::subject::organization_of;
 use x_ports::chain::xs3::{BucketRecord, bucket_by_address, replicas};
 
 use crate::bucket::{Custody, ReplicaState, identity_of};
+use crate::escrow::{ReplicaEscrow, lease_at_price_zero};
 use crate::price::MaxPrice;
 use crate::quota;
 use crate::replica::{deployment_hash, lease_of_lease, place_name};
@@ -60,6 +61,9 @@ pub struct HeldPlace {
     /// The deployment is active and its group paused, and no lease of it lasts: the provider
     /// closed the lease, which closed the order too, so no bid will come to it.
     pub paused: bool,
+    /// The escrow of that deployment as the same read of the deployments answered it, with the
+    /// provider and the price of the lease that draws it when one lasts.
+    pub escrow: Option<ReplicaEscrow>,
 }
 
 impl HeldPlace {
@@ -190,7 +194,7 @@ impl ToDo {
     /// The types of the messages the steps of the hosting account that are left run inside
     /// `MsgHostingExec`: what the grant of the acting key must list (XS-39, ID-74), and no more.
     /// The close of a deployment is a step of a lease left too, since a bid that does not come
-    /// ends in one.
+    /// ends in one; a paused deployment has no lease, so its place is in `bid` as well.
     pub fn hosted_types(&self) -> Vec<String> {
         let mut types = Vec::new();
         if self.create {
@@ -204,8 +208,6 @@ impl ToDo {
         }
         if !self.bid.is_empty() {
             types.push(MsgCreateLease::type_url());
-        }
-        if !self.bid.is_empty() || !self.close.is_empty() {
             types.push(MsgCloseDeployment::type_url());
         }
         if !self.declare.is_empty() {
@@ -446,6 +448,19 @@ impl Held {
                 ));
             };
             places[index].paused = paused;
+            let state = entry
+                .escrow_account
+                .as_ref()
+                .and_then(|account| account.state.as_ref())
+                .ok_or_else(|| {
+                    NODE_ANSWER_UNREADABLE.failure("the chain answered no escrow of a deployment")
+                })?;
+            places[index].escrow = Some(ReplicaEscrow::of_state(
+                dseq,
+                name.clone(),
+                hosting.as_str(),
+                state,
+            )?);
             if let Some(other) = places[index].dseq.replace(dseq) {
                 return Err(differs(
                     name,
@@ -539,6 +554,13 @@ impl Held {
                                 "the chain answered a lease with a price that is no amount",
                             )
                         })?;
+                    if place.lease_price == Some(0) {
+                        return Err(lease_at_price_zero(dseq).into());
+                    }
+                    if let Some(escrow) = &mut place.escrow {
+                        escrow.provider = Some(id.provider.clone());
+                        escrow.price = place.lease_price;
+                    }
                 }
             }
         }

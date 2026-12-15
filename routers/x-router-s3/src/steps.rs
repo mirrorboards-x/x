@@ -7,7 +7,7 @@
 //! (the chain's measurement times 1.5) and shows its gas and its fee as the most the step can ask and cost. Right
 //! before it signs, [`estimate_to_sign`] simulates the step, and the step signs the gas of that
 //! simulation times the network's adjustment, with the fee that follows, but not more than the
-//! bound.
+//! bound ([`G2_NOTE`] says it in a plan).
 //! The plan and its digest hold the bound only, so a simulation lower than the bound changes
 //! neither. `mb` signs its steps through the same function.
 
@@ -20,9 +20,16 @@ use x_ports::chain::{ChainError, ChainRead, Estimate, Submitted, TxMessage};
 use crate::gas::ManagerStep;
 use crate::ports::S3Ports;
 
+/// What a plan says of the gas of a step (G2): the bound, and what the command signs. The
+/// plan's gas and fee are upper bounds, `at most` in the text; the command signs the gas of its
+/// simulation times the network's adjustment, which is never above them.
+pub const G2_NOTE: &str = "the step's bound, the chain's measurement times 1.5: the command \
+    simulates it right before it signs, and signs the gas of that simulation times the network's \
+    adjustment, not more than the bound";
+
 /// A transaction the command signs, as the plan shows it: the most it asks and costs. The command
-/// simulates it right before it signs and signs the gas of the simulation, so its gas and fee are
-/// never more than these.
+/// simulates it right before it signs and signs the gas of the simulation times the network's
+/// adjustment, but not more than the bound, so its gas and fee are never more than these.
 #[derive(Debug, Serialize, ToSchema)]
 #[schema(as = S3ManagedTransaction)]
 pub struct PlannedStep {

@@ -27,9 +27,6 @@ use crate::swapping::{Funding, SwapPlan, akt_coin, cover, decimal_of, quote};
 /// The most the chain takes in one deposit: it reads the amount as an int64.
 pub(crate) const MOST_DEPOSITED: u128 = i64::MAX as u128;
 
-/// The code of the warning for an escrow stored as open whose funds ran dry.
-const ESCROW_RAN_DRY: &str = "escrow_ran_dry";
-
 /// What the command deposits into the escrow of one replica.
 #[derive(Debug, Clone, Serialize, utoipa::ToSchema)]
 #[schema(as = S3BucketFundReplica)]
@@ -227,7 +224,7 @@ pub(crate) async fn planned(
         })?;
     if replicas.iter().any(|each| each.ran_dry) {
         warnings.push(Warning {
-            code: ESCROW_RAN_DRY.to_owned(),
+            code: escrow::ESCROW_RAN_DRY.to_owned(),
             text: "the escrow of a replica holds nothing now though the chain stored it as open \
                    (it settles only when something touches it): this deposit saves it only if it \
                    lands before the provider's next withdraw of its lease, which settles the \
@@ -404,9 +401,9 @@ pub(crate) async fn planned(
         steps.push(format!(
             "swap AKT for ACT in bme with MsgMintACT, sent directly as MsgHostingExec by the \
              organization's active key, never through a grant (BU-30), from the hosting account \
-             {}: the least AKT that gives the {} ACT it lacks after the module's spread of {} basis \
-             points, never more than {} {AKT}, the burn at a price at most {}% lower; asking at \
-             most {} gas; then wait until the module settles it at an epoch block (ID-71)",
+             {}: the least AKT that gives the {} ACT it lacks after the module's spread of {} \
+             basis points, never more than {} {AKT}, the burn at a price at most {}% lower; asking \
+             at most {} gas; then wait until the module settles it at an epoch block (ID-71)",
             hosting.account,
             covered.shortfall,
             quote.rule.mint_spread_bps,
@@ -427,11 +424,11 @@ pub(crate) async fn planned(
     let batch_count = made.len();
     for (index, batch) in made.iter().enumerate() {
         steps.push(format!(
-            "deposit into the escrow of {} replica(s) with MsgAccountDeposit from the hosting account \
-             {}'s balance, one MsgHostingExec of the hosting account (ID-74), batch {} of \
-             {batch_count}: {}; each deposit is the price of the replica's lease times the {blocks} \
-             blocks of {period} at 6 s a block, so that the escrow lasts that long at that price; \
-             asking at most {} gas",
+            "deposit into the escrow of {} replica(s) with MsgAccountDeposit from the hosting \
+             account {}'s balance, one MsgHostingExec of the hosting account (ID-74), batch {} of \
+             {batch_count}: {}; each deposit is the price of the replica's lease times the \
+             {blocks} blocks of {period} at 6 s a block, so that the escrow lasts that long at \
+             that price; asking at most {} gas",
             batch.deposits.len(),
             hosting.account,
             index + 1,

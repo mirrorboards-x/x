@@ -857,6 +857,25 @@ impl SubstituteMarket {
         self.state.borrow_mut().leases.push(lease);
     }
 
+    /// The price of the lease of the deployment `dseq` as a test writes it, `atoms` of `uact` a
+    /// block: one that no bid of the deployment's group makes, a state of the store the chain's
+    /// own handlers never reach, for the guards that read the price. The escrow is not settled
+    /// at it until a block draws it, so a test that reads only keeps its funds.
+    pub fn script_lease_price(&self, dseq: u64, atoms: u128) {
+        for lease in self
+            .state
+            .borrow_mut()
+            .leases
+            .iter_mut()
+            .filter(|lease| lease.id.as_ref().is_some_and(|id| id.dseq == dseq))
+        {
+            lease.price = Some(DecCoin {
+                denom: SETTLEMENT_DENOM.to_owned(),
+                amount: atoms.to_string(),
+            });
+        }
+    }
+
     /// Every lease, in the order they were made, closed ones too: its price, the height it was
     /// made at and the height it closed at.
     pub fn leases(&self) -> Vec<Lease> {

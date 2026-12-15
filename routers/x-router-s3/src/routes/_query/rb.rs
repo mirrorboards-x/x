@@ -21,7 +21,7 @@ use crate::hosting::{GrantState, Hosting};
 use crate::managed;
 use crate::manager::Manager;
 use crate::replica::deployment_hash;
-use crate::steps::{CostRefusal, PlannedStep, check_costs};
+use crate::steps::{CostRefusal, G2_NOTE, PlannedStep, check_costs};
 use crate::swap::{ACT, AKT};
 
 pub use crate::routes::_command::rb::{Error, Request};
@@ -541,12 +541,9 @@ pub(crate) async fn planned(
     let mut steps = Vec::new();
     if let (Some(signer), Some((_, estimate))) = (&delete_signer, &delete_step) {
         steps.push(format!(
-            "delete the bucket {} of the identity {} with MsgDeleteBucket, a plain transaction, not \
-             of the hosting account (XS-41): its signer is the active key {} of the identity, {}; \
-             {signer_text}, asking at most {} gas (the step's bound, the chain's measurement times 1.5: the \
-             command simulates the transaction right before it signs, and signs the gas of that \
-             simulation times the network's adjustment, not more than the bound) for a fee of \
-             at most {} {}",
+            "delete the bucket {} of the identity {} with MsgDeleteBucket, a plain transaction, \
+             not of the hosting account (XS-41): its signer is the active key {} of the identity, \
+             {}; {signer_text}, asking at most {} gas for a fee of at most {} {} ({G2_NOTE})",
             identified.address,
             identified.identity.name,
             signer.signer,
@@ -576,13 +573,12 @@ pub(crate) async fn planned(
         steps.push(format!(
             "then close {} of the {} open deployments that carry the bucket's hash (XS-8) with {}, \
              all in one MsgHostingExec of the hosting account {} (ID-74), batch {} of {batches} (a \
-             MsgHostingExec carries {MAX_HOSTING_MESSAGES} messages at most); {signer_text}, asking \
-             at most {} gas (the step's bound, the chain's measurement times 1.5 plus what each \
-             entry of the escrows beyond the measured ones adds, capped as above: simulated right \
-             before the command signs it) for a fee of at most {} {}: the deployments' deposits \
-             of the hosting account, {deposits} {ACT} at most and {deposits_akt} {AKT} in all, \
-             return to the hosting account, and the {others} entries of other depositors in the \
-             escrows return to their depositors",
+             MsgHostingExec carries {MAX_HOSTING_MESSAGES} messages at most); {signer_text}, \
+             asking at most {} gas for a fee of at most {} {} ({G2_NOTE}; for these closes the \
+             bound adds what each entry of the escrows beyond the measured ones costs): the \
+             deployments' deposits of the hosting account, {deposits} {ACT} at most and \
+             {deposits_akt} {AKT} in all, return to the hosting account, and the {others} entries \
+             of other depositors in the escrows return to their depositors",
             batch.len(),
             closes.len(),
             closing::WHAT_IT_DOES,

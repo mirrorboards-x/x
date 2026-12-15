@@ -799,7 +799,9 @@ fn refusal_after(error: ChainError, address: &str, swapped: Option<&SwapDone>) -
 /// which is `swap_fell_short`. A swap the module cancels, a mint below its
 /// minimum for one, is `swap_cancelled`, and the coins are back. A swap an earlier call sent and
 /// the module has not settled is waited for first, and its ACT counts as held: the command never
-/// swaps a second time for ACT a swap that waits will give.
+/// swaps a second time for ACT a swap that waits will give. After the waits it reads the balance
+/// again and swaps what the account then lacks of what the steps take, at most the ceiling the
+/// plan bound, or nothing when it lacks nothing.
 ///
 /// Once the bucket exists the command makes its replicas, and whatever stops it is an answer, not
 /// an error: for each replica a deployment of the fixed group, named after its place; the bids,
@@ -880,11 +882,12 @@ pub async fn handler(
             signers: &signers,
             swap: swap.clone(),
             ceiling: &swap_plan.burn_ceiling,
+            after_pending: !pending.is_empty(),
         }
         .run()
         .await;
         match attempt {
-            Ok(done) => swapped = Some(done),
+            Ok(done) => swapped = done,
             Err(Stop {
                 failed,
                 after_broadcast: true,
@@ -1458,8 +1461,8 @@ impl Sending<'_> {
     }
 
     /// The close of the deployment of each place whose group the provider paused, a
-    /// `MsgHostingExec` for each, which returns its deposit: no bid can come to the order its
-    /// lease closed, so the place is deployed again after it.
+    /// `MsgHostingExec` for each, which returns what its escrow still holds: no bid can come to
+    /// the order its lease closed, so the place is deployed again after it.
     async fn close_paused(&self, progress: &mut Progress) -> Result<(), Refused<Error>> {
         let owner = self.plan.hosting.account.as_str();
         for place in &self.to_do.close {
@@ -1505,9 +1508,10 @@ impl Sending<'_> {
         let mut height = self.reading.status().await?.height;
         loop {
             let mut creations = Vec::new();
+            let mut chosen = Vec::new();
             for place in &self.to_do.deploy {
                 let dseq = dseq(height, *place)?;
-                progress.dseqs[*place] = Some(dseq);
+                chosen.push((*place, dseq));
                 creations.push(TxMessage::of(&creation(
                     owner,
                     dseq,
@@ -1518,8 +1522,13 @@ impl Sending<'_> {
                     self.deposit,
                 )));
             }
+            // A place takes the sequence of its new deployment only once the batch may be on the
+            // chain: until then it is the deployment it had, the paused one that was closed.
             match self.send_hosted(Step::CreateDeployments, &creations).await {
                 Ok(submitted) => {
+                    for (place, dseq) in chosen {
+                        progress.dseqs[place] = Some(dseq);
+                    }
                     progress.set(&self.to_do.deploy, DeploymentState::Open);
                     progress.transactions.push(submitted.transaction()?);
 
@@ -1542,6 +1551,9 @@ impl Sending<'_> {
                 }
                 Err(failure) => {
                     if failure.outcome_unknown {
+                        for (place, dseq) in chosen {
+                            progress.dseqs[place] = Some(dseq);
+                        }
                         progress.set(&self.to_do.deploy, DeploymentState::Unknown);
                     }
                     return Err(*failure.refused);
@@ -1641,7 +1653,7 @@ impl Sending<'_> {
     }
 
     /// A close and a lease each close the other open bids of their order, so each is a
-    /// transaction of its own. The closes come first: they return deposits.
+    /// transaction of its own. The closes come first: they return what their escrows hold.
     async fn close_and_lease(
         &self,
         progress: &mut Progress,

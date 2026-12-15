@@ -1020,6 +1020,7 @@ impl ChainRead {
     /// gas: the gas a simulation asks for with the network's adjustment, but not more than a
     /// bound.
     pub fn estimate_at_most(&self, estimate: Estimate, limit: u64) -> Result<Estimate, Failure> {
+        self.call.refuse_an_ended_call()?;
         if estimate.gas_wanted() <= limit {
             return Ok(estimate);
         }

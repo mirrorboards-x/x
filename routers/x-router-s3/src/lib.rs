@@ -20,10 +20,11 @@
 //!   `MsgHostingExec` (ID-74). Then, for each replica, it makes the deployment of the fixed group
 //!   (XS-12, at `--max-price`, named after the replica's place), waits at most 60 s for bids,
 //!   leases the bid of each (the named provider's, or the cheapest of another provider for the
-//!   default backup) and closes the deployment of a replica that got none, which returns its
-//!   deposit. Once every replica has its lease it declares them (`MsgDeclareReplica` through
-//!   `MsgHostingExec`), sets the primary with a `MsgUpdateBucket` that the active key of the
-//!   bucket's identity signs, itself or through its grant ([`update`]), and waits at most
+//!   default backup) and closes the deployment of a replica that got none, which returns what
+//!   its escrow still holds. Once every replica has its lease it declares them
+//!   (`MsgDeclareReplica` through `MsgHostingExec`), sets the primary with a `MsgUpdateBucket`
+//!   that the active key of the bucket's identity signs, itself or through its grant
+//!   ([`update`]), and waits at most
 //!   `vote_wait` for the replicas' votes. It says in `unfinished` what is left to do.
 //!
 //!   Repeating the command with the same request completes an unfinished `mb` ([`continuation`]):

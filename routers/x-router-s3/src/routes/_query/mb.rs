@@ -49,6 +49,7 @@ pub use crate::routes::_command::mb::{Error, Request, RequireTee};
 /// The plan shares the request and the errors of its command.
 use crate::routes::_command::mb::{refusal_of, swap_refusal};
 use crate::routes::bucket::_query::fund::MOST_DEPOSITED;
+use crate::steps::G2_NOTE;
 use crate::swap::{ACT, AKT, PRICE_THRESHOLD_BPS};
 use crate::swapping::{
     Covered, Funding, PendingSwapPlan, SwapPlan, akt_coin, cover, decimal_of, quote,
@@ -164,9 +165,6 @@ pub(crate) struct TopUpBatch {
     pub deposits: Vec<TopUp>,
 }
 
-/// The code of the warning for an escrow stored as open whose funds ran dry.
-const ESCROW_RAN_DRY: &str = "escrow_ran_dry";
-
 /// What a transaction of the command does.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, ToSchema)]
 #[schema(as = S3MbTransactionKind)]
@@ -199,15 +197,17 @@ pub enum TransactionKind {
 #[schema(as = S3MbTransaction)]
 pub struct PlannedTransaction {
     pub what: TransactionKind,
-    /// The gas the transaction asks for; with `gas_assumed` the most it asks: the command
-    /// simulates it right before it signs and signs the gas of that simulation, never more
-    /// (decision G2 of `lead`).
+    /// The most gas the transaction asks for, an upper bound: the step's bound
+    /// ([`Step::expected_gas`], the chain's measurement times 1.5). The command simulates the
+    /// transaction right before it signs and signs the gas of that simulation times the network's
+    /// adjustment, but not more than the bound (decision G2 of `lead`).
     pub gas: SafeInteger,
-    /// The fee of that gas; with `gas_assumed` the most it costs.
+    /// The most the fee is, an upper bound: the fee of that gas. The command signs the fee of the
+    /// gas it signs.
     pub fee: Coin,
     /// Whether the gas is the plan's assumption ([`Step::expected_gas`]), which is the most the
-    /// transaction asks, and not a simulation: a create that follows a swap, and the transactions
-    /// of the replicas, cannot be simulated before what they follow is in a block.
+    /// transaction asks, and not a simulation: always, for the plan holds the bound and not the
+    /// result of a simulation.
     pub gas_assumed: bool,
     /// Whether the transaction is sent only if a provider that was named does not bid, or the
     /// default backup finds no bid. Its fee counts in the worst case of the signer's check.
@@ -520,12 +520,6 @@ pub(crate) struct Planned {
     pub pending: Vec<PendingSwap>,
 }
 
-/// What a plan says of the gas of each step it cannot simulate yet (G2): the bound, and what the
-/// command signs.
-const G2_NOTE: &str = "the step's bound, the chain's measurement times 1.5: the command simulates it \
-    right before it signs, and signs the gas of that simulation times the network's adjustment, not \
-    more than the bound";
-
 /// The estimates of the create and of the transactions of the replicas, which the command
 /// simulates and refuses above the assumed gas (`create_gas_over_expected`,
 /// `replicas_gas_over_expected`): the create, one batch of deployments, and for each replica a
@@ -574,15 +568,15 @@ impl ReplicaEstimates {
 }
 
 /// The longest the command may run, the sum of the host's waits for the steps left: the wait for
-/// the swaps that are pending, the swap and the wait for its epoch, a block for each transaction
-/// (the batches of top-ups, `deposits`, among them),
-/// the wait for the bids and the wait for the votes.
+/// each of the `pending` swaps that wait (they are waited for one after the other), the swap and
+/// the wait for its epoch, a block for each transaction (the batches of top-ups, `deposits`,
+/// among them), the wait for the bids and the wait for the votes.
 fn longest_run(
     limits: ChainLimits,
     to_do: &ToDo,
     deposits: usize,
     swaps: bool,
-    pending: bool,
+    pending: usize,
 ) -> Duration {
     // A place sends a lease or a close, never both. The deployments may collide with another
     // batch of the hosting account, and then the command waits for a block above the height they
@@ -597,13 +591,13 @@ fn longest_run(
         + u32::from(!to_do.declare.is_empty())
         + u32::from(to_do.primary);
     let waits = [
-        (pending, limits.swap_wait),
         (swaps, limits.swap_wait),
         (!to_do.bid.is_empty(), limits.bid_wait),
         (to_do.votes, limits.vote_wait),
     ];
 
     limits.block_wait * transactions
+        + limits.swap_wait * u32::try_from(pending).unwrap_or(u32::MAX)
         + waits
             .into_iter()
             .filter_map(|(waited, wait)| waited.then_some(wait))
@@ -665,29 +659,30 @@ async fn refuse_grants_that_end_too_soon(
     Ok(())
 }
 
-/// The top-up of each place the chain holds a lease for (E1): the escrow is read as the chain
-/// stores it, an escrow stored as overdrawn or closed is refused (`replica_escrow_unusable`), and
-/// the rest is the target of the period at the lease's price less the stored funds. A place with no
-/// lease has no price to count, and gets none.
+/// The top-up of each place the chain holds a lease for (E1): the escrow is the one the read of
+/// the deployments gave ([`Held`]), an escrow stored as overdrawn or closed is refused
+/// (`replica_escrow_unusable`), and the rest is the target of the period at the lease's price less
+/// the stored funds. A place with no lease has no price to count, and gets none.
+///
+/// On the real chain the refusal cannot be reached: a settlement that overdraws an escrow closes
+/// its lease and its deployment (`insufficient_funds`), which [`Held::read`] refuses first as
+/// `replica_lease_unusable`. It stays for a state of the store the chain's own handlers never
+/// make, so that the plan never tops up an escrow it cannot.
 async fn top_ups_of(
     chain: &ChainRead,
-    hosting: &Address,
     address: &str,
     held: &Held,
     period: &Period,
 ) -> Result<Vec<Row>, Refused<Error>> {
-    let Some(record) = &held.bucket else {
+    if held.bucket.is_none() {
         return Ok(Vec::new());
-    };
-    let escrows = escrow::read_held(chain, hosting, record.bucket.id).await?;
+    }
     let height = chain.status().await?.height;
     let mut rows = Vec::new();
     for (index, place) in held.places.iter().enumerate() {
-        let (Some(dseq), Some(lease), Some(price)) = (place.dseq, &place.lease, place.lease_price)
+        let (Some(dseq), Some(lease), Some(price), Some(escrow)) =
+            (place.dseq, &place.lease, place.lease_price, &place.escrow)
         else {
-            continue;
-        };
-        let Some(escrow) = escrows.iter().find(|each| each.dseq == dseq) else {
             continue;
         };
         if escrow.state != Stored::Open {
@@ -708,13 +703,15 @@ async fn top_ups_of(
             ),
         })?;
         let top_up = escrow.missing_for(target)?;
-        // The chain reads the amount of a deposit as an int64 (`AuthorizeDeposits`).
-        if target > MOST_DEPOSITED || top_up > MOST_DEPOSITED {
+        // The chain reads the amount of a deposit as an int64 (`AuthorizeDeposits`): what is
+        // deposited is held to it, and the target, which no deposit is, is not.
+        if top_up > MOST_DEPOSITED {
             return Err(Error::PeriodInvalid {
                 flag: "--prepay".to_owned(),
                 reason: format!(
-                    "the target of {target} {ACT} for the escrow of the deployment {dseq} is more \
-                     than the chain takes in one deposit, {MOST_DEPOSITED}: write a shorter period"
+                    "the deposit of {top_up} {ACT} that brings the escrow of the deployment \
+                     {dseq} to its target of {target} is more than the chain takes in one \
+                     deposit, {MOST_DEPOSITED}: write a shorter period"
                 ),
             }
             .into());
@@ -1000,14 +997,7 @@ pub(crate) async fn planned(
     let mut to_do = ToDo::of(&held);
     // The escrows of the replicas a repeat holds are topped up to the target of `--prepay` at
     // each lease's price, less what each stores.
-    let rows = top_ups_of(
-        chain,
-        &hosting_account,
-        &address.to_string(),
-        &held,
-        &period,
-    )
-    .await?;
+    let rows = top_ups_of(chain, &address.to_string(), &held, &period).await?;
     to_do.top_up = rows
         .iter()
         .filter(|row| row.amount > 0)
@@ -1063,17 +1053,28 @@ pub(crate) async fn planned(
         })
         .collect();
     let payments = Payments::of(to_do.create.then_some(&deposit), &costs)?;
-    // What the hosting account pays in ACT: the deposits and reserves of the places to make, and
-    // the top-ups of the escrows it holds.
-    let act_needed =
-        payments
-            .act()
-            .checked_add(top_up_total)
-            .ok_or_else(|| Error::PeriodInvalid {
-                flag: "--prepay".to_owned(),
-                reason: "the deposits together do not fit an amount: write a shorter period"
-                    .to_owned(),
-            })?;
+    // What the close of a paused deployment gives back to the hosting account: the entries of
+    // its own in `uact`, as `rb`'s plan counts them, for each other entry goes back to its
+    // depositor. The closes come right after the top-ups and before the new deployments, so what
+    // the new deployments and the reserves take is counted less it. An escrow stored as overdrawn
+    // or closed returns nothing.
+    let refunds = held
+        .places
+        .iter()
+        .filter(|place| place.paused)
+        .filter_map(|place| place.escrow.as_ref())
+        .filter(|escrow| escrow.state == Stored::Open)
+        .fold(0_u128, |sum, escrow| sum.saturating_add(escrow.own_whole()));
+    // What the hosting account pays in ACT: the deposits and reserves of the places to make less
+    // what the closes return, and the top-ups of the escrows it holds.
+    let act_needed = payments
+        .act()
+        .saturating_sub(refunds)
+        .checked_add(top_up_total)
+        .ok_or_else(|| Error::PeriodInvalid {
+            flag: "--prepay".to_owned(),
+            reason: "the deposits together do not fit an amount: write a shorter period".to_owned(),
+        })?;
     // The swaps an earlier call sent and the module has not settled give the account ACT, which
     // this plan counts as held and waits for: it never burns AKT twice for it.
     let Covered {
@@ -1087,7 +1088,10 @@ pub(crate) async fn planned(
         .map_err(swap_refusal)?;
     // BU-30: a swap spends AKT, which no budget governs, so the chain reverts one that goes
     // through a grant or a delegated key; only the organization's active key swaps, directly.
-    // The refusal needs no price, so it comes before the oracle is asked.
+    // The refusal needs no price, so it comes before the oracle is asked. With a swap that
+    // waits `cover` has asked the oracle already, for what that swap gives: the plan needs its
+    // price to know whether any swap is left, and a key that may not swap is refused only one
+    // that is left, so an unhealthy oracle is `swap_price_unavailable` first, not this refusal.
     let signs_as_the_active_key =
         key.delegated.is_none() && key.address().as_str() == organization_identity.active_key;
     if act_shortfall > 0 && !signs_as_the_active_key {
@@ -1211,7 +1215,7 @@ pub(crate) async fn planned(
         &to_do,
         top_up_batches.len(),
         swaps,
-        !pending.is_empty(),
+        pending.len(),
     );
     refuse_grants_that_end_too_soon(
         chain,
@@ -1252,7 +1256,7 @@ pub(crate) async fn planned(
     }
     if rows.iter().any(|row| row.shown.ran_dry) {
         warnings.push(Warning {
-            code: ESCROW_RAN_DRY.to_owned(),
+            code: escrow::ESCROW_RAN_DRY.to_owned(),
             text: "the escrow of a replica holds nothing now though the chain stored it as open \
                    (it settles only when something touches it): a provider's next withdraw of its \
                    lease settles the account, finds it overdrawn and closes the deployment, \
@@ -1364,6 +1368,11 @@ pub(crate) async fn planned(
     if let Some(limit) = block_max_gas {
         let steps = [
             (
+                to_do.create,
+                "the creation of the bucket",
+                &replica_estimates.create,
+            ),
+            (
                 !to_do.deploy.is_empty(),
                 "the creation of the deployments",
                 &replica_estimates.create_deployments,
@@ -1473,7 +1482,8 @@ pub(crate) async fn planned(
             None,
         ));
     }
-    // A paused deployment is closed before the place is deployed again: it returns its deposit.
+    // A paused deployment is closed before the place is deployed again: it returns what its
+    // escrow still holds.
     for place in &to_do.close {
         listed_transactions.push((
             TransactionKind::CloseDeployment,
@@ -1490,7 +1500,7 @@ pub(crate) async fn planned(
         false,
         None,
     ));
-    // The closes come before the leases: they return deposits.
+    // The closes come before the leases: they return what their escrows hold.
     for (kind, estimate, conditional) in [
         (
             TransactionKind::CloseDeployment,
@@ -1591,10 +1601,10 @@ pub(crate) async fn planned(
     }
     if !incoming.is_empty() {
         steps.push(format!(
-            "wait for the {} swap{} of AKT for ACT that an earlier call sent and the module has not \
-             settled ({}): {act_incoming} ACT are incoming at the oracle's price of the moment, at \
-             most {} s for each; no swap is made again for that ACT, and the swap below, if any, \
-             covers only the rest",
+            "wait for the {} swap{} of AKT for ACT that an earlier call sent and the module has \
+             not settled ({}): {act_incoming} ACT are incoming at the oracle's price of \
+             the moment, at most {} s for each; no swap is made again for that ACT, and the \
+             swap below, if any, covers only the rest",
             incoming.len(),
             if incoming.len() == 1 { "" } else { "s" },
             incoming
@@ -1606,13 +1616,23 @@ pub(crate) async fn planned(
         ));
     }
     if let (Some(quote), Some(estimate)) = (&quoted, &swap_estimate) {
+        // After swaps that waited the command sizes its own swap again, by what the account then
+        // lacks of what the steps take.
+        let after_waits = if incoming.is_empty() {
+            String::new()
+        } else {
+            "; after the swaps that wait have settled, the command swaps what the hosting account \
+             then still lacks of what the steps take, at most that burn, or nothing"
+                .to_owned()
+        };
         steps.push(format!(
             "swap AKT for ACT in bme with MsgMintACT, sent directly as MsgHostingExec by the \
              organization's active key, never through a grant (BU-30), from the hosting account \
              {}: the least AKT that gives the {act_shortfall} ACT it lacks after the module's \
              spread of {} basis points at the oracle's price of the moment, and never more than \
-             {} {AKT}, the burn at a price at most {}% lower{}; {signer_text}, asking at most {} gas \
-             for a fee of at most {} {} ({G2_NOTE}); then wait until the module settles it at an epoch block (ID-71)",
+             {} {AKT}, the burn at a price at most {}% lower{}; {signer_text}, asking at most {} \
+             gas for a fee of at most {} {} ({G2_NOTE}); then wait until the module settles it at \
+             an epoch block (ID-71){after_waits}",
             hosting.account,
             quote.rule.mint_spread_bps,
             quote.ceiling.amount,
@@ -1635,8 +1655,8 @@ pub(crate) async fn planned(
             "create the bucket {address} of the identity {} with MsgCreateBucket through \
              MsgHostingExec, the hosting account paying the bucket's deposit of {} {}, in AKT, the \
              only denomination the module takes it in (ID-74, XS-59, C-3): custody \
-             {}, require_tee {require_tee}, min_copies {min_copies}; {signer_text}, asking at most {} gas ({G2_NOTE}) \
-             for a fee of at most {} {}",
+             {}, require_tee {require_tee}, min_copies {min_copies}; {signer_text}, asking at most \
+             {} gas ({G2_NOTE}) for a fee of at most {} {}",
             identity.name,
             deposit.amount,
             deposit.denom,
@@ -1672,11 +1692,11 @@ pub(crate) async fn planned(
     }
     for (index, batch) in top_up_batches.iter().enumerate() {
         steps.push(format!(
-            "top up the escrow of {} replica(s) with MsgAccountDeposit from the hosting account {}'s \
-             balance, one MsgHostingExec of the hosting account (ID-74), batch {} of {}: {}; each \
-             deposit is the price of the replica's lease times the {} blocks of {period} at 6 s a \
-             block, less the funds its escrow stores; {signer_text}, asking at most {} gas for a fee of \
-             at most {} {} ({G2_NOTE}); {stored_funds_note}",
+            "top up the escrow of {} replica(s) with MsgAccountDeposit from the hosting account \
+             {}'s balance, one MsgHostingExec of the hosting account (ID-74), batch {} of {}: {}; \
+             each deposit is the price of the replica's lease times the {} blocks of {period} at 6 \
+             s a block, less the funds its escrow stores; {signer_text}, asking at most {} gas for \
+             a fee of at most {} {} ({G2_NOTE}); {stored_funds_note}",
             batch.deposits.len(),
             hosting.account,
             index + 1,
@@ -1710,11 +1730,19 @@ pub(crate) async fn planned(
         )
     };
     for place in &to_do.close {
+        let returned = held.places[*place]
+            .escrow
+            .as_ref()
+            .filter(|escrow| escrow.state == Stored::Open)
+            .map_or(0, |escrow| escrow.own_whole());
         steps.push(format!(
-            "close the paused deployment of the place {} with MsgCloseDeployment, a MsgHostingExec of \
-             its own, which returns its deposit: the provider closed its lease, which closed its \
-             order and paused its group, so no bid can come to it, and the place is deployed again \
-             below; {signer_text}, {} ({G2_NOTE})",
+            "close the paused deployment of the place {} with MsgCloseDeployment, a MsgHostingExec \
+             of its own, which gives back the hosting account's own entries of its escrow, \
+             {returned} {ACT} as the chain stores it, which the plan counts against what the \
+             hosting account lacks for the new \
+             deployment: the provider closed its lease, which closed its order and paused its \
+             group, so no bid can come to it, and the place is deployed again below; \
+             {signer_text}, {} ({G2_NOTE})",
             crate::replica::place_name(*place),
             fee_of(&replica_estimates.close),
         ));
@@ -1736,10 +1764,10 @@ pub(crate) async fn planned(
     }
     if !to_do.deploy.is_empty() {
         steps.push(format!(
-            "create the deployments of the replicas with MsgCreateDeployment, one MsgHostingExec for \
-             all {}: {}; each of the fixed group of XS-12, requiring capabilities/aura/xs3=true, with \
-             a volume of {}, a price of {}, a deposit of {} {ACT} and a reclamation window of 7 days; \
-             {signer_text}, {} ({G2_NOTE})",
+            "create the deployments of the replicas with MsgCreateDeployment, one MsgHostingExec \
+             for all {}: {}; each of the fixed group of XS-12, requiring \
+             capabilities/aura/xs3=true, with a volume of {}, a price of {}, a deposit of {} {ACT} \
+             and a reclamation window of 7 days; {signer_text}, {} ({G2_NOTE})",
             listed.len(),
             listed.join("; "),
             quota::text_of(quota_bytes),
@@ -1748,8 +1776,8 @@ pub(crate) async fn planned(
             fee_of(&replica_estimates.create_deployments),
         ));
         steps.push(format!(
-            "the deposit of each deployment is its escrow's prepay for {period} ({} blocks at 6 s a \
-             block), {} {ACT}: {} {ACT}, --max-price times those blocks, a ceiling, so that at a \
+            "the deposit of each deployment is its escrow's prepay for {period} ({} blocks at 6 s \
+             a block), {} {ACT}: {} {ACT}, --max-price times those blocks, a ceiling, so that at a \
              lower lease price the escrow lasts longer, and what is unspent comes back at \
              MsgCloseDeployment; {}",
             period.blocks(),
@@ -1769,8 +1797,8 @@ pub(crate) async fn planned(
     }
     if !to_do.bid.is_empty() {
         steps.push(format!(
-            "wait for the bids on them, at most {} s: with a default backup the whole {} s, since it \
-             takes the cheapest bid collected over the window, and otherwise until every named \
+            "wait for the bids on them, at most {} s: with a default backup the whole {} s, since \
+             it takes the cheapest bid collected over the window, and otherwise until every named \
              provider has a usable bid",
             chain.limits().bid_wait.as_secs(),
             chain.limits().bid_wait.as_secs(),
@@ -1779,8 +1807,9 @@ pub(crate) async fn planned(
     if !to_do.bid.is_empty() {
         steps.push(format!(
             "ONLY IF a named provider does not bid in that time, or the default backup finds no \
-             bid: close the deployment of that replica with MsgCloseDeployment, a MsgHostingExec for \
-             each, which closes its open bids and returns its deposit, before any lease; \
+             bid: close the deployment of that replica with MsgCloseDeployment, a MsgHostingExec \
+             for each, which closes its open bids and returns what its escrow still holds, before \
+             any lease; \
              {signer_text}, each {} ({G2_NOTE}; the key's fee check counts the dearer of \
              a replica's close and lease)",
             fee_of(&replica_estimates.close),
@@ -1790,20 +1819,20 @@ pub(crate) async fn planned(
         steps.push(format!(
             "lease the bid of each replica that has one with MsgCreateLease, without a manifest \
              (XS-13), a MsgHostingExec for each, since a lease closes the other open bids of its \
-             order, up to {order_max_bids} (OrderMaxBids): the named provider's, or for the default \
-             backup the cheapest of a provider other than the primary's with \
-             capabilities/aura/xs3=true, a reclamation window of 7 days at least; {signer_text}, each \
-             {} ({G2_NOTE}); if a step fails the answer says what is on the chain and \
+             order, up to {order_max_bids} (OrderMaxBids): the named provider's, or for the \
+             default backup the cheapest of a provider other than the primary's with \
+             capabilities/aura/xs3=true, a reclamation window of 7 days at least; {signer_text}, \
+             each {} ({G2_NOTE}); if a step fails the answer says what is on the chain and \
              why the steps stopped",
             fee_of(&replica_estimates.lease),
         ));
     }
     if !to_do.declare.is_empty() {
         steps.push(format!(
-            "declare each replica with MsgDeclareReplica, one MsgHostingExec for all {}, in the mode \
-             sync, at the lease taken for it: each takes its reserve from the hosting account, the \
-             price of its lease times {} blocks, at most {} {ACT} (XS-15); {signer_text}, {} \
-             ({G2_NOTE})",
+            "declare each replica with MsgDeclareReplica, one MsgHostingExec for all {}, in the \
+             mode sync, at the lease taken for it: each takes its reserve from the hosting \
+             account, the price of its lease times {} blocks, at most {} {ACT} (XS-15); \
+             {signer_text}, {} ({G2_NOTE})",
             to_do.declare.len(),
             chain_params.grace_reserve_blocks,
             deployment.reserve_ceiling.amount,
@@ -1813,12 +1842,12 @@ pub(crate) async fn planned(
     if let (true, Some(bucket_update)) = (to_do.primary, &bucket_update) {
         steps.push(format!(
             "set the primary with MsgUpdateBucket, a plain transaction, not of the hosting account \
-             (XS-41): its signer is the active key {} of the identity {}, {}; it carries the lease of the \
-             primary replica and the bucket's other settings as the chain holds them when it is sent \
-             (MsgUpdateBucket replaces them all and has no compare-and-set, so a manager's update that \
-             lands between the read and the send is overwritten); it comes right after the declarations, \
-             so that the first leader is the primary; {signer_text}, {} \
-             ({G2_NOTE})",
+             (XS-41): its signer is the active key {} of the identity {}, {}; it carries the lease \
+             of the primary replica and the bucket's other settings as the chain holds them when \
+             it is sent (MsgUpdateBucket replaces them all and has no compare-and-set, so a \
+             manager's update that lands between the read and the send is overwritten); it comes \
+             right after the declarations, so that the first leader is the primary; {signer_text}, \
+             {} ({G2_NOTE})",
             bucket_update.signer,
             identity.name,
             bucket_update.describe(),
@@ -1939,4 +1968,21 @@ pub async fn handler(
     request: Request,
 ) -> Result<Response, Refused<Error>> {
     Ok(planned(context, &ports.chain, &request).await?.plan)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The command waits for each swap that waits, one after the other, so the longest run holds
+    /// one wait of the swaps for each of them.
+    #[test]
+    fn the_longest_run_holds_a_swap_wait_for_each_swap_that_waits() {
+        let limits = ChainLimits::default();
+        let run = |pending: usize| longest_run(limits, &ToDo::default(), 0, false, pending);
+
+        assert_eq!(run(0), Duration::ZERO);
+        assert_eq!(run(1), limits.swap_wait);
+        assert_eq!(run(3), 3 * limits.swap_wait);
+    }
 }

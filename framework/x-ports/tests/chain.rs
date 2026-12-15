@@ -597,6 +597,8 @@ async fn every_operation_of_an_ended_call_is_call_ended() {
     let world = ExampleWorld::new();
     let call = localnet_call(&world);
     let fee = shown_fee(&call.ports);
+    // An estimate made while the call lasts, which `estimate_at_most` takes after it ended.
+    let kept = call.ports.chain.reading().estimate_of_gas(100_000).unwrap();
     let (ports, context) = call.end();
     let chain = ports.chain.reading();
     let bob = substitute_public_key("bob").address();
@@ -632,6 +634,9 @@ async fn every_operation_of_an_ended_call_is_call_ended() {
         )
         .code,
         chain.estimate_of_gas(100_000).unwrap_err().code,
+        chain.estimate_of_gas_wanted(100_000).unwrap_err().code,
+        // Under its limit the estimate is returned as it is, which an ended call must not allow.
+        chain.estimate_at_most(kept, 200_000).unwrap_err().code,
         x_core::Failure::from(
             ports
                 .chain

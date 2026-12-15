@@ -2446,7 +2446,9 @@ pub const TESTS: &[ListedTest] = &[
                    cel minus środki zapisane w escrow albo nie wysyła nic. `bucket fund --for` \
                    dopłaca escrow replik paczkami, odmawia `replica_escrow_unusable` escrow \
                    zapisanego jako przekroczone albo zamknięte i podaje paczkę o nieznanym \
-                   wyniku osobno, a `bucket show` pokazuje zapas escrow każdej repliki.",
+                   wyniku osobno, a `bucket show` pokazuje zapas escrow każdej repliki. \
+                   Oczekującą zamianę plan liczy po cenie wyroczni, a po czekaniu polecenie \
+                   zamienia tylko to, czego wciąż brakuje, najwyżej pułap.",
         level: 1,
         decisions: &["X-19", "X-48"],
         places: &[
@@ -3829,6 +3831,86 @@ pub const TESTS: &[ListedTest] = &[
             Place::Scenario {
                 file: "routers/x-router-s3/tests/scenarios.rs",
                 name: "a_delegated_key_tops_up_through_the_hosting_grant_that_lists_the_deposit",
+            },
+            Place::Scenario {
+                file: "routers/x-router-s3/tests/scenarios.rs",
+                name: "the_refund_of_a_paused_deployments_close_counts_against_what_the_hosting_account_lacks",
+            },
+            Place::Scenario {
+                file: "routers/x-router-s3/tests/scenarios.rs",
+                name: "the_plan_reads_the_ledger_before_the_balance_it_counts",
+            },
+            Place::Scenario {
+                file: "routers/x-router-s3/tests/scenarios.rs",
+                name: "a_repeat_waits_for_the_swap_that_waits_and_swaps_exactly_what_the_account_then_lacks",
+            },
+            Place::Scenario {
+                file: "routers/x-router-s3/tests/scenarios.rs",
+                name: "a_pending_swap_whose_mint_is_under_the_modules_minimum_counts_for_no_act",
+            },
+            Place::Scenario {
+                file: "routers/x-router-s3/tests/scenarios.rs",
+                name: "a_swap_the_block_refused_before_its_fee_was_taken_is_an_error_of_a_repeat",
+            },
+            Place::Scenario {
+                file: "routers/x-router-s3/tests/scenarios.rs",
+                name: "the_key_that_may_not_swap_is_refused_before_the_oracle_is_asked",
+            },
+            Place::Scenario {
+                file: "routers/x-router-s3/tests/scenarios.rs",
+                name: "the_place_of_a_paused_deployment_stays_in_the_answer_when_the_deployments_after_its_close_are_refused",
+            },
+            Place::Scenario {
+                file: "routers/x-router-s3/tests/scenarios.rs",
+                name: "the_blocks_gas_limit_is_checked_against_the_create_the_plan_assumes",
+            },
+            Place::Scenario {
+                file: "routers/x-router-s3/tests/scenarios.rs",
+                name: "the_create_after_a_swap_signs_its_bound_when_its_simulation_times_the_adjustment_is_over_it",
+            },
+            Place::Scenario {
+                file: "routers/x-router-s3/tests/scenarios.rs",
+                name: "the_top_up_of_a_repeat_signs_the_gas_of_its_simulation_up_to_its_bound_and_never_above",
+            },
+            Place::Scenario {
+                file: "routers/x-router-s3/tests/scenarios.rs",
+                name: "a_repeat_whose_top_ups_take_more_act_than_the_account_holds_swaps_for_them",
+            },
+            Place::Scenario {
+                file: "routers/x-router-s3/tests/scenarios.rs",
+                name: "the_bound_of_a_top_up_counts_every_entry_of_the_escrow_it_goes_to",
+            },
+            Place::Scenario {
+                file: "routers/x-router-s3/tests/scenarios.rs",
+                name: "a_top_up_over_an_int64_is_refused_and_a_target_over_it_that_needs_none_is_not",
+            },
+            Place::Scenario {
+                file: "routers/x-router-s3/tests/scenarios.rs",
+                name: "the_swap_after_the_waits_is_what_the_account_then_lacks_at_the_price_of_the_moment",
+            },
+            Place::Scenario {
+                file: "routers/x-router-s3/tests/scenarios.rs",
+                name: "a_repeat_after_an_unsettled_swap_with_only_the_akt_the_first_plan_asked_finishes_with_no_swap",
+            },
+            Place::Scenario {
+                file: "routers/x-router-s3/tests/scenarios.rs",
+                name: "a_key_that_may_not_swap_plans_a_repeat_whose_swap_that_waits_covers_what_it_pays",
+            },
+            Place::Scenario {
+                file: "routers/x-router-s3/tests/scenarios.rs",
+                name: "a_swap_that_waits_raised_to_the_modules_minimum_counts_all_its_act_and_no_second_swap_follows",
+            },
+            Place::Scenario {
+                file: "routers/x-router-s3/tests/scenarios.rs",
+                name: "a_paused_deployments_close_gives_back_only_the_hosting_accounts_own_entries",
+            },
+            Place::Scenario {
+                file: "routers/x-router-s3/tests/scenarios.rs",
+                name: "a_key_that_may_not_swap_meets_the_oracle_first_when_a_swap_waits",
+            },
+            Place::Test {
+                file: "routers/x-router-s3/src/routes/_query/mb.rs",
+                name: "the_longest_run_holds_a_swap_wait_for_each_swap_that_waits",
             },
         ],
     },

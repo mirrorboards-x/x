@@ -7636,9 +7636,9 @@ async fn the_deployments_of_the_hosting_account_are_read_page_by_page() {
         })
         .count();
     assert_eq!(
-        pages, 4,
+        pages, 2,
         "the 120 deployments of others and the 2 of the bucket are two pages of the chain's \
-         answer, read for what is left to do and again for the escrows to top up"
+         answer, read once for what is left to do and for the escrows to top up"
     );
 }
 
@@ -12078,25 +12078,6 @@ async fn a_disabled_identity_of_the_bucket_or_of_the_acting_key_is_refused_by_rb
     assert_eq!(broadcast(&world), before);
 }
 
-fn signed_transactions(value: &Value, found: &mut Vec<Value>) {
-    match value {
-        Value::Object(fields) => {
-            if fields.contains_key("gas_wanted") && fields.contains_key("gas_used") {
-                found.push(value.clone());
-            }
-            for each in fields.values() {
-                signed_transactions(each, found);
-            }
-        }
-        Value::Array(items) => {
-            for each in items {
-                signed_transactions(each, found);
-            }
-        }
-        _ => {}
-    }
-}
-
 #[scenario]
 async fn mb_signs_the_gas_of_each_simulation_and_the_fee_of_that_gas_never_above_the_plan() {
     let world = ExampleWorld::new();
@@ -12115,33 +12096,56 @@ async fn mb_signs_the_gas_of_each_simulation_and_the_fee_of_that_gas_never_above
     .await
     .unwrap();
 
-    let mut signed = Vec::new();
-    signed_transactions(&made, &mut signed);
-    assert!(signed.len() >= 6, "{made}");
-    let shown: Vec<u64> = planned["transactions"]
+    // The transactions the command signed, in the order it sent them, each with the entry of the
+    // plan that shows its bound: the swap, the create, then the steps of the replicas. The plan's
+    // closes that no lease follows are conditional and were not sent.
+    let in_plan: Vec<&Value> = planned["transactions"]
         .as_array()
         .unwrap()
         .iter()
-        .map(gas_of)
+        .filter(|each| each["conditional"] != json!(true))
         .collect();
-    let most_shown = shown.iter().copied().max().unwrap();
-    for transaction in &signed {
+    let signed: Vec<&Value> = [&made["swap"]["transaction"], &made["transaction"]]
+        .into_iter()
+        .chain(made["replica_transactions"].as_array().unwrap())
+        .collect();
+    assert_eq!(signed.len(), in_plan.len(), "{made}");
+    let mut capped = Vec::new();
+    for (transaction, entry) in signed.iter().zip(&in_plan) {
         let used = transaction["gas_used"].as_u64().unwrap();
         let wanted = transaction["gas_wanted"].as_u64().unwrap();
         // The gas of the simulation times the adjustment of 1.5, rounded up, but not more than
         // the step's bound, which the plan shows; and the fee of that gas at 0.025, rounded up.
         let adjusted = (used * 3).div_ceil(2);
-        assert!(
-            wanted == adjusted || (wanted < adjusted && shown.contains(&wanted)),
-            "{transaction}"
-        );
+        let bound = gas_of(entry);
+        assert_eq!(wanted, adjusted.min(bound), "{transaction} for {entry}");
         assert_eq!(
             amount_of(&transaction["fee"]),
             u128::from(wanted.div_ceil(40)),
             "{transaction}"
         );
-        assert!(wanted <= most_shown, "{transaction}");
+        if adjusted > bound {
+            capped.push(entry["what"].clone());
+        }
     }
+    assert!(
+        capped.contains(&json!("update_bucket")),
+        "the update's simulation times the adjustment, 150 000, is over its bound of 125 250: \
+         {capped:?}"
+    );
+
+    // A create the plan could simulate, since no swap comes before it, signs exactly the gas of
+    // that simulation times the adjustment.
+    let world = ExampleWorld::without_buckets();
+    hosting_funded(&world, 500_000);
+    let made = make(&world, json!({}), "alice").await.unwrap();
+    let used = made["transaction"]["gas_used"].as_u64().unwrap();
+    assert!((used * 3).div_ceil(2) < 170_000);
+    assert_eq!(
+        made["transaction"]["gas_wanted"],
+        json!((used * 3).div_ceil(2)),
+        "{made}"
+    );
 }
 
 /// `rb` answers a bucket that is deleted or destroyed already by closing what is left open, so it
@@ -13803,10 +13807,717 @@ async fn a_delegated_key_tops_up_through_the_hosting_grant_that_lists_the_deposi
 
     assert_eq!(made["failure"], json!(null), "{made}");
     for (index, each) in made["topped_up"].as_array().unwrap().iter().enumerate() {
-        assert_eq!(
-            escrow_of_place(&world, index),
-            before[index] + amount_of(&each["amount"])
-        );
+        // The deposit is the target of 90 days at the price of the lease less what the escrow
+        // stored, exactly, and the escrow holds the target after it.
+        let dseq = world.market.deployments()[index].dseq;
+        let target = lease_price_of(&world, dseq) * 1_296_000;
+        assert_eq!(amount_of(&each["amount"]), target - before[index]);
+        assert_eq!(escrow_of_place(&world, index), target);
     }
     assert_eq!(made["topped_up"].as_array().unwrap().len(), 2, "{made}");
+}
+
+// Step 14b-4a: the leftovers of the repeat of `mb`, its swaps and its top-ups.
+
+#[scenario]
+async fn the_refund_of_a_paused_deployments_close_counts_against_what_the_hosting_account_lacks() {
+    let world = ExampleWorld::without_buckets();
+    world.market.set_min_deposit(5_000_000);
+    make(&world, json!({}), "alice").await.unwrap();
+    let held = world.market.deployments()[0].clone();
+    provider_closes_the_lease_of(&world, held.dseq);
+    // What the close of the paused deployment returns: the funds its escrow stores.
+    let refund = escrow_of_place(&world, 0);
+    assert!(0 < refund && refund < 5_000_000, "{refund}");
+
+    // The deployment is made again with a deposit of 5 000 000 `uact`, and the replica declared
+    // at it takes the ceiling of its reserve, 432 000 blocks at 10 `uact`, from the account.
+    let to_pay = 5_000_000 + 4_320_000;
+    hosting_with_funds_to_spare(&world);
+    let planned = plan(&world, json!({}), "alice").await.unwrap();
+    assert_eq!(
+        planned["funding"]["act_needed"],
+        json!((to_pay - refund).to_string()),
+        "the close comes before the new deployment, and gives its funds back first: {planned}"
+    );
+
+    // An account that holds exactly that has no shortfall and needs no swap.
+    world.node.set_account(
+        &account_of_hosting(),
+        NodeAccount::base(
+            9,
+            0,
+            vec![
+                ("uakt".to_owned(), 100_000_000),
+                ("uact".to_owned(), to_pay - refund),
+            ],
+        ),
+    );
+    let planned = plan(&world, json!({}), "alice").await.unwrap();
+    assert_eq!(planned["funding"]["act_shortfall"], json!("0"), "{planned}");
+    assert_eq!(planned["funding"]["swap"], json!(null), "{planned}");
+    let made = make(&world, json!({"plan_digest": digest_of(&planned)}), "alice")
+        .await
+        .unwrap();
+
+    assert_eq!(made["swap"], json!(null), "{made}");
+    assert_eq!(made["failure"], json!(null), "{made}");
+    assert_eq!(made["unfinished"], json!(null), "{made}");
+    assert_eq!(
+        sent(&world, &made),
+        ["close", "deploy", "lease", "declare", "update"]
+    );
+}
+
+#[scenario]
+async fn the_plan_reads_the_ledger_before_the_balance_it_counts() {
+    let world = ExampleWorld::without_buckets();
+    replica_deposits_in_act(&world, 20_000_000, 100_000_000, 0);
+
+    plan(&world, json!({}), "alice").await.unwrap();
+
+    // The balance of `uact` is read again after the ledger, and that read is the one counted: a
+    // swap that settles between the two reads is counted twice and never not at all, so a
+    // command sent without a digest cannot burn AKT twice.
+    let bodies: Vec<String> = world
+        .network
+        .calls()
+        .iter()
+        .map(|call| String::from_utf8_lossy(&call.body).to_lowercase())
+        .collect();
+    let ledger = bodies
+        .iter()
+        .position(|body| body.contains("aura.bme.v1.query/ledgerrecords"))
+        .expect("the ledger is read");
+    let last_act_balance = bodies
+        .iter()
+        .rposition(|body| body.contains("spendablebalancebydenom") && body.contains("75616374"))
+        .expect("the balance of uact is read");
+    assert!(ledger < last_act_balance, "{ledger} {last_act_balance}");
+}
+
+/// A repeat whose first call made the bucket, whose second swapped for the shortfall of 17 640 000
+/// `uact` of the 18 640 000 the replicas take and was not answered by an epoch block, and whose
+/// account was then emptied of ACT: the swap that waits covers all but about 1 000 000 `uact`.
+async fn repeat_with_a_swap_that_waits_and_covers_all_but_a_part() -> (ExampleWorld, u128) {
+    let (world, unlock) = stopped_after_the_create_needing_another_swap();
+    // No minimum of a mint, so that a swap for what is left is sized by what it lacks.
+    world.bme.set_min_mint(0);
+    first_mb_stopped_after_the_create(&world, &unlock).await;
+    world.node.set_blocks_with_time(false);
+    let second = make(&world, json!({"max_price": "10uact"}), "alice")
+        .await
+        .unwrap();
+    assert_eq!(
+        second["failure"]["code"],
+        json!("swap_not_settled"),
+        "{second}"
+    );
+    assert_eq!(world.bme.pending(), 1);
+    let akt = akt_of(&world, &account_of_hosting());
+    let burned = 100_000_000 - akt;
+    assert_eq!(burned, least_burn(17_640_000, 1_000_000));
+    world.node.set_account(
+        &account_of_hosting(),
+        NodeAccount::base(9, 0, vec![("uakt".to_owned(), akt), ("uact".to_owned(), 0)]),
+    );
+
+    (world, burned)
+}
+
+#[scenario]
+async fn a_repeat_waits_for_the_swap_that_waits_and_swaps_exactly_what_the_account_then_lacks() {
+    for how in ["settles", "cancelled", "never_settles"] {
+        let (world, burned) = repeat_with_a_swap_that_waits_and_covers_all_but_a_part().await;
+        let request = json!({"max_price": "10uact"});
+        match how {
+            "settles" => world.node.set_blocks_with_time(true),
+            "cancelled" => {
+                world.node.set_blocks_with_time(true);
+                let bme = world.bme.clone();
+                world.node.on_end_block(move |_height, _bank| {
+                    if bme.pending() > 0 {
+                        bme.set_min_mint(u128::MAX);
+                    }
+                });
+            }
+            _ => {}
+        }
+        let planned = plan(&world, request.clone(), "alice").await.unwrap();
+        let counted = received_of(burned, 1_000_000);
+        assert_eq!(
+            planned["funding"]["act_incoming"],
+            json!(counted.to_string()),
+            "{how}: {planned}"
+        );
+        assert_eq!(
+            planned["funding"]["act_shortfall"],
+            json!((18_640_000 - counted).to_string()),
+            "{how}: {planned}"
+        );
+        let before = broadcast(&world);
+        let mut with_digest = request;
+        with_digest["plan_digest"] = digest_of(&planned);
+
+        let second = make(&world, with_digest, "alice")
+            .await
+            .unwrap_or_else(|error| panic!("{how}: the bucket exists, so an answer: {error:?}"));
+
+        if how == "settles" {
+            // The swap that waited gave `got`, and the swap of this call covers what the account
+            // then lacks of the 18 640 000: no `swap_fell_short`, and no more than that.
+            let got = received_of(burned, 1_000_000);
+            assert_eq!(second["failure"], json!(null), "{second}");
+            assert_eq!(second["unfinished"], json!(null), "{second}");
+            assert_eq!(
+                amount_of(&second["swap"]["amount"]),
+                least_burn(18_640_000 - got, 1_000_000),
+                "{second}"
+            );
+            assert_eq!(
+                sent(&world, &second),
+                ["swap", "deploy", "lease", "lease", "declare", "update"]
+            );
+            continue;
+        }
+        // The swap that waits is cancelled or does not settle: an answer, with no swap of this
+        // call sent and nothing of the replicas.
+        let code = if how == "cancelled" {
+            "swap_cancelled"
+        } else {
+            "swap_not_settled"
+        };
+        assert_eq!(second["failure"]["code"], json!(code), "{how}: {second}");
+        assert_eq!(second["swap"], json!(null), "{how}: {second}");
+        assert_eq!(second["replica_transactions"], json!([]), "{how}");
+        assert_eq!(broadcast(&world), before, "{how}: no swap was sent");
+    }
+}
+
+#[scenario]
+async fn a_pending_swap_whose_mint_is_under_the_modules_minimum_counts_for_no_act() {
+    let (world, _) = repeat_with_a_swap_that_waits_and_covers_all_but_a_part().await;
+    // The module's minimum rises above what the swap that waits mints: it would cancel it.
+    world.bme.set_min_mint(30_000_000);
+
+    let planned = plan(&world, json!({"max_price": "10uact"}), "alice")
+        .await
+        .unwrap();
+
+    let pending = planned["funding"]["pending_swaps"].as_array().unwrap();
+    assert_eq!(pending.len(), 1, "{planned}");
+    assert_eq!(pending[0]["act_incoming"], json!("0"), "{planned}");
+    assert_eq!(planned["funding"]["act_incoming"], json!("0"));
+    assert_eq!(planned["funding"]["act_shortfall"], json!("18640000"));
+}
+
+/// The node, except that a transaction it is sent is taken at `check_tx` and its block refuses it
+/// at the ante handler, which takes no fee and writes nothing: the node behind it never sees it.
+struct AnteHandlerRefusesInTheBlock(Rc<x_ports_substitute::SubstituteNode>);
+
+impl x_ports_substitute::SubstituteServer for AnteHandlerRefusesInTheBlock {
+    fn answer(
+        &self,
+        call: &x_ports_substitute::network::ReceivedCall,
+    ) -> x_ports_substitute::network::ServerAnswer {
+        let parsed: Value = serde_json::from_slice(&call.body).unwrap_or(Value::Null);
+        let result = match parsed["method"].as_str() {
+            Some("broadcast_tx_sync") => {
+                json!({"code": 0, "data": "", "log": "", "codespace": "", "hash": "AA"})
+            }
+            Some("tx") => json!({
+                "hash": "AA", "height": "1201", "index": 0,
+                "tx_result": {
+                    "code": 32, "data": null, "codespace": "sdk", "info": "",
+                    "log": "account sequence mismatch, expected 1, got 0",
+                    "gas_wanted": "150000", "gas_used": "0", "events": [],
+                },
+            }),
+            _ => return self.0.answer(call),
+        };
+
+        x_ports_substitute::network::ServerAnswer::Answer(x_ports::network::HttpAnswer {
+            status: 200,
+            body: serde_json::to_vec(&json!({"jsonrpc": "2.0", "id": 1, "result": result}))
+                .unwrap(),
+        })
+    }
+}
+
+#[scenario]
+async fn a_swap_the_block_refused_before_its_fee_was_taken_is_an_error_of_a_repeat() {
+    let (world, unlock) = stopped_after_the_create_needing_another_swap();
+    first_mb_stopped_after_the_create(&world, &unlock).await;
+    let rpc = world.networks()[0].rpc.clone();
+    world.network.place(
+        &rpc,
+        Rc::new(AnteHandlerRefusesInTheBlock(world.node.clone())),
+    );
+    let before = broadcast(&world);
+
+    // The swap changed nothing and paid no fee, so there is nothing to answer for: with a fee
+    // taken (`a_swap_of_a_repeat_that_stops_after_its_broadcast_is_an_answer_whatever_stopped_it`)
+    // it is an answer.
+    let refused = make(&world, json!({"max_price": "10uact"}), "alice")
+        .await
+        .unwrap_err();
+
+    assert_eq!(refused.code, "chain_refused", "{refused:?}");
+    assert!(refused.message.contains("paid no fee"), "{refused:?}");
+    assert_eq!(broadcast(&world) - before, 1, "the swap, and nothing after");
+    assert_eq!(world.bme.pending(), 0);
+}
+
+#[scenario]
+async fn the_key_that_may_not_swap_is_refused_before_the_oracle_is_asked() {
+    let world = ExampleWorld::new();
+    replica_deposits_in_act(&world, 20_000_000, 100_000_000, 0);
+    let (bob, by_bob) = bob_of_acme(&world);
+    world.node.set_grant(
+        &substitute_public_key("alice").address(),
+        &bob,
+        &x_ports::chain::grants::hosting_exec_type_url(),
+        None,
+    );
+    // The oracle's price cannot be used, which any question to it would say.
+    world.bme.set_price_healthy(false);
+
+    for refused in [
+        plan(&world, by_bob.clone(), "bob").await.unwrap_err(),
+        make(&world, by_bob, "bob").await.unwrap_err(),
+    ] {
+        assert_eq!(refused.code, "swap_needs_active_key", "{refused:?}");
+    }
+    nothing_was_sent(&world);
+}
+
+#[scenario]
+async fn the_place_of_a_paused_deployment_stays_in_the_answer_when_the_deployments_after_its_close_are_refused()
+ {
+    let world = ExampleWorld::without_buckets();
+    make(&world, json!({}), "alice").await.unwrap();
+    let held = world.market.deployments()[0].clone();
+    provider_closes_the_lease_of(&world, held.dseq);
+    hosting_with_funds_to_spare(&world);
+    // The ACT of the hosting account is gone once the paused deployment is closed: the batch of
+    // the new deployments is refused when the key simulates it.
+    let (market, account) = (
+        world.market.clone(),
+        x_ports::chain::identity::hosting_account(1),
+    );
+    world.node.on_end_block(move |_height, bank| {
+        if !market.deployments()[0].open {
+            let held = bank.balance(&account, "uact");
+            if held > 0 {
+                bank.take(&account, "uact", held).ok();
+            }
+        }
+    });
+
+    let made = make(&world, json!({}), "alice").await.expect("an answer");
+
+    assert_eq!(made["failure"]["code"], json!("chain_refused"), "{made}");
+    assert_eq!(sent(&world, &made), ["close"]);
+    // The place keeps the deployment it had, closed, and not the sequence of the one that was
+    // never made.
+    let replicas = made["replicas"].as_array().unwrap();
+    assert_eq!(replicas.len(), 2, "{made}");
+    assert_eq!(replicas[0]["dseq"], json!(held.dseq.to_string()), "{made}");
+    assert_eq!(replicas[0]["state"], json!("closed"), "{made}");
+    assert_eq!(replicas[1]["state"], json!("open"), "{made}");
+}
+
+#[scenario]
+async fn the_blocks_gas_limit_is_checked_against_the_create_the_plan_assumes() {
+    let world = ExampleWorld::without_buckets();
+    hosting_funded(&world, 500_000);
+    let unlimited = plan(&world, json!({}), "alice").await.unwrap();
+    assert_eq!(unlimited["transactions"][0]["what"], json!("create"));
+    let create_bound = gas_of(&unlimited["transactions"][0]);
+
+    // A limit one below the create's bound, which is under the bound of the deployments.
+    world
+        .node
+        .set_block_max_gas(i64::try_from(create_bound - 1).unwrap());
+    let refused = plan(&world, json!({}), "alice").await.unwrap_err();
+
+    assert_eq!(refused.code, "transaction_over_block_gas", "{refused:?}");
+    assert!(
+        refused.message.contains("the creation of the bucket"),
+        "{refused:?}"
+    );
+    assert!(
+        refused.message.contains(&create_bound.to_string()),
+        "{refused:?}"
+    );
+}
+
+#[scenario]
+async fn the_create_after_a_swap_signs_its_bound_when_its_simulation_times_the_adjustment_is_over_it()
+ {
+    let world = ExampleWorld::without_buckets();
+    world.node.set_blocks_with_time(true);
+    replica_deposits_in_act(&world, 1_000_000, 100_000_000, 0);
+    // The swap's simulation, and the create's: 120 000 is under the create's bound of 170 000,
+    // and its adjusted gas, 180 000, is over it.
+    world.node.script_simulated_gas(vec![80_000, 120_000]);
+
+    let made = make(&world, json!({"prepay": "90d"}), "alice")
+        .await
+        .unwrap();
+
+    assert_eq!(made["swap"]["transaction"]["gas_wanted"], json!(120_000));
+    assert_eq!(made["transaction"]["gas_wanted"], json!(170_000), "{made}");
+    assert_eq!(
+        amount_of(&made["transaction"]["fee"]),
+        u128::from(170_000_u64.div_ceil(40))
+    );
+}
+
+#[scenario]
+async fn the_top_up_of_a_repeat_signs_the_gas_of_its_simulation_up_to_its_bound_and_never_above() {
+    use x_router_s3::escrow::Entries;
+    use x_router_s3::gas::ManagerStep;
+
+    let world = logs_with_least_deposit(500_000).await;
+    hosting_with_funds_to_spare(&world);
+    let longer = json!({"prepay": "90d"});
+    let planned = plan(&world, longer.clone(), "alice").await.unwrap();
+    let bound = gas_of(&planned["transactions"][0]);
+    assert_eq!(
+        bound,
+        ManagerStep::DepositEscrows.expected_gas_over(Path::Direct, &[Entries::plain(1); 2])
+    );
+    let mut request = longer;
+    request["plan_digest"] = digest_of(&planned);
+
+    // A simulation above the bound signs nothing.
+    world.node.script_simulated_gas(vec![bound + 1]);
+    let sent = broadcast(&world);
+    let refused = make(&world, request.clone(), "alice").await.unwrap();
+    assert_eq!(
+        refused["failure"]["code"],
+        json!("replicas_gas_over_expected"),
+        "{refused}"
+    );
+    assert_eq!(refused["topped_up"], json!([]), "{refused}");
+    assert_eq!(broadcast(&world), sent);
+
+    // A simulation whose adjusted gas is above the bound signs exactly the bound.
+    let used = bound * 4 / 5;
+    assert!(used <= bound && bound < (used * 3).div_ceil(2));
+    world.node.script_simulated_gas(vec![used]);
+    let made = make(&world, request, "alice").await.unwrap();
+    assert_eq!(made["failure"], json!(null), "{made}");
+    assert_eq!(made["replica_transactions"][0]["gas_wanted"], json!(bound));
+    assert_eq!(
+        amount_of(&made["replica_transactions"][0]["fee"]),
+        u128::from(bound.div_ceil(40))
+    );
+}
+
+#[scenario]
+async fn a_repeat_whose_top_ups_take_more_act_than_the_account_holds_swaps_for_them() {
+    let world = logs_with_least_deposit(500_000).await;
+    world.node.set_blocks_with_time(true);
+    let held = world.market.deployments();
+    let topups: Vec<u128> = held
+        .iter()
+        .map(|each| lease_price_of(&world, each.dseq) * 1_296_000 - 500_000)
+        .collect();
+    let needed: u128 = topups.iter().sum();
+    world.node.set_account(
+        &account_of_hosting(),
+        NodeAccount::base(
+            9,
+            0,
+            vec![
+                ("uakt".to_owned(), 100_000_000),
+                ("uact".to_owned(), 1_000_000),
+            ],
+        ),
+    );
+    let longer = json!({"prepay": "90d"});
+
+    let planned = plan(&world, longer.clone(), "alice").await.unwrap();
+
+    assert_eq!(planned["funding"]["act_needed"], json!(needed.to_string()));
+    assert_eq!(
+        planned["funding"]["act_shortfall"],
+        json!((needed - 1_000_000).to_string()),
+        "{planned}"
+    );
+    let kinds: Vec<&str> = planned["transactions"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|each| each["what"].as_str().unwrap())
+        .collect();
+    assert_eq!(kinds, ["swap", "deposit_escrows"], "{planned}");
+    let mut request = longer;
+    request["plan_digest"] = digest_of(&planned);
+
+    let made = make(&world, request, "alice").await.unwrap();
+
+    assert_eq!(made["failure"], json!(null), "{made}");
+    assert_eq!(
+        amount_of(&made["swap"]["amount"]),
+        least_burn(needed - 1_000_000, 1_000_000)
+    );
+    for (index, topup) in topups.iter().enumerate() {
+        assert_eq!(escrow_of_place(&world, index), 500_000 + topup);
+    }
+}
+
+#[scenario]
+async fn the_bound_of_a_top_up_counts_every_entry_of_the_escrow_it_goes_to() {
+    use x_router_s3::escrow::Entries;
+    use x_router_s3::gas::ManagerStep;
+
+    let world = logs_with_least_deposit(500_000).await;
+    hosting_with_funds_to_spare(&world);
+    // Three strangers deposit into the primary's escrow: it holds four entries.
+    dust(&world, 0, 3);
+
+    let planned = plan(&world, json!({"prepay": "90d"}), "alice")
+        .await
+        .unwrap();
+
+    assert_eq!(
+        gas_of(&planned["transactions"][0]),
+        ManagerStep::DepositEscrows
+            .expected_gas_over(Path::Direct, &[Entries::plain(4), Entries::plain(1)]),
+        "{planned}"
+    );
+}
+
+#[scenario]
+async fn a_top_up_over_an_int64_is_refused_and_a_target_over_it_that_needs_none_is_not() {
+    // The lease of the backup is scripted at 2e14 `uact` a block, which no bid of the group's
+    // price makes: 432 000 blocks of it are 8.6e19, over an int64 and under a u128.
+    let price = 200_000_000_000_000 * ATOMS;
+    let world = logs_with_least_deposit(500_000).await;
+    hosting_with_funds_to_spare(&world);
+    let backup = world.market.deployments()[1].clone();
+    world.market.script_lease_price(backup.dseq, price);
+
+    let refused = plan(&world, json!({"prepay": "30d"}), "alice")
+        .await
+        .unwrap_err();
+
+    assert_eq!(refused.code, "period_invalid", "{refused:?}");
+    assert!(
+        refused.message.contains("9223372036854775807"),
+        "{refused:?}"
+    );
+    assert!(refused.message.starts_with("--prepay: "), "{refused:?}");
+
+    // An escrow that stores more than the target needs no deposit, so the amount the chain
+    // reads as an int64 is not in question, though the target is over it.
+    world.market.deposit_entry(
+        &backup.owner,
+        backup.dseq,
+        x_ports_substitute::escrow::EscrowEntry::of_balance(
+            "aura1stranger0",
+            100_000_000_000_000_000_000,
+            9,
+        ),
+    );
+    let planned = plan(&world, json!({"prepay": "30d"}), "alice")
+        .await
+        .unwrap();
+    let each = top_up_of(&planned, "backup-1");
+    assert!(
+        amount_of(&each["target"]) > 9_223_372_036_854_775_807,
+        "{each}"
+    );
+    assert_eq!(each["top_up"]["amount"], json!("0"), "{each}");
+}
+
+// Step 14b-4a, fix round: the ACT of a swap that waits is counted at the oracle's price, and a
+// paused deployment's close gives back only what the hosting account paid.
+
+#[scenario]
+async fn a_repeat_after_an_unsettled_swap_with_only_the_akt_the_first_plan_asked_finishes_with_no_swap()
+ {
+    let world = ExampleWorld::without_buckets();
+    replica_deposits_in_act(&world, 20_000_000, 100_000_000, 0);
+    let first_plan = plan(&world, json!({}), "alice").await.unwrap();
+    let ceiling = amount_of(&first_plan["funding"]["swap"]["burn_ceiling"]);
+    replica_deposits_in_act(&world, 20_000_000, ceiling, 0);
+    let first = make(&world, json!({}), "alice").await.unwrap_err();
+    assert_eq!(first.code, "swap_not_settled", "{first:?}");
+    let burned = ceiling - akt_of(&world, &account_of_hosting());
+    assert_eq!(burned, least_burn(20_000_000, 1_000_000));
+    world.node.set_blocks_with_time(true);
+
+    // The swap that waits gives what the steps take at the oracle's price: the repeat swaps
+    // nothing, and the AKT the first plan asked is all it needs.
+    let planned = plan(&world, json!({}), "alice").await.unwrap();
+    let incoming = received_of(burned, 1_000_000);
+    assert_eq!(
+        planned["funding"]["act_incoming"],
+        json!(incoming.to_string()),
+        "{planned}"
+    );
+    assert_eq!(planned["funding"]["act_shortfall"], json!("0"), "{planned}");
+    assert_eq!(planned["funding"]["swap"], json!(null), "{planned}");
+    let made = make(&world, json!({"plan_digest": digest_of(&planned)}), "alice")
+        .await
+        .unwrap();
+
+    assert_eq!(made["swap"], json!(null), "{made}");
+    assert_eq!(made["unfinished"], json!(null), "{made}");
+    assert_eq!(akt_of(&world, &account_of_hosting()), ceiling - burned);
+}
+
+#[scenario]
+async fn a_key_that_may_not_swap_plans_a_repeat_whose_swap_that_waits_covers_what_it_pays() {
+    let (world, burned) = first_mb_whose_swap_did_not_settle().await;
+    world.node.set_blocks_with_time(true);
+    let (bob, by_bob) = bob_of_acme(&world);
+    world.node.set_grant(
+        &substitute_public_key("alice").address(),
+        &bob,
+        &x_ports::chain::grants::hosting_exec_type_url(),
+        None,
+    );
+
+    // No swap is left to make, so the key that may not make one is refused nothing.
+    let planned = plan(&world, by_bob, "bob").await.unwrap();
+
+    assert_eq!(
+        planned["funding"]["act_incoming"],
+        json!(received_of(burned, 1_000_000).to_string()),
+        "{planned}"
+    );
+    assert_eq!(planned["funding"]["act_shortfall"], json!("0"), "{planned}");
+    assert_eq!(planned["funding"]["swap"], json!(null), "{planned}");
+}
+
+#[scenario]
+async fn a_swap_that_waits_raised_to_the_modules_minimum_counts_all_its_act_and_no_second_swap_follows()
+ {
+    let world = ExampleWorld::without_buckets();
+    replica_deposits_in_act(&world, 4_000_000, 100_000_000, 0);
+    let first_plan = plan(&world, json!({}), "alice").await.unwrap();
+    assert_eq!(first_plan["funding"]["act_shortfall"], json!("4000000"));
+    assert_eq!(
+        first_plan["funding"]["swap"]["raised_to_min_mint"],
+        json!(true),
+        "{first_plan}"
+    );
+    let first = make(&world, json!({}), "alice").await.unwrap_err();
+    assert_eq!(first.code, "swap_not_settled", "{first:?}");
+    world.node.set_blocks_with_time(true);
+
+    // The minimum mint, 10 000 000 `uact`, less the spread of 25 basis points: 9 975 000.
+    let planned = plan(&world, json!({}), "alice").await.unwrap();
+    assert_eq!(
+        planned["funding"]["act_incoming"],
+        json!("9975000"),
+        "{planned}"
+    );
+    assert_eq!(planned["funding"]["act_shortfall"], json!("0"), "{planned}");
+    assert_eq!(planned["funding"]["swap"], json!(null), "{planned}");
+    let made = make(&world, json!({"plan_digest": digest_of(&planned)}), "alice")
+        .await
+        .unwrap();
+
+    assert_eq!(made["swap"], json!(null), "{made}");
+    assert_eq!(made["unfinished"], json!(null), "{made}");
+    assert_eq!(
+        akt_of(&world, &account_of_hosting()),
+        90_000_000,
+        "the AKT was burned once"
+    );
+}
+
+#[scenario]
+async fn a_paused_deployments_close_gives_back_only_the_hosting_accounts_own_entries() {
+    let world = ExampleWorld::without_buckets();
+    world.market.set_min_deposit(5_000_000);
+    make(&world, json!({}), "alice").await.unwrap();
+    let held = world.market.deployments()[0].clone();
+    provider_closes_the_lease_of(&world, held.dseq);
+    let own = escrow_of_place(&world, 0);
+    // A stranger deposits into the paused escrow: its entry goes back to the stranger.
+    dust(&world, 0, 1);
+    assert_eq!(
+        escrow_of_place(&world, 0),
+        own + x_ports_substitute::market::MIN_DEPOSIT
+    );
+
+    hosting_with_funds_to_spare(&world);
+    let planned = plan(&world, json!({}), "alice").await.unwrap();
+
+    assert_eq!(
+        planned["funding"]["act_needed"],
+        json!((5_000_000 + 4_320_000 - own).to_string()),
+        "{planned}"
+    );
+}
+
+#[scenario]
+async fn a_key_that_may_not_swap_meets_the_oracle_first_when_a_swap_waits() {
+    let (world, _) = first_mb_whose_swap_did_not_settle().await;
+    let (bob, by_bob) = bob_of_acme(&world);
+    world.node.set_grant(
+        &substitute_public_key("alice").address(),
+        &bob,
+        &x_ports::chain::grants::hosting_exec_type_url(),
+        None,
+    );
+    world.bme.set_price_healthy(false);
+
+    // With a swap that waits the plan needs the oracle to know whether any swap is left, and
+    // only a swap that is left may be refused to the key.
+    for refused in [
+        plan(&world, by_bob.clone(), "bob").await.unwrap_err(),
+        make(&world, by_bob, "bob").await.unwrap_err(),
+    ] {
+        assert_eq!(refused.code, "swap_price_unavailable", "{refused:?}");
+    }
+}
+
+#[scenario]
+async fn the_swap_after_the_waits_is_what_the_account_then_lacks_at_the_price_of_the_moment() {
+    // The oracle's price rises while the swap that waits settles: it gives more than the plan
+    // counted. At 1.10 it gives all the steps take and nothing is swapped; at 1.03 the account
+    // lacks 18 640 000 less what it gave, and the swap of the call is sized for that, exactly.
+    for (price, swaps) in [(1_100_000, false), (1_030_000, true)] {
+        let (world, burned) = repeat_with_a_swap_that_waits_and_covers_all_but_a_part().await;
+        world.node.set_blocks_with_time(true);
+        let bme = world.bme.clone();
+        world.node.on_end_block(move |_height, _bank| {
+            if bme.pending() > 0 {
+                bme.set_akt_price(price);
+            }
+        });
+        let request = json!({"max_price": "10uact"});
+        let planned = plan(&world, request.clone(), "alice").await.unwrap();
+        let mut with_digest = request;
+        with_digest["plan_digest"] = digest_of(&planned);
+
+        let second = make(&world, with_digest, "alice").await.unwrap();
+
+        let got = received_of(burned, price);
+        assert_eq!(second["failure"], json!(null), "{price}: {second}");
+        assert_eq!(second["unfinished"], json!(null), "{price}: {second}");
+        if swaps {
+            assert!(got < 18_640_000);
+            assert_eq!(
+                amount_of(&second["swap"]["amount"]),
+                least_burn(18_640_000 - got, price),
+                "{second}"
+            );
+        } else {
+            assert!(got >= 18_640_000);
+            assert_eq!(second["swap"], json!(null), "{second}");
+            assert_eq!(
+                sent(&world, &second),
+                ["deploy", "lease", "lease", "declare", "update"]
+            );
+        }
+    }
 }

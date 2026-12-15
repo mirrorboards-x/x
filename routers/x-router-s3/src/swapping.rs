@@ -32,7 +32,9 @@ use crate::swap::{ACT, AKT, Burn, PRICE_THRESHOLD_BPS, Rule, parse_price};
 pub struct Funding {
     /// What the steps take from the hosting account in ACT: the deposit of each replica's
     /// deployment and the ceiling of each replica's reserve, the price of its group times
-    /// `grace_reserve_blocks` (XS-15). The bucket's deposit is in AKT (C-3) and is no part of it.
+    /// `grace_reserve_blocks` (XS-15), less what the close of a paused deployment returns, plus
+    /// the top-ups of the escrows a repeat holds. The bucket's deposit is in AKT (C-3) and is no
+    /// part of it.
     pub act_needed: DecimalString,
     /// What the hosting account can spend in ACT now.
     pub act_held: DecimalString,
@@ -131,22 +133,40 @@ impl Covered {
 
 /// What the account `hosting` lacks of `act_needed`: the swaps an earlier call sent and the module
 /// has not settled are counted as held, so that no swap burns AKT twice for the same ACT.
+///
+/// The balance that is counted is read after the ledger. A swap that settles between the two reads
+/// is then in both, counted twice, which makes the plan swap too little and never too much; read
+/// the other way round it would be in neither, and a command sent without a digest would burn AKT
+/// again for ACT that is on its way. The ledger is read only when the first read of the balance
+/// says the account lacks ACT.
+///
+/// What a swap that waits gives is counted at the oracle's price of the moment, as a mint is
+/// computed now, and not at the price bound the plan gives a swap of its own: the gap between the
+/// two, up to 1%, would leave a shortfall that binds a swap the command almost never sends, a swap
+/// raised to the module's minimum among them, and refuse a key that may not swap and an account
+/// that holds only the AKT the first plan asked. The cost is that the digest follows the oracle's
+/// price while a swap waits, until its epoch block; a `plan_changed` then is true, for the ACT
+/// that is incoming did change.
 pub(crate) async fn cover(
     chain: &ChainRead,
     hosting: &Address,
     act_needed: u128,
 ) -> Result<Covered, Failed> {
-    let act_held = spendable_balance(chain, hosting, ACT).await?;
-    let pending: Vec<PendingSwap> = if act_needed > act_held {
-        pending_swaps(chain, hosting, AKT, ACT)
+    let mut act_held = spendable_balance(chain, hosting, ACT).await?;
+    let mut pending: Vec<PendingSwap> = Vec::new();
+    if act_needed > act_held {
+        pending = pending_swaps(chain, hosting, AKT, ACT)
             .await
             .map_err(Failure::from)?
             .into_iter()
             .filter(|swap| swap.record.to == hosting.as_str())
-            .collect()
-    } else {
-        Vec::new()
-    };
+            .collect();
+        act_held = spendable_balance(chain, hosting, ACT).await?;
+        // A swap that settled in between gave the account what the steps take: none is waited for.
+        if act_needed <= act_held {
+            pending.clear();
+        }
+    }
     let mut incoming = Vec::new();
     if !pending.is_empty() {
         let (rule, _) = rule_of_the_moment(chain).await?;
@@ -240,7 +260,7 @@ pub(crate) async fn rule_of_the_moment(chain: &ChainRead) -> Result<(Rule, Strin
     ))
 }
 
-/// The AKT a swap of the ledger that waits burns and the ACT it gives at the price of the moment:
+/// The AKT a swap of the ledger that waits burns and the ACT it gives at the price of `rule`:
 /// the mint less the spread, or nothing for a mint below the module's minimum, which the module
 /// cancels.
 pub(crate) fn act_of_a_pending_swap(
@@ -432,14 +452,20 @@ pub(crate) struct Swapping<'a> {
     /// The plan's message, whose burn the command replaces with the burn of its moment.
     pub swap: MsgMintAct,
     pub ceiling: &'a Coin,
+    /// Whether swaps an earlier call left were waited for first: the account then holds what they
+    /// gave, so the swap is sized by what it lacks of what the steps take now, and not sent when
+    /// it lacks nothing.
+    pub after_pending: bool,
 }
 
 impl Swapping<'_> {
     /// The swap of AKT for ACT: the burn at the price of this moment, which the plan allows up to
     /// its ceiling, sent directly by the organization's active key (BU-30) with the gas of its
     /// simulation times the adjustment, at most [`MINT_ACT_GAS`] (G2), and waited for until the
-    /// module settles it, at an epoch block.
-    pub async fn run(&self) -> Result<SwapDone, Stop> {
+    /// module settles it, at an epoch block. After swaps that waited it is sized by what the
+    /// account lacks of the ACT the steps take once they settled, and `None` when it lacks
+    /// nothing: they gave all of it.
+    pub async fn run(&self) -> Result<Option<SwapDone>, Stop> {
         let Self {
             ports,
             reading,
@@ -448,8 +474,9 @@ impl Swapping<'_> {
             signers,
             swap,
             ceiling,
+            after_pending,
         } = self;
-        let shortfall = funding
+        let mut shortfall = funding
             .act_shortfall
             .as_str()
             .parse::<u128>()
@@ -459,6 +486,22 @@ impl Swapping<'_> {
                     funding.act_shortfall.as_str()
                 ))
             })?;
+        if *after_pending {
+            let needed = funding.act_needed.as_str().parse::<u128>().map_err(|_| {
+                NODE_ANSWER_UNREADABLE.failure(format!(
+                    "the ACT needed {:?} is no amount",
+                    funding.act_needed.as_str()
+                ))
+            })?;
+            let account = Address::parse(&hosting.account).map_err(|problem| {
+                NODE_ANSWER_UNREADABLE.failure(format!("the hosting account: {problem}"))
+            })?;
+            let held = spendable_balance(reading, &account, ACT).await?;
+            shortfall = needed.saturating_sub(held);
+            if shortfall == 0 {
+                return Ok(None);
+            }
+        }
         let ceiling = ceiling.amount.as_str().parse::<u128>().map_err(|_| {
             NODE_ANSWER_UNREADABLE.failure(format!(
                 "the ceiling {:?} is no amount",
@@ -543,6 +586,6 @@ impl Swapping<'_> {
             });
         }
 
-        Ok(done(submitted.transaction().map_err(Stop::after)?))
+        Ok(Some(done(submitted.transaction().map_err(Stop::after)?)))
     }
 }

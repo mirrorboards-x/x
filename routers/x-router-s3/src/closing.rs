@@ -35,7 +35,9 @@ pub fn message(owner: &str, dseq: u64) -> TxMessage {
     })
 }
 
-/// What the plan says closing the deployment of a replica does: the deployment's deposit comes
-/// back to the hosting account, and the lease ends.
+/// What the plan says closing the deployment of a replica does: the lease ends, and what the
+/// escrow still holds goes back to each of its depositors, the hosting account's own entries to
+/// the hosting account.
 pub const WHAT_IT_DOES: &str = "MsgCloseDeployment, which ends the lease of the replica, closes \
-the deployment's group and returns the deployment's deposit from its escrow to the hosting account";
+the deployment's group and returns what its escrow still holds to its depositors, the hosting \
+account's own entries to the hosting account";

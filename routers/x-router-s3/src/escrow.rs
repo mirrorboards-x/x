@@ -39,6 +39,18 @@ use crate::swap::ACT;
 /// The atoms of a `uact`: the chain keeps the funds of an escrow as a decimal of 18 places.
 pub const ATOMS: i128 = 1_000_000_000_000_000_000;
 
+/// The code of the warning for an escrow stored as open whose funds ran dry, which `mb` and
+/// `bucket fund` give.
+pub const ESCROW_RAN_DRY: &str = "escrow_ran_dry";
+
+/// The failure of a lease at the price 0, which no bid has: the runway of its escrow is no number.
+pub fn lease_at_price_zero(dseq: u64) -> Failure {
+    NODE_ANSWER_UNREADABLE.failure(format!(
+        "the chain answered the lease of the deployment {dseq} with the price 0, which no bid \
+         has (ErrBidZeroPrice)"
+    ))
+}
+
 /// The entries an escrow holds, by what each costs (aura-node 4fd23651 measured the slope of
 /// each kind, aed68a15 its rows, see [`crate::gas`]).
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -126,11 +138,66 @@ pub struct ReplicaEscrow {
     /// The funds in `uact` as the last settlement left them, in atoms; below zero by what an
     /// overdraft owes.
     pub funds: i128,
+    /// What the entries of the hosting account in `uact` hold, in atoms: the part of the funds
+    /// that goes back to it when the deployment closes. The entries of others go back to their
+    /// depositors.
+    pub own_funds: u128,
     /// The height of that settlement.
     pub settled_at: u64,
 }
 
 impl ReplicaEscrow {
+    /// The escrow of the deployment `dseq` at the place `place` as the chain stored it in `state`,
+    /// with no lease: the provider and the price come from the lease the caller reads.
+    pub fn of_state(
+        dseq: u64,
+        place: String,
+        hosting: &str,
+        state: &AccountState,
+    ) -> Result<Self, Failure> {
+        let mut own_funds = 0_u128;
+        for depositor in &state.deposits {
+            if let Some(balance) = depositor
+                .balance
+                .as_ref()
+                .filter(|balance| depositor.owner == hosting && balance.denom == ACT)
+            {
+                let atoms = balance.amount.parse::<u128>().map_err(|_| {
+                    NODE_ANSWER_UNREADABLE.failure(format!(
+                        "the chain answered the entry {:?} of an escrow, which is no amount",
+                        balance.amount
+                    ))
+                })?;
+                own_funds = own_funds.saturating_add(atoms);
+            }
+        }
+
+        let funds = match state.funds.iter().find(|funds| funds.denom == ACT) {
+            Some(funds) => funds.amount.parse::<i128>().map_err(|_| {
+                NODE_ANSWER_UNREADABLE.failure(format!(
+                    "the chain answered the funds {:?} of an escrow, which are no amount",
+                    funds.amount
+                ))
+            })?,
+            None => 0,
+        };
+
+        Ok(Self {
+            dseq,
+            place,
+            provider: None,
+            price: None,
+            state: Stored::of_chain(state.state)?,
+            entries: Entries::of(state),
+            funds,
+            own_funds,
+            settled_at: u64::try_from(state.settled_at).map_err(|_| {
+                NODE_ANSWER_UNREADABLE
+                    .failure("the chain answered a settlement at a negative height")
+            })?,
+        })
+    }
+
     /// What the escrow holds at `height` as the chain would settle it now: the funds less the
     /// rate times the blocks since the settlement (`accountSettle`), in atoms; the funds as
     /// stored for an escrow with no lease, which draws nothing, and one not stored as open.
@@ -144,6 +211,12 @@ impl ReplicaEscrow {
             .ok_or_else(|| NODE_ANSWER_UNREADABLE.failure("a lease that draws more than fits"))?;
 
         Ok(self.funds - drawn)
+    }
+
+    /// What the hosting account's own entries hold in whole units of `uact`: what the close of
+    /// the deployment gives back to it.
+    pub fn own_whole(&self) -> u128 {
+        self.own_funds / ATOMS.unsigned_abs()
     }
 
     /// What the escrow stores in whole units of `uact`, as the last settlement left it: 0 when it
@@ -268,15 +341,7 @@ async fn replica_escrow(
         .and_then(|group| group.group_spec.as_ref())
         .map(|spec| spec.name.clone())
         .unwrap_or_default();
-    let funds = match account.funds.iter().find(|funds| funds.denom == ACT) {
-        Some(funds) => funds.amount.parse::<i128>().map_err(|_| {
-            NODE_ANSWER_UNREADABLE.failure(format!(
-                "the chain answered the funds {:?} of an escrow, which are no amount",
-                funds.amount
-            ))
-        })?,
-        None => 0,
-    };
+    let mut escrow = ReplicaEscrow::of_state(dseq, place, hosting.as_str(), account)?;
     let mut lease = None;
     for held in leases_of(chain, hosting, dseq)
         .await
@@ -293,27 +358,17 @@ async fn replica_escrow(
                         .failure("the chain answered a lease with a price that is no amount")
                 })?;
             if price == 0 {
-                return Err(NODE_ANSWER_UNREADABLE.failure(format!(
-                    "the chain answered the lease of the deployment {dseq} with the price 0, \
-                     which no bid has (ErrBidZeroPrice)"
-                )));
+                return Err(lease_at_price_zero(dseq));
             }
             lease = Some((held.id.map(|id| id.provider).unwrap_or_default(), price));
         }
     }
+    if let Some((provider, price)) = lease {
+        escrow.provider = Some(provider);
+        escrow.price = Some(price);
+    }
 
-    Ok(Some(ReplicaEscrow {
-        dseq,
-        place,
-        provider: lease.as_ref().map(|(provider, _)| provider.clone()),
-        price: lease.map(|(_, price)| price),
-        state: Stored::of_chain(account.state)?,
-        entries: Entries::of(account),
-        funds,
-        settled_at: u64::try_from(account.settled_at).map_err(|_| {
-            NODE_ANSWER_UNREADABLE.failure("the chain answered a settlement at a negative height")
-        })?,
-    }))
+    Ok(Some(escrow))
 }
 
 /// The `MsgAccountDeposit` of `amount` `uact` from the balance of the hosting account `account`
@@ -402,6 +457,7 @@ mod tests {
             state: Stored::Open,
             entries: Entries::default(),
             funds,
+            own_funds: 0,
             settled_at: 0,
         }
     }

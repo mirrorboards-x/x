@@ -354,20 +354,19 @@ pub async fn handler(
     }
     let mut swapped = None;
     if let (Some(swap), Some(swap_plan)) = (swap, &plan.funding.swap) {
-        swapped = Some(
-            Swapping {
-                ports,
-                reading: &reading,
-                funding: &plan.funding,
-                hosting: &plan.hosting,
-                signers: &signers,
-                swap,
-                ceiling: &swap_plan.burn_ceiling,
-            }
-            .run()
-            .await
-            .map_err(|Stop { failed, .. }| swap_refusal(failed))?,
-        );
+        swapped = Swapping {
+            ports,
+            reading: &reading,
+            funding: &plan.funding,
+            hosting: &plan.hosting,
+            signers: &signers,
+            swap,
+            ceiling: &swap_plan.burn_ceiling,
+            after_pending: !pending.is_empty(),
+        }
+        .run()
+        .await
+        .map_err(|Stop { failed, .. }| swap_refusal(failed))?;
     }
 
     let sender = Sender {

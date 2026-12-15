@@ -19,7 +19,7 @@ use crate::managed;
 use crate::manager::Manager;
 use crate::routes::_query::mb::Warning;
 use crate::settings::{self, Invalid, Settings as Wanted, parse_expiry};
-use crate::steps::{CostRefusal, PlannedStep, check_costs};
+use crate::steps::{CostRefusal, G2_NOTE, PlannedStep, check_costs};
 
 pub use crate::routes::bucket::_command::update::{Error, Request};
 
@@ -412,10 +412,7 @@ pub(crate) async fn planned(
              request does not give, and the primary, as the chain holds them now, and it has no \
              compare-and-set, so a manager's update that lands between this read and the send is \
              overwritten; the acting key `{}` ({}) signs it through the call's signer, asking at \
-             most {} gas (the step's bound, the chain's measurement times 1.5: the command \
-             simulates the transaction right before it signs, and signs the gas of that \
-             simulation times the network's adjustment, not more than the bound) for a fee of \
-             at most {} {}",
+             most {} gas for a fee of at most {} {} ({G2_NOTE})",
             managed.identified.address,
             managed.identified.identity.name,
             managed.signer.signer,
