@@ -995,9 +995,22 @@ mod tests {
     /// The seed of the whole run; the seed of case `n` is `READER_SEED + n`.
     const READER_SEED: u64 = 0x18_0000_0000_0001;
 
-    /// One input: bytes of 0 to 4, or a tag, a length in one of its forms (minimal, padded to
-    /// 1 to 4 length bytes, indefinite, `0xFF`, cut short) with the lengths around the edges, and
-    /// contents that are whole, short, or followed by more.
+    /// Whether a length of `length` bytes' worth, written with `length_bytes` bytes after the
+    /// tag, is the minimal DER form (x's own rule: the library does not check it).
+    fn is_minimal(length: usize, length_bytes: usize) -> bool {
+        match length {
+            0..=0x7F => length_bytes == 1,
+            0x80..=0xFF => length_bytes == 2,
+            0x100..=0xFFFF => length_bytes == 3,
+            _ => false,
+        }
+    }
+
+    /// One input: bytes of 0 to 4, or a tag, a length, and contents. The length is one of the
+    /// lengths around the edges, written in the minimal form or in the long form with 1, 2, 3
+    /// or 4 length bytes (the low bytes of the big-endian value, so a value that does not fit is
+    /// cut and the form is then also a different length), as the indefinite `0x80`, as `0xFF`,
+    /// or cut short. The contents are whole, one byte short, followed by more, or a few bytes.
     fn reader_input(seed: u64) -> Vec<u8> {
         let mut rng = Rng(seed);
         if rng.below(8) == 0 {
@@ -1081,8 +1094,12 @@ mod tests {
                 "seed {seed:#x}, input {:02x?}",
                 &input[..input.len().min(12)]
             );
-            let ours = Reader::tlv(&input);
-            let library = Any::from_der(&input);
+            // A panic of either reader is a failure that names the case, not a bare backtrace.
+            let ours = std::panic::catch_unwind(|| Reader::tlv(&input))
+                .unwrap_or_else(|_| panic!("x's reader panics, {context}"));
+            let library =
+                std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| Any::from_der(&input)))
+                    .unwrap_or_else(|_| panic!("the library's reader panics, {context}"));
 
             // A tag of the high number form (low bits all ones) is a rule of x's: the reader
             // hands it on as one byte and `name_constraints_of` refuses it as no known tag.
@@ -1105,6 +1122,17 @@ mod tests {
                         header.length(),
                         "length, {context}"
                     );
+                    // The library takes a padded length and any size below its own limit, so the
+                    // two rules of x's are checked here, on what x accepted.
+                    let length_bytes = input.len() - rest.len() - content.len() - 1;
+                    assert!(
+                        is_minimal(content.len(), length_bytes),
+                        "x accepts a length that is not minimal, {context}"
+                    );
+                    assert!(
+                        content.len() < Reader::LENGTH_LIMIT,
+                        "x accepts a length of the limit or more, {context}"
+                    );
                     assert_eq!(content, any.data, "content, {context}");
                     assert_eq!(rest, library_rest, "rest, {context}");
                     assert_eq!(
@@ -1125,14 +1153,8 @@ mod tests {
                         panic!("the library takes an indefinite length, {context}");
                     };
                     let length_bytes = input.len() - library_rest.len() - any.data.len() - 1;
-                    let minimal = match length {
-                        0..=0x7F => length_bytes == 1,
-                        0x80..=0xFF => length_bytes == 2,
-                        0x100..=0xFFFF => length_bytes == 3,
-                        _ => false,
-                    };
                     assert!(
-                        !minimal || length >= Reader::LENGTH_LIMIT,
+                        !is_minimal(length, length_bytes) || length >= Reader::LENGTH_LIMIT,
                         "x refuses a minimal length below the limit, {context}"
                     );
                     counts[2] += 1;
@@ -1151,8 +1173,14 @@ mod tests {
         let refused = "have name constraints that are bad DER: \
                        a length is no minimal definite length of up to two bytes";
         for der in [
-            [0xA0, 0x80, 0x30, 0x05, 0x82, 0x03, 0x6C, 0x61, 0x6E].as_slice(),
-            [0xA0, 0x07, 0x30, 0x80, 0x82, 0x03, 0x6C, 0x61, 0x6E].as_slice(),
+            [
+                0xA0, 0x80, 0x30, 0x05, 0x82, 0x03, 0x6C, 0x61, 0x6E, 0x00, 0x00,
+            ]
+            .as_slice(),
+            [
+                0xA0, 0x09, 0x30, 0x80, 0x82, 0x03, 0x6C, 0x61, 0x6E, 0x00, 0x00,
+            ]
+            .as_slice(),
         ] {
             assert_eq!(name_constraints_of(der).unwrap_err(), refused, "{der:02x?}");
         }
