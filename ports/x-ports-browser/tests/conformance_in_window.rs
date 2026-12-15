@@ -22,3 +22,8 @@ async fn the_browser_network_conforms_in_a_window() {
 fn the_browser_randomness_conforms_in_a_window() {
     conformance::the_browser_randomness_conforms();
 }
+
+#[wasm_bindgen_test]
+fn a_scope_without_crypto_gives_randomness_failed_in_a_window() {
+    conformance::a_scope_without_crypto_gives_randomness_failed();
+}

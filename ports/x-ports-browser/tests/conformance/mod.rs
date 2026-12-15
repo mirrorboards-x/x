@@ -8,6 +8,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use async_trait::async_trait;
+use wasm_bindgen::{JsCast as _, JsValue};
 use x_ports::clock::Clock;
 use x_ports::network::Network;
 use x_ports::randomness::Randomness;
@@ -109,4 +110,28 @@ impl RandomnessUnderTest for BrowserRandomnessUnderTest {
 
 pub fn the_browser_randomness_conforms() {
     check_randomness(&mut BrowserRandomnessUnderTest).unwrap();
+}
+
+/// A scope without `crypto` is a failure, `randomness_failed`, never a crash: the global
+/// `crypto` is hidden for the draw and put back as it was.
+pub fn a_scope_without_crypto_gives_randomness_failed() {
+    let global = js_sys::global();
+    let key = JsValue::from_str("crypto");
+    let own = js_sys::Object::get_own_property_descriptor(&global, &key);
+
+    let hidden = js_sys::Object::new();
+    js_sys::Reflect::set(&hidden, &"value".into(), &JsValue::UNDEFINED).unwrap();
+    js_sys::Reflect::set(&hidden, &"configurable".into(), &JsValue::TRUE).unwrap();
+    js_sys::Object::define_property(&global, &key, &hidden);
+
+    let outcome = BrowserRandomness::new().bytes(32);
+
+    if own.is_undefined() {
+        js_sys::Reflect::delete_property(&global, &key).unwrap();
+    } else {
+        js_sys::Object::define_property(&global, &key, &own.unchecked_into());
+    }
+
+    let failure = outcome.expect_err("a scope without crypto gives bytes");
+    assert_eq!(failure.code, "randomness_failed", "{failure}");
 }
