@@ -9845,6 +9845,60 @@ async fn an_update_that_gives_nothing_or_what_the_chain_refuses_is_refused_befor
 }
 
 #[scenario]
+async fn a_prefix_the_format_refuses_or_a_prefix_twice_is_refused_before_anything_is_signed() {
+    let world = world_with_logs().await;
+    let before = broadcast(&world);
+    let long_notification = format!("{}/", "n".repeat(1013));
+    let cases = [
+        (
+            "a dot-dot segment of append-only",
+            json!({"append_only_prefix": ["a/../"]}),
+            "append_only_prefixes",
+        ),
+        (
+            "a dot segment of notification",
+            json!({"notification_prefix": ["a/./b/"]}),
+            "notification_prefixes",
+        ),
+        (
+            "a dot-dot segment of expiry",
+            json!({"expiry": ["a/../:3"]}),
+            "expiry",
+        ),
+        (
+            "a notification prefix of 1014 bytes",
+            json!({"notification_prefix": [long_notification]}),
+            "notification_prefixes",
+        ),
+        (
+            "a notification prefix twice",
+            json!({"notification_prefix": ["e/", "e/"]}),
+            "notification_prefixes",
+        ),
+        (
+            "an append-only prefix twice",
+            json!({"append_only_prefix": ["l/", "l/"]}),
+            "append_only_prefixes",
+        ),
+        (
+            "an expiry prefix twice",
+            json!({"expiry": ["t/:3", "t/:4"]}),
+            "expiry",
+        ),
+    ];
+    for (what, changes, field) in cases {
+        let refused = update(&world, changes, "alice").await.unwrap_err();
+        assert_eq!(refused.code, "settings_invalid", "{what}: {refused:?}");
+        assert!(refused.message.contains(field), "{what}: {refused:?}");
+        assert!(
+            refused.message.contains("nothing was signed"),
+            "{what}: {refused:?}"
+        );
+    }
+    assert_eq!(broadcast(&world), before);
+}
+
+#[scenario]
 async fn raising_min_copies_from_1_to_2_says_the_guarantee_covers_the_writes_after_30_seconds() {
     let world = world_with_logs().await;
 
@@ -11793,9 +11847,9 @@ async fn the_update_checks_each_limit_of_the_keepers_settings_at_its_edge() {
             json!({"append_only_prefix": [prefix_of_bytes(1025)]}),
         ),
         (
-            "a notification prefix of 1024 bytes",
-            json!({"notification_prefix": [prefix_of_bytes(1024)]}),
-            json!({"notification_prefix": [prefix_of_bytes(1025)]}),
+            "a notification prefix of 1013 bytes",
+            json!({"notification_prefix": [prefix_of_bytes(1013)]}),
+            json!({"notification_prefix": [prefix_of_bytes(1014)]}),
         ),
         (
             "an expiry prefix of 1024 bytes",

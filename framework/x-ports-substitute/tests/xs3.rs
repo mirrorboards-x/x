@@ -2036,3 +2036,155 @@ async fn params_with_a_bucket_deposit_of_nothing_in_uakt_are_taken() {
         ..default_params()
     });
 }
+
+/// `vectors/bucket-prefixes-v3.json` of `xs3-format`, read by its path in the xs3 checkout (the
+/// closure of x pins it, decision R-22). The substitute plays the chain, which has its own check
+/// of the prefixes, so it does not call `xs3-format` (X-5, R-3): its check is tested here against
+/// the same cases as the router's, case by case.
+const PREFIX_VECTORS: &str = include_str!(concat!(
+    env!("CARGO_MANIFEST_DIR"),
+    "/../../../../mirrorboards-xs3/xs3/framework/xs3-format/vectors/bucket-prefixes-v3.json"
+));
+
+/// The prefixes of a bucket's three fields are accepted or refused as the vectors of `xs3-format`
+/// say, in each field, by `MsgUpdateBucket`; a repeated prefix is refused in every field.
+#[scenario]
+async fn the_prefixes_of_a_bucket_are_accepted_or_refused_as_the_vectors_say() {
+    let vectors: serde_json::Value =
+        serde_json::from_str(PREFIX_VECTORS).expect("the vectors are JSON");
+    assert_eq!(vectors["format"], "xs3-format bucket prefixes v3");
+    let cases = vectors["cases"].as_array().expect("the vectors have cases");
+    assert_eq!(cases.len(), 175);
+
+    let (world, signer) = world();
+    let id = make(&world, &signer, "alice", (1, 1), "docs", Custody::Platform).await;
+    for case in cases {
+        // A prefix given as hex whose bytes are no UTF-8 cannot be a `String` of the message:
+        // the vectors must call the case invalid (FORMAT.md section 30).
+        let prefixes: Option<Vec<String>> = match case.get("prefixes_hex") {
+            Some(hex_list) => hex_list
+                .as_array()
+                .expect("prefixes_hex is a list")
+                .iter()
+                .map(|prefix| {
+                    let bytes = hex::decode(prefix.as_str().expect("a prefix is hex text"))
+                        .unwrap_or_else(|_| panic!("lower-case hex in {case}"));
+                    String::from_utf8(bytes).ok()
+                })
+                .collect(),
+            None => Some(
+                case["prefixes"]
+                    .as_array()
+                    .expect("a case has prefixes")
+                    .iter()
+                    .map(|prefix| prefix.as_str().expect("a prefix is text").to_owned())
+                    .collect(),
+            ),
+        };
+        let Some(prefixes) = prefixes else {
+            assert_eq!(
+                case["verdict"], "invalid",
+                "bytes that are no UTF-8: {case}"
+            );
+            continue;
+        };
+        let mut update = MsgUpdateBucket {
+            signer: address("alice"),
+            bucket_id: id,
+            min_copies: 1,
+            ..Default::default()
+        };
+        match case["field"].as_str().expect("a case has a field") {
+            "append_only_prefixes" => update.append_only_prefixes = prefixes,
+            "expiry" => {
+                let days = case["days"].as_array().expect("an expiry case has days");
+                assert_eq!(days.len(), prefixes.len(), "a day for each rule: {case}");
+                update.expiry = prefixes
+                    .into_iter()
+                    .zip(days)
+                    .map(|(prefix, days)| ExpiryRule {
+                        prefix,
+                        days: u32::try_from(days.as_u64().expect("days are numbers")).unwrap(),
+                    })
+                    .collect();
+            }
+            "notification_prefixes" => update.notification_prefixes = prefixes,
+            other => panic!("the vectors name the field {other}"),
+        }
+        let outcome = by_alice(&world, &signer, &update).await;
+        match case["verdict"].as_str().expect("a case has a verdict") {
+            "ok" => {
+                outcome.unwrap_or_else(|refused| panic!("{case}: {refused:?}"));
+            }
+            "invalid" => {
+                assert!(outcome.is_err(), "accepted, the vectors refuse it: {case}");
+                assert_eq!(xs3_code(outcome), xs3::INVALID_BUCKET.code, "{case}");
+            }
+            other => panic!("the verdict {other} of {case}"),
+        }
+    }
+}
+
+/// The log of a refusal of the prefixes names the field and the rule broken, as the router's
+/// reason does.
+#[scenario]
+async fn the_log_of_a_refused_prefix_names_the_field_the_rule_and_its_bound() {
+    let (world, signer) = world();
+    let id = make(&world, &signer, "alice", (1, 1), "docs", Custody::Platform).await;
+    let many: Vec<String> = (0..17).map(|index| format!("p{index}/")).collect();
+    let bound = "must have 1 to 1013 bytes, end with / and have no . or .. segment";
+    let cases: [(MsgUpdateBucket, &str); 4] = [
+        (
+            MsgUpdateBucket {
+                append_only_prefixes: many,
+                ..Default::default()
+            },
+            "append_only_prefixes: 17 prefixes, at most 16",
+        ),
+        (
+            MsgUpdateBucket {
+                notification_prefixes: vec![format!("{}/", "n".repeat(1013))],
+                ..Default::default()
+            },
+            bound,
+        ),
+        (
+            MsgUpdateBucket {
+                notification_prefixes: vec!["a/../".to_owned()],
+                ..Default::default()
+            },
+            bound,
+        ),
+        (
+            MsgUpdateBucket {
+                expiry: vec![
+                    ExpiryRule {
+                        prefix: "a/".to_owned(),
+                        days: 1,
+                    },
+                    ExpiryRule {
+                        prefix: "a/".to_owned(),
+                        days: 30,
+                    },
+                ],
+                ..Default::default()
+            },
+            "expiry: the prefix \"a/\" is repeated",
+        ),
+    ];
+    for (message, expected) in cases {
+        let update = MsgUpdateBucket {
+            signer: address("alice"),
+            bucket_id: id,
+            min_copies: 1,
+            ..message
+        };
+        let (codespace, code, log) = refusal(by_alice(&world, &signer, &update).await);
+        assert_eq!(
+            (codespace.as_str(), code),
+            ("xs3", xs3::INVALID_BUCKET.code),
+            "{log}"
+        );
+        assert!(log.contains(expected), "{expected}: {log}");
+    }
+}
