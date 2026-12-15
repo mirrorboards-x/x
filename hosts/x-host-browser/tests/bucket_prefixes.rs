@@ -1,5 +1,5 @@
 //! The prefixes of a bucket's configuration are decided by the vectors of `xs3-format`,
-//! `bucket-prefixes-v3.json` (FORMAT.md section 30), read here by their path in the xs3 checkout
+//! `names-v4.json`, its section `bucket_prefixes` (FORMAT.md section 30), read here by their path in the xs3 checkout
 //! (the closure of x pins it, decision R-22). The test lies in a host for the reason
 //! `reference_vectors` does: a router has the tests `contract` and `scenarios` only (R-4).
 //! Natively and as WASM: `bin/test-scenarios.sh hosts/x-host-browser bucket_prefixes`.
@@ -13,15 +13,21 @@ use serde_json::Value;
 use x_router_s3::settings::{Invalid, Settings};
 use x_scenario::scenario;
 
-/// `vectors/bucket-prefixes-v3.json` of `xs3-format`.
+/// `vectors/names-v4.json` of `xs3-format`.
 const VECTORS: &str = include_str!(concat!(
     env!("CARGO_MANIFEST_DIR"),
-    "/../../../../mirrorboards-xs3/xs3/framework/xs3-format/vectors/bucket-prefixes-v3.json"
+    "/../../../../mirrorboards-xs3/xs3/framework/xs3-format/vectors/names-v4.json"
 ));
 
 /// The file as loose JSON: the tests read only the parts they assert.
 fn vectors() -> Value {
     serde_json::from_str(VECTORS).expect("the vectors are JSON")
+}
+
+/// The section of the file for the prefixes of a bucket; the file's other section is no concern
+/// of this test.
+fn section(vectors: &Value) -> &Value {
+    &vectors["bucket_prefixes"]
 }
 
 /// The settings with only one field set, as a case says, and every other field empty.
@@ -113,14 +119,19 @@ fn ones(prefixes: &[String]) -> Vec<u32> {
 async fn the_vectors_are_the_ones_this_check_was_written_against() {
     let vectors = vectors();
 
-    assert_eq!(vectors["format"], "xs3-format bucket prefixes v3");
-    assert_eq!(vectors["cases"].as_array().map(Vec::len), Some(175));
+    assert_eq!(vectors["format"], "xs3-format names v4");
+    assert_eq!(
+        section(&vectors)["cases"].as_array().map(Vec::len),
+        Some(244)
+    );
 }
 
 #[scenario]
 async fn every_case_of_the_vectors_is_accepted_or_refused_as_the_file_says() {
     let vectors = vectors();
-    let cases = vectors["cases"].as_array().expect("the vectors have cases");
+    let cases = section(&vectors)["cases"]
+        .as_array()
+        .expect("the vectors have cases");
 
     for case in cases {
         let field = case["field"].as_str().expect("a case has a field");
@@ -195,17 +206,27 @@ async fn the_reason_of_a_refusal_names_the_field_the_rule_and_its_bound() {
         (
             "notification_prefixes",
             vec![long.clone()],
-            "must have 1 to 1013 bytes, end with / and have no . or .. segment",
+            "must have 1 to 1013 bytes, end with /, have no . or .. segment and have no control character",
         ),
         (
             "append_only_prefixes",
             vec!["a/../".to_owned()],
-            "must have 1 to 1024 bytes, end with / and have no . or .. segment",
+            "must have 1 to 1024 bytes, end with /, have no . or .. segment and have no control character",
+        ),
+        (
+            "notification_prefixes",
+            vec!["a\u{0}b/".to_owned()],
+            "must have 1 to 1013 bytes, end with /, have no . or .. segment and have no control character",
+        ),
+        (
+            "expiry",
+            vec!["a\u{7f}/".to_owned()],
+            "must have 1 to 1024 bytes, end with /, have no . or .. segment and have no control character",
         ),
         (
             "expiry",
             vec!["docs".to_owned()],
-            "must have 1 to 1024 bytes, end with / and have no . or .. segment",
+            "must have 1 to 1024 bytes, end with /, have no . or .. segment and have no control character",
         ),
     ] {
         let reason = refusal_of(field, &list, &ones(&list))

@@ -2037,13 +2037,13 @@ async fn params_with_a_bucket_deposit_of_nothing_in_uakt_are_taken() {
     });
 }
 
-/// `vectors/bucket-prefixes-v3.json` of `xs3-format`, read by its path in the xs3 checkout (the
-/// closure of x pins it, decision R-22). The substitute plays the chain, which has its own check
+/// `vectors/names-v4.json` of `xs3-format`, its section `bucket_prefixes`, read by its path in the xs3
+/// checkout (the closure of x pins it, decision R-22). The substitute plays the chain, which has its own check
 /// of the prefixes, so it does not call `xs3-format` (X-5, R-3): its check is tested here against
 /// the same cases as the router's, case by case.
 const PREFIX_VECTORS: &str = include_str!(concat!(
     env!("CARGO_MANIFEST_DIR"),
-    "/../../../../mirrorboards-xs3/xs3/framework/xs3-format/vectors/bucket-prefixes-v3.json"
+    "/../../../../mirrorboards-xs3/xs3/framework/xs3-format/vectors/names-v4.json"
 ));
 
 /// The prefixes of a bucket's three fields are accepted or refused as the vectors of `xs3-format`
@@ -2052,9 +2052,11 @@ const PREFIX_VECTORS: &str = include_str!(concat!(
 async fn the_prefixes_of_a_bucket_are_accepted_or_refused_as_the_vectors_say() {
     let vectors: serde_json::Value =
         serde_json::from_str(PREFIX_VECTORS).expect("the vectors are JSON");
-    assert_eq!(vectors["format"], "xs3-format bucket prefixes v3");
-    let cases = vectors["cases"].as_array().expect("the vectors have cases");
-    assert_eq!(cases.len(), 175);
+    assert_eq!(vectors["format"], "xs3-format names v4");
+    let cases = vectors["bucket_prefixes"]["cases"]
+        .as_array()
+        .expect("the vectors have cases");
+    assert_eq!(cases.len(), 244);
 
     let (world, signer) = world();
     let id = make(&world, &signer, "alice", (1, 1), "docs", Custody::Platform).await;
@@ -2132,8 +2134,8 @@ async fn the_log_of_a_refused_prefix_names_the_field_the_rule_and_its_bound() {
     let (world, signer) = world();
     let id = make(&world, &signer, "alice", (1, 1), "docs", Custody::Platform).await;
     let many: Vec<String> = (0..17).map(|index| format!("p{index}/")).collect();
-    let bound = "must have 1 to 1013 bytes, end with / and have no . or .. segment";
-    let cases: [(MsgUpdateBucket, &str); 4] = [
+    let bound = "must have 1 to 1013 bytes, end with /, have no . or .. segment and have no control character";
+    let cases: [(MsgUpdateBucket, &str); 5] = [
         (
             MsgUpdateBucket {
                 append_only_prefixes: many,
@@ -2151,6 +2153,13 @@ async fn the_log_of_a_refused_prefix_names_the_field_the_rule_and_its_bound() {
         (
             MsgUpdateBucket {
                 notification_prefixes: vec!["a/../".to_owned()],
+                ..Default::default()
+            },
+            bound,
+        ),
+        (
+            MsgUpdateBucket {
+                notification_prefixes: vec!["a\u{1f}b/".to_owned()],
                 ..Default::default()
             },
             bound,

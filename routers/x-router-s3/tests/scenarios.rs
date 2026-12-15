@@ -9866,6 +9866,16 @@ async fn a_prefix_the_format_refuses_or_a_prefix_twice_is_refused_before_anythin
             "expiry",
         ),
         (
+            "a control character of expiry",
+            json!({"expiry": ["a\u{1}b/:3"]}),
+            "expiry",
+        ),
+        (
+            "a DEL of append-only",
+            json!({"append_only_prefix": ["a\u{7f}/"]}),
+            "append_only_prefixes",
+        ),
+        (
             "a notification prefix of 1014 bytes",
             json!({"notification_prefix": [long_notification]}),
             "notification_prefixes",
