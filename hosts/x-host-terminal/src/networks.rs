@@ -283,6 +283,11 @@ public_key = "02aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
                 "public_key",
             ),
             (
+                "a public key that is no point of the curve",
+                KEY_SERVICE.replace(&"aa".repeat(32), &format!("{}05", "00".repeat(31))),
+                "not on the curve",
+            ),
+            (
                 "a local network's key service elsewhere",
                 KEY_SERVICE.replace("http://localhost:8443", "https://keys.example"),
                 "kind `local`",

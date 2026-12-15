@@ -297,6 +297,39 @@ fn the_terminal_reads_a_key_service_for_the_localnet() {
     assert!(String::from_utf8_lossy(&half.stderr).contains("networks.toml"));
 }
 
+/// A `[[key_service]]` whose `public_key` has the form of a compressed key but is no point of the
+/// curve (CR-4) refuses the whole file, with its reason, before any call is made: `02` and an x of
+/// 5, for which the curve has no point.
+#[test]
+fn the_terminal_refuses_a_key_service_key_that_is_no_point_of_the_curve() {
+    let configuration = tempfile::tempdir().unwrap();
+    std::fs::create_dir(configuration.path().join("x")).unwrap();
+    let file = configuration.path().join("x/networks.toml");
+    let table = format!(
+        "[[key_service]]\nnetwork = \"localnet\"\nurl = \"http://localhost:8443\"\n\
+         sealing_key = \"{}\"\npublic_key = \"02{}05\"\n",
+        "11".repeat(32),
+        "00".repeat(31)
+    );
+    let data = tempfile::tempdir().unwrap();
+    std::fs::write(&file, table).unwrap();
+
+    let listed = x()
+        .args(["network", "list", "-o", "json"])
+        .env("HOME", data.path())
+        .env("XDG_DATA_HOME", data.path())
+        .env("XDG_CONFIG_HOME", configuration.path())
+        .stdin(Stdio::null())
+        .output()
+        .unwrap();
+
+    assert_eq!(listed.status.code(), Some(1), "{listed:?}");
+    assert!(listed.stdout.is_empty(), "{listed:?}");
+    let stderr = String::from_utf8_lossy(&listed.stderr);
+    assert!(stderr.contains("networks.toml"), "{stderr}");
+    assert!(stderr.contains("not on the curve"), "{stderr}");
+}
+
 /// With `X_DELEGATED_KEY_FILE` the terminal signs with the file's delegated key alone (X-32): the
 /// list of keys is that key, with its chain and scope, and no vault is asked; a file open to
 /// others makes every call that reaches the signer `delegated_key_file_invalid`.

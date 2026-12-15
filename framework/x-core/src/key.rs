@@ -285,6 +285,67 @@ mod tests {
 
     use super::*;
 
+    /// `testdata/secp256k1/key_vectors.json` of the SDK: the rule CR-4, each key with the first
+    /// defect it has or `ok`.
+    const KEY_VECTORS: &str = concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../../../../mirrorboards-aura/aura-chain-sdk/testdata/secp256k1/key_vectors.json"
+    );
+
+    /// What a refusal says for each defect of the vectors.
+    fn refusal_of(defect: &str) -> &'static str {
+        match defect {
+            "length" => "wrong length",
+            "form" => "not in the compressed form",
+            "x_not_below_p" => "x is not below p",
+            "not_on_curve" => "not on the curve",
+            other => panic!("the vectors name a defect this test does not know: {other}"),
+        }
+    }
+
+    #[test]
+    fn a_public_key_is_a_point_of_the_curve_as_the_vectors_of_the_sdk_say() {
+        let vectors: Vec<serde_json::Value> =
+            serde_json::from_slice(&std::fs::read(KEY_VECTORS).unwrap()).unwrap();
+
+        assert!(vectors.len() >= 14, "the vectors are fewer than they were");
+        for vector in &vectors {
+            let name = vector["name"].as_str().unwrap();
+            let text = vector["key"].as_str().unwrap();
+            let expect = vector["expect"].as_str().unwrap();
+            let bytes = hex::decode(text).unwrap();
+
+            let from_bytes = PublicKey::from_bytes(&bytes);
+            let from_hex = PublicKey::parse_hex(text);
+            let from_json = serde_json::from_str::<PublicKey>(&format!("{text:?}"));
+            if expect == "ok" {
+                assert_eq!(from_bytes.unwrap().to_hex(), text, "{name}");
+                assert!(from_hex.is_ok(), "{name}");
+                assert!(from_json.is_ok(), "{name}");
+                continue;
+            }
+            let phrase = refusal_of(expect);
+            let refused = from_bytes.unwrap_err();
+            assert!(refused.contains(phrase), "{name}: {refused}");
+            let refused = from_hex.unwrap_err();
+            assert!(refused.contains(phrase), "{name}: {refused}");
+            let refused = from_json.unwrap_err().to_string();
+            assert!(refused.contains(phrase), "{name}: {refused}");
+        }
+    }
+
+    #[test]
+    fn a_key_of_the_right_form_is_refused_when_x_gives_no_point() {
+        // 5 is below p, and 5^3 + 7 = 132 is no square in the field.
+        let mut key = [0_u8; 33];
+        key[0] = 0x02;
+        key[32] = 5;
+
+        let refused = PublicKey::from_bytes(&key).unwrap_err();
+
+        assert!(refused.contains("not on the curve"), "{refused}");
+    }
+
     #[test]
     fn a_label_is_a_lower_case_word() {
         assert!(KeyLabel::parse("tenant").is_ok());

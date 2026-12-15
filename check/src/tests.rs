@@ -1715,6 +1715,18 @@ pub const TESTS: &[ListedTest] = &[
                 name: "a_local_network_has_a_key_service_on_this_computer_only",
             },
             Place::Test {
+                file: "framework/x-core/src/key.rs",
+                name: "a_public_key_is_a_point_of_the_curve_as_the_vectors_of_the_sdk_say",
+            },
+            Place::Test {
+                file: "framework/x-core/src/key.rs",
+                name: "a_key_of_the_right_form_is_refused_when_x_gives_no_point",
+            },
+            Place::Test {
+                file: "hosts/x-host-terminal/tests/process.rs",
+                name: "the_terminal_refuses_a_key_service_key_that_is_no_point_of_the_curve",
+            },
+            Place::Test {
                 file: "framework/x-core/src/network.rs",
                 name: "the_url_of_the_key_service_is_an_http_address",
             },
