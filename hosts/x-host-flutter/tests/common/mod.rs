@@ -2,6 +2,8 @@
 //! so an engine whose thread is starved fails the test and does not stop CI.
 #![allow(dead_code)]
 
+pub mod vault;
+
 use std::time::{Duration, Instant};
 
 use futures::channel::mpsc::{UnboundedReceiver, unbounded};

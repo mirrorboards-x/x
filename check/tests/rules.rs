@@ -19,7 +19,7 @@ const X_IN_MIRROR: &str = "mirrorboards/mirrorboards-x/x";
 
 /// The rules a fixture tree can keep: every rule the tool checks but its lists' own.
 const TREE_RULES: &[u16] = &[
-    2, 3, 4, 7, 9, 10, 11, 12, 13, 14, 17, 18, 19, 20, 21, 22, 23,
+    2, 3, 4, 7, 9, 10, 11, 12, 13, 14, 17, 18, 19, 20, 21, 22, 23, 24,
 ];
 
 /// Tells the copies of the tests, which run in parallel, apart.
@@ -581,4 +581,84 @@ fn r15_and_r16_refuse_a_spec_that_differs_from_the_lists() {
     ] {
         assert!(stdout.contains(expected), "no `{expected}`:\n{stdout}");
     }
+}
+
+/// The Flutter host takes the vault's protocol client and no other crate of the vault, in no kind
+/// of its own dependencies, under no rename: the test vault only as a development dependency,
+/// and the client without the daemon's socket (decisions X-63 and X-26). The good tree's host
+/// takes exactly that.
+#[test]
+fn r24_refuses_the_flutter_host_taking_the_vault_beyond_its_client() {
+    refuses(
+        "r24-flutter-host-takes-the-vault",
+        24,
+        &[
+            "hosts/x-host-flutter/Cargo.toml:11: `x-host-flutter` takes `xvault-client` with the \
+             feature `socket`",
+            "`x-host-flutter` takes `xvault-core` as a normal dependency, a crate of the vault \
+             other than its protocol client",
+            "`x-host-flutter` takes `xvault-host-test` as a normal dependency, a crate of the \
+             vault other than its protocol client",
+            "`x-host-flutter` takes `xvault-aura` as a normal dependency, a crate of the vault \
+             other than its protocol client",
+            "`x-host-flutter` takes `xvault-format` as a build dependency, a crate of the vault \
+             other than its protocol client",
+            "`x-host-flutter` takes `xvault-host-test` as a build dependency, a crate of the \
+             vault other than its protocol client",
+            "`x-host-flutter` takes `xvault-ports` as a dev dependency, a crate of the vault \
+             other than its protocol client and its test vault",
+        ],
+        |_| {},
+    );
+}
+
+/// The socket comes in through a feature of the host as well as through the dependency.
+#[test]
+fn r24_refuses_the_socket_a_feature_of_the_flutter_host_turns_on() {
+    refuses(
+        "r24-socket-through-a-host-feature",
+        24,
+        &["`x-host-flutter` takes `xvault-client` with the feature `socket`"],
+        |_| {},
+    );
+}
+
+/// What the host's build reaches through a member of x counts as the host's: the vault's core
+/// and the client's socket, taken by `x-ports-xvault`, which the host takes. The member's own
+/// development dependency on the socket is not in the host's build.
+#[test]
+fn r24_refuses_the_vault_the_flutter_host_reaches_through_a_member_of_x() {
+    refuses(
+        "r24-vault-through-an-x-member",
+        24,
+        &[
+            "ports/x-ports-xvault/Cargo.toml:11: `x-ports-xvault` takes `xvault-client` with the \
+             feature `socket`",
+            "`x-host-flutter` reaches `xvault-core`, a crate of the vault other than its \
+             protocol client (x-host-flutter → x-ports-xvault → xvault-core)",
+        ],
+        |_| {},
+    );
+}
+
+/// A tree without the Flutter host has no host to check, and says so, as R-14 does of the
+/// terminal.
+#[test]
+fn r24_finds_the_flutter_host_missing() {
+    let assembled = assemble(None);
+    fs::remove_dir_all(assembled.tree.join("hosts/x-host-flutter"))
+        .expect("the good tree has the Flutter host");
+
+    let run = run_on(&assembled.tree, &[24]);
+    let _ = fs::remove_dir_all(&assembled.mirror);
+
+    assert_eq!(run.exit_code, Some(1), "{}", run.output);
+    assert!(
+        run.findings
+            .iter()
+            .any(|finding| finding.starts_with("R-24 ")
+                && finding.contains("there is no `x-host-flutter`")),
+        "{}",
+        run.output
+    );
 }

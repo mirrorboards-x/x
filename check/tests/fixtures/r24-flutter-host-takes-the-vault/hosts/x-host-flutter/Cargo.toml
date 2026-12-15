@@ -1,0 +1,24 @@
+[package]
+name = "x-host-flutter"
+version.workspace = true
+edition.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+x-core = { path = "../../framework/x-core" }
+xvault-client = { version = "0.1", features = ["socket"] }
+xvault-core = "0.1"
+# The test vault is the host's dev-dependency only, in whatever kind it is taken.
+xvault-host-test = "0.1"
+# A rename does not hide a crate of the vault.
+vault_names = { package = "xvault-aura", version = "0.1" }
+
+[build-dependencies]
+xvault-format = "0.1"
+xvault-host-test = "0.1"
+
+[dev-dependencies]
+xvault-host-test = "0.1"
+xvault-ports = "0.1"
