@@ -7,11 +7,11 @@
 use aura_chain_sdk::aura::xs3::v1::{
     Bucket as ChainBucket, ExpiryRule as ChainExpiryRule, Retention as ChainRetention,
 };
+use xs3_format::{
+    APPEND_ONLY_MOST, APPEND_ONLY_PREFIX_MOST, EXPIRY_MOST, EXPIRY_PREFIX_MOST, NOTIFICATION_MOST,
+    NOTIFICATION_PREFIX_MOST, bucket_prefixes_within_bounds,
+};
 
-/// The most a prefix list holds (`MaxPrefixes`).
-pub const MAX_PREFIXES: usize = 16;
-/// The longest prefix in bytes (`MaxPrefixLength`).
-pub const MAX_PREFIX_LENGTH: usize = 1024;
 /// The largest `noncurrent_versions` (`MaxNoncurrentVersions`).
 pub const MAX_NONCURRENT_VERSIONS: u32 = 10_000;
 /// The largest `noncurrent_days` (`MaxNoncurrentDays`).
@@ -85,7 +85,9 @@ impl Settings {
         }
     }
 
-    /// The rule of `x` first, then `ValidateSettings` of the SDK in its order.
+    /// The rule of `x` first, then the checks of `ValidateSettings` of the SDK. `x` checks the
+    /// prefixes of the expiry list before the days of any rule, so with several faults the message
+    /// may differ from the keeper's, though the verdict is the same.
     pub fn validate(&self) -> Result<(), Invalid> {
         if let Some(too_short) = too_short(&self.expiry) {
             return Err(too_short);
@@ -106,15 +108,19 @@ impl Settings {
         if !(1..=2).contains(&self.min_copies) {
             return invalid(format!("min_copies {} is not 1 or 2", self.min_copies));
         }
-        prefixes("append_only_prefixes", &self.append_only_prefixes)?;
-        if self.expiry.len() > MAX_PREFIXES {
-            return invalid(format!(
-                "{} expiry rules, at most {MAX_PREFIXES}",
-                self.expiry.len()
-            ));
-        }
+        prefixes(
+            "append_only_prefixes",
+            self.append_only_prefixes.iter().map(String::as_str),
+            APPEND_ONLY_MOST,
+            APPEND_ONLY_PREFIX_MOST,
+        )?;
+        prefixes(
+            "expiry",
+            self.expiry.iter().map(|(prefix, _)| prefix.as_str()),
+            EXPIRY_MOST,
+            EXPIRY_PREFIX_MOST,
+        )?;
         for (prefix, days) in &self.expiry {
-            prefix_of("expiry prefix", prefix)?;
             if !(MIN_EXPIRY_DAYS..=MAX_EXPIRY_DAYS).contains(days) {
                 return invalid(format!(
                     "expiry days {days} is outside [{MIN_EXPIRY_DAYS}, {MAX_EXPIRY_DAYS}]"
@@ -131,7 +137,12 @@ impl Settings {
             }
         }
 
-        prefixes("notification_prefixes", &self.notification_prefixes)
+        prefixes(
+            "notification_prefixes",
+            self.notification_prefixes.iter().map(String::as_str),
+            NOTIFICATION_MOST,
+            NOTIFICATION_PREFIX_MOST,
+        )
     }
 }
 
@@ -147,25 +158,36 @@ pub fn too_short(expiry: &[(String, u32)]) -> Option<Invalid> {
         })
 }
 
-fn prefixes(field: &str, list: &[String]) -> Result<(), Invalid> {
-    if list.len() > MAX_PREFIXES {
-        return Err(Invalid::Settings(format!(
-            "{} {field}, at most {MAX_PREFIXES}",
-            list.len()
-        )));
+/// The list of one field, decided by `xs3-format` with the field's own count and byte bound
+/// (FORMAT.md section 30). The function answers yes or no, so a refusal names the field and the
+/// first rule the list breaks, in the order of the format: the count, each prefix, the repeats.
+fn prefixes<'a>(
+    field: &str,
+    list: impl Iterator<Item = &'a str> + Clone,
+    most: usize,
+    prefix_most: usize,
+) -> Result<(), Invalid> {
+    if bucket_prefixes_within_bounds(list.clone(), most, prefix_most) {
+        return Ok(());
+    }
+    let refused = |rule: String| Err(Invalid::Settings(format!("{field}: {rule}")));
+    let count = list.clone().count();
+    if count > most {
+        return refused(format!("{count} prefixes, at most {most}"));
+    }
+    let mut seen = std::collections::BTreeSet::new();
+    for prefix in list {
+        if !xs3_format::bucket_prefix_within_bounds(prefix, prefix_most) {
+            return refused(format!(
+                "the prefix {prefix:?} must have 1 to {prefix_most} bytes, end with / and have no . or .. segment"
+            ));
+        }
+        if !seen.insert(prefix) {
+            return refused(format!("the prefix {prefix:?} is repeated"));
+        }
     }
 
-    list.iter().try_for_each(|prefix| prefix_of(field, prefix))
-}
-
-fn prefix_of(field: &str, prefix: &str) -> Result<(), Invalid> {
-    if !prefix.ends_with('/') || prefix.len() > MAX_PREFIX_LENGTH {
-        return Err(Invalid::Settings(format!(
-            "{field} {prefix:?} must end with / and have at most {MAX_PREFIX_LENGTH} bytes"
-        )));
-    }
-
-    Ok(())
+    refused("the list is not within the bounds of the format".to_owned())
 }
 
 /// An expiry rule as a person writes it, `<prefix>:<days>`, the days after the last colon.

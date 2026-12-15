@@ -3490,6 +3490,34 @@ pub const TESTS: &[ListedTest] = &[
             },
             Place::Scenario {
                 file: "routers/x-router-s3/tests/scenarios.rs",
+                name: "a_prefix_the_format_refuses_or_a_prefix_twice_is_refused_before_anything_is_signed",
+            },
+            Place::Scenario {
+                file: "hosts/x-host-browser/tests/bucket_prefixes.rs",
+                name: "the_vectors_are_the_ones_this_check_was_written_against",
+            },
+            Place::Scenario {
+                file: "hosts/x-host-browser/tests/bucket_prefixes.rs",
+                name: "every_case_of_the_vectors_is_accepted_or_refused_as_the_file_says",
+            },
+            Place::Scenario {
+                file: "hosts/x-host-browser/tests/bucket_prefixes.rs",
+                name: "a_repeated_prefix_is_refused_in_every_field_and_an_overlap_is_not",
+            },
+            Place::Scenario {
+                file: "hosts/x-host-browser/tests/bucket_prefixes.rs",
+                name: "the_reason_of_a_refusal_names_the_field_the_rule_and_its_bound",
+            },
+            Place::Scenario {
+                file: "framework/x-ports-substitute/tests/xs3.rs",
+                name: "the_prefixes_of_a_bucket_are_accepted_or_refused_as_the_vectors_say",
+            },
+            Place::Scenario {
+                file: "framework/x-ports-substitute/tests/xs3.rs",
+                name: "the_log_of_a_refused_prefix_names_the_field_the_rule_and_its_bound",
+            },
+            Place::Scenario {
+                file: "routers/x-router-s3/tests/scenarios.rs",
                 name: "a_too_short_runs_rule_the_chain_holds_is_refused_again_when_another_setting_changes",
             },
             Place::Scenario {

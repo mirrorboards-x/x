@@ -158,8 +158,16 @@ pub const EPOCH_KEY_NOT_FOUND: NodeError = error(chain::EPOCH_KEY_NOT_FOUND, Grp
 /// The limits of `buckets.go` and `ownerkeys.go` of the SDK.
 const MAX_NONCURRENT_VERSIONS: u32 = 10_000;
 const MAX_NONCURRENT_DAYS: u32 = 3650;
-const MAX_PREFIXES: usize = 16;
-const MAX_PREFIX_LENGTH: usize = 1024;
+/// The count and the byte bound of a prefix in each of the three fields, as the keeper has them.
+/// The substitute plays the chain and keeps its own check, tested against the vectors of
+/// `xs3-format` (X-5, R-3).
+const APPEND_ONLY_MOST: usize = 16;
+const APPEND_ONLY_PREFIX_MOST: usize = 1024;
+const EXPIRY_MOST: usize = 16;
+const EXPIRY_PREFIX_MOST: usize = 1024;
+const NOTIFICATION_MOST: usize = 16;
+/// `KEY_MAX` less the `.xs3-events` suffix of 11 bytes.
+const NOTIFICATION_PREFIX_MOST: usize = 1013;
 const MIN_EXPIRY_DAYS: u32 = 1;
 const MAX_EXPIRY_DAYS: u32 = 3650;
 const MIN_COPIES: u32 = 1;
@@ -2035,8 +2043,10 @@ fn validate_params(params: &Params) -> Result<(), NodeRefusal> {
     Ok(())
 }
 
-/// `ValidateSettings`: the retention, `min_copies` of 1 or 2, the prefixes that end with a slash,
-/// the expiry rules that overlap no append-only prefix, in the SDK's order.
+/// `ValidateSettings`: the retention, `min_copies` of 1 or 2, the prefixes of each list, the
+/// expiry rules that overlap no append-only prefix. The substitute checks the prefixes of the
+/// expiry list before the days of any rule, so with several faults the message may differ from
+/// the keeper's, though the verdict is the same.
 fn validate_settings(
     retention: Option<&Retention>,
     min_copies: u32,
@@ -2063,15 +2073,19 @@ fn validate_settings(
         )));
     }
 
-    validate_prefixes("append_only_prefixes", append_only)?;
-    if expiry.len() > MAX_PREFIXES {
-        return Err(INVALID_BUCKET.wrap(format!(
-            "{} expiry rules, at most {MAX_PREFIXES}",
-            expiry.len()
-        )));
-    }
+    validate_prefixes(
+        "append_only_prefixes",
+        append_only.iter().map(String::as_str),
+        APPEND_ONLY_MOST,
+        APPEND_ONLY_PREFIX_MOST,
+    )?;
+    validate_prefixes(
+        "expiry",
+        expiry.iter().map(|rule| rule.prefix.as_str()),
+        EXPIRY_MOST,
+        EXPIRY_PREFIX_MOST,
+    )?;
     for rule in expiry {
-        validate_prefix("expiry prefix", &rule.prefix)?;
         if !(MIN_EXPIRY_DAYS..=MAX_EXPIRY_DAYS).contains(&rule.days) {
             return Err(INVALID_BUCKET.wrap(format!(
                 "expiry days {} is outside [{MIN_EXPIRY_DAYS}, {MAX_EXPIRY_DAYS}]",
@@ -2089,27 +2103,43 @@ fn validate_settings(
         }
     }
 
-    validate_prefixes("notification_prefixes", notification)
+    validate_prefixes(
+        "notification_prefixes",
+        notification.iter().map(String::as_str),
+        NOTIFICATION_MOST,
+        NOTIFICATION_PREFIX_MOST,
+    )
 }
 
-fn validate_prefixes(field: &str, prefixes: &[String]) -> Result<(), NodeRefusal> {
-    if prefixes.len() > MAX_PREFIXES {
+/// One list of prefixes: at most `most` of them, each of 1 to `prefix_most` bytes, ending in `/`,
+/// with no segment `.` or `..`, and none twice (identical bytes, no normalisation).
+fn validate_prefixes<'a>(
+    field: &str,
+    prefixes: impl Iterator<Item = &'a str>,
+    most: usize,
+    prefix_most: usize,
+) -> Result<(), NodeRefusal> {
+    let prefixes: Vec<&str> = prefixes.collect();
+    if prefixes.len() > most {
         return Err(INVALID_BUCKET.wrap(format!(
-            "{} {field}, at most {MAX_PREFIXES}",
+            "{field}: {} prefixes, at most {most}",
             prefixes.len()
         )));
     }
-
-    prefixes
-        .iter()
-        .try_for_each(|prefix| validate_prefix(field, prefix))
-}
-
-fn validate_prefix(field: &str, prefix: &str) -> Result<(), NodeRefusal> {
-    if !prefix.ends_with('/') || prefix.len() > MAX_PREFIX_LENGTH {
-        return Err(INVALID_BUCKET.wrap(format!(
-            "{field} {prefix:?} must end with / and have at most {MAX_PREFIX_LENGTH} bytes"
-        )));
+    let mut seen = std::collections::BTreeSet::new();
+    for prefix in prefixes {
+        let segments_ok = prefix
+            .split('/')
+            .all(|segment| segment != "." && segment != "..");
+        if prefix.is_empty() || prefix.len() > prefix_most || !prefix.ends_with('/') || !segments_ok
+        {
+            return Err(INVALID_BUCKET.wrap(format!(
+                "{field}: the prefix {prefix:?} must have 1 to {prefix_most} bytes, end with / and have no . or .. segment"
+            )));
+        }
+        if !seen.insert(prefix) {
+            return Err(INVALID_BUCKET.wrap(format!("{field}: the prefix {prefix:?} is repeated")));
+        }
     }
 
     Ok(())

@@ -1310,21 +1310,21 @@
             ]
           },
           "append_only_prefix": {
-            "description": "A prefix of keys that only grow, ending with `/` (XS-81), once for each; they replace the\nbucket's list.",
+            "description": "A prefix of keys that only grow (XS-81), once for each, at most 16; they replace the\nbucket's list. A prefix has 1 to 1024 bytes, ends with `/`, has no `.` or `..` segment and\nis given once.",
             "items": {
               "type": "string"
             },
             "type": "array"
           },
           "expiry": {
-            "description": "An expiry rule `<prefix>:<days>` (XS-79), e.g. `runs/:8`, once for each; they replace the\nbucket's list. The prefix ends with `/` and the days are from 1 to 3650; the rule of the\nprefix `runs/` has at least 8 days (XJ-48).",
+            "description": "An expiry rule `<prefix>:<days>` (XS-79), e.g. `runs/:8`, once for each; they replace the\nbucket's list, at most 16. The prefix has 1 to 1024 bytes, ends with `/`, has no `.` or\n`..` segment and is given once, whatever its days; the days are from 1 to 3650; the rule of\nthe prefix `runs/` has at least 8 days (XJ-48).",
             "items": {
               "type": "string"
             },
             "type": "array"
           },
           "notification_prefix": {
-            "description": "A prefix of keys whose changes the bucket notifies, ending with `/` (XS-84), once for each;\nthey replace the bucket's list.",
+            "description": "A prefix of keys whose changes the bucket notifies (XS-84), once for each, at most 16; they\nreplace the bucket's list. A prefix has 1 to 1013 bytes, ends with `/`, has no `.` or `..`\nsegment and is given once.",
             "items": {
               "type": "string"
             },
