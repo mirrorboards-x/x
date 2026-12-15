@@ -4032,6 +4032,180 @@ pub const TESTS: &[ListedTest] = &[
             },
         ],
     },
+    ListedTest {
+        number: 32,
+        sentence: "Pakiet Dart hosta Fluttera (X-63) jest cienkim, ścisłym klientem protokołu \
+                   silnika (X-23) nad abstrakcyjnym wiązaniem `XHostBinding`, które wstrzykuje \
+                   aplikacja, i przechodzi na atrapie wiązania przykłady kontraktów \
+                   (`identity.query.show` i strumienie `fixture.stream.*`): wiadomość `call` ma \
+                   każde pole protokołu, także `null`, każde wywołanie ma własny numer i własną \
+                   odpowiedź, elementy strumienia przychodzą po kolei przed odpowiedzią, \
+                   a porażka niesie `code`, `kind`, `message` i `effects`; przerwanie nazywa \
+                   wywołanie, zatrzymanie zatrzymuje host, a wiersz, który nie jest wiadomością \
+                   protokołu (nie JSON, nadmiarowe pole, także piąte pole błędu, `result` \
+                   razem z `error`, błąd bez `effects`, `error_type` spoza rodzajów Korei, \
+                   numer, który nie jest liczbą całkowitą w JSON (`1.0`), inny numer, strumień \
+                   bez odpowiedzi), a każda linia po odpowiedzi (element, druga odpowiedź, \
+                   cokolwiek) kończy wywołanie błędem protokołu; odpowiedź przychodzi, gdy \
+                   host skończył linie wywołania, a elementy serii zsynchronizowanej \
+                   przychodzą wszystkie przed nią do wołającego, który czeka na oba; `call` \
+                   nigdy nie rzuca, a wiązanie, które rzuca, i wejście, którego nie da się \
+                   zapisać, są nieudaną przyszłością i zużywają numer; atrapa kończy \
+                   przerwane wywołanie rodzajem `cancelled`, a `stop` kończy każde wywołanie, \
+                   także to, które czeka na odpowiedź. Sprawdzarka (R-4) dopuszcza w hoście Fluttera katalog `dart/` \
+                   z czystym pakietem Dart (z `pubspec.lock`, artefaktami budowy i testami \
+                   w podkatalogach), odrzuca go w innym hoście, jako zwykły plik i bez pliku \
+                   testowego, katalog kodu platformy na dowolnej głębokości, a także host \
+                   Fluttera bez niego.",
+        level: 2,
+        decisions: &["X-63"],
+        places: &[
+            Place::Script {
+                file: "hosts/x-host-flutter/dart/test/protocol_test.dart",
+                text: "x63_a_call_is_one_line_with_every_field_of_the_protocol",
+            },
+            Place::Script {
+                file: "hosts/x-host-flutter/dart/test/protocol_test.dart",
+                text: "x63_a_call_of_an_operation_without_a_network_or_a_key_sends_null_for_both",
+            },
+            Place::Script {
+                file: "hosts/x-host-flutter/dart/test/protocol_test.dart",
+                text: "x63_a_cancel_is_one_line_with_the_id_of_its_call",
+            },
+            Place::Script {
+                file: "hosts/x-host-flutter/dart/test/engine_test.dart",
+                text: "x63_the_engine_starts_with_the_networks_json_the_app_gives",
+            },
+            Place::Script {
+                file: "hosts/x-host-flutter/dart/test/engine_test.dart",
+                text: "x63_a_start_the_host_refuses_throws_what_the_binding_throws",
+            },
+            Place::Script {
+                file: "hosts/x-host-flutter/dart/test/engine_test.dart",
+                text: "x63_the_reply_of_identity_query_show_is_the_example_s_response",
+            },
+            Place::Script {
+                file: "hosts/x-host-flutter/dart/test/engine_test.dart",
+                text: "x63_a_stream_gives_its_items_in_order_before_the_reply",
+            },
+            Place::Script {
+                file: "hosts/x-host-flutter/dart/test/engine_test.dart",
+                text: "x63_the_items_a_stream_gave_stay_for_a_caller_that_listens_after_the_reply",
+            },
+            Place::Script {
+                file: "hosts/x-host-flutter/dart/test/engine_test.dart",
+                text: "x63_a_stream_that_fails_gives_its_items_and_then_the_failure_with_code_kind_message",
+            },
+            Place::Script {
+                file: "hosts/x-host-flutter/dart/test/engine_test.dart",
+                text: "x63_a_failure_keeps_the_effects_that_happened",
+            },
+            Place::Script {
+                file: "hosts/x-host-flutter/dart/test/engine_test.dart",
+                text: "x63_every_call_has_an_id_of_its_own_and_gets_its_own_reply",
+            },
+            Place::Script {
+                file: "hosts/x-host-flutter/dart/test/engine_test.dart",
+                text: "x63_a_cancel_names_the_call_and_the_call_ends_with_the_failure_the_engine_gives",
+            },
+            Place::Script {
+                file: "hosts/x-host-flutter/dart/test/engine_test.dart",
+                text: "x63_a_cancel_the_engine_cannot_read_is_a_protocol_error",
+            },
+            Place::Script {
+                file: "hosts/x-host-flutter/dart/test/engine_test.dart",
+                text: "x63_stop_stops_the_host_and_gives_back_when_it_did",
+            },
+            Place::Script {
+                file: "hosts/x-host-flutter/dart/test/engine_test.dart",
+                text: "x63_a_call_after_the_stop_gets_the_reply_the_host_gives_it",
+            },
+            Place::Script {
+                file: "hosts/x-host-flutter/dart/test/engine_test.dart",
+                text: "x63_a_line_that_is_no_message_of_the_protocol_ends_the_call_with_a_protocol_error",
+            },
+            Place::Script {
+                file: "hosts/x-host-flutter/dart/test/engine_test.dart",
+                text: "x63_the_reply_with_a_null_id_is_a_protocol_error_of_the_call_it_answers",
+            },
+            Place::Test {
+                file: "check/tests/rules.rs",
+                name: "r4_refuses_routers_and_hosts_out_of_their_layout",
+            },
+            Place::Test {
+                file: "check/tests/rules.rs",
+                name: "r4_refuses_the_flutter_host_without_its_dart_package",
+            },
+            Place::Script {
+                file: "hosts/x-host-flutter/dart/test/replies_test.dart",
+                text: "x63_a_line_after_the_reply_fails_the_call_with_a_protocol_error",
+            },
+            Place::Script {
+                file: "hosts/x-host-flutter/dart/test/replies_test.dart",
+                text: "x63_the_reply_comes_when_the_host_ended_the_call_after_it",
+            },
+            Place::Script {
+                file: "hosts/x-host-flutter/dart/test/replies_test.dart",
+                text: "x63_a_burst_of_lines_gives_every_item_before_the_reply_to_a_caller_of_both",
+            },
+            Place::Script {
+                file: "hosts/x-host-flutter/dart/test/replies_test.dart",
+                text: "x63_a_call_awaited_first_still_leaves_its_items_for_a_late_listener",
+            },
+            Place::Script {
+                file: "hosts/x-host-flutter/dart/test/replies_test.dart",
+                text: "x63_an_error_with_a_fifth_field_is_no_error_of_the_protocol",
+            },
+            Place::Script {
+                file: "hosts/x-host-flutter/dart/test/replies_test.dart",
+                text: "x63_an_id_is_an_integer_in_the_json_and_1_0_is_not",
+            },
+            Place::Script {
+                file: "hosts/x-host-flutter/dart/test/replies_test.dart",
+                text: "x63_every_kind_of_korea_is_an_error_type_the_reader_takes",
+            },
+            Place::Script {
+                file: "hosts/x-host-flutter/dart/test/replies_test.dart",
+                text: "x63_an_error_type_outside_the_kinds_of_korea_is_refused",
+            },
+            Place::Script {
+                file: "hosts/x-host-flutter/dart/test/replies_test.dart",
+                text: "x63_a_binding_that_throws_fails_the_returned_future_and_uses_up_the_id",
+            },
+            Place::Script {
+                file: "hosts/x-host-flutter/dart/test/replies_test.dart",
+                text: "x63_an_input_that_cannot_be_encoded_fails_the_returned_future_and_uses_up_the_id",
+            },
+            Place::Script {
+                file: "hosts/x-host-flutter/dart/test/mock_test.dart",
+                text: "x63_a_cancelled_call_ends_with_the_kind_cancelled_of_korea",
+            },
+            Place::Script {
+                file: "hosts/x-host-flutter/dart/test/mock_test.dart",
+                text: "x63_a_stop_ends_every_open_call_with_cancelled",
+            },
+            Place::Script {
+                file: "hosts/x-host-flutter/dart/test/mock_test.dart",
+                text: "x63_a_stop_while_a_call_waits_for_its_answer_ends_it_with_cancelled",
+            },
+            Place::Test {
+                file: "check/tests/rules.rs",
+                name: "r4_refuses_a_dart_package_that_is_a_plain_file",
+            },
+            Place::Test {
+                file: "check/tests/rules.rs",
+                name: "r4_refuses_a_dart_package_whose_test_directory_has_no_test_file",
+            },
+            Place::Test {
+                file: "check/tests/rules.rs",
+                name: "r4_lets_a_dart_package_keep_its_lock_its_build_artifacts_and_nested_tests",
+            },
+            Place::Test {
+                file: "check/tests/rules.rs",
+                name: "r4_refuses_platform_directories_anywhere_in_a_dart_package",
+            },
+        ],
+    },
 ];
 
 pub fn listed_test(number: u16) -> Option<&'static ListedTest> {

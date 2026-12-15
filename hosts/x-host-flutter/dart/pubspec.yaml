@@ -1,0 +1,12 @@
+name: x_host_flutter
+description: >-
+  The Dart package of x's Flutter host (x-spec, decisions X-23, X-63): the engine's client over an
+  abstract binding to the host, which the app injects, and a mock binding for tests.
+publish_to: none
+version: 0.1.0
+
+environment:
+  sdk: ^3.10.0
+
+dev_dependencies:
+  test: ^1.26.0

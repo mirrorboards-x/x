@@ -128,8 +128,11 @@ pub const RULES: &[Rule] = &[
                    `korea_build::neutral_routes()`, `src/lib.rs` tylko z deklaracją routera i \
                    modułów, `src/ports.rs`, `src/routes/`, `examples/`, `tests/contract.rs` i \
                    `tests/scenarios.rs`; host ma `Cargo.toml`, `src/lib.rs`, program także \
-                   `src/main.rs`, i `tests/` z testami.",
-        decisions: &["X-5"],
+                   `src/main.rs`, i `tests/` z testami; host Fluttera ma też `dart/`, czysty \
+                   pakiet Dart bez kodu platformy (`pubspec.yaml`, `analysis_options.yaml`, \
+                   `README.md`, `lib/` z `x_host_flutter.dart` i `testing.dart`, `test/` \
+                   z testami), a żaden inny host go nie ma.",
+        decisions: &["X-5", "X-63"],
         fix: "lay the crate out as its layer's fixed layout says",
         check: Check::Tool(layout::check),
     },

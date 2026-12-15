@@ -6,8 +6,9 @@
 # headless Chrome.
 #
 # Usage: bin/check-all.sh
-# Needs the pinned toolchain (rust-toolchain.toml), cargo-deny, wasm-pack, Node and Google
-# Chrome, and x-spec beside x in the mirror (../x-spec), whose decisions and tables x-check reads.
+# Needs the pinned toolchain (rust-toolchain.toml), cargo-deny, wasm-pack, Node, Google Chrome and
+# the Dart SDK (Flutter's), and x-spec beside x in the mirror (../x-spec), whose decisions and
+# tables x-check reads.
 #
 # Every cargo command that resolves the graph runs with `--locked`, here and in the scripts it
 # calls: a change that would rewrite Cargo.lock (a new dependency of x, or of Korea's crates on
@@ -48,6 +49,16 @@ cargo build --locked --target wasm32-unknown-unknown $(packages_of framework/*/C
 echo "== tests natively"
 cargo test --locked --workspace
 cargo test --locked -p x-host-terminal --features localnet-keys
+
+echo "== the Dart package of the Flutter host"
+# Its tests replay the examples of the contracts, which lie three levels above the package.
+(
+  cd hosts/x-host-flutter/dart
+  dart pub get --enforce-lockfile
+  dart format --output=none --set-exit-if-changed .
+  dart analyze --fatal-infos
+  dart test
+)
 
 echo "== scenarios natively and as WASM"
 bin/test-scenarios.sh framework/x-ports chain data_keys signers bucket_keys key_service files connection

@@ -5,11 +5,18 @@
 //!   `src/ports.rs`; `src/routes/`; `examples/`; `tests/contract.rs` and `tests/scenarios.rs`
 //!   and no other test. Nothing else at the top.
 //! - A host: `Cargo.toml`; `src/lib.rs`, the host as a library its tests reach, and `src/main.rs`
-//!   when it is a program; `tests/` with at least one test file. Nothing else at the top.
+//!   when it is a program; `tests/` with at least one test file. Nothing else at the top, but
+//!   for the Flutter host's `dart/` (decision X-63).
+//! - The Dart package of the Flutter host, `dart/`, a directory: `pubspec.yaml`,
+//!   `analysis_options.yaml`, `README.md`, `lib/x_host_flutter.dart`, `lib/testing.dart` and
+//!   `test/` with at least one `_test.dart` file at any depth; `pubspec.lock` and `.gitignore`
+//!   are there too, and what `dart` builds (`.dart_tool`, `build`) is no finding. Nothing else,
+//!   and no platform directory (`android`, `ios`, ...) at any depth: platform code is the app's
+//!   own library's.
 //! - The directory of each layer holds its crates, and `routers/` and `framework/` their
 //!   `clippy.toml`.
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use syn::visit::{self, Visit};
 
@@ -34,6 +41,35 @@ const ROUTE_BUILD: &str = "korea_build::neutral_routes";
 
 /// The top of a host's directory.
 const HOST_TOP: &[&str] = &["Cargo.toml", "src", "tests"];
+/// The one host that has a Dart package, and where it lies.
+const DART_HOST: &str = "x-host-flutter";
+const DART_PACKAGE: &str = "dart";
+/// The directories of platform code, which a pure Dart package has nowhere inside it.
+const PLATFORM_DIRECTORIES: &[&str] = &["android", "ios", "linux", "macos", "web", "windows"];
+/// What `dart` and `flutter` build into a package: neither a layout nor platform code.
+const DART_ARTIFACTS: &[&str] = &[".dart_tool", "build"];
+/// What a Dart package must have.
+const DART_REQUIRED: &[&str] = &[
+    "pubspec.yaml",
+    "analysis_options.yaml",
+    "README.md",
+    "lib/x_host_flutter.dart",
+    "lib/testing.dart",
+    "test",
+];
+/// What a Dart package may have at its top: what it must have, and the files `dart` makes or git
+/// keeps.
+const DART_TOP: &[&str] = &[
+    ".dart_tool",
+    "build",
+    ".gitignore",
+    "README.md",
+    "analysis_options.yaml",
+    "lib",
+    "pubspec.lock",
+    "pubspec.yaml",
+    "test",
+];
 
 /// What a layer's directory holds besides its crates.
 fn layer_files(layer: Layer) -> &'static [&'static str] {
@@ -238,8 +274,17 @@ fn check_host(
     host: &Path,
     findings: &mut Vec<Finding>,
 ) -> Result<(), ToolError> {
-    check_top(context, host, HOST_TOP, HOST_TOP, "a host", findings)?;
+    let has_dart_package = file_name(host) == DART_HOST;
+    let top: Vec<&str> = HOST_TOP
+        .iter()
+        .copied()
+        .chain(has_dart_package.then_some(DART_PACKAGE))
+        .collect();
+    check_top(context, host, &top, &top, "a host", findings)?;
     require(context, &host.join("src/lib.rs"), findings);
+    if has_dart_package {
+        check_dart_package(context, &host.join(DART_PACKAGE), findings)?;
+    }
 
     let tests = host.join("tests");
     let has_a_test = tests.is_dir()
@@ -273,6 +318,106 @@ fn check_host(
                 .with_fix("make the program src/main.rs or a module of the host's library"),
             );
         }
+    }
+
+    Ok(())
+}
+
+/// The Dart package of the Flutter host (decision X-63): a pure Dart package with its tests.
+fn check_dart_package(
+    context: &Context,
+    package: &Path,
+    findings: &mut Vec<Finding>,
+) -> Result<(), ToolError> {
+    if !package.exists() {
+        return Ok(());
+    }
+    if !package.is_dir() {
+        findings.push(
+            Finding::new(
+                RULE,
+                context.display(package),
+                None,
+                "is not a directory".to_owned(),
+            )
+            .with_fix("make the Dart package a directory of its own"),
+        );
+
+        return Ok(());
+    }
+
+    check_top(
+        context,
+        package,
+        DART_REQUIRED,
+        DART_TOP,
+        "a host's Dart package",
+        findings,
+    )?;
+
+    let tests = package.join("test");
+    let mut test_files = Vec::new();
+    dart_files_under(&tests, &mut test_files)?;
+    if tests.is_dir()
+        && !test_files
+            .iter()
+            .any(|file| file_name(file).ends_with("_test.dart"))
+    {
+        findings.push(
+            Finding::new(
+                RULE,
+                context.display(&tests),
+                None,
+                "a Dart package's test/ has no test file".to_owned(),
+            )
+            .with_fix("write the package's tests as test/<subject>_test.dart"),
+        );
+    }
+
+    let mut platform = Vec::new();
+    platform_directories_under(package, &mut platform)?;
+    for directory in platform {
+        findings.push(
+            Finding::new(
+                RULE,
+                context.display(&directory),
+                None,
+                "platform code in a pure Dart package".to_owned(),
+            )
+            .with_fix("keep platform code in the app's own library, not in x's package"),
+        );
+    }
+
+    Ok(())
+}
+
+/// Every file under `directory`, at any depth.
+fn dart_files_under(directory: &Path, files: &mut Vec<PathBuf>) -> Result<(), ToolError> {
+    if !directory.is_dir() {
+        return Ok(());
+    }
+    for entry in sorted_entries(directory)? {
+        if entry.is_dir() {
+            dart_files_under(&entry, files)?;
+        } else {
+            files.push(entry);
+        }
+    }
+
+    Ok(())
+}
+
+/// The directories of platform code anywhere under `directory`, the build artifacts aside.
+fn platform_directories_under(directory: &Path, found: &mut Vec<PathBuf>) -> Result<(), ToolError> {
+    for entry in sorted_entries(directory)? {
+        let name = file_name(&entry);
+        if !entry.is_dir() || DART_ARTIFACTS.contains(&name.as_str()) {
+            continue;
+        }
+        if PLATFORM_DIRECTORIES.contains(&name.as_str()) {
+            found.push(entry.clone());
+        }
+        platform_directories_under(&entry, found)?;
     }
 
     Ok(())

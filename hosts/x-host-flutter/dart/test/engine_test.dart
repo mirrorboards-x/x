@@ -147,7 +147,7 @@ void main() {
     final second = engine.call('identity.query.show', network: 'localnet', input: {'name': 'beta'});
     binding.answerNext(FakeAnswer.example(shown));
     binding.answerNext(
-      FakeAnswer.error({
+      const FakeAnswer.error({
         'error_type': 'not_found',
         'code': 'identity_not_found',
         'message': 'no identity beta',
@@ -158,16 +158,22 @@ void main() {
     expect(first.id, isNot(second.id));
     expect(await first, isA<XResult>());
     expect((await second as XFailure).code, 'identity_not_found');
-    expect(binding.sent.map((message) => (jsonDecode(message) as Map)['call']['id']).toList(), [
-      first.id,
-      second.id,
-    ]);
+    expect(
+      binding.sent
+          .map(
+            (message) =>
+                ((jsonDecode(message) as Map<String, Object?>)['call']!
+                    as Map<String, Object?>)['id'],
+          )
+          .toList(),
+      [first.id, second.id],
+    );
   });
 
   test('x63_a_cancel_names_the_call_and_the_call_ends_with_the_failure_the_engine_gives', () async {
     final (binding, engine) = await started();
     binding.answerNext(
-      FakeAnswer.open(
+      const FakeAnswer.open(
         items: [
           {'number': 1},
         ],
@@ -204,7 +210,7 @@ void main() {
     final (binding, engine) = await started();
     await engine.stop();
     binding.answerNext(
-      FakeAnswer.error({
+      const FakeAnswer.error({
         'error_type': 'unavailable',
         'code': 'engine_stopped',
         'message': 'the engine stopped before the call ended',
@@ -248,7 +254,7 @@ void main() {
   test('x63_the_reply_with_a_null_id_is_a_protocol_error_of_the_call_it_answers', () async {
     final (binding, engine) = await started();
     binding.answerNext(
-      FakeAnswer.lines([
+      const FakeAnswer.lines([
         '{"id": null, "error": {"error_type": "bad_request", "code": "message_invalid", "message": "x", "effects": []}}',
       ]),
     );

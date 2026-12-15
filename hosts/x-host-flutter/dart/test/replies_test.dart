@@ -195,7 +195,7 @@ void main() {
         returnsNormally,
       );
       await expectLater(first, throwsA(isA<Object>()));
-      engine.call('identity.query.show');
+      unawaited(engine.call('identity.query.show'));
 
       expect(first.id, 1);
       expect(binding.sent.single, contains('"id":2'));
