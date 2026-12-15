@@ -580,22 +580,25 @@ mod tests {
         assert_eq!(elsewhere, Ok(()));
     }
 
+    /// The x of the generator point, a coordinate of the curve, so the key `02` + it is a key (CR-4).
+    const X_OF_G: &str = "79be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798";
+
     #[test]
     fn hex_is_taken_in_either_case_and_kept_in_lower_case() {
         let written = format!(
             r#"{{"url": "http://localhost:8443", "sealing_key": "{}", "public_key": "02{}"}}"#,
             "AB".repeat(32),
-            "CD".repeat(32)
+            X_OF_G.to_uppercase()
         );
 
         let read: Keys = serde_json::from_str(&written).unwrap();
 
         assert_eq!(read.sealing_key, "ab".repeat(32));
-        assert_eq!(read.public_key, format!("02{}", "cd".repeat(32)));
+        assert_eq!(read.public_key, format!("02{X_OF_G}"));
         let made = Keys::new(
             read.url.clone(),
             "AB".repeat(32),
-            "02".to_owned() + &"CD".repeat(32),
+            "02".to_owned() + &X_OF_G.to_uppercase(),
         );
         assert_eq!(made, read);
         assert_eq!(checked(|network| network.keys = Some(read.clone())), Ok(()));

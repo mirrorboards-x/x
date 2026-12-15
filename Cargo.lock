@@ -3193,6 +3193,7 @@ dependencies = [
  "bech32",
  "futures",
  "hex",
+ "k256",
  "korea-core",
  "rcgen",
  "ripemd",

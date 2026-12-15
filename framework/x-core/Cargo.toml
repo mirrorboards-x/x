@@ -19,6 +19,9 @@ base64 = { version = "0.22", default-features = false, features = ["alloc"] }
 bech32 = { version = "0.11", default-features = false, features = ["alloc"] }
 futures = { version = "0.3", default-features = false, features = ["std"] }
 hex = "0.4"
+# The point check of a public key (CR-4): `from_sec1_bytes` takes the compressed form only when x
+# gives a point of the curve. Nothing signs or verifies here, so no `ecdsa`.
+k256 = { version = "0.14", default-features = false, features = ["arithmetic"] }
 # The error of x is Korea's neutral error; the context carries the call's attachments for
 # Korea's registry.
 korea-core = { path = "../../../../../mirrorboards-lib/mirrorboards-korea/korea/core" }

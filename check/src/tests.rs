@@ -1663,7 +1663,9 @@ pub const TESTS: &[ListedTest] = &[
         number: 27,
         sentence: "Tabela `keys` sieci (X-10): opis sieci ze `sealing_key` innym niż 32 bajty \
                    szesnastkowo, z `public_key` innym niż skompresowany klucz secp256k1 \
-                   (33 bajty), z adresem `url`, który nie jest adresem http, z tabelą bez \
+                   (33 bajty, 02 albo 03, x poniżej p i punkt krzywej według CR-4; każde \
+                   wejście klucza sprawdza to samo według wektorów SDK), z adresem `url`, \
+                   który nie jest adresem http, z tabelą bez \
                    jednego pola i z adresem poza tym komputerem w sieci rodzaju `local` jest \
                    odrzucany w całości, w sieci każdego rodzaju; klucze pisane wielkimi \
                    literami są zapisywane małymi. Terminal czyta tablicę `[[key_service]]` \

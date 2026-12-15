@@ -117,22 +117,43 @@ impl ToSchema for KeyLabel {
     }
 }
 
-/// A compressed secp256k1 public key: 33 bytes, the first `02` or `03`. Written as 66
-/// lower-case hex digits.
+/// The prime `p = 2^256 - 2^32 - 977` of the field of secp256k1, big-endian.
+const FIELD_PRIME: [u8; 32] = [
+    0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff,
+    0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xfe, 0xff, 0xff, 0xfc, 0x2f,
+];
+
+/// A compressed secp256k1 public key: 33 bytes, the first `02` or `03`, an x below the field prime
+/// that is a point of the curve (CR-4). Written as 66 lower-case hex digits.
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct PublicKey([u8; 33]);
 
 impl PublicKey {
+    /// The key of `bytes`, or the first defect it has (CR-4): the length, the form (the first
+    /// byte `02` or `03`), an x that is not below the field prime, an x that is no point of the
+    /// curve. The length alone is not enough.
     pub fn from_bytes(bytes: &[u8]) -> Result<Self, String> {
         let bytes: [u8; 33] = bytes.try_into().map_err(|_| {
             format!(
-                "a public key has 33 bytes, compressed secp256k1; this one has {}",
+                "a public key has the wrong length: 33 bytes, compressed secp256k1; this one has {}",
                 bytes.len()
             )
         })?;
 
         if bytes[0] != 0x02 && bytes[0] != 0x03 {
-            return Err("a compressed secp256k1 public key starts with 02 or 03".to_owned());
+            return Err(
+                "a public key is not in the compressed form: it starts with 02 or 03".to_owned(),
+            );
+        }
+        // Both are 32 bytes big-endian, so the byte order compares them as numbers.
+        if bytes[1..] >= FIELD_PRIME[..] {
+            return Err("a public key is no secp256k1 key: its x is not below p".to_owned());
+        }
+        if k256::PublicKey::from_sec1_bytes(&bytes).is_err() {
+            return Err(
+                "a public key is no secp256k1 key: its x is not on the curve, no point has it"
+                    .to_owned(),
+            );
         }
 
         Ok(Self(bytes))
@@ -287,10 +308,10 @@ mod tests {
 
     /// `testdata/secp256k1/key_vectors.json` of the SDK: the rule CR-4, each key with the first
     /// defect it has or `ok`.
-    const KEY_VECTORS: &str = concat!(
+    const KEY_VECTORS: &str = include_str!(concat!(
         env!("CARGO_MANIFEST_DIR"),
         "/../../../../mirrorboards-aura/aura-chain-sdk/testdata/secp256k1/key_vectors.json"
-    );
+    ));
 
     /// What a refusal says for each defect of the vectors.
     fn refusal_of(defect: &str) -> &'static str {
@@ -305,8 +326,7 @@ mod tests {
 
     #[test]
     fn a_public_key_is_a_point_of_the_curve_as_the_vectors_of_the_sdk_say() {
-        let vectors: Vec<serde_json::Value> =
-            serde_json::from_slice(&std::fs::read(KEY_VECTORS).unwrap()).unwrap();
+        let vectors: Vec<serde_json::Value> = serde_json::from_str(KEY_VECTORS).unwrap();
 
         assert!(vectors.len() >= 14, "the vectors are fewer than they were");
         for vector in &vectors {
