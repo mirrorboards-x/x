@@ -2008,6 +2008,21 @@ async fn params_with_a_bucket_deposit_in_uact_are_refused_as_the_chain_refuses_t
     });
 }
 
+/// The denomination is checked whatever the amount: a deposit of 0 `uact` is refused too.
+#[scenario]
+#[should_panic(expected = "is not in uakt")]
+async fn params_with_a_bucket_deposit_of_nothing_in_uact_are_refused_as_the_chain_refuses_them() {
+    let (world, _) = world();
+
+    world.xs3.set_params(Params {
+        bucket_deposit: Some(aura_chain_sdk::cosmos::base::v1beta1::Coin {
+            denom: "uact".to_owned(),
+            amount: "0".to_owned(),
+        }),
+        ..default_params()
+    });
+}
+
 /// The deposit may be 0 in `uakt` (`Params.Validate` allows an amount of 0).
 #[scenario]
 async fn params_with_a_bucket_deposit_of_nothing_in_uakt_are_taken() {

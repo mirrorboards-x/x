@@ -2045,9 +2045,11 @@ async fn a_lease_its_provider_closed_draws_nothing_after_its_close() {
         "the provider closed the lease after it was made"
     );
     let drawn = paid_at_its_close - 1_000;
-    assert!(
-        drawn > 0 && drawn.is_multiple_of(8),
-        "the provider was paid at its close"
+    assert!(drawn > 0, "the provider was paid at its close");
+    assert_eq!(
+        drawn,
+        8 * u128::try_from(closed - made).unwrap(),
+        "the provider was paid 8 `uact` for each block from the lease to its own close"
     );
     assert_eq!(
         balance_of(&world, &provider_b, "uact"),
@@ -2384,10 +2386,11 @@ async fn a_deposit_into_an_account_stored_as_overdrawn_pays_its_debt_refunds_the
     .await
     .unwrap();
 
-    // The account owes one block of the lease, 8 uact: the new entry pays it to the provider and
-    // what is left goes back.
-    assert_eq!(balance_of(&world, &provider, "uact") - before, 108);
-    assert_eq!(balance_of(&world, &hosting_account(1), "uact"), hosting - 8);
+    // The account owes what the lease drew in the first block its draw was more than the 100
+    // `uact` the account held: 13 blocks draw 104, so it owes 4, and the new entry pays them to
+    // the provider and what is left goes back.
+    assert_eq!(balance_of(&world, &provider, "uact") - before, 104);
+    assert_eq!(balance_of(&world, &hosting_account(1), "uact"), hosting - 4);
     let account = escrow_shown(&world, &signer, 5).await.unwrap();
     assert_eq!(
         account.state,
@@ -2698,8 +2701,8 @@ async fn a_third_party_deposits_from_its_balance_in_a_held_denomination_at_least
 }
 
 /// The genesis of `aed68a15` takes `DefaultParams` of the deployment module of the SDK
-/// (`x/deployment/genesis.go`), whose `MinDeposits` are 500 000 `uakt` and 500 000 `uact`; the
-/// localnet of aura-ax overrides neither.
+/// (`x/deployment/genesis.go`), whose `MinDeposits` are 500 000 `uakt` and 500 000 `uact`, in that
+/// order; the localnet of aura-ax overrides neither.
 #[scenario]
 async fn the_least_deposit_of_a_deployment_is_500000_in_uact_and_in_uakt_as_the_genesis_gives_it() {
     use aura_chain_sdk::aura::deployment::v1beta4::QueryParamsRequest;
@@ -2721,8 +2724,8 @@ async fn the_least_deposit_of_a_deployment_is_500000_in_uact_and_in_uakt_as_the_
     assert_eq!(
         minimums,
         [
-            ("uact".to_owned(), "500000".to_owned()),
-            ("uakt".to_owned(), "500000".to_owned())
+            ("uakt".to_owned(), "500000".to_owned()),
+            ("uact".to_owned(), "500000".to_owned())
         ]
     );
     assert_eq!((MIN_DEPOSIT, MIN_DEPOSIT_AKT), (500_000, 500_000));
@@ -3289,4 +3292,107 @@ async fn a_deposit_after_the_providers_close_of_an_escrow_its_settlement_overdre
         hosting - balance_of(&world, &hosting_account(1), "uact"),
         debt
     );
+}
+
+/// A hook of the node's end of block that runs the escrow of the deployment 5 out, in a world
+/// whose lease draws `price` `uact` a block (the scripted bid of `provider-b`, with a fraction of
+/// a `uact` in atoms of 18 places) and whose escrow holds `held` `uact`. Returns the world, the
+/// signer and what the account owes after it, as the query shows it: the negative funds in `uact`.
+async fn ran_out(
+    price: u128,
+    fraction: u128,
+    held: u128,
+) -> (
+    ExampleWorld,
+    std::rc::Rc<x_ports_substitute::SubstituteSigner>,
+    i128,
+) {
+    let (world, signer) = funded();
+    world.market.set_min_deposit(50);
+    world.market.script_bid(
+        &address_of("provider-b"),
+        ScriptedBid {
+            price,
+            window: Some(Duration::from_secs(7 * 24 * 60 * 60)),
+            fraction,
+            after_blocks: Some(1),
+        },
+    );
+    leased(&world, &signer, 5, held).await;
+    let market = world.market.clone();
+    let of = hosting_account(1).to_string();
+    world.node.on_end_block(move |_height, bank| {
+        let _ = market.run_out_escrow(bank, &of, 5);
+    });
+    next_blocks(&world, 1);
+    let account = escrow_shown(&world, &signer, 5).await.unwrap();
+    let funds = account
+        .funds
+        .iter()
+        .find(|funds| funds.denom == "uact")
+        .map(|funds| funds.amount.parse::<i128>().unwrap())
+        .unwrap();
+
+    (world, signer, funds)
+}
+
+/// The run-out hook stands for the settlement that finds the escrow short: the lease draws every
+/// block until the first one whose draw (`TruncateDec` of the rate times the blocks, whole `uact`)
+/// is more than the account holds, the provider is paid all the account held, and the account
+/// owes the rest of that draw. The chain's debt is what the settlement found, and it grows with
+/// every block it comes late; the hook has no such time, so it leaves the least debt a settlement
+/// can find.
+#[scenario]
+async fn the_escrow_that_runs_out_owes_the_draw_of_the_first_block_it_could_not_pay_for() {
+    let atoms = 1_000_000_000_000_000_000_i128;
+    // 8 `uact` a block: 100 held is paid by 12 blocks and short at the 13th, which draws 104.
+    for (held, owed) in [(100, 4), (96, 8), (99, 5), (101, 3)] {
+        let (_, _, funds) = ran_out(8, 0, held).await;
+
+        assert_eq!(funds, -owed * atoms, "held {held}");
+    }
+    // 1 and a third of a `uact` a block: the draw is whole `uact`, and 100 is short at the 76th
+    // block, which draws TruncateDec(101.33..) = 101.
+    let (_, _, funds) = ran_out(1, 333_333_333_333_333_333, 100).await;
+    assert_eq!(funds, -atoms);
+}
+
+/// `PaymentCreate` settles the account first, and refuses one the chain stored as closed
+/// (`ErrAccountClosed`) or overdrawn (`ErrAccountOverdrawn`): the lease is not made, and the
+/// order stays open.
+#[scenario]
+async fn a_lease_on_an_account_stored_as_closed_or_overdrawn_is_refused_and_makes_no_lease() {
+    use x_ports_substitute::escrow::EscrowState;
+
+    for (state, number) in [(EscrowState::Overdrawn, 4), (EscrowState::Closed, 2)] {
+        let (world, signer) = funded();
+        hosted(
+            &world,
+            &signer,
+            "alice",
+            1,
+            vec![any_of(&creation(5, MIN_DEPOSIT))],
+        )
+        .await
+        .unwrap();
+        next_blocks(&world, 1);
+        world
+            .market
+            .script_escrow_state(&hosting_account(1).to_string(), 5, state);
+
+        let refused = hosted(
+            &world,
+            &signer,
+            "alice",
+            1,
+            vec![any_of(&MsgCreateLease {
+                bid_id: Some(bid_of(5, "provider-b")),
+            })],
+        )
+        .await;
+
+        let (codespace, code, _) = refusal(refused);
+        assert_eq!((codespace.as_str(), code), ("escrow", number), "{state:?}");
+        assert!(world.market.leases().is_empty(), "{state:?}");
+    }
 }

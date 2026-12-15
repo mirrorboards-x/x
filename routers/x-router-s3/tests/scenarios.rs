@@ -11533,7 +11533,9 @@ async fn a_delete_whose_answer_is_lost_and_whose_read_fails_leaves_the_closes_to
 
     let answer = rb(&world, "alice").await.expect("an answer, not an error");
 
-    // x does not know whether the delete landed, so it closes nothing and says what to do.
+    // x does not know whether the delete landed, so it closes nothing and says what to do, and
+    // it claims no state of the bucket.
+    assert_eq!(answer["state"], json!(null), "{answer}");
     assert_eq!(answer["transaction"], json!(null), "{answer}");
     assert_eq!(answer["closed"], json!([]));
     assert_eq!(
@@ -14520,4 +14522,284 @@ async fn the_swap_after_the_waits_is_what_the_account_then_lacks_at_the_price_of
             );
         }
     }
+}
+
+// Step 14b-4b: the leftovers of `rb`, `bucket update`, `bucket fund` and the substitute.
+
+#[scenario]
+async fn a_close_that_fails_after_a_delete_whose_answer_was_lost_still_names_the_delete() {
+    let world = world_with_logs().await;
+    world.xs3.script_settings(1, |bucket| bucket.term = 1);
+    hide_the_delete_only(&world);
+    // The simulation of the batch before the delete and the delete's pass, the close asks for
+    // more gas than the plan assumed.
+    world
+        .node
+        .script_simulated_gas(vec![100_000, 100_000, 90_000_000]);
+
+    let answer = rb(&world, "alice").await.expect("an answer, not an error");
+
+    assert_eq!(answer["state"], json!("deleted"), "{answer}");
+    assert_eq!(answer["transaction"], json!(null), "{answer}");
+    assert_eq!(
+        answer["failure"]["code"],
+        json!("gas_over_expected"),
+        "the later failure gives the code: {answer}"
+    );
+    let message = answer["failure"]["message"].as_str().unwrap();
+    assert!(
+        message.contains("would use 90000000 gas"),
+        "the close's failure is in the message: {message}"
+    );
+    assert!(
+        names_a_transaction_hash(message),
+        "the delete that landed is named: {message}"
+    );
+    assert_eq!(answer["closed"], json!([]));
+    assert_eq!(
+        answer["still_open"].as_array().unwrap().len(),
+        2,
+        "{answer}"
+    );
+}
+
+/// A bucket deleted with replicas that keep their data, and its closes made: the escrows are
+/// stored as closed, and the replicas are retained.
+async fn logs_deleted_with_their_replicas_retained() -> ExampleWorld {
+    let world = world_with_logs().await;
+    world.xs3.script_settings(1, |bucket| bucket.term = 1);
+    hosting_with_funds_to_spare(&world);
+    let answer = rb(&world, "alice").await.unwrap();
+    assert_eq!(answer["state"], json!("deleted"), "{answer}");
+    assert_eq!(answer["unfinished"], json!(null), "{answer}");
+
+    world
+}
+
+#[scenario]
+async fn fund_of_a_deleted_bucket_is_bucket_deleted_before_any_escrow_is_read() {
+    let world = logs_deleted_with_their_replicas_retained().await;
+    let sent = broadcast(&world);
+    let reads = world.network.calls().len();
+
+    for refused in [
+        fund_plan(&world, "1d", "alice").await.unwrap_err(),
+        fund(&world, fund_request("1d"), "alice").await.unwrap_err(),
+    ] {
+        assert_eq!(refused.code, "bucket_deleted", "{refused:?}");
+        assert!(refused.message.contains("logs.acme"), "{refused:?}");
+        assert!(refused.message.contains("is deleted"), "{refused:?}");
+        assert!(
+            refused.message.contains("replicas are closing"),
+            "{refused:?}"
+        );
+        assert!(
+            !refused.message.contains("bucket replace"),
+            "a deleted bucket has nothing to replace: {refused:?}"
+        );
+    }
+    assert_eq!(broadcast(&world), sent, "nothing was signed");
+    let bodies: String = world.network.calls()[reads..]
+        .iter()
+        .map(|call| String::from_utf8_lossy(&call.body).to_lowercase())
+        .collect();
+    assert!(
+        !bodies.contains("aura.deployment") && !bodies.contains("aura.market"),
+        "the plan refuses before it reads the deployments, leases or escrows"
+    );
+}
+
+#[scenario]
+async fn a_delegated_key_whose_scope_lacks_the_deposit_is_refused_by_fund_and_by_the_top_up_as_by_rb()
+ {
+    use prost::Name;
+
+    let deposit = aura_chain_sdk::aura::escrow::v1::MsgAccountDeposit::type_url();
+    // The key's scope lists no `MsgAccountDeposit`, though the active key's grant does.
+    let world = world_of_pulumi_scoped(true, true, &[]);
+    let made = make(&world, json!({"max_price": "10uact"}), "pulumi")
+        .await
+        .unwrap();
+    assert_eq!(made["unfinished"], json!(null), "{made}");
+    hosting_with_funds_to_spare(&world);
+    let alice = substitute_public_key("alice").address();
+    let pulumi = substitute_public_key("pulumi").address();
+    let mut listed: Vec<String> = inner_types()
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|each| each.as_str().unwrap().to_owned())
+        .collect();
+    listed.push(deposit);
+    world
+        .node
+        .set_hosting_exec_grant(&alice, &pulumi, &listed, None);
+    let longer = json!({"max_price": "10uact", "prepay": "90d"});
+    let sent = broadcast(&world);
+
+    // As for the closes of `rb`: the plan holds, and the command is refused before anything is
+    // signed, by the signer's check of the key's scope.
+    plan(&world, longer.clone(), "pulumi").await.unwrap();
+    fund_plan(&world, "1d", "pulumi").await.unwrap();
+    // `fund` has landed nothing, so it is an error, as `rb`'s is; `mb`, whose bucket exists, answers
+    // with the same failure and no top-up.
+    let refused = fund(&world, fund_request("1d"), "pulumi")
+        .await
+        .unwrap_err();
+    assert_eq!(refused.code, "approval_out_of_scope", "{refused:?}");
+    let answer = make(&world, longer.clone(), "pulumi").await.unwrap();
+    assert_eq!(
+        answer["failure"]["code"],
+        json!("approval_out_of_scope"),
+        "{answer}"
+    );
+    assert_eq!(answer["topped_up"], json!([]), "{answer}");
+    assert_eq!(broadcast(&world), sent, "nothing was signed");
+}
+
+#[scenario]
+async fn a_second_batch_of_fund_the_chain_refuses_is_an_answer_with_the_first_funded() {
+    use x_ports_substitute::escrow::EscrowState;
+
+    let (world, _) = logs_of_three_deposits_in_three_blocks().await;
+    let planned = fund_plan(&world, "1d", "alice").await.unwrap();
+    let before: Vec<u128> = (0..3).map(|index| escrow_of_place(&world, index)).collect();
+    // Once the first batch is in, the account of the second deployment is stored as closed, which
+    // `AccountDeposit` refuses.
+    let (market, first) = (world.market.clone(), before[0]);
+    let second = world.market.deployments()[1].clone();
+    world.node.on_end_block(move |_height, _bank| {
+        if market.deployments()[0].escrow() > first {
+            market.script_escrow_state(&second.owner, second.dseq, EscrowState::Closed);
+        }
+    });
+    let sent = broadcast(&world);
+
+    let made = fund(
+        &world,
+        json!({"bucket": "xs3://logs.acme", "for": "1d", "plan_digest": digest_of(&planned)}),
+        "alice",
+    )
+    .await
+    .expect("an answer, not an error: a deposit landed");
+
+    assert_eq!(made["failure"]["code"], json!("chain_refused"), "{made}");
+    let places = |list: &Value| -> Vec<String> {
+        list.as_array()
+            .unwrap()
+            .iter()
+            .map(|each| each["place"].as_str().unwrap().to_owned())
+            .collect()
+    };
+    assert_eq!(places(&made["funded"]), ["primary"], "{made}");
+    assert_eq!(
+        places(&made["not_funded"]),
+        ["backup-1", "backup-2"],
+        "{made}"
+    );
+    assert_eq!(made["outcome_unknown"], json!([]), "{made}");
+    assert_eq!(made["transactions"].as_array().unwrap().len(), 1, "{made}");
+    assert_eq!(broadcast(&world) - sent, 1, "no later batch was sent");
+    assert_eq!(
+        escrow_of_place(&world, 0),
+        before[0] + amount_of(&made["funded"][0]["amount"])
+    );
+    assert_eq!(escrow_of_place(&world, 1), before[1]);
+    assert_eq!(escrow_of_place(&world, 2), before[2]);
+}
+
+#[scenario]
+async fn the_close_bound_of_an_escrow_with_the_owners_entry_and_one_stranger_has_one_slope() {
+    use x_router_s3::escrow::Entries;
+    use x_router_s3::gas::ManagerStep;
+
+    let world = world_with_logs().await;
+    let alone = rb_plan(&world, "alice").await.unwrap();
+
+    dust(&world, 0, 1);
+    let dusted = rb_plan(&world, "alice").await.unwrap();
+
+    let bound = |first| {
+        ManagerStep::CloseDeployments.expected_gas_over(Path::Direct, &[first, Entries::plain(1)])
+    };
+    assert_eq!(shown_gas(&alone, 1), bound(Entries::plain(1)), "{alone}");
+    assert_eq!(shown_gas(&dusted, 1), bound(Entries::plain(2)), "{dusted}");
+    assert_eq!(
+        shown_gas(&dusted, 1) - shown_gas(&alone, 1),
+        25_200,
+        "the one entry beyond the measured one costs its slope: {dusted}"
+    );
+}
+
+#[scenario]
+async fn the_akt_check_of_a_repeat_leaves_out_the_deposit_of_a_bucket_that_exists() {
+    let (world, unlock) = stopped_after_the_create_needing_another_swap();
+    // The bucket's deposit is 3 000 000 `uakt`, which the first call paid with the create.
+    world.xs3.set_params(Params {
+        bucket_deposit: Some(ChainCoin {
+            denom: "uakt".to_owned(),
+            amount: "3000000".to_owned(),
+        }),
+        ..default_params()
+    });
+    first_mb_stopped_after_the_create(&world, &unlock).await;
+    let request = json!({"max_price": "10uact"});
+    let generous = plan(&world, request.clone(), "alice").await.unwrap();
+    let ceiling = amount_of(&generous["funding"]["swap"]["burn_ceiling"]);
+    // The account holds exactly the most the swap may burn: the bucket's deposit is paid already,
+    // so it is no part of what the check asks the account for.
+    world.node.set_account(
+        &account_of_hosting(),
+        NodeAccount::base(
+            9,
+            0,
+            vec![("uakt".to_owned(), ceiling), ("uact".to_owned(), 1_000_000)],
+        ),
+    );
+
+    let planned = plan(&world, request.clone(), "alice").await.unwrap();
+    let mut with_digest = request;
+    with_digest["plan_digest"] = digest_of(&planned);
+    let second = make(&world, with_digest, "alice").await.unwrap();
+
+    assert_eq!(second["unfinished"], json!(null), "{second}");
+    assert_ne!(second["swap"], json!(null), "{second}");
+    assert!(amount_of(&second["swap"]["amount"]) <= ceiling, "{second}");
+}
+
+#[scenario]
+async fn the_close_of_a_paused_deployment_is_bound_by_the_entries_of_its_escrow() {
+    let world = ExampleWorld::without_buckets();
+    world.market.set_min_deposit(5_000_000);
+    make(&world, json!({}), "alice").await.unwrap();
+    let held = world.market.deployments()[0].clone();
+    provider_closes_the_lease_of(&world, held.dseq);
+    hosting_with_funds_to_spare(&world);
+    let close_of = |planned: &Value| -> u64 {
+        gas_of(
+            planned["transactions"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|each| each["what"] == json!("close_deployment"))
+                .unwrap(),
+        )
+    };
+
+    let alone = plan(&world, json!({}), "alice").await.unwrap();
+    dust(&world, 0, 1);
+    let dusted = plan(&world, json!({}), "alice").await.unwrap();
+
+    // The measured close holds the owner's one entry; a stranger's is one slope beyond it.
+    let measured = Step::CloseDeployment.expected_gas(Path::Direct, 1, 20);
+    assert_eq!(close_of(&alone), measured, "{alone}");
+    assert_eq!(close_of(&dusted), measured + 25_200, "{dusted}");
+    // The command signs at most that bound: a simulation of the close over it is refused.
+    world.node.script_simulated_gas(vec![measured + 25_200 + 1]);
+    let refused = make(&world, json!({"plan_digest": digest_of(&dusted)}), "alice").await;
+    let code = match &refused {
+        Ok(answer) => answer["failure"]["code"].clone(),
+        Err(error) => json!(error.code),
+    };
+    assert_eq!(code, json!("replicas_gas_over_expected"), "{refused:?}");
 }
