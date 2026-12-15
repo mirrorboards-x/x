@@ -290,9 +290,10 @@ pub const RULES: &[Rule] = &[
     },
     Rule {
         number: 21,
-        sentence: "Framework i routery nie zależą wprost od kratek losowości systemu (`rand`, \
-                   `getrandom`, `fastrand`, `rand_os`) ani od `rand_core` z cechą `getrandom` \
-                   albo `os_rng`.",
+        sentence: "Framework i routery nie zależą od kratek losowości systemu (`rand`, \
+                   `getrandom`, `fastrand`, `rand_os`) ani od `rand_core` z cechą `getrandom` albo \
+                   `os_rng`, ani od `rand_core` 0.6 z cechą `std`: ani wprost, ani przez kratki \
+                   `x` w zwykłej budowie ze wszystkimi cechami.",
         decisions: &["X-8"],
         fix: "remove the dependency: the framework and the routers take no randomness of the \
               system; one needs a decision of x-spec and an exception in check/src/rules.rs (X-8)",
@@ -325,7 +326,8 @@ pub const RULES: &[Rule] = &[
     Rule {
         number: 24,
         sentence: "`x-host-flutter` nie zależy od kratek skarbca poza klientem protokołu \
-                   `xvault-client`, a klient nie ma cechy `socket`; kratka skarbca testowego \
+                   `xvault-client`, także przez kratki `x`, które bierze w zwykłej budowie ze \
+                   wszystkimi cechami, a klient nie ma cechy `socket`; kratka skarbca testowego \
                    `xvault-host-test` jest tylko zależnością rozwojową.",
         decisions: &["X-63", "X-26"],
         fix: "take the vault's protocol client alone, without its `socket` feature, and the test \

@@ -20,3 +20,22 @@ const identityShow = 'routers/x-router-identity/examples/_query/show/the_identit
 const countToThree = 'framework/x-fixture-router/examples/_stream/count/to_three.json';
 const countStopsAtThree = 'framework/x-fixture-router/examples/_stream/count/stops_at_three.json';
 const labelsToTwo = 'framework/x-fixture-router/examples/_stream/labels/to_two.json';
+
+/// What the engine wrote for a contract example, as `test/fixtures/engine_lines.json` holds it:
+/// the `call` line it was sent and the lines it answered with, the `item` lines and then the one
+/// `result` or `error` line. The file is written by `tests/wire_lines.rs` of the Rust crate from
+/// the engine's own output, which fails when the file differs.
+final class Wire {
+  const Wire(this.call, this.lines);
+
+  final String call;
+  final List<String> lines;
+}
+
+/// The lines of the example `name` (its file name without `.json`).
+Wire wire(String name) {
+  final all = jsonDecode(File('test/fixtures/engine_lines.json').readAsStringSync());
+  final entry = (all as Map<String, Object?>)[name]! as Map<String, Object?>;
+
+  return Wire(entry['call']! as String, (entry['lines']! as List<Object?>).cast<String>());
+}

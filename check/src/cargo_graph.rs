@@ -37,6 +37,8 @@ pub struct Dependency {
     /// renames the package; features name the dependency by it.
     pub rename: Option<String>,
     pub kind: DependencyKind,
+    /// The version requirement the manifest gives (`0.9`, `^0.6.4`).
+    pub requirement: String,
     pub optional: bool,
     pub uses_default_features: bool,
     pub features: Vec<String>,
@@ -88,6 +90,7 @@ struct MetadataDependency {
     name: String,
     rename: Option<String>,
     kind: Option<String>,
+    req: String,
     optional: bool,
     uses_default_features: bool,
     features: Vec<String>,
@@ -137,6 +140,7 @@ impl Workspace {
                             Some("build") => DependencyKind::Build,
                             _ => DependencyKind::Normal,
                         },
+                        requirement: dependency.req,
                         optional: dependency.optional,
                         uses_default_features: dependency.uses_default_features,
                         features: dependency.features,
@@ -171,7 +175,8 @@ impl Workspace {
     ///   `name?/feature` turns nothing on;
     /// - a dependency of any target counts, since a release builds for several;
     /// - dev-dependencies never count, and a crate from a registry is listed, not looked
-    ///   through: it cannot take a member of this workspace.
+    ///   through: it cannot take a member of this workspace; [`every_feature`] is what to
+    ///   request for the build with every feature on.
     pub fn normal_build(&self, start: &Package, requested: &[String]) -> Vec<Built> {
         let mut built: Vec<Built> = Vec::new();
         let mut requests: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
@@ -179,6 +184,9 @@ impl Workspace {
         let mut chains: BTreeMap<String, Vec<String>> =
             BTreeMap::from([(start.name.clone(), vec![start.name.clone()])]);
         let mut first_keys: BTreeMap<String, String> = BTreeMap::new();
+        // The features the build asks of a crate from a registry, by what its dependents say.
+        let mut asked_of_registry: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
+        let mut required: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
 
         // Until no member's features grow: each pass reads every member reached so far.
         let mut changed = true;
@@ -206,6 +214,11 @@ impl Workspace {
                         continue;
                     }
 
+                    required
+                        .entry(dependency.name.clone())
+                        .or_default()
+                        .insert(dependency.requirement.clone());
+
                     if !chains.contains_key(&dependency.name) {
                         let mut longer = chain.clone();
                         longer.push(dependency.name.clone());
@@ -219,6 +232,8 @@ impl Workspace {
                             name: dependency.name.clone(),
                             chain: longer,
                             first_key,
+                            features: BTreeSet::new(),
+                            requirements: BTreeSet::new(),
                         });
                     }
 
@@ -226,17 +241,20 @@ impl Workspace {
                         .path
                         .as_deref()
                         .and_then(|path| self.package_at(path));
-                    let Some(member) = member else {
-                        continue;
-                    };
-
                     let mut wanted: BTreeSet<String> =
                         dependency.features.iter().cloned().collect();
-                    if dependency.uses_default_features {
-                        wanted.insert("default".to_owned());
-                    }
                     if let Some(features) = activation.features_of.get(dependency.key()) {
                         wanted.extend(features.iter().cloned());
+                    }
+                    let Some(member) = member else {
+                        asked_of_registry
+                            .entry(dependency.name.clone())
+                            .or_default()
+                            .extend(wanted);
+                        continue;
+                    };
+                    if dependency.uses_default_features {
+                        wanted.insert("default".to_owned());
                     }
                     let features = requests.entry(member.name.clone()).or_default();
                     for feature in wanted {
@@ -248,8 +266,23 @@ impl Workspace {
             }
         }
 
+        for crate_built in &mut built {
+            crate_built.features = requests
+                .get(&crate_built.name)
+                .or_else(|| asked_of_registry.get(&crate_built.name))
+                .cloned()
+                .unwrap_or_default();
+            crate_built.requirements = required.remove(&crate_built.name).unwrap_or_default();
+        }
+
         built
     }
+}
+
+/// Every feature of `package`, as `--all-features` turns them on. `cargo metadata` lists an
+/// optional dependency's implicit feature too, as `name = ["dep:name"]`.
+pub fn every_feature(package: &Package) -> Vec<String> {
+    package.features.keys().cloned().collect()
 }
 
 /// A crate in a build, with the chain of package names that brings it in.
@@ -258,6 +291,12 @@ pub struct Built {
     pub chain: Vec<String>,
     /// The name the start's manifest gives the first dependency of the chain.
     pub first_key: String,
+    /// The features the whole build asks of the crate, unified over the members that take it:
+    /// a member's own are the ones asked of it, a crate from a registry's the ones its
+    /// dependents name (its default features not among them).
+    pub features: BTreeSet<String>,
+    /// The version requirements the members of the build give the crate.
+    pub requirements: BTreeSet<String>,
 }
 
 /// What the enabled features of a package turn on: the optional dependencies, by the names the
@@ -360,6 +399,7 @@ mod tests {
             name: name.to_owned(),
             rename: None,
             kind: DependencyKind::Normal,
+            requirement: "*".to_owned(),
             optional: true,
             uses_default_features: true,
             features: Vec::new(),

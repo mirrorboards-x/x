@@ -112,19 +112,19 @@ pub fn the_browser_randomness_conforms() {
     check_randomness(&mut BrowserRandomnessUnderTest).unwrap();
 }
 
-/// A scope without `crypto` is a failure, `randomness_failed`, never a crash: the global
-/// `crypto` is hidden for the draw and put back as it was.
-pub fn a_scope_without_crypto_gives_randomness_failed() {
+/// `draw` with the global `crypto` replaced by `crypto` (`undefined` hides it), and put back as it
+/// was.
+fn with_global_crypto<T>(crypto: &JsValue, draw: impl FnOnce() -> T) -> T {
     let global = js_sys::global();
     let key = JsValue::from_str("crypto");
     let own = js_sys::Object::get_own_property_descriptor(&global, &key);
 
-    let hidden = js_sys::Object::new();
-    js_sys::Reflect::set(&hidden, &"value".into(), &JsValue::UNDEFINED).unwrap();
-    js_sys::Reflect::set(&hidden, &"configurable".into(), &JsValue::TRUE).unwrap();
-    js_sys::Object::define_property(&global, &key, &hidden);
+    let replaced = js_sys::Object::new();
+    js_sys::Reflect::set(&replaced, &"value".into(), crypto).unwrap();
+    js_sys::Reflect::set(&replaced, &"configurable".into(), &JsValue::TRUE).unwrap();
+    js_sys::Object::define_property(&global, &key, &replaced);
 
-    let outcome = BrowserRandomness::new().bytes(32);
+    let outcome = draw();
 
     if own.is_undefined() {
         js_sys::Reflect::delete_property(&global, &key).unwrap();
@@ -132,6 +132,38 @@ pub fn a_scope_without_crypto_gives_randomness_failed() {
         js_sys::Object::define_property(&global, &key, &own.unchecked_into());
     }
 
+    outcome
+}
+
+/// A scope without `crypto` is a failure, `randomness_failed`, never a crash: the global
+/// `crypto` is hidden for the draw and put back as it was.
+pub fn a_scope_without_crypto_gives_randomness_failed() {
+    let outcome = with_global_crypto(&JsValue::UNDEFINED, || BrowserRandomness::new().bytes(32));
+
     let failure = outcome.expect_err("a scope without crypto gives bytes");
     assert_eq!(failure.code, "randomness_failed", "{failure}");
+}
+
+/// A `getRandomValues` that throws is `randomness_failed` too, not a crash. The failure does not
+/// carry the thrown error: `getrandom` gives none of it.
+pub fn a_getrandomvalues_that_throws_gives_randomness_failed() {
+    let crypto = js_sys::Object::new();
+    let throws = js_sys::Function::new_no_args("throw new Error('the generator is broken')");
+    js_sys::Reflect::set(&crypto, &"getRandomValues".into(), &throws).unwrap();
+
+    let outcome = with_global_crypto(&crypto, || BrowserRandomness::new().bytes(32));
+
+    let failure = outcome.expect_err("a generator that throws gives bytes");
+    assert_eq!(failure.code, "randomness_failed", "{failure}");
+}
+
+/// A draw of no bytes is no draw (x-spec: none for 0): it gives none and asks nothing of
+/// `crypto`, so it succeeds in a scope without it.
+pub fn a_draw_of_no_bytes_gives_none_without_asking_crypto() {
+    let outcome = with_global_crypto(&JsValue::UNDEFINED, || BrowserRandomness::new().bytes(0));
+
+    assert_eq!(
+        outcome.expect("a draw of 0 bytes succeeds"),
+        Vec::<u8>::new()
+    );
 }

@@ -46,6 +46,10 @@ await call.cancel();
 await engine.stop();
 ```
 
+`call.items` is a single-subscription stream: the first listener gets every item, in order, also
+the ones that came before it listened, and a second listener gets a `StateError`. A caller that
+needs the items twice keeps the list (`await call.items.toList()`).
+
 A call is a `Future<XReply>` that fails only when the host breaks the protocol
 (`XProtocolException`, among it any line after the reply) or the binding throws; `call` itself
 never throws. The reply is given when the host ended the call's lines; a failure of the operation

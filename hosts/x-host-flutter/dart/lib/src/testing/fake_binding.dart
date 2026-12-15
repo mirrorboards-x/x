@@ -56,7 +56,7 @@ final class FakeAnswer {
 }
 
 /// A scriptable [XHostBinding]. Calls take the answers given to [answerNext] in order; a call
-/// without one waits for the next.
+/// without one waits for the next, and a cancel or a stop ends it with `cancelled`.
 final class FakeXHostBinding implements XHostBinding {
   /// Every networks JSON the engine was started with.
   final List<String> started = [];
@@ -148,12 +148,27 @@ final class FakeXHostBinding implements XHostBinding {
       {'cancel': {'id': final int id}} => id,
       _ => throw ArgumentError.value(message, 'message', 'no cancel'),
     };
-    final lines = _open.remove(id);
+    final lines = _open.remove(id) ?? _takeWaiting(id);
     if (lines != null) {
       _cancelled(id, lines);
     }
 
     return cancelReply;
+  }
+
+  /// The lines of the call `id` that waits for its answer, which no longer waits.
+  StreamController<String>? _takeWaiting(int id) {
+    final waiting = _waiting.toList();
+    final index = waiting.indexWhere((entry) => entry.$1 == id);
+    if (index < 0) {
+      return null;
+    }
+    final (_, lines) = waiting.removeAt(index);
+    _waiting
+      ..clear()
+      ..addAll(waiting);
+
+    return lines;
   }
 
   /// Ends a call as the engine ends one that was cancelled: with `cancelled`, of the kind

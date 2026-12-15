@@ -26,3 +26,13 @@ fn the_browser_randomness_conforms_in_node() {
 fn a_scope_without_crypto_gives_randomness_failed_in_node() {
     conformance::a_scope_without_crypto_gives_randomness_failed();
 }
+
+#[wasm_bindgen_test]
+fn a_getrandomvalues_that_throws_gives_randomness_failed_in_node() {
+    conformance::a_getrandomvalues_that_throws_gives_randomness_failed();
+}
+
+#[wasm_bindgen_test]
+fn a_draw_of_no_bytes_gives_none_without_asking_crypto_in_node() {
+    conformance::a_draw_of_no_bytes_gives_none_without_asking_crypto();
+}

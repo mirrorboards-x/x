@@ -98,8 +98,10 @@ final class XCall implements Future<XReply> {
   XReply? _replied;
 
   /// The items of the call's stream, in order; the stream ends before the reply is given, and a
-  /// listener that comes later still gets them all. A call that is no stream gives none. It has
-  /// one listener.
+  /// listener that comes later still gets them all. A call that is no stream gives none.
+  ///
+  /// The stream has a single listener: a second `listen` (or a second `await for`) throws a
+  /// [StateError]. A caller that wants its items twice keeps the list, `await call.items.toList()`.
   Stream<Object?> get items => _items.stream;
 
   /// Cancels this call.

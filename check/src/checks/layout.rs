@@ -23,7 +23,7 @@ use syn::visit::{self, Visit};
 use crate::context::Context;
 use crate::lists::Layer;
 use crate::report::{Finding, ToolError};
-use crate::repository::{file_name, rust_files_under, sorted_entries};
+use crate::repository::{file_name, files_under, rust_files_under, sorted_entries};
 use crate::rust_source::{Aliases, line_of, parse_rust_file};
 
 const RULE: u16 = 4;
@@ -356,13 +356,18 @@ fn check_dart_package(
     )?;
 
     let tests = package.join("test");
-    let mut test_files = Vec::new();
-    dart_files_under(&tests, &mut test_files)?;
-    if tests.is_dir()
-        && !test_files
-            .iter()
-            .any(|file| file_name(file).ends_with("_test.dart"))
-    {
+    if tests.exists() && !tests.is_dir() {
+        findings.push(
+            Finding::new(
+                RULE,
+                context.display(&tests),
+                None,
+                "is not a directory".to_owned(),
+            )
+            .with_fix("make the package's test a directory of tests"),
+        );
+    }
+    if tests.is_dir() && files_under(&tests, "_test.dart")?.is_empty() {
         findings.push(
             Finding::new(
                 RULE,
@@ -375,7 +380,7 @@ fn check_dart_package(
     }
 
     let mut platform = Vec::new();
-    platform_directories_under(package, &mut platform)?;
+    platform_directories_under(package, true, &mut platform)?;
     for directory in platform {
         findings.push(
             Finding::new(
@@ -391,33 +396,22 @@ fn check_dart_package(
     Ok(())
 }
 
-/// Every file under `directory`, at any depth.
-fn dart_files_under(directory: &Path, files: &mut Vec<PathBuf>) -> Result<(), ToolError> {
-    if !directory.is_dir() {
-        return Ok(());
-    }
-    for entry in sorted_entries(directory)? {
-        if entry.is_dir() {
-            dart_files_under(&entry, files)?;
-        } else {
-            files.push(entry);
-        }
-    }
-
-    Ok(())
-}
-
-/// The directories of platform code anywhere under `directory`, the build artifacts aside.
-fn platform_directories_under(directory: &Path, found: &mut Vec<PathBuf>) -> Result<(), ToolError> {
+/// The directories of platform code anywhere under `directory`, the build artifacts of the
+/// package's top aside: `build` or `.dart_tool` deeper down is code like any other.
+fn platform_directories_under(
+    directory: &Path,
+    is_top: bool,
+    found: &mut Vec<PathBuf>,
+) -> Result<(), ToolError> {
     for entry in sorted_entries(directory)? {
         let name = file_name(&entry);
-        if !entry.is_dir() || DART_ARTIFACTS.contains(&name.as_str()) {
+        if !entry.is_dir() || (is_top && DART_ARTIFACTS.contains(&name.as_str())) {
             continue;
         }
         if PLATFORM_DIRECTORIES.contains(&name.as_str()) {
             found.push(entry.clone());
         }
-        platform_directories_under(&entry, found)?;
+        platform_directories_under(&entry, false, found)?;
     }
 
     Ok(())

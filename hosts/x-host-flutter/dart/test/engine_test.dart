@@ -35,7 +35,8 @@ void main() {
   test('x63_the_reply_of_identity_query_show_is_the_example_s_response', () async {
     final (binding, engine) = await started();
     final shown = example(identityShow);
-    binding.answerNext(FakeAnswer.example(shown));
+    final written = wire('the_identity_acme');
+    binding.answerNext(FakeAnswer.lines(written.lines));
 
     final reply = await engine.call(
       'identity.query.show',
@@ -56,12 +57,13 @@ void main() {
         'request': shown['request'],
       },
     });
+    expect(jsonDecode(binding.sent.single), jsonDecode(written.call));
   });
 
   test('x63_a_stream_gives_its_items_in_order_before_the_reply', () async {
     final (binding, engine) = await started();
     final counted = example(countToThree);
-    binding.answerNext(FakeAnswer.example(counted));
+    binding.answerNext(FakeAnswer.lines(wire('to_three').lines));
     final seen = <String>[];
 
     final call = engine.call(
@@ -82,7 +84,7 @@ void main() {
   test('x63_the_items_a_stream_gave_stay_for_a_caller_that_listens_after_the_reply', () async {
     final (binding, engine) = await started();
     final listed = example(labelsToTwo);
-    binding.answerNext(FakeAnswer.example(listed));
+    binding.answerNext(FakeAnswer.lines(wire('to_two').lines));
 
     final call = engine.call(
       'fixture.stream.labels',
@@ -100,7 +102,7 @@ void main() {
     () async {
       final (binding, engine) = await started();
       final stopped = example(countStopsAtThree);
-      binding.answerNext(FakeAnswer.example(stopped));
+      binding.answerNext(FakeAnswer.lines(wire('stops_at_three').lines));
 
       final call = engine.call(
         'fixture.stream.count',
@@ -119,6 +121,17 @@ void main() {
       expect(failure.effects, <Object?>[]);
     },
   );
+
+  test('x63_a_second_listener_of_the_items_gets_a_state_error', () async {
+    final (binding, engine) = await started();
+    binding.answerNext(FakeAnswer.lines(wire('to_two').lines));
+
+    final call = engine.call('fixture.stream.labels', consent: XConsent.given);
+    final first = call.items.toList();
+
+    expect(() => call.items.listen((_) {}), throwsStateError);
+    expect(await first, example(labelsToTwo)['items']);
+  });
 
   test('x63_a_failure_keeps_the_effects_that_happened', () async {
     final (binding, engine) = await started();

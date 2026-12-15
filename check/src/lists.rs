@@ -378,9 +378,12 @@ pub const SYSTEM_RANDOMNESS_CRATES: &[&str] = &["rand", "getrandom", "fastrand",
 /// The core of the `rand` crates: without a feature of the system's randomness it reads none.
 pub const RANDOMNESS_CORE: &str = "rand_core";
 
-/// The features of `rand_core` that read the system's randomness.
-pub const RANDOMNESS_CORE_SYSTEM_FEATURES: &[&str] = &["getrandom", "os_rng"];
-
+/// The features of `rand_core` that read the system's randomness, each with the versions it does
+/// so in (a prefix of the version the requirement names; empty for every version): `getrandom`
+/// and `os_rng` always, `std` only in 0.6, where it turns `getrandom` on (in 0.9 it is only
+/// `getrandom?/std`).
+pub const RANDOMNESS_CORE_SYSTEM_FEATURES: &[(&str, &str)] =
+    &[("getrandom", ""), ("os_rng", ""), ("std", "0.6")];
 /// What the operating system leaves in a directory; no rule looks at it.
 pub const IGNORED_ENTRIES: &[&str] = &[".DS_Store"];
 

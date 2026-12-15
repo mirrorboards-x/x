@@ -1,0 +1,15 @@
+[package]
+name = "x-host-flutter"
+version.workspace = true
+edition.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+x-core = { path = "../../framework/x-core" }
+xvault-client = "0.1"
+
+[dev-dependencies]
+xvault-client = { version = "0.1", features = ["socket"] }
+xvault-host-test = "0.1"

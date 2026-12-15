@@ -183,7 +183,8 @@ take (R-22).
 
 Both hosts are thin wrappers of one engine, `x-engine` (x-spec, decision X-23): the call flow on
 the host's ports, on one thread, with the routers of the terminal. The Flutter host signs through
-the vault of the app's process over the memory link; the browser's signer holds no key yet. The page or the app gives the network descriptions at the start, as a JSON array of
+the vault of the app's process over the memory link; the browser's signer holds no key yet. The
+page or the app gives the network descriptions at the start, as a JSON array of
 objects with `name`, `chain_id`, `rpc`, `fee_denom`, `gas_price`, `gas_adjustment`, `kind` and,
 optionally, `keys` (`url`, `sealing_key`, `public_key`; leave the field out rather than `null`);
 no network is built in. Every call is one message, and gets one reply:
