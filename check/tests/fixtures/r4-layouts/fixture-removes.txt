@@ -1,1 +1,2 @@
 hosts/x-host-terminal/tests/command_line.rs
+hosts/x-host-flutter/dart/lib/testing.dart

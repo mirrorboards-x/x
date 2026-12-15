@@ -223,9 +223,122 @@ fn r4_refuses_routers_and_hosts_out_of_their_layout() {
             "routers/x-router-key/build.rs",
             "hosts/notes.txt",
             "a host's tests/ has no test file",
+            "hosts/x-host-terminal/dart: `dart` is not part of the layout of a host",
+            "hosts/x-host-flutter/dart/android: `android` is not part of the layout of a host's \
+             Dart package",
+            "hosts/x-host-flutter/dart/lib/testing.dart: missing from the layout",
         ],
         |_| {},
     );
+}
+
+#[test]
+fn r4_refuses_the_flutter_host_without_its_dart_package() {
+    let assembled = assemble(None);
+    fs::remove_dir_all(assembled.tree.join("hosts/x-host-flutter/dart"))
+        .expect("the good tree has the Flutter host's Dart package");
+
+    let run = run_on(&assembled.tree, &[4]);
+    let _ = fs::remove_dir_all(&assembled.mirror);
+
+    assert_eq!(run.exit_code, Some(1), "{}", run.output);
+    assert!(
+        run.findings
+            .iter()
+            .any(|finding| finding.starts_with("R-4 ")
+                && finding.contains("hosts/x-host-flutter/dart: missing from the layout")),
+        "{}",
+        run.output
+    );
+}
+
+/// Runs R-4 on the good tree after `prepare` changed it, and gives its findings.
+fn r4_on_the_good_tree(prepare: impl FnOnce(&Path)) -> Run {
+    let assembled = assemble(None);
+    prepare(&assembled.tree);
+
+    let run = run_on(&assembled.tree, &[4]);
+    let _ = fs::remove_dir_all(&assembled.mirror);
+
+    run
+}
+
+#[test]
+fn r4_refuses_a_dart_package_that_is_a_plain_file() {
+    let run = r4_on_the_good_tree(|tree| {
+        let package = tree.join("hosts/x-host-flutter/dart");
+        fs::remove_dir_all(&package).unwrap();
+        fs::write(&package, "not a directory\n").unwrap();
+    });
+
+    assert_eq!(run.exit_code, Some(1), "{}", run.output);
+    assert!(
+        run.findings
+            .iter()
+            .any(|finding| finding.contains("hosts/x-host-flutter/dart: is not a directory")),
+        "{}",
+        run.output
+    );
+}
+
+#[test]
+fn r4_refuses_a_dart_package_whose_test_directory_has_no_test_file() {
+    let run = r4_on_the_good_tree(|tree| {
+        let tests = tree.join("hosts/x-host-flutter/dart/test");
+        fs::remove_file(tests.join("x_host_flutter_test.dart")).unwrap();
+        fs::write(tests.join("support.dart"), "void main() {}\n").unwrap();
+    });
+
+    assert_eq!(run.exit_code, Some(1), "{}", run.output);
+    assert!(
+        run.findings
+            .iter()
+            .any(|finding| finding.contains("a Dart package's test/ has no test file")),
+        "{}",
+        run.output
+    );
+}
+
+#[test]
+fn r4_lets_a_dart_package_keep_its_lock_its_build_artifacts_and_nested_tests() {
+    let run = r4_on_the_good_tree(|tree| {
+        let package = tree.join("hosts/x-host-flutter/dart");
+        fs::remove_file(package.join("test/x_host_flutter_test.dart")).unwrap();
+        for directory in [".dart_tool", "build/out", "test/nested/deeper"] {
+            fs::create_dir_all(package.join(directory)).unwrap();
+        }
+        fs::write(package.join(".dart_tool/package_config.json"), "{}\n").unwrap();
+        fs::write(package.join("build/out/artifact"), "x\n").unwrap();
+        fs::write(
+            package.join("test/nested/deeper/x_test.dart"),
+            "void main() {}\n",
+        )
+        .unwrap();
+    });
+
+    assert_eq!(run.exit_code, Some(0), "{}", run.output);
+}
+
+#[test]
+fn r4_refuses_platform_directories_anywhere_in_a_dart_package() {
+    let run = r4_on_the_good_tree(|tree| {
+        let package = tree.join("hosts/x-host-flutter/dart");
+        for directory in ["lib/src/android", "test/ios/deep", "lib/windows"] {
+            fs::create_dir_all(package.join(directory)).unwrap();
+            fs::write(package.join(directory).join("file.dart"), "library;\n").unwrap();
+        }
+    });
+
+    assert_eq!(run.exit_code, Some(1), "{}", run.output);
+    for directory in ["lib/src/android", "test/ios", "lib/windows"] {
+        assert!(
+            run.findings.iter().any(|finding| finding.contains(&format!(
+                "hosts/x-host-flutter/dart/{directory}: platform code in a pure Dart package"
+            ))),
+            "{directory}: {}",
+            run.output
+        );
+    }
 }
 
 #[test]
