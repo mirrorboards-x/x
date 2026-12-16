@@ -21,6 +21,11 @@
 //! [`SubstituteAura::set_control_epoch`]); an owned identity has the counter of its owner at its
 //! creation in `owner_control_epoch`.
 //!
+//! `taken_over_at` of an identity (ID-68) is empty until a control key is accepted in the mode
+//! `WHOLE`, which sets it to the time of the block of the acceptance; a `ROTATE` acceptance
+//! leaves it as it was, and an identity in a space, which has no control key, keeps it empty. The
+//! `IDENTITY` acceptance, which would set it too, is refused (below).
+//!
 //! Not modelled: the deletion of a service and so the refund of its deposit to the hosting
 //! account (SV-9); deployments of the hosting account, which would block the deletion and the
 //! takeover too; the `OriginalVesting` of a vesting account at the hosting
@@ -45,6 +50,7 @@ use std::rc::Rc;
 use aura_chain_sdk::aura::identity::v1 as identity;
 use aura_chain_sdk::aura::service::v1 as service;
 use aura_chain_sdk::cosmos::base::v1beta1::Coin as ChainCoin;
+use pbjson_types::Timestamp;
 use prost::Name as _;
 use x_core::Address;
 use x_ports::chain::identity::{
@@ -1229,6 +1235,16 @@ impl SubstituteAura {
                         let mode = identity::TransferMode::try_from(found.pending_control_mode)
                             .unwrap_or_default();
                         found.control_key = message.key;
+                        // ID-68: `WHOLE` (and `IDENTITY`, refused above) writes the time of the
+                        // block to `taken_over_at`; `ROTATE` leaves it as it was. An identity in
+                        // a space has no control key to accept, so it never gets one.
+                        if mode == identity::TransferMode::Whole {
+                            let now = bank.block_time();
+                            found.taken_over_at = Some(Timestamp {
+                                seconds: now.seconds,
+                                nanos: i32::try_from(now.nanoseconds).unwrap_or(0),
+                            });
+                        }
                         found.pending_control_key.clear();
                         found.pending_control_issuer.clear();
                         found.pending_control_mode = identity::TransferMode::Unspecified as i32;
@@ -1407,7 +1423,8 @@ impl SubstituteAura {
 }
 
 /// The tombstone `identity` leaves when it is deleted: its name and number, its owner, its
-/// control counters and the status, with no keys, no offers and no deposit.
+/// control counters, the time of its last takeover (`taken_over_at`, which the keeper's
+/// `DeleteIdentity` keeps, ID-68) and the status, with no keys, no offers and no deposit.
 fn tombstone_of(identity: &identity::Identity) -> identity::Identity {
     identity::Identity {
         id: identity.id,
@@ -1415,6 +1432,7 @@ fn tombstone_of(identity: &identity::Identity) -> identity::Identity {
         owner_id: identity.owner_id,
         control_epoch: identity.control_epoch,
         owner_control_epoch: identity.owner_control_epoch,
+        taken_over_at: identity.taken_over_at,
         status: identity::IdentityStatus::Deleted as i32,
         deposit: Some(coin(0)),
         ..Default::default()
