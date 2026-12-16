@@ -179,9 +179,89 @@ pub fn manifest_line_of_dependency(manifest: &str, name: &str) -> Option<usize> 
     position.map(|index| index + 1)
 }
 
+/// The line (from 1) where a manifest declares the dependency `name` in the table `section`
+/// (`dependencies`, `dev-dependencies` or `build-dependencies`) for `target` (`cfg(unix)`; none
+/// for the plain table), e.g. `tokio = "1"` under `[dev-dependencies]` or
+/// `[target.'cfg(unix)'.dev-dependencies.tokio]`. A manifest can declare one name in several
+/// tables; this is the line of the one asked for.
+pub fn manifest_line_of_dependency_in(
+    manifest: &str,
+    name: &str,
+    section: &str,
+    target: Option<&str>,
+) -> Option<usize> {
+    let is_the_table = |table: &str| match target {
+        None => table == section,
+        Some(target) => {
+            table.starts_with("target.")
+                && table.ends_with(&format!(".{section}"))
+                && table.contains(target)
+        }
+    };
+    let mut in_the_table = false;
+
+    for (index, line) in manifest.lines().enumerate() {
+        let trimmed = line.trim();
+        if let Some(header) = trimmed
+            .strip_prefix('[')
+            .and_then(|rest| rest.strip_suffix(']'))
+        {
+            let named_table = header
+                .strip_suffix(&format!(".{name}"))
+                .filter(|table| is_the_table(table));
+            if named_table.is_some() {
+                return Some(index + 1);
+            }
+            in_the_table = is_the_table(header);
+            continue;
+        }
+
+        let declares_inline = trimmed
+            .strip_prefix(name)
+            .is_some_and(|rest| rest.trim_start().starts_with('='));
+        if in_the_table && declares_inline {
+            return Some(index + 1);
+        }
+    }
+
+    None
+}
+
 /// The line (from 1) of the first line containing `needle`.
 pub fn line_containing(text: &str, needle: &str) -> Option<usize> {
     text.lines()
         .position(|line| line.contains(needle))
         .map(|index| index + 1)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const MANIFEST: &str = "[dependencies]
+rand_core = \"0.9\"
+
+[dev-dependencies]
+rand_core = \"0.6\"
+
+[target.'cfg(unix)'.dev-dependencies.rand_core]
+version = \"0.6\"
+
+[build-dependencies]
+rand_core = \"0.6\"
+";
+
+    #[test]
+    fn a_dependency_is_found_in_the_table_of_its_kind_and_target() {
+        let line = |section, target| {
+            manifest_line_of_dependency_in(MANIFEST, "rand_core", section, target)
+        };
+
+        assert_eq!(line("dependencies", None), Some(2));
+        assert_eq!(line("dev-dependencies", None), Some(5));
+        assert_eq!(line("dev-dependencies", Some("cfg(unix)")), Some(7));
+        assert_eq!(line("build-dependencies", None), Some(11));
+        assert_eq!(line("dependencies", Some("cfg(unix)")), None);
+        assert_eq!(line("dev-dependencies", Some("cfg(windows)")), None);
+    }
 }

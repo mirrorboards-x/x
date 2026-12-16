@@ -292,8 +292,10 @@ pub const RULES: &[Rule] = &[
         number: 21,
         sentence: "Framework i routery nie zależą od kratek losowości systemu (`rand`, \
                    `getrandom`, `fastrand`, `rand_os`) ani od `rand_core` z cechą `getrandom` albo \
-                   `os_rng`, ani od `rand_core` 0.6 z cechą `std`: ani wprost, ani w zwykłej \
-                   budowie ze wszystkimi cechami, także przez kratki spoza `x`.",
+                   `os_rng`, ani od `rand_core` 0.6 z cechą `std`: ani wprost (zwykłą i \
+                   deweloperską zależnością), ani w zwykłej budowie ze wszystkimi cechami, także \
+                   przez kratki spoza `x`. Kratki proc-macro i skrypty budowania, także własne, \
+                   są poza X-8, bo X-8 dotyczy losowości w czasie działania.",
         decisions: &["X-8"],
         fix: "remove the dependency: the framework and the routers take no randomness of the \
               system; one needs a decision of x-spec and an exception in check/src/rules.rs (X-8)",
@@ -442,14 +444,15 @@ pub const EXCEPTIONS: &[Exception] = &[
     Exception {
         rule: 21,
         path: "framework/x-ports-conformance/Cargo.toml",
-        about: "`x-ports-conformance`, the framework, reaches `getrandom`, the system's randomness, \
-                in its normal build (x-ports-conformance → ",
+        about: "→ ring → getrandom v0.2.",
         decision: "X-18",
-        reason: "the test server and the conformance suites (X-18) need TLS, which reaches \
-                 getrandom through rcgen, rustls, tokio-rustls and ring; R-14 keeps the crate, \
-                 which is in TEST_CRATES, out of every release, so no release reads the \
-                 system's randomness through it. Only that finding: a rand or a getrandom the \
-                 crate takes itself, or a rand_core with the system's features, stays one",
+        reason: "the test server and the conformance suites (X-18) need TLS, and the TLS stack's \
+                 ring needs getrandom 0.2, whichever crate of the stack (rcgen, rustls, \
+                 rustls-webpki) takes ring; x-ports-conformance is a test crate that R-14 keeps \
+                 out of every release, so no release reads the system's randomness through it. \
+                 Only getrandom 0.2 directly behind ring: a path to a getrandom through another \
+                 crate, a getrandom 0.3, a rand or a getrandom the crate takes itself, and a \
+                 rand_core with the system's features stay findings",
     },
 ];
 
@@ -500,7 +503,7 @@ mod tests {
     }
 
     /// The one exception of R-21 is the test server and the conformance suites (X-18): they
-    /// need TLS, which reaches `getrandom` through rcgen, rustls and ring.
+    /// need TLS, whose certificate maker `rcgen` reaches `getrandom` 0.2 through `ring`.
     #[test]
     fn r21_has_one_exception_the_conformance_test_server() {
         let named: Vec<&str> = EXCEPTIONS

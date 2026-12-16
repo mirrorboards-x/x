@@ -1,15 +1,16 @@
 //! R-21: the framework and the routers take no randomness of the system (decision X-8). No
-//! dependency of theirs, of any kind, is a crate of `SYSTEM_RANDOMNESS_CRATES`, or `rand_core`
-//! with a feature that reads the system's randomness, asked by the dependency or by a feature of
-//! the crate (`rand_core/getrandom`). And the whole normal build of each of them, with every
-//! feature on and for every target, as Cargo resolves it for that crate alone, holds none of
+//! normal or development dependency of theirs (a build dependency runs when the program is built,
+//! not in it, and a proc-macro in the compiler) is a crate of `SYSTEM_RANDOMNESS_CRATES`, or
+//! `rand_core` with a feature that reads the system's randomness, asked by the dependency or by a
+//! feature of the crate (`rand_core/getrandom`). And the whole normal build of each of them, with
+//! every feature on and for every target, as Cargo resolves it for that crate alone, holds none of
 //! them either, whoever brings it in (a member of x, a crate of the mirror, a crate from a
 //! registry), nor `rand_core` with such a feature, which includes `std` of the resolved 0.6.x.
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use crate::cargo_graph::{Dependency, Package, series_of};
-use crate::checks::dependency_finding;
+use crate::cargo_graph::{Dependency, DependencyKind, Package, series_of};
+use crate::checks::{declared_dependency_finding, dependency_finding};
 use crate::context::Context;
 use crate::lists::{
     CLIPPY_LAYERS, RANDOMNESS_CORE, RANDOMNESS_CORE_SYSTEM_FEATURES, SYSTEM_RANDOMNESS_CRATES,
@@ -37,7 +38,7 @@ pub fn check(context: &Context) -> Result<Vec<Finding>, ToolError> {
     Ok(findings)
 }
 
-/// What `package` takes by a dependency of its own, of any kind, with the versions of
+/// What `package` takes by a normal or development dependency of its own, with the versions of
 /// `rand_core` it takes with the system's features: [`reaches_in_the_build`] leaves those out.
 fn takes_directly(
     context: &Context,
@@ -58,6 +59,10 @@ fn takes_directly(
     };
 
     for dependency in &package.dependencies {
+        // A build script runs when the program is built, not in it (X-8).
+        if dependency.kind == DependencyKind::Build {
+            continue;
+        }
         let name = dependency.name.as_str();
 
         let problem = if SYSTEM_RANDOMNESS_CRATES.contains(&name) {
@@ -67,13 +72,20 @@ fn takes_directly(
                 dependency.kind.name()
             ))
         } else if name == RANDOMNESS_CORE {
-            // The version this dependency resolves to, by the name it has in the manifest.
-            let version = versions.get(&dependency.key().replace('-', "_"));
+            // The version this dependency resolves to, by the name it has in the manifest, by its
+            // kind and by its target.
+            let version = versions.get(&(
+                dependency.key().replace('-', "_"),
+                dependency.kind,
+                dependency.target.clone(),
+            ));
             let series = version
                 .map(|version| series_of(version))
                 .unwrap_or_default();
             let is_asked = asks_system_features(package, dependency, &series);
-            if is_asked {
+            // Only a normal dependency is in the normal build, where the version is the same
+            // `rand_core` that the build judges.
+            if is_asked && dependency.kind == DependencyKind::Normal {
                 versions_taken_with_them.extend(version.cloned());
             }
             is_asked.then(|| {
@@ -88,12 +100,8 @@ fn takes_directly(
         };
 
         if let Some(problem) = problem {
-            findings.push(dependency_finding(
-                context,
-                RULE,
-                package,
-                dependency.key(),
-                problem,
+            findings.push(declared_dependency_finding(
+                context, RULE, package, dependency, problem,
             )?);
         }
     }
@@ -112,7 +120,26 @@ fn reaches_in_the_build(
 ) -> Result<Vec<Finding>, ToolError> {
     let mut findings = Vec::new();
 
-    for resolved in context.workspace.resolved_build(package)? {
+    let mut builds = context.workspace.resolved_build(package)?;
+    // The features of a `rand_core` are the build's, the same under every crate that takes it:
+    // a version is judged once, by the shortest chain. Any other crate of the list is judged
+    // under each crate that takes it.
+    let mut shortest: BTreeMap<String, usize> = BTreeMap::new();
+    for (index, resolved) in builds.iter().enumerate() {
+        if resolved.name == RANDOMNESS_CORE {
+            let at = shortest.entry(resolved.version.clone()).or_insert(index);
+            if resolved.chain.len() < builds[*at].chain.len() {
+                *at = index;
+            }
+        }
+    }
+    let mut index = 0;
+    builds.retain(|resolved| {
+        index += 1;
+        resolved.name != RANDOMNESS_CORE || shortest[&resolved.version] == index - 1
+    });
+
+    for resolved in builds {
         let is_direct = resolved.chain.len() == 2;
         let problem = if SYSTEM_RANDOMNESS_CRATES.contains(&resolved.name.as_str()) {
             (!is_direct).then(|| {
