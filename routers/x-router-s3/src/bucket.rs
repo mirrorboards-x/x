@@ -96,6 +96,15 @@ pub enum ReplicaState {
 }
 
 impl ReplicaState {
+    /// The state as a message says it.
+    pub fn word(self) -> &'static str {
+        match self {
+            Self::Learning => "learning",
+            Self::Voting => "voting",
+            Self::Retained => "retained",
+        }
+    }
+
     /// The state of a replica as the chain numbers it; `None` for one XS3 has not.
     pub fn of_chain(number: i32) -> Option<Self> {
         match ChainReplicaState::try_from(number) {
@@ -114,6 +123,16 @@ impl ReplicaState {
 pub enum ReplicaMode {
     Sync,
     Async,
+}
+
+impl ReplicaMode {
+    /// The mode as a message says it.
+    pub fn word(self) -> &'static str {
+        match self {
+            Self::Sync => "sync",
+            Self::Async => "async",
+        }
+    }
 }
 
 /// A replica of a bucket.

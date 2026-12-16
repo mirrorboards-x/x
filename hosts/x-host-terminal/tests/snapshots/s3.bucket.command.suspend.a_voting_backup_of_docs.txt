@@ -1,0 +1,17 @@
+address: docs.acme
+bucket_state: active
+
+replica:
+  lease: owner: aura1h7466yaq0a7jktaucsh4943wtxgs5ped2y5qv5p4y02lne9dun4su6ed4x, dseq: 12, gseq: 1, oseq: 1, provider: aura1xaxs2wfap95472x0g7n6ssj00tj8nkh7y2tds3, bseq: 0
+  replica_state: learning
+  mode: sync
+  leads: false
+  voting_since: 1100
+  reserve: denom: uact, amount: 0
+
+transaction:
+  hash: 4E7CA16542AD436B4ECF32C63AE35A3696B8A6C217195A52966EE020EB2372E6
+  height: 1201
+  gas_wanted: 150000
+  gas_used: 100000
+  fee: denom: uakt, amount: 3750

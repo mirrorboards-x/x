@@ -826,7 +826,7 @@
             "description": "Who signs the `MsgUpdateBucket`, and how it is sent: as `bucket update` sends it (XS-41)."
           },
           "replica": {
-            "$ref": "#/components/schemas/S3PrimaryReplica",
+            "$ref": "#/components/schemas/S3BucketPrimaryReplica",
             "description": "The replica of the provider the request names, which becomes the primary."
           },
           "before": {
@@ -902,6 +902,26 @@
           "code",
           "message",
           "effects"
+        ],
+        "type": "object"
+      },
+      "S3BucketPrimaryReplica": {
+        "description": "The replica the request names.",
+        "properties": {
+          "lease": {
+            "$ref": "#/components/schemas/S3Lease"
+          },
+          "replica_state": {
+            "$ref": "#/components/schemas/S3ReplicaState"
+          },
+          "mode": {
+            "$ref": "#/components/schemas/S3ReplicaMode"
+          }
+        },
+        "required": [
+          "lease",
+          "replica_state",
+          "mode"
         ],
         "type": "object"
       },
@@ -1337,6 +1357,259 @@
           "destroyed"
         ],
         "type": "string"
+      },
+      "S3BucketSuspendError": {
+        "description": "An error of `s3.bucket.command.suspend`.",
+        "properties": {
+          "error_type": {
+            "$ref": "#/components/schemas/KoreaErrorKind"
+          },
+          "code": {
+            "anyOf": [
+              {
+                "description": "`provider_invalid` (bad_request): The provider is no account address.\n`replica_not_found` (not_found): The bucket has no replica of the provider (`ErrReplicaNotFound`).\n`replica_not_voting` (conflict): The replica of the provider is not voting (`ErrReplicaState`): only a voting replica is suspended (XS-23).\n`last_leading_replica` (conflict): The replica is the last leading replica of the bucket, and the suspension would make the bucket read-only (XS-11, XS-23).\n`key_without_identity` (not_found): The acting key is the active key of no identity.\n`bucket_organization_mismatch` (bad_request): The bucket is of another organization than the acting key's.\n`bucket_stale` (conflict): The bucket belongs to the seller of its organization after a takeover (XS-57).\n`bucket_destroyed` (conflict): The bucket is a tombstone.\n`identity_disabled` (conflict): The identity of the bucket or the acting key's is disabled.\n`bucket_manager_not_allowed` (forbidden): The acting key may not send the message of the bucket's manager (XS-41).\n`grant_expires_too_soon` (forbidden): A grant the command needs ends before the command's longest run.\n`signer_funds_insufficient` (bad_request): The key whose fee the transaction takes cannot pay it.\n`transaction_over_block_gas` (conflict): The transaction asks for more gas than a block of the chain takes.\n`gas_over_expected` (conflict): The simulation of the transaction uses more gas than the plan assumed.",
+                "enum": [
+                  "provider_invalid",
+                  "replica_not_found",
+                  "replica_not_voting",
+                  "last_leading_replica",
+                  "key_without_identity",
+                  "bucket_organization_mismatch",
+                  "bucket_stale",
+                  "bucket_destroyed",
+                  "identity_disabled",
+                  "bucket_manager_not_allowed",
+                  "grant_expires_too_soon",
+                  "signer_funds_insufficient",
+                  "transaction_over_block_gas",
+                  "gas_over_expected"
+                ],
+                "type": "string"
+              },
+              {
+                "description": "A code of the framework or of a port, e.g. `invalid_request` or `unavailable`.",
+                "type": "string"
+              }
+            ],
+            "description": "The operation's own code, or a code from outside the operation."
+          },
+          "message": {
+            "type": "string"
+          },
+          "effects": {
+            "description": "What happened before the operation failed.",
+            "items": {},
+            "type": "array"
+          }
+        },
+        "required": [
+          "error_type",
+          "code",
+          "message",
+          "effects"
+        ],
+        "type": "object"
+      },
+      "S3BucketSuspendPlan": {
+        "description": "What the suspension does, as far as the chain's reads say.",
+        "properties": {
+          "plan": {
+            "$ref": "#/components/schemas/KoreaPlanWithConsent",
+            "description": "A suspension is a signed transaction of the bucket's manager, so it asks the person."
+          },
+          "address": {
+            "description": "`<name>.<organization>` of the bucket.",
+            "type": "string"
+          },
+          "identity": {
+            "description": "The identity the bucket belongs to, e.g. `acme/xyz`.",
+            "type": "string"
+          },
+          "signer": {
+            "$ref": "#/components/schemas/S3Manager",
+            "description": "Who signs the `MsgSuspendReplica`, and how it is sent (XS-41)."
+          },
+          "replica": {
+            "$ref": "#/components/schemas/S3SuspendedReplica",
+            "description": "The replica of the provider the request names."
+          },
+          "effect": {
+            "$ref": "#/components/schemas/S3SuspendEffect"
+          },
+          "transaction": {
+            "$ref": "#/components/schemas/S3ManagedTransaction"
+          },
+          "warnings": {
+            "description": "The risks the person confirms by confirming the plan: `bucket_becomes_read_only` and\n`writes_wait_for_a_second_copy`.",
+            "items": {
+              "$ref": "#/components/schemas/S3Warning"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "plan",
+          "address",
+          "identity",
+          "signer",
+          "replica",
+          "effect",
+          "transaction",
+          "warnings"
+        ],
+        "type": "object",
+        "x-korea-presentation": {}
+      },
+      "S3BucketSuspendPlanError": {
+        "description": "An error of `s3.bucket.query.suspend`.",
+        "properties": {
+          "error_type": {
+            "$ref": "#/components/schemas/KoreaErrorKind"
+          },
+          "code": {
+            "anyOf": [
+              {
+                "description": "`provider_invalid` (bad_request): The provider is no account address.\n`replica_not_found` (not_found): The bucket has no replica of the provider (`ErrReplicaNotFound`).\n`replica_not_voting` (conflict): The replica of the provider is not voting (`ErrReplicaState`): only a voting replica is suspended (XS-23).\n`last_leading_replica` (conflict): The replica is the last leading replica of the bucket, and the suspension would make the bucket read-only (XS-11, XS-23).\n`key_without_identity` (not_found): The acting key is the active key of no identity.\n`bucket_organization_mismatch` (bad_request): The bucket is of another organization than the acting key's.\n`bucket_stale` (conflict): The bucket belongs to the seller of its organization after a takeover (XS-57).\n`bucket_destroyed` (conflict): The bucket is a tombstone.\n`identity_disabled` (conflict): The identity of the bucket or the acting key's is disabled.\n`bucket_manager_not_allowed` (forbidden): The acting key may not send the message of the bucket's manager (XS-41).\n`grant_expires_too_soon` (forbidden): A grant the command needs ends before the command's longest run.\n`signer_funds_insufficient` (bad_request): The key whose fee the transaction takes cannot pay it.\n`transaction_over_block_gas` (conflict): The transaction asks for more gas than a block of the chain takes.\n`gas_over_expected` (conflict): The simulation of the transaction uses more gas than the plan assumed.",
+                "enum": [
+                  "provider_invalid",
+                  "replica_not_found",
+                  "replica_not_voting",
+                  "last_leading_replica",
+                  "key_without_identity",
+                  "bucket_organization_mismatch",
+                  "bucket_stale",
+                  "bucket_destroyed",
+                  "identity_disabled",
+                  "bucket_manager_not_allowed",
+                  "grant_expires_too_soon",
+                  "signer_funds_insufficient",
+                  "transaction_over_block_gas",
+                  "gas_over_expected"
+                ],
+                "type": "string"
+              },
+              {
+                "description": "A code of the framework or of a port, e.g. `invalid_request` or `unavailable`.",
+                "type": "string"
+              }
+            ],
+            "description": "The operation's own code, or a code from outside the operation."
+          },
+          "message": {
+            "type": "string"
+          },
+          "effects": {
+            "description": "What happened before the operation failed.",
+            "items": {},
+            "type": "array"
+          }
+        },
+        "required": [
+          "error_type",
+          "code",
+          "message",
+          "effects"
+        ],
+        "type": "object"
+      },
+      "S3BucketSuspendRequest": {
+        "additionalProperties": false,
+        "description": "The command and its plan take this request.",
+        "properties": {
+          "bucket": {
+            "description": "The bucket as `xs3://<target>`: its address `<name>.<organization>`, e.g. `xs3://docs.acme`\n(XS-5), or its ref (XS-68). The bare address or ref is refused (lead, C40).",
+            "type": "string"
+          },
+          "provider": {
+            "description": "The provider of the replica to suspend, `aura1…` as in `mb --primary`: the bucket must have\na replica of it that is voting.",
+            "type": "string"
+          },
+          "read_only": {
+            "description": "Suspends the replica even when it is the last leading replica of the bucket, which then\ntakes reads only (XS-11, XS-23); without it that suspension is `last_leading_replica`.",
+            "type": "boolean"
+          },
+          "plan_digest": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/KoreaPlanDigest",
+                "description": "The digest of the plan the person saw; the host fills it."
+              }
+            ]
+          }
+        },
+        "required": [
+          "bucket",
+          "provider"
+        ],
+        "type": "object",
+        "x-korea-words": [
+          "bucket"
+        ]
+      },
+      "S3BucketSuspendResponse": {
+        "description": "The replica and the bucket after the transaction.",
+        "properties": {
+          "address": {
+            "description": "`<name>.<organization>` of the bucket.",
+            "type": "string"
+          },
+          "replica": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/S3Replica",
+                "description": "The replica as the chain holds it after the transaction: learning, unless its server has\nconfirmed it again already, which the command does not wait for; `null` when the read of\nthe chain failed (`failure` says so)."
+              }
+            ]
+          },
+          "bucket_state": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/S3BucketState",
+                "description": "The state of the bucket after the transaction; `null` when the read of the chain failed."
+              }
+            ]
+          },
+          "transaction": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/Transaction",
+                "description": "The transaction that suspended the replica, signed by the acting key; `null` when a block\ntook it with code 0 but the node's answer for it could not be read (`failure` names its\nhash)."
+              }
+            ]
+          },
+          "failure": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/S3MbFailure",
+                "description": "Why the answer is not whole, when the transaction is in a block: the node's answer for it\ncould not be read, or the read of the bucket or its replicas after it failed; `null`\notherwise."
+              }
+            ]
+          }
+        },
+        "required": [
+          "address",
+          "replica",
+          "bucket_state",
+          "transaction",
+          "failure"
+        ],
+        "type": "object",
+        "x-korea-presentation": {}
       },
       "S3BucketUpdateError": {
         "description": "An error of `s3.bucket.command.update`.",
@@ -1914,7 +2187,7 @@
           },
           "gas": {
             "$ref": "#/components/schemas/KoreaSafeInteger",
-            "description": "The most gas the transaction asks for: the step's bound ([`ManagerStep::expected_gas`], the\nchain's measurement times 1.5). The command signs the gas of a simulation times the\nnetwork's adjustment, but not more than the bound."
+            "description": "The most gas the transaction asks for: the step's bound ([`ManagerStep::expected_gas`], the\nchain's limit of its gas, 1.5 times the simulated gas rounded up to 10 000). The command signs the gas of a simulation times the\nnetwork's adjustment, but not more than the bound."
           },
           "fee": {
             "$ref": "#/components/schemas/Coin",
@@ -1954,6 +2227,7 @@
         "description": "A transaction of `rb` or `bucket update` whose gas the plan assumes and the command checks by a\nsimulation before it signs, as for [`Step`]. The bounds are the chain's (see\n[`measured_teardown`]).",
         "enum": [
           "update_settings",
+          "suspend_replica",
           "delete_bucket",
           "close_deployments",
           "deposit_escrows",
@@ -3030,26 +3304,6 @@
         ],
         "type": "object"
       },
-      "S3PrimaryReplica": {
-        "description": "The replica the request names.",
-        "properties": {
-          "lease": {
-            "$ref": "#/components/schemas/S3Lease"
-          },
-          "replica_state": {
-            "$ref": "#/components/schemas/S3ReplicaState"
-          },
-          "mode": {
-            "$ref": "#/components/schemas/S3ReplicaMode"
-          }
-        },
-        "required": [
-          "lease",
-          "replica_state",
-          "mode"
-        ],
-        "type": "object"
-      },
       "S3Quota": {
         "description": "The capacity of each replica.",
         "properties": {
@@ -3750,6 +4004,57 @@
         ],
         "type": "object"
       },
+      "S3SuspendEffect": {
+        "description": "What the suspension leaves, as far as the chain's reads say: the chain changes the leader and\nthe term by its own rules, which the plan does not foresee.",
+        "properties": {
+          "replica_state": {
+            "$ref": "#/components/schemas/S3ReplicaState",
+            "description": "The replica's state after the transaction: learning, whatever it was (XS-23)."
+          },
+          "bucket_state": {
+            "$ref": "#/components/schemas/S3BucketState",
+            "description": "The bucket's state after it: read-only when the replica is the last leading one."
+          },
+          "leading_replicas": {
+            "description": "The replicas that lead the bucket after it: voting in the mode sync, and in any mode with\n`min_copies` 1 (XS-11).",
+            "format": "uint32",
+            "maximum": 4294967295,
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "replica_state",
+          "bucket_state",
+          "leading_replicas"
+        ],
+        "type": "object"
+      },
+      "S3SuspendedReplica": {
+        "description": "The replica the request names.",
+        "properties": {
+          "lease": {
+            "$ref": "#/components/schemas/S3Lease"
+          },
+          "replica_state": {
+            "$ref": "#/components/schemas/S3ReplicaState"
+          },
+          "mode": {
+            "$ref": "#/components/schemas/S3ReplicaMode"
+          },
+          "leads": {
+            "description": "Whether the replica is the leader of the bucket now (XS-11).",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "lease",
+          "replica_state",
+          "mode",
+          "leads"
+        ],
+        "type": "object"
+      },
       "S3Warning": {
         "description": "A risk the person confirms by confirming the plan.",
         "properties": {
@@ -4004,6 +4309,98 @@
           }
         },
         "summary": "Set the primary replica of a bucket of XS3",
+        "tags": [
+          "bucket"
+        ],
+        "x-korea-audience": "person",
+        "x-korea-identity": "required"
+      }
+    },
+    "/bucket/command/suspend": {
+      "post": {
+        "description": "Suspends the replica of a provider with one `MsgSuspendReplica`: the manager's message, signed as `bucket update`'s is, which sets a voting replica back to learning (XS-23). The command does not wait for the replica's server to confirm it again. A plan that changed since the person saw it is `plan_changed` before anything is signed.",
+        "operationId": "s3.bucket.command.suspend",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "examples": {
+                "a_voting_backup_of_docs": {
+                  "value": {
+                    "bucket": "xs3://docs.acme",
+                    "provider": "aura1xaxs2wfap95472x0g7n6ssj00tj8nkh7y2tds3"
+                  }
+                }
+              },
+              "schema": {
+                "$ref": "#/components/schemas/S3BucketSuspendRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "examples": {
+                  "a_voting_backup_of_docs": {
+                    "value": {
+                      "address": "docs.acme",
+                      "bucket_state": "active",
+                      "failure": null,
+                      "replica": {
+                        "leads": false,
+                        "lease": {
+                          "bseq": 0,
+                          "dseq": "12",
+                          "gseq": 1,
+                          "oseq": 1,
+                          "owner": "aura1h7466yaq0a7jktaucsh4943wtxgs5ped2y5qv5p4y02lne9dun4su6ed4x",
+                          "provider": "aura1xaxs2wfap95472x0g7n6ssj00tj8nkh7y2tds3"
+                        },
+                        "mode": "sync",
+                        "replaced_by": null,
+                        "replaces": null,
+                        "replica_state": "learning",
+                        "reserve": {
+                          "amount": "0",
+                          "denom": "uact"
+                        },
+                        "retained_until": null,
+                        "voting_since": "1100"
+                      },
+                      "transaction": {
+                        "fee": {
+                          "amount": "3750",
+                          "denom": "uakt"
+                        },
+                        "gas_used": 100000,
+                        "gas_wanted": 150000,
+                        "hash": "4E7CA16542AD436B4ECF32C63AE35A3696B8A6C217195A52966EE020EB2372E6",
+                        "height": 1201
+                      }
+                    }
+                  }
+                },
+                "schema": {
+                  "$ref": "#/components/schemas/S3BucketSuspendResponse"
+                }
+              }
+            },
+            "description": "Successful response"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/S3BucketSuspendError"
+                }
+              }
+            },
+            "description": "Error response"
+          }
+        },
+        "summary": "Suspend a replica of a bucket of XS3",
         "tags": [
           "bucket"
         ],
@@ -4395,9 +4792,9 @@
                       "identity": "acme",
                       "plan": {
                         "consent": "required",
-                        "digest": "a59fd8541342a5415c779c1b22cd2b15b48890cebd5c48c739d1b79c8ca6bf15",
+                        "digest": "103c27b846301bf592d5e6190f56dadbfc4e03e33efa6e8fe5c469b22fedcc7b",
                         "steps": [
-                          "set the primary of the bucket docs.acme of the identity acme to the replica of the provider aura1xaxs2wfap95472x0g7n6ssj00tj8nkh7y2tds3, now voting in the mode sync, with MsgUpdateBucket, a plain transaction, not of the hosting account (XS-41): its signer is the active key aura1dp3qa77cvdc6rzytlu96aftw7exzp0ekrzz07u of the identity, which is the acting key, so it sends the message itself; it replaces every setting at once and carries the settings as the chain holds them now, with only the primary replaced, and it has no compare-and-set, so a manager's update that lands between this read and the send is overwritten; the acting key `alice` (aura1dp3qa77cvdc6rzytlu96aftw7exzp0ekrzz07u) signs it through the call's signer, asking at most 3370000 gas for a fee of at most 84250 uakt (the step's bound, the chain's measurement times 1.5: the command simulates it right before it signs, and signs the gas of that simulation times the network's adjustment, not more than the bound)",
+                          "set the primary of the bucket docs.acme of the identity acme to the replica of the provider aura1xaxs2wfap95472x0g7n6ssj00tj8nkh7y2tds3, now voting in the mode sync, with MsgUpdateBucket, a plain transaction, not of the hosting account (XS-41): its signer is the active key aura1dp3qa77cvdc6rzytlu96aftw7exzp0ekrzz07u of the identity, which is the acting key, so it sends the message itself; it replaces every setting at once and carries the settings as the chain holds them now, with only the primary replaced, and it has no compare-and-set, so a manager's update that lands between this read and the send is overwritten; the acting key `alice` (aura1dp3qa77cvdc6rzytlu96aftw7exzp0ekrzz07u) signs it through the call's signer, asking at most 3370000 gas for a fee of at most 84250 uakt (the step's bound, the chain's limit of its gas, 1.5 times the simulated gas, rounded up to 10 000: the command simulates it right before it signs, and signs the gas of that simulation times the network's adjustment, not more than the bound)",
                           "primary aura1h7466yaq0a7jktaucsh4943wtxgs5ped2y5qv5p4y02lne9dun4su6ed4x/11/1/1/aura16vspmhcncw8gqnm7kl9xxve6fezwkpc30g509m -> aura1h7466yaq0a7jktaucsh4943wtxgs5ped2y5qv5p4y02lne9dun4su6ed4x/12/1/1/aura1xaxs2wfap95472x0g7n6ssj00tj8nkh7y2tds3"
                         ]
                       },
@@ -4796,6 +5193,106 @@
         "x-korea-audience": "person"
       }
     },
+    "/bucket/query/suspend": {
+      "post": {
+        "description": "The plan of `s3 bucket suspend`: what the command would do and what it needs, from the chain's reads; the person confirms it, and the command refuses a plan that changed (`plan_changed`).",
+        "operationId": "s3.bucket.query.suspend",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "examples": {
+                "a_voting_backup_of_docs": {
+                  "value": {
+                    "bucket": "xs3://docs.acme",
+                    "provider": "aura1xaxs2wfap95472x0g7n6ssj00tj8nkh7y2tds3"
+                  }
+                }
+              },
+              "schema": {
+                "$ref": "#/components/schemas/S3BucketSuspendRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "examples": {
+                  "a_voting_backup_of_docs": {
+                    "value": {
+                      "address": "docs.acme",
+                      "effect": {
+                        "bucket_state": "active",
+                        "leading_replicas": 1,
+                        "replica_state": "learning"
+                      },
+                      "identity": "acme",
+                      "plan": {
+                        "consent": "required",
+                        "digest": "c9faea2eb7f23849352570c99ea1d8b861f01a52e4958ea9bccdbb9ae2a7944b",
+                        "steps": [
+                          "suspend the replica of the provider aura1xaxs2wfap95472x0g7n6ssj00tj8nkh7y2tds3 of the bucket docs.acme of the identity acme, now voting in the mode sync (XS-23), with MsgSuspendReplica, a plain transaction, not of the hosting account (XS-41): its signer is the active key aura1dp3qa77cvdc6rzytlu96aftw7exzp0ekrzz07u of the identity, which is the acting key, so it sends the message itself; the replica goes back to learning and keeps when it began to vote, and it is voting again when its server confirms it again, which the manager's message does not trigger and this command does not wait for; no deposit, reserve or escrow moves; the acting key `alice` (aura1dp3qa77cvdc6rzytlu96aftw7exzp0ekrzz07u) signs it through the call's signer, asking at most 2650000 gas for a fee of at most 66250 uakt (the step's bound, the chain's limit of its gas, 1.5 times the simulated gas, rounded up to 10 000: the command simulates it right before it signs, and signs the gas of that simulation times the network's adjustment, not more than the bound)",
+                          "the bucket keeps 1 leading replica(s) after the suspension, so it does not become read-only"
+                        ]
+                      },
+                      "replica": {
+                        "leads": false,
+                        "lease": {
+                          "bseq": 0,
+                          "dseq": "12",
+                          "gseq": 1,
+                          "oseq": 1,
+                          "owner": "aura1h7466yaq0a7jktaucsh4943wtxgs5ped2y5qv5p4y02lne9dun4su6ed4x",
+                          "provider": "aura1xaxs2wfap95472x0g7n6ssj00tj8nkh7y2tds3"
+                        },
+                        "mode": "sync",
+                        "replica_state": "voting"
+                      },
+                      "signer": {
+                        "signer": "aura1dp3qa77cvdc6rzytlu96aftw7exzp0ekrzz07u",
+                        "via": "direct"
+                      },
+                      "transaction": {
+                        "fee": {
+                          "amount": "66250",
+                          "denom": "uakt"
+                        },
+                        "gas": 2650000,
+                        "gas_assumed": true,
+                        "what": "suspend_replica"
+                      },
+                      "warnings": []
+                    }
+                  }
+                },
+                "schema": {
+                  "$ref": "#/components/schemas/S3BucketSuspendPlan"
+                }
+              }
+            },
+            "description": "Successful response"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/S3BucketSuspendPlanError"
+                }
+              }
+            },
+            "description": "Error response"
+          }
+        },
+        "summary": "Plan the suspension of a replica of a bucket",
+        "tags": [
+          "bucket"
+        ],
+        "x-korea-audience": "person",
+        "x-korea-identity": "required"
+      }
+    },
     "/bucket/query/update": {
       "post": {
         "description": "The plan of `s3 bucket update`: what the command would do and what it needs, from the chain's reads; the person confirms it, and the command refuses a plan that changed (`plan_changed`).",
@@ -4885,9 +5382,9 @@
                       "identity": "acme",
                       "plan": {
                         "consent": "required",
-                        "digest": "8936a10a4b5cc16ffa62f79902550322f06f4c41a00cc1c969422846bed57203",
+                        "digest": "04f999d4d25f646e55f8ce0b189fd75e2aaed882f77d41fbf2ce5e4cbb6b5836",
                         "steps": [
-                          "update the settings of the bucket docs.acme of the identity acme with MsgUpdateBucket, a plain transaction, not of the hosting account (XS-41): its signer is the active key aura1dp3qa77cvdc6rzytlu96aftw7exzp0ekrzz07u of the identity, which is the acting key, so it sends the message itself; it replaces every setting at once and carries the settings the request does not give, and the primary, as the chain holds them now, and it has no compare-and-set, so a manager's update that lands between this read and the send is overwritten; the acting key `alice` (aura1dp3qa77cvdc6rzytlu96aftw7exzp0ekrzz07u) signs it through the call's signer, asking at most 3370000 gas for a fee of at most 84250 uakt (the step's bound, the chain's measurement times 1.5: the command simulates it right before it signs, and signs the gas of that simulation times the network's adjustment, not more than the bound)",
+                          "update the settings of the bucket docs.acme of the identity acme with MsgUpdateBucket, a plain transaction, not of the hosting account (XS-41): its signer is the active key aura1dp3qa77cvdc6rzytlu96aftw7exzp0ekrzz07u of the identity, which is the acting key, so it sends the message itself; it replaces every setting at once and carries the settings the request does not give, and the primary, as the chain holds them now, and it has no compare-and-set, so a manager's update that lands between this read and the send is overwritten; the acting key `alice` (aura1dp3qa77cvdc6rzytlu96aftw7exzp0ekrzz07u) signs it through the call's signer, asking at most 3370000 gas for a fee of at most 84250 uakt (the step's bound, the chain's limit of its gas, 1.5 times the simulated gas, rounded up to 10 000: the command simulates it right before it signs, and signs the gas of that simulation times the network's adjustment, not more than the bound)",
                           "changes: noncurrent_days 0 -> 30; expiry [] -> [runs/:8]"
                         ]
                       },
@@ -5412,16 +5909,16 @@
                       "order_max_bids": 20,
                       "plan": {
                         "consent": "required",
-                        "digest": "3ee3171e7f0ce7dd1d4c2a6a9f263cf8690a23b57e66496031263d22d4355189",
+                        "digest": "f859d0fd75242189373a187474631426de201032c0acdc9c01e7a035791f50ff",
                         "steps": [
-                          "create the bucket logs.acme of the identity acme with MsgCreateBucket through MsgHostingExec, the hosting account paying the bucket's deposit of 1000000 uakt, in AKT, the only denomination the module takes it in (ID-74, XS-59, C-3): custody owner, require_tee true, min_copies 1; the acting key `alice` (aura1dp3qa77cvdc6rzytlu96aftw7exzp0ekrzz07u) signs it through the call's signer, asking at most 170000 gas (the step's bound, the chain's measurement times 1.5: the command simulates it right before it signs, and signs the gas of that simulation times the network's adjustment, not more than the bound) for a fee of at most 4250 uakt",
-                          "create the deployments of the replicas with MsgCreateDeployment, one MsgHostingExec for all 2: the primary replica, sync at the provider aura16vspmhcncw8gqnm7kl9xxve6fezwkpc30g509m; the backup replica, sync at the provider aura1xaxs2wfap95472x0g7n6ssj00tj8nkh7y2tds3; each of the fixed group of XS-12, requiring capabilities/aura/xs3=true, with a volume of 10 GiB, a price of 10uact, a deposit of 4320000 uact and a reclamation window of 7 days; the acting key `alice` (aura1dp3qa77cvdc6rzytlu96aftw7exzp0ekrzz07u) signs it through the call's signer, asking at most 430000 gas for a fee of at most 10750 uakt (the step's bound, the chain's measurement times 1.5: the command simulates it right before it signs, and signs the gas of that simulation times the network's adjustment, not more than the bound)",
+                          "create the bucket logs.acme of the identity acme with MsgCreateBucket through MsgHostingExec, the hosting account paying the bucket's deposit of 1000000 uakt, in AKT, the only denomination the module takes it in (ID-74, XS-59, C-3): custody owner, require_tee true, min_copies 1; the acting key `alice` (aura1dp3qa77cvdc6rzytlu96aftw7exzp0ekrzz07u) signs it through the call's signer, asking at most 170000 gas (the step's bound, the chain's limit of its gas, 1.5 times the simulated gas, rounded up to 10 000: the command simulates it right before it signs, and signs the gas of that simulation times the network's adjustment, not more than the bound) for a fee of at most 4250 uakt",
+                          "create the deployments of the replicas with MsgCreateDeployment, one MsgHostingExec for all 2: the primary replica, sync at the provider aura16vspmhcncw8gqnm7kl9xxve6fezwkpc30g509m; the backup replica, sync at the provider aura1xaxs2wfap95472x0g7n6ssj00tj8nkh7y2tds3; each of the fixed group of XS-12, requiring capabilities/aura/xs3=true, with a volume of 10 GiB, a price of 10uact, a deposit of 4320000 uact and a reclamation window of 7 days; the acting key `alice` (aura1dp3qa77cvdc6rzytlu96aftw7exzp0ekrzz07u) signs it through the call's signer, asking at most 430000 gas for a fee of at most 10750 uakt (the step's bound, the chain's limit of its gas, 1.5 times the simulated gas, rounded up to 10 000: the command simulates it right before it signs, and signs the gas of that simulation times the network's adjustment, not more than the bound)",
                           "the deposit of each deployment is its escrow's prepay for 30d (432000 blocks at 6 s a block), 4320000 uact: 4320000 uact, --max-price times those blocks, a ceiling, so that at a lower lease price the escrow lasts longer, and what is unspent comes back at MsgCloseDeployment; no swap is needed for it",
                           "wait for the bids on them, at most 60 s: with a default backup the whole 60 s, since it takes the cheapest bid collected over the window, and otherwise until every named provider has a usable bid",
-                          "ONLY IF a named provider does not bid in that time, or the default backup finds no bid: close the deployment of that replica with MsgCloseDeployment, a MsgHostingExec for each, which closes its open bids and returns what its escrow still holds, before any lease; the acting key `alice` (aura1dp3qa77cvdc6rzytlu96aftw7exzp0ekrzz07u) signs it through the call's signer, each asking at most 2594000 gas for a fee of at most 64850 uakt (the step's bound, the chain's measurement times 1.5: the command simulates it right before it signs, and signs the gas of that simulation times the network's adjustment, not more than the bound; the key's fee check counts the dearer of a replica's close and lease)",
-                          "lease the bid of each replica that has one with MsgCreateLease, without a manifest (XS-13), a MsgHostingExec for each, since a lease closes the other open bids of its order, up to 20 (OrderMaxBids): the named provider's, or for the default backup the cheapest of a provider other than the primary's with capabilities/aura/xs3=true, a reclamation window of 7 days at least; the acting key `alice` (aura1dp3qa77cvdc6rzytlu96aftw7exzp0ekrzz07u) signs it through the call's signer, each asking at most 2521900 gas for a fee of at most 63048 uakt (the step's bound, the chain's measurement times 1.5: the command simulates it right before it signs, and signs the gas of that simulation times the network's adjustment, not more than the bound); if a step fails the answer says what is on the chain and why the steps stopped",
-                          "declare each replica with MsgDeclareReplica, one MsgHostingExec for all 2, in the mode sync, at the lease taken for it: each takes its reserve from the hosting account, the price of its lease times 432000 blocks, at most 4320000 uact (XS-15); the acting key `alice` (aura1dp3qa77cvdc6rzytlu96aftw7exzp0ekrzz07u) signs it through the call's signer, asking at most 296000 gas for a fee of at most 7400 uakt (the step's bound, the chain's measurement times 1.5: the command simulates it right before it signs, and signs the gas of that simulation times the network's adjustment, not more than the bound)",
-                          "set the primary with MsgUpdateBucket, a plain transaction, not of the hosting account (XS-41): its signer is the active key aura1dp3qa77cvdc6rzytlu96aftw7exzp0ekrzz07u of the identity acme, which is the acting key, so it sends the message itself; it carries the lease of the primary replica and the bucket's other settings as the chain holds them when it is sent (MsgUpdateBucket replaces them all and has no compare-and-set, so a manager's update that lands between the read and the send is overwritten); it comes right after the declarations, so that the first leader is the primary; the acting key `alice` (aura1dp3qa77cvdc6rzytlu96aftw7exzp0ekrzz07u) signs it through the call's signer, asking at most 125250 gas for a fee of at most 3132 uakt (the step's bound, the chain's measurement times 1.5: the command simulates it right before it signs, and signs the gas of that simulation times the network's adjustment, not more than the bound)",
+                          "ONLY IF a named provider does not bid in that time, or the default backup finds no bid: close the deployment of that replica with MsgCloseDeployment, a MsgHostingExec for each, which closes its open bids and returns what its escrow still holds, before any lease; the acting key `alice` (aura1dp3qa77cvdc6rzytlu96aftw7exzp0ekrzz07u) signs it through the call's signer, each asking at most 2594000 gas for a fee of at most 64850 uakt (the step's bound, the chain's limit of its gas, 1.5 times the simulated gas, rounded up to 10 000: the command simulates it right before it signs, and signs the gas of that simulation times the network's adjustment, not more than the bound; the key's fee check counts the dearer of a replica's close and lease)",
+                          "lease the bid of each replica that has one with MsgCreateLease, without a manifest (XS-13), a MsgHostingExec for each, since a lease closes the other open bids of its order, up to 20 (OrderMaxBids): the named provider's, or for the default backup the cheapest of a provider other than the primary's with capabilities/aura/xs3=true, a reclamation window of 7 days at least; the acting key `alice` (aura1dp3qa77cvdc6rzytlu96aftw7exzp0ekrzz07u) signs it through the call's signer, each asking at most 2521900 gas for a fee of at most 63048 uakt (the step's bound, the chain's limit of its gas, 1.5 times the simulated gas, rounded up to 10 000: the command simulates it right before it signs, and signs the gas of that simulation times the network's adjustment, not more than the bound); if a step fails the answer says what is on the chain and why the steps stopped",
+                          "declare each replica with MsgDeclareReplica, one MsgHostingExec for all 2, in the mode sync, at the lease taken for it: each takes its reserve from the hosting account, the price of its lease times 432000 blocks, at most 4320000 uact (XS-15); the acting key `alice` (aura1dp3qa77cvdc6rzytlu96aftw7exzp0ekrzz07u) signs it through the call's signer, asking at most 296000 gas for a fee of at most 7400 uakt (the step's bound, the chain's limit of its gas, 1.5 times the simulated gas, rounded up to 10 000: the command simulates it right before it signs, and signs the gas of that simulation times the network's adjustment, not more than the bound)",
+                          "set the primary with MsgUpdateBucket, a plain transaction, not of the hosting account (XS-41): its signer is the active key aura1dp3qa77cvdc6rzytlu96aftw7exzp0ekrzz07u of the identity acme, which is the acting key, so it sends the message itself; it carries the lease of the primary replica and the bucket's other settings as the chain holds them when it is sent (MsgUpdateBucket replaces them all and has no compare-and-set, so a manager's update that lands between the read and the send is overwritten); it comes right after the declarations, so that the first leader is the primary; the acting key `alice` (aura1dp3qa77cvdc6rzytlu96aftw7exzp0ekrzz07u) signs it through the call's signer, asking at most 125250 gas for a fee of at most 3132 uakt (the step's bound, the chain's limit of its gas, 1.5 times the simulated gas, rounded up to 10 000: the command simulates it right before it signs, and signs the gas of that simulation times the network's adjustment, not more than the bound)",
                           "wait for the votes of the replicas, at most 120 s: a replica votes when its provider's server has learned the bucket and confirmed it",
                           "NOT YET, a later step: finish with the first rotation from the vault, which wraps the first epoch key for the recipients (XS-56)"
                         ]
@@ -5691,10 +6188,10 @@
                       "name_returns": "after_grace",
                       "plan": {
                         "consent": "required",
-                        "digest": "cb547437f8e5082738f68682760d5d6aabc31a155cf422f96d4832ed6a3f8846",
+                        "digest": "075e9bb1342ed7b9c0d4ac7f4c534f8eb7a6973e75891b3035af9c6ed5de4737",
                         "steps": [
-                          "delete the bucket docs.acme of the identity acme with MsgDeleteBucket, a plain transaction, not of the hosting account (XS-41): its signer is the active key aura1dp3qa77cvdc6rzytlu96aftw7exzp0ekrzz07u of the identity, which is the acting key, so it sends the message itself; the acting key `alice` (aura1dp3qa77cvdc6rzytlu96aftw7exzp0ekrzz07u) signs it through the call's signer, asking at most 2710000 gas for a fee of at most 67750 uakt (the step's bound, the chain's measurement times 1.5: the command simulates it right before it signs, and signs the gas of that simulation times the network's adjustment, not more than the bound)",
-                          "then close 2 of the 2 open deployments that carry the bucket's hash (XS-8) with MsgCloseDeployment, which ends the lease of the replica, closes the deployment's group and returns what its escrow still holds to its depositors, the hosting account's own entries to the hosting account, all in one MsgHostingExec of the hosting account aura1h7466yaq0a7jktaucsh4943wtxgs5ped2y5qv5p4y02lne9dun4su6ed4x (ID-74), batch 1 of 1 (a MsgHostingExec carries 16 messages at most); the acting key `alice` (aura1dp3qa77cvdc6rzytlu96aftw7exzp0ekrzz07u) signs it through the call's signer, asking at most 1410000 gas for a fee of at most 35250 uakt (the step's bound, the chain's measurement times 1.5: the command simulates it right before it signs, and signs the gas of that simulation times the network's adjustment, not more than the bound; for these closes the bound adds what each entry of the escrows beyond the measured ones costs): the deployments' deposits of the hosting account, 40000000 uact and 0 uakt at most, return to the hosting account, and the 0 entries of other depositors in the escrows return to their depositors; the amounts are what the escrows held at their last settlement, so a withdraw of a provider before the command moves them and the plan is then `plan_changed`; the uact are less what each lease owes its provider until the close, and the uakt are less what the settlement of the close pays the provider from them when the BME module is halted and the oracle has a price (settleFromAktFallback)",
+                          "delete the bucket docs.acme of the identity acme with MsgDeleteBucket, a plain transaction, not of the hosting account (XS-41): its signer is the active key aura1dp3qa77cvdc6rzytlu96aftw7exzp0ekrzz07u of the identity, which is the acting key, so it sends the message itself; the acting key `alice` (aura1dp3qa77cvdc6rzytlu96aftw7exzp0ekrzz07u) signs it through the call's signer, asking at most 2710000 gas for a fee of at most 67750 uakt (the step's bound, the chain's limit of its gas, 1.5 times the simulated gas, rounded up to 10 000: the command simulates it right before it signs, and signs the gas of that simulation times the network's adjustment, not more than the bound)",
+                          "then close 2 of the 2 open deployments that carry the bucket's hash (XS-8) with MsgCloseDeployment, which ends the lease of the replica, closes the deployment's group and returns what its escrow still holds to its depositors, the hosting account's own entries to the hosting account, all in one MsgHostingExec of the hosting account aura1h7466yaq0a7jktaucsh4943wtxgs5ped2y5qv5p4y02lne9dun4su6ed4x (ID-74), batch 1 of 1 (a MsgHostingExec carries 16 messages at most); the acting key `alice` (aura1dp3qa77cvdc6rzytlu96aftw7exzp0ekrzz07u) signs it through the call's signer, asking at most 1410000 gas for a fee of at most 35250 uakt (the step's bound, the chain's limit of its gas, 1.5 times the simulated gas, rounded up to 10 000: the command simulates it right before it signs, and signs the gas of that simulation times the network's adjustment, not more than the bound; for these closes the bound adds what each entry of the escrows beyond the measured ones costs): the deployments' deposits of the hosting account, 40000000 uact and 0 uakt at most, return to the hosting account, and the 0 entries of other depositors in the escrows return to their depositors; the amounts are what the escrows held at their last settlement, so a withdraw of a provider before the command moves them and the plan is then `plan_changed`; the uact are less what each lease owes its provider until the close, and the uakt are less what the settlement of the close pays the provider from them when the BME module is halted and the oracle has a price (settleFromAktFallback)",
                           "the bucket has a leader (term 3), so each replica keeps the data until the grace period ends, and then its reserve goes to the provider of its lease and does not come back: 0 uact in all (XS-59, XS-7); the bucket's deposit and its name return only after the grace period, when the last replica has left, 2592000 s after the block of the deletion (XS-5)"
                         ]
                       },

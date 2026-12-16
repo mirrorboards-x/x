@@ -21,7 +21,7 @@ pub use crate::routes::bucket::_command::primary::{Error, Request};
 
 /// The replica the request names.
 #[derive(Debug, Serialize, ToSchema)]
-#[schema(as = S3PrimaryReplica)]
+#[schema(as = S3BucketPrimaryReplica)]
 pub struct Target {
     pub lease: Lease,
     pub replica_state: ReplicaState,
@@ -125,6 +125,7 @@ pub(crate) async fn planned(
         context,
         chain,
         &managed.signer,
+        ManagerStep::UpdateSettings,
         u64::try_from(on_chain.len()).unwrap_or(u64::MAX),
     )
     .await
@@ -143,8 +144,8 @@ pub(crate) async fn planned(
              acting key `{}` ({}) signs it through the call's signer, asking at most {} gas for \
              a fee of at most {} {} ({G2_NOTE})",
             managed.identified.identity.name,
-            format!("{:?}", target.replica_state).to_lowercase(),
-            format!("{:?}", target.mode).to_lowercase(),
+            target.replica_state.word(),
+            target.mode.word(),
             managed.signer.signer,
             managed.signer.describe(),
             key.label,

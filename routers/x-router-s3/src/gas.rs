@@ -118,9 +118,10 @@ mod measured {
     pub const PER_REPLICA_IN_PRIMARY: (u64, u64) = (1_125, 1_125);
 }
 
-/// The bounds of the steps of `rb` and `bucket update`, from the limits the chain measured:
-/// aura-node aed68a15 (`teardownGasLimits` in `app/xs3_bucket_teardown_gas_test.go`), each row on
-/// the heaviest state the command can meet (the bucket with 32 replica records, the largest
+/// The bounds of the steps of `rb`, `bucket update` and `bucket suspend`, from the limits the chain
+/// measured: aura-node aed68a15 (`teardownGasLimits` in `app/xs3_bucket_teardown_gas_test.go`) and,
+/// for `MsgSuspendReplica`, aura-node 6e3025cc (`app/xs3_replica_steps_gas_test.go`, step 6), each
+/// row on the heaviest state the command can meet (the bucket with 32 replica records, the largest
 /// settings and a primary, the escrows topped up, a delegated key's first transaction). The chain's
 /// limit of a row is 1.5 times the heaviest gas measured in it, so each constant below is at least
 /// that limit in every row of its step and path (`(direct, through MsgExec)`, as above).
@@ -128,9 +129,17 @@ mod measured {
 /// | Step | n | direct | through `MsgExec` |
 /// |---|---|---|---|
 /// | `MsgUpdateBucket`, largest settings, `min_copies` 1 to 2 | 1 / 2 / 8 | 3 370 000 / 3 370 000 / 3 360 000 | 3 410 000 at each |
+/// | `MsgSuspendReplica`, the manager suspends the leader | 1 | 2 650 000 | 2 670 000 |
 /// | `MsgDeleteBucket`, VOTING replicas, a leader | 1 / 2 / 8 | 2 660 000 / 2 700 000 / 2 940 000 | 2 710 000 / 2 750 000 / 2 990 000 |
 /// | `MsgDeleteBucket`, LEARNING replicas, term 0 | 1 / 2 / 8 | 2 640 000 / 2 690 000 / 2 950 000 | 2 690 000 / 2 730 000 / 3 000 000 |
 /// | `MsgCloseDeployment` of n deployments | 1 / 2 / 8 / 16 | 750 000 / 1 410 000 / 5 350 000 / 10 630 000 | 820 000 / 1 510 000 / 5 610 000 / 11 080 000 |
+///
+/// The row of `MsgSuspendReplica`, the manager suspending the leader, was measured with a leader,
+/// the largest settings and 32 replicas loaded: 1 713 355 gas directly and 1 714 838 through
+/// `MsgExec` (a `GenericAuthorization`), 1.76M and 1.78M simulated, and hardly dependent on the
+/// number of replicas. The chain's limits of the row (`replicaGasLimits`, by `gasLimitOf`: 1.5
+/// times the simulated gas, rounded up to 10 000) are 2 650 000 and 2 670 000, and so the bounds
+/// of `x`. Only the manager signer was measured, the one signer `x` sends.
 ///
 /// The close is measured with 31 to 24 RETAINED replicas beside the active ones, and 16 closes
 /// (8 active, 8 RETAINED) are the most one `MsgHostingExec` carries (`MaxHostingMsgs`). Its gas
@@ -151,6 +160,9 @@ mod measured_teardown {
     /// with fewer is no cheaper here, one with more costs [`PER_ENTRY_CLOSED`] each.
     pub const ENTRIES_MEASURED: u64 = 1;
     pub const UPDATE_SETTINGS: (u64, u64) = (3_370_000, 3_410_000);
+    /// The chain's limit of the row of `MsgSuspendReplica` (`replicaGasLimits`: 1.5 times the
+    /// simulated gas, rounded up to 10 000): the plan's bound is that limit.
+    pub const SUSPEND_REPLICA: (u64, u64) = (2_650_000, 2_670_000);
     pub const DELETE_BASE: (u64, u64) = (2_620_000, 2_670_000);
     pub const PER_REPLICA_LEAVING: (u64, u64) = (45_000, 45_000);
     pub const CLOSE_DEPLOYMENTS_BASE: (u64, u64) = (90_000, 130_000);
@@ -222,6 +234,9 @@ pub enum ManagerStep {
     /// One `MsgUpdateBucket` of `bucket update`, which replaces the whole set of settings: its gas
     /// follows the bytes it stores, so the bound is the heaviest settings.
     UpdateSettings,
+    /// One `MsgSuspendReplica` of `bucket suspend`, which sets a voting replica back to learning:
+    /// its gas does not follow the number of replicas, so the bound is the measured heaviest.
+    SuspendReplica,
     /// One `MsgDeleteBucket` of `rb`: every active replica leaves (XS-7), and a bucket with no
     /// replica of data is destroyed at once. Its gas follows the number of replicas.
     DeleteBucket,
@@ -250,6 +265,7 @@ impl ManagerStep {
     pub fn text(self) -> &'static str {
         match self {
             Self::UpdateSettings => "updating the settings of the bucket",
+            Self::SuspendReplica => "suspending the replica",
             Self::DeleteBucket => "deleting the bucket",
             Self::CloseDeployments => "closing the deployments of the replicas",
             Self::DepositEscrows => "depositing into the escrows of the replicas",
@@ -268,6 +284,7 @@ impl ManagerStep {
 
         let (base, each) = match self {
             Self::UpdateSettings => (UPDATE_SETTINGS, (0, 0)),
+            Self::SuspendReplica => (SUSPEND_REPLICA, (0, 0)),
             Self::DeleteBucket => (DELETE_BASE, PER_REPLICA_LEAVING),
             Self::CloseDeployments => (CLOSE_DEPLOYMENTS_BASE, PER_DEPLOYMENT_CLOSED),
             Self::DepositEscrows => (DEPOSIT_BASE, PER_ESCROW_DEPOSITED),
@@ -294,7 +311,7 @@ impl ManagerStep {
         let (measured, slope) = match self {
             Self::CloseDeployments => (ENTRIES_MEASURED, PER_ENTRY_CLOSED),
             Self::DepositEscrows => (1, PER_ENTRY_DEPOSITED),
-            Self::UpdateSettings | Self::DeleteBucket | Self::MintAct => {
+            Self::UpdateSettings | Self::SuspendReplica | Self::DeleteBucket | Self::MintAct => {
                 return self.expected_gas(path, count);
             }
         };

@@ -3,7 +3,7 @@
 //! keeper on `main` after C7): the buckets of the identities of an organization, their keys and
 //! their deposits, with the keeper's checks in the keeper's order and with its codes. The messages
 //! are `MsgCreateBucket`, `MsgUpdateBucket`, `MsgDeleteBucket`, `MsgRotateBucketKey`,
-//! `MsgAddWrappedKeys` and `MsgDeclareReplica`, and the queries `Bucket`, `BucketByAddress`,
+//! `MsgAddWrappedKeys`, `MsgDeclareReplica` and `MsgSuspendReplica`, and the queries `Bucket`, `BucketByAddress`,
 //! `BucketByRef`, `BucketByLease`, `Buckets`, `BucketsByIdentity`, `BucketsByOrganization`,
 //! `OrganizationFunds`, `Replicas`, `ReplicasByProvider`, `EpochKey`, `EpochKeys`, `WrappedKeys`
 //! and `Params`.
@@ -60,14 +60,30 @@
 //!   lease that lasts is VOTING in the block that is the scripted number of blocks above the
 //!   block that declared it, or never;
 //! - `MsgUpdateBucket` sets a `primary` that is a replica of the bucket LEARNING or VOTING in
-//!   the mode SYNC.
+//!   the mode SYNC;
+//! - `MsgSuspendReplica` (XS-23, `SuspendReplica` of the keeper) sets a replica VOTING back to
+//!   LEARNING, keeping its `voting_since`, in the keeper's order: the bucket (not destroyed, not
+//!   stale), the replica of the lease (`ErrReplicaNotFound`), its state (`ErrReplicaState` unless
+//!   VOTING) and the signer, who is the manager. The replica's own provider, which the keeper lets
+//!   suspend a replica when another leading replica stays, is not modelled, since `x` is never that
+//!   signer. A suspension does not touch the leader, as in the keeper, so the replica that was
+//!   suspended may stay the bucket's leader here, where the chain elects the next one at the end
+//!   of the block; a bucket of a term that loses its last leading replica reads only from the
+//!   block of the suspension (`settleReadOnly`), and the leader stays then on the chain too; the
+//!   manager may
+//!   suspend the last leading replica, so no `ErrNoLeadingReplica` arises. Its reserve and its
+//!   lease do not move, and the substitute does not confirm the replica again by itself (the
+//!   script of a provider confirms a replica once after its declaration, which the suspension forgets).
 //!
 //! Not modelled, and so a drift from the chain: the leader's election and the term (a bucket
 //! stays at term 0 unless a test scripts a term, whose confirmation needs no certificate, and
 //! the leader queue: the retention clears the leader of a replica it removes, and the read-only
-//! state follows `settleReadOnly`, but nothing elects a leader), the certificate of a confirmation and the checks of `MsgConfirmReplica`
+//! state follows `settleReadOnly`, but nothing elects a leader, so after a suspension of the leader
+//! the substitute keeps it as the leader and the term as they were, where the chain elects another
+//! leading replica and raises the term), the certificate of a confirmation and the checks of `MsgConfirmReplica`
 //! on the bucket (`existingBucket`), its `replaces` (the replica that is replaced leaves) and its
-//! statuses; `MsgSetReplicaMode`, `MsgSuspendReplica` and `MsgRemoveReplica`; the
+//! statuses; `MsgSetReplicaMode` and `MsgRemoveReplica`; the provider's own `MsgSuspendReplica`
+//! and the leader queue that the keeper's suspension joins; the
 //! refund address of a stale bucket (`refundAddress`: the substitute pays the hosting account, and
 //! the deletion of a stale bucket is refused before); the counters of the keeper (`uncountDeleted`,
 //! `lowerReserve`) and its events; `BlockedAddr` of a provider; the revival of a
@@ -91,13 +107,14 @@ use aura_chain_sdk::aura::xs3::v1::{
     Bucket, BucketEntry, BucketFunds, EpochKey, ExpiryRule, LeaseId, MsgAddWrappedKeys,
     MsgAddWrappedKeysResponse, MsgCreateBucket, MsgCreateBucketResponse, MsgDeclareReplica,
     MsgDeclareReplicaResponse, MsgDeleteBucket, MsgDeleteBucketResponse, MsgRotateBucketKey,
-    MsgRotateBucketKeyResponse, MsgUpdateBucket, MsgUpdateBucketResponse, OwnerEpochKey, Params,
-    QueryBucketByAddressResponse, QueryBucketByLeaseResponse, QueryBucketByRefResponse,
-    QueryBucketResponse, QueryBucketsByIdentityResponse, QueryBucketsByOrganizationResponse,
-    QueryBucketsResponse, QueryEpochKeyResponse, QueryEpochKeysResponse,
-    QueryOrganizationFundsResponse, QueryParamsResponse, QueryReplicasByProviderResponse,
-    QueryReplicasResponse, QueryWrappedKeysResponse, Replica, ReplicaMode, ReplicaState, Retention,
-    WrappedKey, WrappedKeys,
+    MsgRotateBucketKeyResponse, MsgSuspendReplica, MsgSuspendReplicaResponse, MsgUpdateBucket,
+    MsgUpdateBucketResponse, OwnerEpochKey, Params, QueryBucketByAddressResponse,
+    QueryBucketByLeaseResponse, QueryBucketByRefResponse, QueryBucketResponse,
+    QueryBucketsByIdentityResponse, QueryBucketsByOrganizationResponse, QueryBucketsResponse,
+    QueryEpochKeyResponse, QueryEpochKeysResponse, QueryOrganizationFundsResponse,
+    QueryParamsResponse, QueryReplicasByProviderResponse, QueryReplicasResponse,
+    QueryWrappedKeysResponse, Replica, ReplicaMode, ReplicaState, Retention, WrappedKey,
+    WrappedKeys,
 };
 use aura_chain_sdk::cosmos::base::v1beta1::Coin as ChainCoin;
 use pbjson_types::{Duration, Timestamp};
@@ -778,6 +795,14 @@ impl SubstituteXs3 {
             node,
             None,
             module,
+            |message: &MsgSuspendReplica| message.signer.clone(),
+            validate_suspend_replica,
+            Module::suspend_replica,
+        );
+        mount_message(
+            node,
+            None,
+            module,
             |message: &MsgDeleteBucket| message.signer.clone(),
             |message| validate_signer(&message.signer),
             Module::delete_bucket,
@@ -1133,6 +1158,58 @@ impl Module {
         self.state.borrow_mut().buckets.insert(bucket.id, bucket);
 
         Ok(MsgUpdateBucketResponse {})
+    }
+
+    /// `SuspendReplica` (XS-23): the manager sets a replica VOTING back to LEARNING, which keeps its
+    /// `voting_since`. The keeper's order is the bucket, the replica of the lease, its state and
+    /// the signer. A bucket of a term that has no leading replica after it reads only from this
+    /// block (`settleReadOnly`). The leader and the term stay: a suspension does not touch them, and
+    /// the substitute elects none.
+    fn suspend_replica(
+        &self,
+        signer: &Address,
+        bank: &Bank<'_>,
+        message: MsgSuspendReplica,
+    ) -> Result<MsgSuspendReplicaResponse, NodeRefusal> {
+        let mut bucket = self.existing_bucket(message.bucket_id)?;
+        let lease = message.lease.unwrap_or_default();
+        let mut replicas = self
+            .state
+            .borrow()
+            .replicas
+            .get(&bucket.id)
+            .cloned()
+            .unwrap_or_default();
+        let i = replicas
+            .iter()
+            .position(|replica| replica.lease.as_ref() == Some(&lease))
+            .ok_or_else(|| {
+                REPLICA_NOT_FOUND.wrap(format!(
+                    "lease {} in bucket {}",
+                    lease_path(&lease),
+                    bucket.id
+                ))
+            })?;
+        if replicas[i].state != ReplicaState::Voting as i32 {
+            return Err(REPLICA_STATE.wrap(format!(
+                "replica {} is {}",
+                lease_path(&lease),
+                replicas[i].state
+            )));
+        }
+        self.check_manager(&bucket, signer)?;
+
+        let had_leading = replicas.iter().any(|replica| is_leading(&bucket, replica));
+        replicas[i].state = ReplicaState::Learning as i32;
+        settle_read_only(&mut bucket, &replicas, had_leading, bank.block_time());
+        let mut state = self.state.borrow_mut();
+        // The script confirms a replica once, after its declaration: a suspended one stays
+        // LEARNING, since the substitute's servers do not confirm it again by themselves.
+        state.declared_at.remove(&(bucket.id, lease_path(&lease)));
+        state.replicas.insert(bucket.id, replicas);
+        state.buckets.insert(bucket.id, bucket);
+
+        Ok(MsgSuspendReplicaResponse {})
     }
 
     /// `DeclareReplica` (XS-7, XS-8, XS-9, XS-12, XS-15, XS-59, XS-75): binds a lease of the
@@ -1983,6 +2060,15 @@ fn validate_declare_replica(message: &MsgDeclareReplica) -> Result<(), NodeRefus
     }
 
     Ok(())
+}
+
+/// `ValidateBasic` of `MsgSuspendReplica`: the signer and the lease.
+fn validate_suspend_replica(message: &MsgSuspendReplica) -> Result<(), NodeRefusal> {
+    validate_signer(&message.signer)?;
+    let lease = message.lease.clone().unwrap_or_default();
+
+    validate_lease(&lease)
+        .map_err(|refusal| INVALID_BUCKET.wrap(format!("lease: {}", refusal.text())))
 }
 
 /// `ValidateBasic` of `MsgRotateBucketKey`: the signer, and an `owner_key` that is none or has

@@ -140,15 +140,15 @@ pub(crate) fn update_message(
     }
 }
 
-/// What the plan of a `MsgUpdateBucket` needs of its cost: the bound, the estimate at the bound
-/// and the acting key.
+/// What the plan of a message of the bucket's manager needs of its cost: the bound, the estimate at
+/// the bound and the acting key.
 pub(crate) struct Costed<'a> {
     pub bound: u64,
     pub estimate: Estimate,
     pub key: &'a NamedKey,
 }
 
-/// Why a `MsgUpdateBucket` cannot be afforded.
+/// Why a message of the bucket's manager cannot be afforded.
 pub(crate) enum Unaffordable {
     Costs(CostRefusal),
     GrantExpiresTooSoon {
@@ -172,26 +172,21 @@ impl From<x_ports::chain::ChainError> for Unaffordable {
     }
 }
 
-/// The bound of the update of settings through `signer`, its estimate, and the checks of the plan:
-/// the block's gas, the fee of the acting key, and a grant the update goes through outlasting the
-/// command (one transaction and its block).
+/// The bound of `step`, the transaction of the message `signer` sends, through `signer`, its
+/// estimate, and the checks of the plan: the block's gas, the fee of the acting key, and a grant the
+/// message goes through outlasting the command (one transaction and its block).
 pub(crate) async fn costed<'a>(
     context: &'a CallContext,
     chain: &ChainRead,
     signer: &Manager,
+    step: ManagerStep,
     replicas_count: u64,
 ) -> Result<Costed<'a>, Unaffordable> {
     let path = signer.path();
-    let bound = ManagerStep::UpdateSettings.expected_gas(path, replicas_count);
+    let bound = step.expected_gas(path, replicas_count);
     let estimate = chain.estimate_of_gas_wanted(bound)?;
     let key = context.required_acting_key()?;
-    if let Some(refusal) = check_costs(
-        chain,
-        &key.acting_address(),
-        &[(ManagerStep::UpdateSettings, &estimate)],
-    )
-    .await?
-    {
+    if let Some(refusal) = check_costs(chain, &key.acting_address(), &[(step, &estimate)]).await? {
         return Err(Unaffordable::Costs(refusal));
     }
     if let (Path::Exec, Some(expires)) = (path, signer.grant_expires()) {
@@ -207,7 +202,7 @@ pub(crate) async fn costed<'a>(
             return Err(Unaffordable::GrantExpiresTooSoon {
                 grant: format!(
                     "{} from {} to {}",
-                    MsgUpdateBucket::type_url(),
+                    signer.url(),
                     signer.signer,
                     key.address()
                 ),
@@ -397,9 +392,15 @@ pub(crate) async fn planned(
     );
 
     let replicas_count = u64::try_from(on_chain.len()).unwrap_or(u64::MAX);
-    let costed = costed(context, chain, &managed.signer, replicas_count)
-        .await
-        .map_err(Error::from_costs)?;
+    let costed = costed(
+        context,
+        chain,
+        &managed.signer,
+        ManagerStep::UpdateSettings,
+        replicas_count,
+    )
+    .await
+    .map_err(Error::from_costs)?;
     let Costed {
         bound,
         estimate,

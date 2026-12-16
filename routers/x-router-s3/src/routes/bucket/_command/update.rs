@@ -1,4 +1,3 @@
-use aura_chain_sdk::aura::xs3::v1::MsgUpdateBucket;
 use korea_core::neutral::{OperationError, OperationRequest, PlanDigest, Refused, operation};
 use serde::{Deserialize, Serialize};
 use utoipa::ToSchema;
@@ -333,21 +332,21 @@ pub(crate) enum NotSent {
     OverExpected { gas: u64, expected: u64 },
 }
 
-/// What a sent `MsgUpdateBucket` left: the transaction, or why its answer cannot be shown while a
+/// What a sent message of the bucket's manager left: the transaction, or why its answer cannot be shown while a
 /// block took it.
 pub(crate) struct Sent {
     pub transaction: Option<Transaction>,
     pub failure: Option<MadeFailure>,
 }
 
-/// Sends the update through `signer`, simulated first and signed by G2. `what` names it in the
-/// failure of a transaction a block took whose answer cannot be shown.
+/// Sends the message of the bucket's manager through `signer`, simulated first and signed by G2.
+/// `what` names it in the failure of a transaction a block took whose answer cannot be shown.
 pub(crate) async fn send(
     context: &CallContext,
     ports: &S3Ports,
     reading: &ChainRead,
     signer: &Manager,
-    message: &MsgUpdateBucket,
+    message: TxMessage,
     bound: u64,
     what: &str,
 ) -> Result<Sent, NotSent> {
@@ -360,9 +359,9 @@ pub(crate) async fn send(
             .label
             .clone()],
     };
-    let transaction = signer.message(TxMessage::of(message));
+    let transaction = signer.message(message);
     match sender.send(bound, transaction).await {
-        // The settings are replaced: a number of its answer over 2^53 is part of the answer,
+        // The transaction is in a block: a number of its answer over 2^53 is part of the answer,
         // which names the transaction.
         Ok(submitted) => Ok(match submitted.transaction() {
             Ok(transaction) => Sent {
@@ -390,7 +389,7 @@ pub(crate) async fn send(
         Err(StepFailure::OverExpected { gas, expected }) => {
             Err(NotSent::OverExpected { gas, expected })
         }
-        // A block took it with code 0: the settings are replaced, and only the node's answer for
+        // A block took it with code 0: the message took effect, and only the node's answer for
         // the transaction is unreadable (D1).
         Err(StepFailure::Unknown {
             failure,
@@ -461,7 +460,7 @@ pub async fn handler(
         ports,
         &reading,
         &plan.signer,
-        &message,
+        TxMessage::of(&message),
         bound,
         "the update of the settings",
     )

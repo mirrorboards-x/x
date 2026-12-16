@@ -3,6 +3,7 @@ use serde::{Deserialize, Serialize};
 use utoipa::ToSchema;
 use x_core::plan::refuse_a_changed_plan;
 use x_core::{CallContext, Transaction};
+use x_ports::chain::TxMessage;
 
 use crate::gas::ManagerStep;
 use crate::managed::{ReadReason, Reason};
@@ -283,7 +284,7 @@ pub async fn handler(
         ports,
         &reading,
         &plan.signer,
-        &message,
+        TxMessage::of(&message),
         bound,
         "the change of the primary",
     )

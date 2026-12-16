@@ -4,8 +4,8 @@
 //! 04-porty: a router writes no retry loop; the limits are the host's).
 //!
 //! The gas a step signs (decision G2 of `lead`, 2026-12-13): the plan assumes the bound of the step
-//! (the chain's measurement times 1.5) and shows its gas and its fee as the most the step can ask and cost. Right
-//! before it signs, [`estimate_to_sign`] simulates the step, and the step signs the gas of that
+//! (the chain's limit of its gas, 1.5 times the simulated gas rounded up to 10 000) and shows its gas
+//! and its fee as the most the step can ask and cost. Right before it signs, [`estimate_to_sign`] simulates the step, and the step signs the gas of that
 //! simulation times the network's adjustment, with the fee that follows, but not more than the
 //! bound ([`G2_NOTE`] says it in a plan).
 //! The plan and its digest hold the bound only, so a simulation lower than the bound changes
@@ -23,9 +23,9 @@ use crate::ports::S3Ports;
 /// What a plan says of the gas of a step (G2): the bound, and what the command signs. The
 /// plan's gas and fee are upper bounds, `at most` in the text; the command signs the gas of its
 /// simulation times the network's adjustment, which is never above them.
-pub const G2_NOTE: &str = "the step's bound, the chain's measurement times 1.5: the command \
-    simulates it right before it signs, and signs the gas of that simulation times the network's \
-    adjustment, not more than the bound";
+pub const G2_NOTE: &str = "the step's bound, the chain's limit of its gas, 1.5 times the \
+    simulated gas, rounded up to 10 000: the command simulates it right before it signs, and \
+    signs the gas of that simulation times the network's adjustment, not more than the bound";
 
 /// A transaction the command signs, as the plan shows it: the most it asks and costs. The command
 /// simulates it right before it signs and signs the gas of the simulation times the network's
@@ -35,7 +35,7 @@ pub const G2_NOTE: &str = "the step's bound, the chain's measurement times 1.5: 
 pub struct PlannedStep {
     pub what: ManagerStep,
     /// The most gas the transaction asks for: the step's bound ([`ManagerStep::expected_gas`], the
-    /// chain's measurement times 1.5). The command signs the gas of a simulation times the
+    /// chain's limit of its gas, 1.5 times the simulated gas rounded up to 10 000). The command signs the gas of a simulation times the
     /// network's adjustment, but not more than the bound.
     pub gas: SafeInteger,
     /// The most the fee is: the fee of that gas. The command signs the fee of the gas it signs.

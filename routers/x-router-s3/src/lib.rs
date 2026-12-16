@@ -59,9 +59,22 @@
 //!   mode otherwise); the state of the old primary does not matter, and the replica that is the
 //!   primary already is `already_primary`, as settings equal to the bucket's own are for
 //!   `bucket update`.
+//! - `s3 bucket suspend xs3://<target> --provider <address> [--read-only]` suspends the voting
+//!   replica of that provider with one `MsgSuspendReplica` (XS-23), which the bucket's manager
+//!   signs as for `bucket update`: the replica goes back to learning and, in a bucket that is not
+//!   read-only, is voting again when its server confirms it again, which the answer says and the
+//!   command does not wait for. A replica that is not voting is `replica_not_voting`, a provider
+//!   with no replica `replica_not_found`, and the last leading replica of a bucket with a leader
+//!   (term above 0; leading is voting in the mode SYNC, or in any mode with `min_copies` 1) is
+//!   `last_leading_replica` unless `--read-only` says the bucket may take reads only. Such a
+//!   bucket confirms no write, the chain refuses a server's certificate in it, and only
+//!   `x s3 bucket recover` by the manager, after the freshness window of 30 s, ends it; the plan
+//!   says so in a step and in the warning `bucket_becomes_read_only`, and it warns with
+//!   `writes_wait_for_a_second_copy` when `min_copies` 2 leaves fewer than two replicas voting in
+//!   the mode SYNC.
 //!
-//! The gas of `rb`, `bucket update` and `bucket primary` is the step's bound, the chain's measurement times 1.5
-//! ([`gas::ManagerStep`]); `rb` closes the deployments in batches of at most 16 per
+//! The gas of `rb`, `bucket update`, `bucket primary` and `bucket suspend` is the step's bound, the
+//! chain's measured limit ([`gas::ManagerStep`]); `rb` closes the deployments in batches of at most 16 per
 //! `MsgHostingExec`. A plan shows the gas and the fee of each transaction as the most it takes;
 //! the command simulates the transaction right before it signs and signs the gas of that
 //! simulation times the network's adjustment, not more than the bound

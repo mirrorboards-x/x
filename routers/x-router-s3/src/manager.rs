@@ -162,6 +162,11 @@ impl Manager {
         }
     }
 
+    /// The type URL of the message, e.g. `/aura.xs3.v1.MsgUpdateBucket`.
+    pub fn url(&self) -> &str {
+        &self.url
+    }
+
     /// The name of the message, e.g. `MsgUpdateBucket`.
     pub fn name(&self) -> &str {
         self.url.rsplit('.').next().unwrap_or(&self.url)
