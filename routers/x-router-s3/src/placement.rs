@@ -3,12 +3,17 @@
 
 use std::collections::BTreeSet;
 
-use aura_chain_sdk::aura::service::v1::Service;
+use aura_chain_sdk::aura::identity::v1::Identity;
+use aura_chain_sdk::aura::service::v1::{QueryServiceByAddressRequest, Service};
 use serde::Serialize;
 use utoipa::ToSchema;
 use x_core::{Address, Failure};
-use x_ports::chain::ChainRead;
-use x_ports::chain::service::live_bindings;
+use x_ports::chain::failures::NODE_ANSWER_UNREADABLE;
+use x_ports::chain::provider::{attributes, has_capability, has_volume};
+use x_ports::chain::service::{
+    SERVICE_BY_ADDRESS, SERVICE_NOT_FOUND, live_bindings, services_of_identity,
+};
+use x_ports::chain::{ChainError, ChainRead};
 
 use crate::bucket::ReplicaMode;
 use crate::replica::DeploymentPlan;
@@ -87,5 +92,145 @@ pub async fn provider_of(
             "the service {} runs at more than one provider",
             service.name
         )),
+    })
+}
+
+/// Why a replica has no provider, or one that cannot take it: the service `--near` names is no
+/// service, no provider is known to run the primary, or a provider named or chosen is no provider
+/// of XS3, which the market would never match to a replica's group.
+#[derive(Debug)]
+pub(crate) enum Unplaceable {
+    ServiceNotFound {
+        address: String,
+    },
+    NearUnknown {
+        reason: String,
+    },
+    ProviderNotXs3 {
+        provider: String,
+        how: String,
+        why: String,
+    },
+    Failed(Failure),
+}
+
+impl From<Failure> for Unplaceable {
+    fn from(failure: Failure) -> Self {
+        Self::Failed(failure)
+    }
+}
+
+impl From<ChainError> for Unplaceable {
+    fn from(error: ChainError) -> Self {
+        Self::Failed(Failure::from(error))
+    }
+}
+
+/// The primary: the provider `named`, the one that runs the service at the address `near`, or the
+/// one that runs the identity's single service.
+pub(crate) async fn primary_of(
+    chain: &ChainRead,
+    named: Option<&Address>,
+    near: Option<&str>,
+    identity: &Identity,
+    deployment: &DeploymentPlan,
+) -> Result<Placement, Unplaceable> {
+    let sync = |provider: String, chosen_by| Placement {
+        provider: Some(provider),
+        mode: ReplicaMode::Sync,
+        chosen_by,
+        deployment: deployment.clone(),
+    };
+    if let Some(primary) = named {
+        return Ok(sync(primary.to_string(), ChosenBy::Flag));
+    }
+
+    if let Some(address) = near {
+        let query = QueryServiceByAddressRequest {
+            address: address.to_owned(),
+        };
+        let found = match chain.query(SERVICE_BY_ADDRESS, &query).await {
+            Ok(found) => found,
+            Err(ChainError::Refused(refusal))
+                if refusal.is_not_found()
+                    || refusal.registered_in(&[SERVICE_NOT_FOUND]).is_some() =>
+            {
+                return Err(Unplaceable::ServiceNotFound {
+                    address: address.to_owned(),
+                });
+            }
+            Err(error) => return Err(Failure::from(error).into()),
+        };
+        let service = found
+            .service
+            .ok_or_else(|| NODE_ANSWER_UNREADABLE.failure("the chain answered no service"))?;
+
+        return match provider_of(chain, &service).await? {
+            Ok(provider) => Ok(sync(provider, ChosenBy::Near)),
+            Err(reason) => Err(Unplaceable::NearUnknown { reason }),
+        };
+    }
+
+    let services = services_of_identity(chain, identity.id)
+        .await
+        .map_err(Failure::from)?;
+    match services.as_slice() {
+        [service] => match provider_of(chain, service).await? {
+            Ok(provider) => Ok(sync(provider, ChosenBy::ServiceLease)),
+            Err(reason) => Err(Unplaceable::NearUnknown { reason }),
+        },
+        [] => Err(Unplaceable::NearUnknown {
+            reason: format!("the identity {} has no service", identity.name),
+        }),
+        _ => Err(Unplaceable::NearUnknown {
+            reason: format!(
+                "the identity {} has {} services, and none is the one",
+                identity.name,
+                services.len()
+            ),
+        }),
+    }
+}
+
+/// Refuses `provider`, named for the replica `placement` of `role`, when it is no registered
+/// provider or is none the market would match a replica's group to (XS-12, XS-13): it lacks the
+/// attribute of XS3 or the persistent volume of class `xs3`, and its order would never get its
+/// bid.
+pub(crate) async fn refuse_a_provider_that_cannot_bid(
+    chain: &ChainRead,
+    role: &str,
+    placement: &Placement,
+    provider: &str,
+) -> Result<(), Unplaceable> {
+    let why = match Address::parse(provider) {
+        Err(_) => Some("is no account address".to_owned()),
+        Ok(address) => match attributes(chain, &address).await? {
+            None => Some("is no registered provider".to_owned()),
+            Some(held) if !has_capability(&held) => {
+                Some("has not the attribute capabilities/aura/xs3=true".to_owned())
+            }
+            Some(held) if !has_volume(&held) => Some(
+                "has no persistent volume of class xs3 (one capabilities/storage/<n> group with \
+                 class=xs3 and persistent=true)"
+                    .to_owned(),
+            ),
+            Some(_) => None,
+        },
+    };
+    let Some(why) = why else {
+        return Ok(());
+    };
+    let how = match (placement.chosen_by, role) {
+        (ChosenBy::Flag, "primary") => "named with --primary",
+        (ChosenBy::Flag, _) => "named with --backup",
+        (ChosenBy::Near, _) => "the provider that runs the service of --near",
+        (ChosenBy::ServiceLease, _) => "the provider of the lease of the identity's single service",
+        (ChosenBy::CheapestBid, _) => "the provider of the cheapest bid",
+    };
+
+    Err(Unplaceable::ProviderNotXs3 {
+        provider: provider.to_owned(),
+        how: how.to_owned(),
+        why,
     })
 }

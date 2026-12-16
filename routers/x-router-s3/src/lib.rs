@@ -103,6 +103,7 @@ pub mod made;
 pub mod managed;
 pub mod manager;
 pub mod period;
+pub mod pipeline;
 pub mod placement;
 pub mod ports;
 pub mod price;

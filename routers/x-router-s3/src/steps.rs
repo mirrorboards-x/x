@@ -17,7 +17,9 @@ use x_core::{Address, Coin, Failure, KeyLabel, SafeInteger};
 use x_ports::chain::bank::spendable_balance;
 use x_ports::chain::{ChainError, ChainRead, Estimate, Submitted, TxMessage};
 
-use crate::gas::ManagerStep;
+use crate::continuation::{Held, HeldPlace, ToDo};
+use crate::escrow::Entries;
+use crate::gas::{ManagerStep, Path, Step};
 use crate::ports::S3Ports;
 
 /// What a plan says of the gas of a step (G2): the bound, and what the command signs. The
@@ -195,5 +197,180 @@ impl Sender<'_> {
                 },
                 error => StepFailure::Refused(Failure::from(error)),
             })
+    }
+}
+
+/// What the estimates of the steps of a replica's pipeline are taken from: the paths of the steps,
+/// the number of replicas, the market's `OrderMaxBids`, the estimate of the create, and what the
+/// chain holds and what is left to do, place by place.
+pub(crate) struct Assumed<'a> {
+    pub hosted: Path,
+    pub updated: Path,
+    pub replicas: u64,
+    pub order_max_bids: u64,
+    pub create: Estimate,
+    pub held: &'a Held,
+    pub to_do: &'a ToDo,
+}
+
+/// The estimates of the create and of the transactions of the replicas, which the command
+/// simulates and refuses above the assumed gas (`create_gas_over_expected`,
+/// `replicas_gas_over_expected`): the create, one batch of deployments, and for each replica a
+/// lease and, if it gets no bid, a close, each of the same gas.
+pub(crate) struct ReplicaEstimates {
+    pub create: Estimate,
+    pub create_deployments: Estimate,
+    pub lease: Estimate,
+    /// The dearest of the closes of the paused deployments this call sends, which the check of
+    /// the block's gas takes; each place's own is in `closes_of_paused`.
+    pub dearest_close_of_paused: Estimate,
+    /// The dearest of the closes this call may send in place of a lease, which the check of the
+    /// block's gas and the text of the fee ("each <fee>") take; the check of the fees sums each
+    /// place's own, in `closes_without_bid`.
+    pub dearest_close_without_bid: Estimate,
+    /// The close of the paused deployment of each place, bound by the entries of its escrow.
+    pub closes_of_paused: Vec<Estimate>,
+    /// The close of the deployment of each place that gets no bid, bound by the entries of its
+    /// escrow when the deployment exists already (a repeat), and by the owner's one entry when
+    /// this call makes it.
+    pub closes_without_bid: Vec<Estimate>,
+    pub declare: Estimate,
+    pub update: Estimate,
+    pub replicas: u64,
+    /// How many deployments the batch makes, and how many replicas the declarations declare.
+    pub deploying: u64,
+    pub declaring: u64,
+    pub order_max_bids: u64,
+    /// The path of every `MsgHostingExec`: the create, the deployments, the leases, the closes and
+    /// the declarations.
+    pub hosted: Path,
+    /// The path of the `MsgUpdateBucket`.
+    pub updated: Path,
+}
+
+impl ReplicaEstimates {
+    /// The estimates of the steps of `assumed`, each at the gas the plan assumes for it (G2): a
+    /// close is bound by the entries of the escrow it returns, those the chain holds for a
+    /// deployment that exists and the owner's one for a deployment this call makes.
+    pub fn of(chain: &ChainRead, assumed: Assumed<'_>) -> Result<Self, Failure> {
+        let Assumed {
+            hosted,
+            updated,
+            replicas,
+            order_max_bids,
+            create,
+            held,
+            to_do,
+        } = assumed;
+        let deploying = u64::try_from(to_do.deploy.len()).unwrap_or(u64::MAX);
+        let declaring = u64::try_from(to_do.declare.len()).unwrap_or(u64::MAX);
+        let assumed = |step: Step, path: Path| {
+            let count = match step {
+                Step::CreateDeployments => deploying,
+                Step::DeclareReplicas => declaring,
+                _ => replicas,
+            };
+
+            chain.estimate_of_gas_wanted(step.expected_gas(path, count, order_max_bids))
+        };
+        // A close is bound by the entries of the escrow it returns: those the chain holds for a
+        // deployment that exists, and the owner's one for a deployment this call makes.
+        let close_over = |step: Step, entries: Entries| {
+            chain.estimate_of_gas_wanted(step.expected_gas_over(
+                hosted,
+                replicas,
+                order_max_bids,
+                &entries,
+            ))
+        };
+        let entries_of = |place: &HeldPlace| {
+            place
+                .escrow
+                .as_ref()
+                .map_or(Entries::plain(1), |escrow| escrow.entries)
+        };
+        let closes_of_paused = held
+            .places
+            .iter()
+            .map(|place| close_over(Step::ClosePausedDeployment, entries_of(place)))
+            .collect::<Result<Vec<_>, _>>()?;
+        let closes_without_bid = held
+            .places
+            .iter()
+            .enumerate()
+            .map(|(index, place)| {
+                close_over(
+                    Step::CloseDeployment,
+                    if to_do.deploy.contains(&index) {
+                        Entries::plain(1)
+                    } else {
+                        entries_of(place)
+                    },
+                )
+            })
+            .collect::<Result<Vec<_>, _>>()?;
+        // Only the closes this call can send count: the escrow of a place that closes nothing, which a
+        // stranger may have dusted, raises no check. Without any, the check of the step is not made.
+        let dearest_of = |places: &[usize], estimates: &[Estimate], step: Step| {
+            places
+                .iter()
+                .map(|place| &estimates[*place])
+                .max_by_key(|estimate| estimate.gas_wanted())
+                .cloned()
+                .map_or_else(|| assumed(step, hosted), Ok)
+        };
+        let dearest_close_of_paused =
+            dearest_of(&to_do.close, &closes_of_paused, Step::ClosePausedDeployment)?;
+        let dearest_close_without_bid =
+            dearest_of(&to_do.bid, &closes_without_bid, Step::CloseDeployment)?;
+        Ok(Self {
+            create,
+            create_deployments: assumed(Step::CreateDeployments, hosted)?,
+            lease: assumed(Step::CreateLease, hosted)?,
+            dearest_close_of_paused,
+            dearest_close_without_bid,
+            closes_of_paused,
+            closes_without_bid,
+            declare: assumed(Step::DeclareReplicas, hosted)?,
+            update: assumed(Step::UpdateBucket, updated)?,
+            replicas,
+            deploying,
+            declaring,
+            order_max_bids,
+            hosted,
+            updated,
+        })
+    }
+
+    /// The path of `step`.
+    pub fn path(&self, step: Step) -> Path {
+        match step {
+            Step::UpdateBucket => self.updated,
+            _ => self.hosted,
+        }
+    }
+
+    /// The gas the plan assumed for the close of the paused deployment of `place`.
+    pub fn close_of_paused_bound(&self, place: usize) -> u64 {
+        self.closes_of_paused[place].gas_wanted()
+    }
+
+    /// The gas the plan assumed for the close of the deployment of `place` that gets no bid.
+    pub fn close_without_bid_bound(&self, place: usize) -> u64 {
+        self.closes_without_bid[place].gas_wanted()
+    }
+
+    /// The gas the plan assumed for `step`, which a simulation must not exceed.
+    pub fn bound(&self, step: Step) -> u64 {
+        step.expected_gas(self.path(step), self.count(step), self.order_max_bids)
+    }
+
+    /// The replicas the gas of `step` follows: those it makes or declares, or all of them.
+    fn count(&self, step: Step) -> u64 {
+        match step {
+            Step::CreateDeployments => self.deploying,
+            Step::DeclareReplicas => self.declaring,
+            _ => self.replicas,
+        }
     }
 }

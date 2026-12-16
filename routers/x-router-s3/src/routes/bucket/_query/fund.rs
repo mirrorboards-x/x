@@ -13,6 +13,7 @@ use x_ports::chain::{ChainLimits, ChainRead, Estimate, TxMessage};
 
 use crate::bucket::{coin_of, identity_of};
 use crate::escrow::{self, Entries, Stored};
+use crate::funding::MOST_DEPOSITED;
 use crate::gas::{ManagerStep, Path, batches};
 use crate::hosting::{GrantState, Hosting};
 use crate::managed;
@@ -23,9 +24,6 @@ pub use crate::routes::bucket::_command::fund::{Error, Request};
 use crate::steps::{CostRefusal, PlannedStep, check_costs};
 use crate::swap::{ACT, AKT, PRICE_THRESHOLD_BPS};
 use crate::swapping::{Funding, SwapPlan, akt_coin, cover, decimal_of, quote};
-
-/// The most the chain takes in one deposit: it reads the amount as an int64.
-pub(crate) const MOST_DEPOSITED: u128 = i64::MAX as u128;
 
 /// What the command deposits into the escrow of one replica.
 #[derive(Debug, Clone, Serialize, utoipa::ToSchema)]
