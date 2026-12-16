@@ -17596,3 +17596,1215 @@ async fn primary_sends_every_other_setting_unchanged_and_targets_the_active_repl
         Some(lease_id_of(&leases[1]))
     );
 }
+
+// `ls xs3://<bucket>[/<prefix>]`: the objects of a bucket of custody `owner`, through the client of
+// XS3 over the call's channel (step OB-1). The shipped binary has one channel, the mesh tunnel of a
+// later step, and until then it answers `tunnel_not_available`; the server inside the process of
+// these scenarios, the one channel they give the router, is a development dependency that R-14
+// keeps out of every release.
+mod objects {
+    use std::cell::{Cell, RefCell};
+    use std::collections::VecDeque;
+    use std::rc::Rc;
+
+    use async_trait::async_trait;
+    use futures::stream;
+    use korea_core::neutral::{CallError, query};
+    use serde_json::{Value, json};
+    use x_core::network::LOCALNET;
+    use x_core::{
+        CallContext, CallContextOptions, Cancellation, ErrorKind, Failure, KeyLabel, NamedKey,
+        Network,
+    };
+    use x_ports::port_set::{CallBinding, CallLife, FromCallPortsRead, PortSet};
+    use x_ports_substitute::ExampleWorld;
+    use x_ports_substitute::signer::substitute_public_key;
+    use x_router_s3::XS3Router;
+    use x_router_s3::failures::{
+        CHANNEL_NOT_READ, TUNNEL_ANSWER_MALFORMED, TUNNEL_CLOSED, TUNNEL_CUT, TUNNEL_FAILED,
+        TUNNEL_NOT_AVAILABLE, XS3_ACCESS_DENIED, XS3_ANSWER_INVALID, XS3_CLIENT_REFUSED,
+        XS3_CONFLICT, XS3_KEY_EPOCH_STALE, XS3_NOT_FOUND, XS3_NOT_LEADER, XS3_UNAVAILABLE,
+        failure_of_client, failure_of_server, failure_of_transport,
+    };
+    use x_router_s3::objects::{ObjectEntry, ObjectKind, Session};
+    use x_router_s3::ports::S3PortsRead;
+    use x_router_s3::transport::{Access, CallTransport, NoTunnel, READ_ATTEMPTS};
+    use x_scenario::scenario;
+    use xs3_client::http::{
+        HeaderMap, HttpRequest, HttpResponse, HttpTransport, Method, StatusCode, Uri,
+    };
+    use xs3_client::{
+        Api, Client, ClientError, ETag, ErrorCode as ServerCode, ListedObject, PlainCode,
+        PlaintextChunks, PlaintextSource, PutRequest, Refusal, ServerError, SourceFailure,
+        TransportFailure, TransportKind,
+    };
+    use xs3_client_front::FrontTransport;
+    use xs3_format::{BucketRef, ChainId, EpochKey, RandomFailed, RandomSource, WriteKey};
+    use xs3_server_front::Front;
+    use xs3_server_memory::{Action, MemoryConfig, MemoryServer};
+
+    /// `vault.acme`, the bucket of custody `owner` of the world of the examples.
+    const VAULT: &str = "xs3://vault.acme";
+    const VAULT_ID: u64 = 2;
+    const VAULT_REF: &str = "bvaultvaultvaultvaultvaul";
+    const EPOCH: u64 = 1;
+
+    /// The randomness of the writes of a test: every draw differs in its first 8 bytes.
+    struct Sequence(Cell<u64>);
+
+    impl RandomSource for Sequence {
+        fn fill(&self, destination: &mut [u8]) -> Result<(), RandomFailed> {
+            let draw = self.0.get();
+            self.0.set(draw + 1);
+            for (index, byte) in destination.iter_mut().enumerate() {
+                *byte = match index {
+                    0..=7 => draw.to_be_bytes()[index],
+                    _ => index as u8,
+                };
+            }
+            Ok(())
+        }
+    }
+
+    /// A file in memory, given whole.
+    struct Bytes(Vec<u8>);
+
+    #[async_trait(?Send)]
+    impl PlaintextSource for Bytes {
+        async fn read_from(&self, offset: u64) -> Result<PlaintextChunks, SourceFailure> {
+            let rest = self.0.get(offset as usize..).unwrap_or_default().to_vec();
+            let chunks: Vec<Result<Vec<u8>, SourceFailure>> = if rest.is_empty() {
+                vec![]
+            } else {
+                vec![Ok(rest)]
+            };
+
+            Ok(Box::pin(stream::iter(chunks)))
+        }
+    }
+
+    fn memory_server() -> MemoryServer {
+        MemoryServer::new(MemoryConfig::new(VAULT_ID, EPOCH))
+    }
+
+    /// Writes `size` bytes as `key` into the bucket the server holds.
+    async fn put(server: &MemoryServer, random: &Sequence, key: &str, size: usize) {
+        let write_key = WriteKey {
+            bucket_id: VAULT_ID,
+            epoch: EPOCH,
+            key: EpochKey::from_bytes([9; 32]),
+        };
+        let chain = ChainId::parse("aura-local-1").unwrap();
+        let api: &dyn Api = server;
+        Client::new(api, random, chain, VAULT_ID)
+            .put(
+                PutRequest {
+                    key,
+                    modified_ms: 1_700_000_000_000,
+                    metadata: Vec::new(),
+                    size: size as u64,
+                    condition: None,
+                    write_key: &write_key,
+                },
+                &Bytes(vec![7; size]),
+            )
+            .await
+            .unwrap();
+    }
+
+    /// The transport over the front of `server`, the one channel a test gives the router.
+    fn front_of(server: &MemoryServer) -> FrontTransport {
+        let front = Front::new(
+            Rc::new(server.clone()),
+            BucketRef::parse(VAULT_REF).unwrap(),
+        );
+
+        FrontTransport::new(front)
+    }
+
+    /// What a scripted channel does with the requests it meets.
+    enum Mode {
+        /// Every request goes to the server.
+        Pass,
+        /// The first requests fail with these failures, in order; the rest go to the server.
+        Fail(RefCell<VecDeque<TransportFailure>>),
+        /// The answer of every request has a body that is cut at once.
+        CutBody,
+        /// A listing is answered with a page that names a next token, the tokens of the list in
+        /// turn and the first again after the last; the other requests go to the server.
+        Tokens(Vec<&'static str>),
+    }
+
+    /// A channel over the front of a server with a script, counting what it was asked to send.
+    struct Channel {
+        inner: FrontTransport,
+        mode: Mode,
+        sent: Rc<Cell<u32>>,
+        /// The pages of a listing the channel answered itself.
+        pages: Cell<usize>,
+    }
+
+    impl Channel {
+        fn new(server: &MemoryServer, mode: Mode) -> (Rc<Self>, Rc<Cell<u32>>) {
+            let sent = Rc::new(Cell::new(0));
+            let channel = Rc::new(Self {
+                inner: front_of(server),
+                mode,
+                sent: sent.clone(),
+                pages: Cell::new(0),
+            });
+
+            (channel, sent)
+        }
+    }
+
+    #[async_trait(?Send)]
+    impl HttpTransport for Channel {
+        async fn send(&self, request: HttpRequest) -> Result<HttpResponse, TransportFailure> {
+            self.sent.set(self.sent.get() + 1);
+            match &self.mode {
+                Mode::Pass => self.inner.send(request).await,
+                Mode::Fail(failures) => {
+                    let next = failures.borrow_mut().pop_front();
+                    match next {
+                        Some(failure) => Err(failure),
+                        None => self.inner.send(request).await,
+                    }
+                }
+                Mode::CutBody => {
+                    let mut response = self.inner.send(request).await?;
+                    response.body = Box::pin(stream::iter(vec![Err::<Vec<u8>, _>(
+                        TransportFailure::cut("the body stopped"),
+                    )]));
+
+                    Ok(response)
+                }
+                Mode::Tokens(tokens) => {
+                    if request
+                        .uri
+                        .query()
+                        .is_some_and(|query| query.contains("list-type=2"))
+                    {
+                        // A listing that goes on after this many pages never ends: fail, do not wait.
+                        assert!(self.pages.get() < 50, "the listing never ends");
+                        let token = tokens[self.pages.get() % tokens.len()];
+                        self.pages.set(self.pages.get() + 1);
+                        let page = format!(
+                            "<ListBucketResult><EncodingType>url</EncodingType>\
+                             <NextContinuationToken>{token}</NextContinuationToken>\
+                             <IsTruncated>true</IsTruncated></ListBucketResult>"
+                        );
+                        let mut headers = HeaderMap::new();
+                        headers.insert("content-type", "application/xml".parse().unwrap());
+                        headers.insert("content-length", page.len().to_string().parse().unwrap());
+
+                        return Ok(HttpResponse {
+                            status: StatusCode::OK,
+                            headers,
+                            body: Box::pin(stream::iter(vec![Ok::<Vec<u8>, TransportFailure>(
+                                page.into_bytes(),
+                            )])),
+                        });
+                    }
+
+                    self.inner.send(request).await
+                }
+            }
+        }
+    }
+
+    /// The ports of a call of `alice`'s with the channel `channel` under the client of XS3.
+    struct Call {
+        context: Rc<CallContext>,
+        ports: S3PortsRead,
+        _life: CallLife,
+        _set: PortSet,
+    }
+
+    fn call_with(world: &ExampleWorld, channel: Rc<dyn HttpTransport>) -> Call {
+        let set = PortSet::new(world.simple_ports());
+        let key = NamedKey {
+            label: KeyLabel::parse(ExampleWorld::KEY).unwrap(),
+            public_key: substitute_public_key(ExampleWorld::KEY),
+            delegated: None,
+        };
+        let context = Rc::new(CallContext::new(CallContextOptions {
+            acting_key: Some(key),
+            named_keys: Vec::new(),
+            cancellation: Cancellation::new(),
+        }));
+        let (call_ports, life) = set.for_call(CallBinding {
+            network: Network::built_in(LOCALNET),
+            context: context.clone(),
+        });
+        let mut ports = S3PortsRead::from_call_ports_read(&call_ports.read());
+        ports.channel = channel;
+
+        Call {
+            context,
+            ports,
+            _life: life,
+            _set: set,
+        }
+    }
+
+    impl Call {
+        /// `ls` of `uri`, with the router's own dispatch.
+        async fn ls(&self, uri: &str) -> Result<Value, CallError> {
+            query::<XS3Router>(
+                "s3.query.ls",
+                &self.context,
+                &self.ports,
+                json!({ "uri": uri }),
+            )
+            .await
+        }
+    }
+
+    fn keys(listed: &Value) -> Vec<&str> {
+        listed["objects"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|object| object["key"].as_str().unwrap())
+            .collect()
+    }
+
+    // The shipped binary.
+
+    #[scenario]
+    async fn the_shipped_binary_answers_tunnel_not_available_and_sends_nothing() {
+        let world = ExampleWorld::new();
+        let flow = super::flow_on(&world);
+
+        let error = flow
+            .call(super::call(
+                "s3.query.ls",
+                json!({ "uri": VAULT }),
+                Some("alice"),
+            ))
+            .await
+            .unwrap_err();
+
+        assert_eq!(error.code, TUNNEL_NOT_AVAILABLE.code);
+        assert_eq!(error.error_type, ErrorKind::Unavailable);
+        assert!(
+            error.message.contains("mesh tunnel"),
+            "the hint names the tunnel: {}",
+            error.message
+        );
+        assert!(world.network.calls().iter().all(|call| !call.changing));
+    }
+
+    /// A channel that counts the requests it is asked to send and answers them as the shipped
+    /// channel does.
+    struct Counting {
+        asked: Rc<Cell<u32>>,
+    }
+
+    #[async_trait(?Send)]
+    impl HttpTransport for Counting {
+        async fn send(&self, request: HttpRequest) -> Result<HttpResponse, TransportFailure> {
+            self.asked.set(self.asked.get() + 1);
+
+            NoTunnel.send(request).await
+        }
+    }
+
+    #[scenario]
+    async fn the_shipped_channel_gets_one_request_which_it_refuses_and_nothing_falls_back() {
+        let world = ExampleWorld::new();
+        let asked = Rc::new(Cell::new(0));
+        let call = call_with(
+            &world,
+            Rc::new(Counting {
+                asked: asked.clone(),
+            }),
+        );
+        let calls_before = world.network.calls().len();
+
+        let error = call.ls(VAULT).await.unwrap_err();
+
+        assert_eq!(error.code, TUNNEL_NOT_AVAILABLE.code);
+        // The status is the one request of the listing; the refusal ends the call, with no second
+        // attempt and no other way to the bucket.
+        assert_eq!(asked.get(), 1);
+        let rpc = Network::built_in(LOCALNET).unwrap().rpc;
+        assert!(
+            world.network.calls()[calls_before..]
+                .iter()
+                .all(|call| call.address.starts_with(&rpc) && !call.changing),
+            "nothing but reads of the chain went out"
+        );
+    }
+
+    #[scenario]
+    async fn the_shipped_channel_answers_every_request_with_tunnel_not_available_and_never_falls_back()
+     {
+        let channel = NoTunnel;
+        let request = |method: Method| HttpRequest {
+            method,
+            uri: Uri::from_static("http://xs3.invalid/bvaultvaultvaultvaultvaul/key"),
+            headers: HeaderMap::new(),
+            body: Vec::new(),
+        };
+
+        for method in [
+            Method::GET,
+            Method::HEAD,
+            Method::PUT,
+            Method::POST,
+            Method::DELETE,
+        ] {
+            let Err(failure) = channel.send(request(method.clone())).await else {
+                panic!("{method} was answered");
+            };
+            assert_eq!(failure.kind, TransportKind::Host, "{method}");
+            let ours = failure_of_transport(failure);
+            assert_eq!(ours.code, "tunnel_not_available", "{method}");
+            assert_eq!(ours.kind, ErrorKind::Unavailable, "{method}");
+        }
+    }
+
+    // The text of a listing's URI, the chain and the custody come before the channel.
+
+    #[scenario]
+    async fn a_uri_that_is_wrong_is_refused_before_the_chain_and_the_channel_are_asked() {
+        let world = ExampleWorld::new();
+        let server = memory_server();
+        let (channel, sent) = Channel::new(&server, Mode::Pass);
+        let call = call_with(&world, channel);
+        let before = world.network.calls().len();
+
+        for (uri, code) in [
+            ("vault.acme", "bucket_uri_invalid"),
+            ("vault.acme/a", "bucket_uri_invalid"),
+            ("xs3://", "bucket_address_invalid"),
+            ("xs3://Vault.acme", "bucket_address_invalid"),
+            ("xs3://vault", "bucket_ref_invalid"),
+            ("xs3://vault.acme/a?v=2", "object_uri_invalid"),
+            ("xs3://vault.acme/a b", "object_uri_invalid"),
+            ("xs3://vault.acme/../a", "object_uri_invalid"),
+        ] {
+            let error = call.ls(uri).await.unwrap_err();
+            assert_eq!(error.code, code, "{uri}: {}", error.message);
+        }
+
+        assert_eq!(
+            world.network.calls().len(),
+            before,
+            "the chain was not asked"
+        );
+        assert_eq!(sent.get(), 0, "nothing reached the channel");
+    }
+
+    #[scenario]
+    async fn an_unknown_bucket_and_a_bucket_of_custody_platform_are_refused_before_the_channel() {
+        let world = ExampleWorld::new();
+        let server = memory_server();
+        let (channel, sent) = Channel::new(&server, Mode::Pass);
+        let call = call_with(&world, channel);
+
+        let unknown = call.ls("xs3://nothing.acme").await.unwrap_err();
+        assert_eq!(unknown.code, "bucket_not_found");
+
+        let platform = call.ls("xs3://docs.acme").await.unwrap_err();
+        assert_eq!(platform.code, "bucket_custody_platform");
+        assert!(
+            platform.message.contains("xs3://docs.acme"),
+            "{}",
+            platform.message
+        );
+        let by_ref = call
+            .ls("xs3://bdocsdocsdocsdocsdocsdocs/a/")
+            .await
+            .unwrap_err();
+        assert_eq!(by_ref.code, "bucket_custody_platform");
+
+        assert_eq!(sent.get(), 0);
+        assert_eq!(server.state().requests(Action::Status), 0);
+    }
+
+    // The listing.
+
+    #[scenario]
+    async fn ls_of_a_bucket_lists_its_objects_with_their_names_sizes_and_versions() {
+        let world = ExampleWorld::new();
+        let server = memory_server();
+        let random = Sequence(Cell::new(0));
+        put(&server, &random, "a/1", 10).await;
+        put(&server, &random, "a/2", 20_000).await;
+        put(&server, &random, "b", 30).await;
+        put(&server, &random, "b", 31).await;
+        let (channel, _) = Channel::new(&server, Mode::Pass);
+        let call = call_with(&world, channel);
+
+        let listed = call.ls(VAULT).await.unwrap();
+
+        assert_eq!(listed["organization"], json!("acme"));
+        assert_eq!(listed["buckets"], json!([]));
+        assert_eq!(keys(&listed), ["a/1", "a/2", "b"]);
+        let objects = listed["objects"].as_array().unwrap();
+        assert_eq!(objects[0]["kind"], json!("version"));
+        assert_eq!(objects[0]["version"], json!("1"));
+        assert_eq!(objects[0]["size"], json!("10"));
+        assert_eq!(objects[1]["size"], json!("20000"));
+        assert_eq!(
+            objects[2]["version"],
+            json!("2"),
+            "the latest version of `b`"
+        );
+        assert_eq!(objects[2]["size"], json!("31"));
+        for object in objects {
+            assert!(object["recovered"].is_null());
+            let stored: u64 = object["stored_size"].as_str().unwrap().parse().unwrap();
+            let size: u64 = object["size"].as_str().unwrap().parse().unwrap();
+            assert!(
+                stored > size,
+                "the ciphertext holds a header and tags: {object}"
+            );
+            let etag = object["etag"].as_str().unwrap();
+            assert!(etag.starts_with('"') && etag.ends_with("-1\""), "{etag}");
+            assert!(object["written"].as_str().unwrap().ends_with('Z'));
+            assert!(object["author"].is_string());
+        }
+        assert_eq!(server.state().requests(Action::ListObjects), 1);
+    }
+
+    #[scenario]
+    async fn ls_of_an_empty_bucket_gives_no_objects() {
+        let world = ExampleWorld::new();
+        let server = memory_server();
+        let (channel, _) = Channel::new(&server, Mode::Pass);
+        let call = call_with(&world, channel);
+
+        let listed = call.ls(VAULT).await.unwrap();
+
+        assert_eq!(listed["objects"], json!([]));
+        assert_eq!(listed["buckets"], json!([]));
+        assert_eq!(listed["organization"], json!("acme"));
+    }
+
+    #[scenario]
+    async fn ls_with_a_prefix_lists_the_keys_under_it_and_a_slash_alone_lists_all() {
+        let world = ExampleWorld::new();
+        let server = memory_server();
+        let random = Sequence(Cell::new(0));
+        for key in ["a/1", "a/2", "ab", "b/1"] {
+            put(&server, &random, key, 10).await;
+        }
+        let (channel, _) = Channel::new(&server, Mode::Pass);
+        let call = call_with(&world, channel);
+
+        let under = call.ls("xs3://vault.acme/a/").await.unwrap();
+        assert_eq!(keys(&under), ["a/1", "a/2"]);
+        let by_ref = call.ls(&format!("xs3://{VAULT_REF}/b")).await.unwrap();
+        assert_eq!(keys(&by_ref), ["b/1"], "by its ref, as by its address");
+        let slash = call.ls("xs3://vault.acme/").await.unwrap();
+        assert_eq!(keys(&slash), ["a/1", "a/2", "ab", "b/1"]);
+        let encoded = call.ls("xs3://vault.acme/a%20b").await.unwrap();
+        assert_eq!(
+            keys(&encoded),
+            Vec::<&str>::new(),
+            "a key with a space, written as C36 writes it"
+        );
+    }
+
+    #[scenario]
+    async fn a_listing_follows_every_page_of_the_server_in_its_order() {
+        let world = ExampleWorld::new();
+        let server = memory_server();
+        let random = Sequence(Cell::new(0));
+        for key in ["k1", "k2", "k3", "k4", "k5"] {
+            put(&server, &random, key, 10).await;
+        }
+        let (channel, _) = Channel::new(&server, Mode::Pass);
+        let call = call_with(&world, channel);
+        let bucket = world.xs3.bucket(VAULT_ID).unwrap();
+        let session = Session::open(&call.ports, Access::Read, &bucket)
+            .await
+            .unwrap();
+
+        let objects = session.list("", 2).await.unwrap();
+
+        let listed: Vec<&str> = objects.iter().map(|object| object.key.as_str()).collect();
+        assert_eq!(listed, ["k1", "k2", "k3", "k4", "k5"]);
+        assert_eq!(
+            server.state().requests(Action::ListObjects),
+            3,
+            "2, 2 and 1 keys"
+        );
+    }
+
+    #[scenario]
+    async fn a_continuation_token_the_server_gave_before_ends_the_listing_with_xs3_answer_invalid()
+    {
+        let world = ExampleWorld::new();
+        // One token again and again, and a cycle of two and of three: each ends the listing.
+        for tokens in [vec!["t"], vec!["a", "b"], vec!["a", "b", "c"]] {
+            let (channel, _) = Channel::new(&memory_server(), Mode::Tokens(tokens.clone()));
+            let call = call_with(&world, channel.clone());
+
+            let error = call.ls(VAULT).await.unwrap_err();
+
+            assert_eq!(
+                error.code, XS3_ANSWER_INVALID.code,
+                "{tokens:?}: {}",
+                error.message
+            );
+            assert!(error.message.contains("twice"), "{}", error.message);
+            assert_eq!(
+                channel.pages.get(),
+                tokens.len() + 1,
+                "{tokens:?}: the first token that comes again ends it, after one page more"
+            );
+        }
+    }
+
+    #[scenario]
+    async fn the_status_of_the_leader_gives_the_limits_before_anything_is_listed() {
+        let world = ExampleWorld::new();
+        let server = memory_server();
+        server.set_status(|status| {
+            status.max_segment_bytes = 1 << 20;
+            status.max_parts = 100;
+        });
+        let (channel, _) = Channel::new(&server, Mode::Pass);
+        let call = call_with(&world, channel);
+        let bucket = world.xs3.bucket(VAULT_ID).unwrap();
+
+        let session = Session::open(&call.ports, Access::Read, &bucket)
+            .await
+            .unwrap();
+
+        assert_eq!(session.limits().max_segment_bytes(), 1 << 20);
+        assert_eq!(session.limits().max_parts(), 100);
+        assert_eq!(server.state().requests(Action::Status), 1);
+        assert_eq!(server.state().requests(Action::ListObjects), 0);
+    }
+
+    // The recovered paths.
+
+    fn version(key: &str) -> ListedObject {
+        ListedObject::Version {
+            key: key.to_owned(),
+            version: 3,
+            author: 5,
+            written_ms: 1_700_000_000_123,
+            etag: ETag::parse("\"00000000000000000000000000000000-1\"").unwrap(),
+            plaintext_length: 40,
+            ciphertext_length: 100,
+        }
+    }
+
+    fn entry(key: &str) -> ListedObject {
+        ListedObject::RecoveredStreamEntry {
+            key: key.to_owned(),
+            version: 4,
+            author: 6,
+            written_ms: 1_700_000_000_000,
+            etag: ETag::parse("\"11111111111111111111111111111111-1\"").unwrap(),
+            size: 77,
+        }
+    }
+
+    #[scenario]
+    async fn a_recovered_path_is_classified_by_the_format_and_shown_as_recovered() {
+        let plain = ObjectEntry::of_listed(version("docs/a.txt")).unwrap();
+        assert_eq!(plain.kind, ObjectKind::Version);
+        assert!(plain.recovered.is_none());
+        assert_eq!(plain.written, "2023-11-14T22:13:20.123000000Z");
+
+        let copy = ObjectEntry::of_listed(version(".xs3-recovered/7/objects/docs/a.txt")).unwrap();
+        assert_eq!(copy.kind, ObjectKind::RecoveredObject);
+        let recovered = copy.recovered.unwrap();
+        assert_eq!(recovered.term.to_string(), "7");
+        assert_eq!(recovered.name, "docs/a.txt");
+        assert!(recovered.number.is_none());
+        assert_eq!(copy.size.to_string(), "40");
+        assert_eq!(copy.stored_size.unwrap().to_string(), "100");
+
+        let stream = ObjectEntry::of_listed(entry(".xs3-recovered/7/streams/events/12")).unwrap();
+        assert_eq!(stream.kind, ObjectKind::RecoveredStreamEntry);
+        let recovered = stream.recovered.unwrap();
+        assert_eq!(recovered.term.to_string(), "7");
+        assert_eq!(recovered.name, "events");
+        assert_eq!(recovered.number.unwrap().to_string(), "12");
+        assert_eq!(stream.size.to_string(), "77", "the bytes of the entry");
+        assert!(
+            stream.stored_size.is_none(),
+            "an entry has no ciphertext of its own"
+        );
+        assert_eq!(stream.version.to_string(), "4");
+    }
+
+    #[scenario]
+    async fn a_recovered_path_is_shown_up_to_1089_bytes_and_no_further() {
+        // The longest path is a stream entry: `.xs3-recovered/` (15 bytes), a term of 20 digits,
+        // `/streams/` (9), a name of 1024 bytes, `/` and a number of 20 digits.
+        let most = u64::MAX;
+        let name = "n".repeat(1024);
+        let longest = format!(".xs3-recovered/{most}/streams/{name}/{most}");
+        assert_eq!(longest.len(), 1089);
+        let shown = ObjectEntry::of_listed(entry(&longest)).unwrap();
+        assert_eq!(shown.key.len(), 1089);
+        assert_eq!(shown.recovered.unwrap().name.len(), 1024);
+
+        // A name of 1025 bytes is none, and so is a key of 1025 bytes.
+        let too_long = format!(".xs3-recovered/{most}/streams/{}/{most}", "n".repeat(1025));
+        let error = ObjectEntry::of_listed(entry(&too_long)).unwrap_err();
+        assert_eq!(error.code, XS3_ANSWER_INVALID.code, "{}", error.message);
+        assert_eq!(
+            ObjectEntry::of_listed(version(&"k".repeat(1025)))
+                .unwrap_err()
+                .code,
+            XS3_ANSWER_INVALID.code
+        );
+        assert_eq!(
+            ObjectEntry::of_listed(version(&"k".repeat(1024)))
+                .unwrap()
+                .key
+                .len(),
+            1024
+        );
+
+        // The copy of an object with a key of 1024 bytes and a term of 20 digits is 1068 bytes.
+        let copy = format!(".xs3-recovered/{most}/objects/{}", "k".repeat(1024));
+        assert_eq!(copy.len(), 1068);
+        assert_eq!(
+            ObjectEntry::of_listed(version(&copy)).unwrap().kind,
+            ObjectKind::RecoveredObject
+        );
+    }
+
+    #[scenario]
+    async fn a_listing_that_breaks_the_form_of_a_kind_is_the_server_breaking_the_contract() {
+        for listed in [
+            // A version at the path of a stream entry.
+            version(".xs3-recovered/7/streams/events/12"),
+            // A stream entry anywhere else, or at the path of an object copy.
+            entry("events/12"),
+            entry(".xs3-recovered/7/objects/docs/a.txt"),
+            // A path under the prefix that is none of the two forms.
+            version(".xs3-recovered/seven/objects/docs/a.txt"),
+            // A control character in a key.
+            version("a\u{7}b"),
+        ] {
+            let key = listed.key().to_owned();
+            let error = ObjectEntry::of_listed(listed).unwrap_err();
+            assert_eq!(
+                error.code, XS3_ANSWER_INVALID.code,
+                "{key:?}: {}",
+                error.message
+            );
+        }
+    }
+
+    // Each kind of failure of the transport has its code.
+
+    #[scenario]
+    async fn each_kind_of_transport_failure_has_its_code() {
+        let by_kind = |failure: TransportFailure| {
+            let failure = failure_of_transport(failure);
+            (failure.code, failure.kind)
+        };
+
+        assert_eq!(
+            by_kind(TransportFailure::closed("closed")),
+            (TUNNEL_CLOSED.code.to_owned(), ErrorKind::Unavailable)
+        );
+        assert_eq!(
+            by_kind(TransportFailure::cut("cut")),
+            (TUNNEL_CUT.code.to_owned(), ErrorKind::BadGateway)
+        );
+        assert_eq!(
+            by_kind(TransportFailure::malformed("bytes")),
+            (
+                TUNNEL_ANSWER_MALFORMED.code.to_owned(),
+                ErrorKind::BadGateway
+            )
+        );
+        assert_eq!(
+            by_kind(TransportFailure::cancelled("stop")),
+            ("cancelled".to_owned(), ErrorKind::Cancelled)
+        );
+        // A host failure that carries a failure of x is that failure, unchanged.
+        let own = Failure::new(ErrorKind::Unavailable, "call_ended", "the call ended");
+        assert_eq!(
+            failure_of_transport(TransportFailure::host("ended", own.clone())),
+            own
+        );
+        // One that carries any other error is `tunnel_failed`, with the host's message.
+        let other =
+            failure_of_transport(TransportFailure::host("the tunnel broke", std::fmt::Error));
+        assert_eq!(other.code, TUNNEL_FAILED.code);
+        assert!(
+            other.message.contains("the tunnel broke"),
+            "{}",
+            other.message
+        );
+        // The same kind built by hand with no source, which a host should not make, is not lost.
+        let no_source = TransportFailure {
+            kind: TransportKind::Host,
+            message: "lost".to_owned(),
+            source: None,
+        };
+        assert_eq!(failure_of_transport(no_source).code, TUNNEL_FAILED.code);
+    }
+
+    #[scenario]
+    async fn a_failure_of_the_channel_ends_a_listing_with_its_code_and_a_read_is_tried_again_only_when_closed()
+     {
+        let world = ExampleWorld::new();
+
+        // Closed on every attempt: a read is sent `READ_ATTEMPTS` times, then the call ends.
+        let server = memory_server();
+        let closed = (0..READ_ATTEMPTS)
+            .map(|_| TransportFailure::closed("closed"))
+            .collect();
+        let (channel, sent) = Channel::new(&server, Mode::Fail(RefCell::new(closed)));
+        let error = call_with(&world, channel).ls(VAULT).await.unwrap_err();
+        assert_eq!(error.code, TUNNEL_CLOSED.code);
+        assert_eq!(error.error_type, ErrorKind::Unavailable);
+        assert_eq!(sent.get(), READ_ATTEMPTS);
+
+        // Closed once: the second attempt reads, and the listing goes on.
+        let random = Sequence(Cell::new(0));
+        put(&server, &random, "a", 10).await;
+        let once = VecDeque::from([TransportFailure::closed("closed")]);
+        let (channel, sent) = Channel::new(&server, Mode::Fail(RefCell::new(once)));
+        let listed = call_with(&world, channel).ls(VAULT).await.unwrap();
+        assert_eq!(keys(&listed), ["a"]);
+        assert_eq!(sent.get(), 3, "status twice, then the one page");
+
+        // The others end the call at once, without a second attempt.
+        for (failure, code) in [
+            (
+                TransportFailure::malformed("bytes"),
+                TUNNEL_ANSWER_MALFORMED.code,
+            ),
+            (TransportFailure::cancelled("stop"), "cancelled"),
+            (TransportFailure::cut("cut"), TUNNEL_CUT.code),
+            (
+                TransportFailure::host("odd", std::fmt::Error),
+                TUNNEL_FAILED.code,
+            ),
+        ] {
+            let script = VecDeque::from([failure]);
+            let (channel, sent) = Channel::new(&server, Mode::Fail(RefCell::new(script)));
+            let error = call_with(&world, channel).ls(VAULT).await.unwrap_err();
+            assert_eq!(error.code, code, "{}", error.message);
+            assert_eq!(sent.get(), 1, "{code} is not tried again");
+        }
+    }
+
+    #[scenario]
+    async fn a_body_that_is_cut_is_tunnel_cut() {
+        let world = ExampleWorld::new();
+        let (channel, sent) = Channel::new(&memory_server(), Mode::CutBody);
+
+        let error = call_with(&world, channel).ls(VAULT).await.unwrap_err();
+
+        assert_eq!(error.code, TUNNEL_CUT.code, "{}", error.message);
+        assert_eq!(sent.get(), 1);
+    }
+
+    #[scenario]
+    async fn a_refusal_of_the_server_ends_a_listing_with_its_code_and_what_it_said() {
+        let world = ExampleWorld::new();
+        let server = memory_server();
+        server.faults().refuse(
+            Action::ListObjects,
+            1,
+            ServerError {
+                refusal: Refusal::Plain(PlainCode::new(ServerCode::AccessDenied).unwrap()),
+                message: "outside the scope of the tunnel".to_owned(),
+            },
+        );
+        let (channel, _) = Channel::new(&server, Mode::Pass);
+
+        let error = call_with(&world, channel).ls(VAULT).await.unwrap_err();
+
+        assert_eq!(error.code, XS3_ACCESS_DENIED.code);
+        assert_eq!(error.error_type, ErrorKind::Forbidden);
+        assert!(error.message.contains("AccessDenied"), "{}", error.message);
+        assert!(
+            error.message.contains("outside the scope of the tunnel"),
+            "{}",
+            error.message
+        );
+    }
+
+    #[scenario]
+    async fn the_refusals_that_carry_a_header_say_it_and_a_code_outside_the_table_is_invalid() {
+        let refused = |refusal: Refusal| {
+            failure_of_server(&ServerError {
+                refusal,
+                message: "said".to_owned(),
+            })
+        };
+        let plain = |code: ServerCode| Refusal::Plain(PlainCode::new(code).unwrap());
+
+        let not_leader = refused(Refusal::NotLeader { term: 9 });
+        assert_eq!(not_leader.code, XS3_NOT_LEADER.code);
+        assert!(
+            not_leader.message.contains("term is 9"),
+            "{}",
+            not_leader.message
+        );
+        let stale = refused(Refusal::ChainStale {
+            retry_after_secs: 4,
+        });
+        assert_eq!(stale.code, XS3_UNAVAILABLE.code);
+        assert!(stale.message.contains("4 s"), "{}", stale.message);
+        let epoch = refused(Refusal::KeyEpochStale { epoch: 6 });
+        assert_eq!(epoch.code, XS3_KEY_EPOCH_STALE.code);
+        assert!(epoch.message.contains("epoch is 6"), "{}", epoch.message);
+        assert_eq!(
+            refused(plain(ServerCode::NoSuchKey)).code,
+            XS3_NOT_FOUND.code
+        );
+        assert_eq!(
+            refused(plain(ServerCode::PreconditionFailed)).code,
+            XS3_CONFLICT.code
+        );
+    }
+
+    #[scenario]
+    async fn an_error_of_the_client_that_is_no_answer_of_the_server_has_a_code_of_its_own() {
+        let randomness = failure_of_client(ClientError::Random(RandomFailed));
+        assert_eq!(randomness.code, "randomness_failed");
+        let refused = failure_of_client(ClientError::SourceChanged);
+        assert_eq!(refused.code, XS3_CLIENT_REFUSED.code);
+        assert_eq!(refused.kind, ErrorKind::BadRequest);
+        let transport = failure_of_client(ClientError::Transport(TransportFailure::closed("c")));
+        assert_eq!(transport.code, TUNNEL_CLOSED.code);
+    }
+
+    // The method decides read or change.
+
+    #[scenario]
+    async fn the_transport_of_a_query_sends_get_and_head_only_and_a_change_is_sent_once() {
+        let server = memory_server();
+        let request = |method: Method| HttpRequest {
+            method,
+            uri: Uri::from_static("http://xs3.invalid/bvaultvaultvaultvaultvaul/_xs3/v1/status"),
+            headers: HeaderMap::new(),
+            body: Vec::new(),
+        };
+
+        // A query's transport refuses a method that changes before anything is sent.
+        let (channel, sent) = Channel::new(&server, Mode::Pass);
+        let reading = CallTransport::new(channel, Access::Read);
+        for method in [Method::PUT, Method::POST, Method::DELETE] {
+            let Err(failure) = reading.send(request(method.clone())).await else {
+                panic!("{method} was sent by a query");
+            };
+            assert_eq!(
+                failure_of_transport(failure).code,
+                CHANNEL_NOT_READ.code,
+                "{method}"
+            );
+        }
+        assert_eq!(sent.get(), 0);
+        reading.send(request(Method::GET)).await.unwrap();
+        // HEAD is a read too: it reaches the channel, whatever the server answers it.
+        let _ = reading.send(request(Method::HEAD)).await;
+        assert_eq!(sent.get(), 2);
+
+        // A command's transport sends every method, a change once and a read again when closed.
+        for method in [Method::PUT, Method::POST, Method::DELETE, Method::GET] {
+            let closed = (0..READ_ATTEMPTS)
+                .map(|_| TransportFailure::closed("closed"))
+                .collect();
+            let (channel, sent) = Channel::new(&server, Mode::Fail(RefCell::new(closed)));
+            let changing = CallTransport::new(channel, Access::Change);
+            let Err(failure) = changing.send(request(method.clone())).await else {
+                panic!("{method} was answered");
+            };
+            assert_eq!(failure.kind, TransportKind::Closed);
+            let attempts = if method == Method::GET {
+                READ_ATTEMPTS
+            } else {
+                1
+            };
+            assert_eq!(sent.get(), attempts, "{method}");
+        }
+    }
+}
+
+// A repeat of `mb` that has both top-ups and the close of a paused deployment runs the top-ups
+// first and the closes right after them (`pipeline.rs`: `top_up` before `close_paused`), and what
+// the new deployments and the reserves take is counted less the refund of the closes. These pin
+// that order: a swap of the two steps, which `mb`'s review calls the mutant M4, fails each of them.
+
+/// The world of a repeat with a paused place that is the primary (the first deployment) and a
+/// backup that a longer `--prepay` tops up; the least deposit is 500 000 `uact`, so both
+/// escrows are below a period of 90 days.
+async fn world_of_top_ups_and_a_paused_close() -> ExampleWorld {
+    let world = ExampleWorld::without_buckets();
+    world.market.set_min_deposit(500_000);
+    make(&world, json!({}), "alice").await.unwrap();
+    let held = world.market.deployments()[0].clone();
+    provider_closes_the_lease_of(&world, held.dseq);
+    hosting_with_funds_to_spare(&world);
+
+    world
+}
+
+/// What each transaction of an answer did, in order, as its message says: `top_up`, `close`,
+/// `deploy`, `lease`, `declare` and `update`.
+fn kinds_with_top_ups(world: &ExampleWorld, made: &Value) -> Vec<&'static str> {
+    use prost::Name;
+
+    let kinds: [(&str, String); 6] = [
+        (
+            "top_up",
+            aura_chain_sdk::aura::escrow::v1::MsgAccountDeposit::type_url(),
+        ),
+        (
+            "close",
+            aura_chain_sdk::aura::deployment::v1beta4::MsgCloseDeployment::type_url(),
+        ),
+        (
+            "deploy",
+            aura_chain_sdk::aura::deployment::v1beta4::MsgCreateDeployment::type_url(),
+        ),
+        (
+            "lease",
+            aura_chain_sdk::aura::market::v1beta5::MsgCreateLease::type_url(),
+        ),
+        (
+            "declare",
+            aura_chain_sdk::aura::xs3::v1::MsgDeclareReplica::type_url(),
+        ),
+        (
+            "update",
+            aura_chain_sdk::aura::xs3::v1::MsgUpdateBucket::type_url(),
+        ),
+    ];
+
+    made["replica_transactions"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|transaction| transaction["height"].as_u64())
+        .map(|height| {
+            let bytes = world.node.included_tx_bytes(height);
+            let carries = |url: &String| {
+                bytes
+                    .windows(url.len())
+                    .any(|window| window == url.as_bytes())
+            };
+
+            kinds
+                .iter()
+                .find(|(_, url)| carries(url))
+                .map(|(kind, _)| *kind)
+                .unwrap_or("unknown")
+        })
+        .collect()
+}
+
+/// The gas the plan shows for each transaction of `what`, in order.
+fn bounds_of(planned: &Value, what: &str) -> Vec<u64> {
+    planned["transactions"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|each| each["what"] == json!(what))
+        .map(gas_of)
+        .collect()
+}
+
+#[scenario]
+async fn a_repeat_sends_the_top_ups_before_the_close_of_a_paused_deployment_and_counts_its_refund_after_them()
+ {
+    let world = world_of_top_ups_and_a_paused_close().await;
+    let own_refund = escrow_of_place(&world, 0);
+    let longer = json!({"prepay": "90d"});
+    let planned = plan(&world, longer.clone(), "alice").await.unwrap();
+
+    // The plan lists the top-ups before the close, and counts the refund once.
+    let kinds: Vec<&str> = planned["transactions"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|each| each["what"].as_str().unwrap())
+        .collect();
+    let first_close = kinds.iter().position(|what| *what == "close_deployment");
+    let last_top_up = kinds.iter().rposition(|what| *what == "deposit_escrows");
+    assert!(
+        matches!((last_top_up, first_close), (Some(top_up), Some(close)) if top_up < close),
+        "the top-ups come before the close: {kinds:?}"
+    );
+    let top_ups: u128 = planned["top_ups"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|each| amount_of(&each["top_up"]))
+        .sum();
+    assert!(top_ups > 0, "{planned}");
+    let needed = |planned: &Value| -> u128 {
+        planned["funding"]["act_needed"]
+            .as_str()
+            .unwrap()
+            .parse()
+            .unwrap()
+    };
+    // The new deployment's deposit and the ceiling of its reserve, less what the close gives
+    // back, and the top-ups: the refund is counted once.
+    let deployment = &planned["primary"]["deployment"];
+    assert_eq!(
+        needed(&planned),
+        amount_of(&deployment["deposit"]) + amount_of(&deployment["reserve_ceiling"]) + top_ups
+            - own_refund,
+        "{planned}"
+    );
+
+    // An account that holds exactly that needs no swap, and the transactions are, as the node
+    // took them in its blocks, the top-ups, then the close, then the rest.
+    let hosting = account_of_hosting();
+    world.node.set_account(
+        &hosting,
+        NodeAccount::base(
+            9,
+            0,
+            vec![
+                ("uakt".to_owned(), 100_000_000),
+                ("uact".to_owned(), needed(&planned)),
+            ],
+        ),
+    );
+    let planned = plan(&world, longer.clone(), "alice").await.unwrap();
+    assert_eq!(planned["funding"]["swap"], json!(null), "{planned}");
+    let known: Vec<u64> = world
+        .market
+        .deployments()
+        .iter()
+        .map(|held| held.dseq)
+        .collect();
+    let mut request = longer;
+    request["plan_digest"] = digest_of(&planned);
+
+    let made = make(&world, request, "alice").await.unwrap();
+
+    assert_eq!(made["failure"], json!(null), "{made}");
+    assert_eq!(made["swap"], json!(null), "{made}");
+    let kinds = kinds_with_top_ups(&world, &made);
+    let top_up_count = kinds.iter().take_while(|kind| **kind == "top_up").count();
+    assert!(top_up_count >= 1, "{kinds:?}");
+    assert_eq!(
+        kinds[top_up_count..],
+        ["close", "deploy", "lease", "declare", "update"],
+        "the close comes right after the top-ups: {kinds:?}"
+    );
+    let heights: Vec<u64> = made["replica_transactions"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|transaction| transaction["height"].as_u64().unwrap())
+        .collect();
+    assert!(
+        heights.windows(2).all(|pair| pair[0] < pair[1]),
+        "each in a block of its own, in the order they were sent: {heights:?}"
+    );
+    // The account paid the top-ups, the escrow of the new deployment and its reserve, and got the
+    // refund of the close: the refund is counted once, after the top-ups and before the deployment.
+    let made_after = world
+        .market
+        .deployments()
+        .into_iter()
+        .find(|held| !known.contains(&held.dseq))
+        .expect("the command made a deployment");
+    let reserve =
+        lease_price_of(&world, made_after.dseq) * u128::from(default_params().grace_reserve_blocks);
+    assert_eq!(
+        akt_or_act_of(&world, &hosting, "uact"),
+        needed(&planned) + own_refund - top_ups - made_after.escrow() - reserve,
+        "{made}"
+    );
+}
+
+#[scenario]
+async fn a_top_up_over_its_bound_stops_the_repeat_before_the_close_of_the_paused_deployment() {
+    let world = world_of_top_ups_and_a_paused_close().await;
+    let longer = json!({"prepay": "90d"});
+    let planned = plan(&world, longer.clone(), "alice").await.unwrap();
+    let top_ups = bounds_of(&planned, "deposit_escrows");
+    world.node.script_simulated_gas(vec![top_ups[0] + 1]);
+    let before = broadcast(&world);
+    let open = world.market.deployments().len();
+    let mut request = longer;
+    request["plan_digest"] = digest_of(&planned);
+
+    let made = make(&world, request, "alice").await.unwrap();
+
+    assert_eq!(
+        made["failure"]["code"],
+        json!("replicas_gas_over_expected"),
+        "{made}"
+    );
+    assert!(
+        made["failure"]["message"]
+            .as_str()
+            .unwrap()
+            .contains("deposit"),
+        "{made}"
+    );
+    assert_eq!(made["topped_up"], json!([]), "{made}");
+    assert_eq!(broadcast(&world), before, "no close was sent before it");
+    assert_eq!(made["replica_transactions"], json!([]), "{made}");
+    assert_eq!(world.market.deployments().len(), open);
+    assert!(
+        world.market.deployments()[0].open,
+        "the paused deployment is not closed yet"
+    );
+}
+
+#[scenario]
+async fn a_close_over_its_bound_stops_the_repeat_after_the_top_ups_and_before_the_new_deployment() {
+    let world = world_of_top_ups_and_a_paused_close().await;
+    let longer = json!({"prepay": "90d"});
+    let planned = plan(&world, longer.clone(), "alice").await.unwrap();
+    let top_ups = bounds_of(&planned, "deposit_escrows");
+    let close = bounds_of(&planned, "close_deployment")[0];
+    let mut script = top_ups.clone();
+    script.push(close + 1);
+    world.node.script_simulated_gas(script);
+    let before = broadcast(&world);
+    let open = world.market.deployments().len();
+    let mut request = longer;
+    request["plan_digest"] = digest_of(&planned);
+
+    let made = make(&world, request, "alice").await.unwrap();
+
+    assert_eq!(
+        made["failure"]["code"],
+        json!("replicas_gas_over_expected"),
+        "{made}"
+    );
+    assert!(
+        made["failure"]["message"]
+            .as_str()
+            .unwrap()
+            .contains("closing the paused deployment of a place"),
+        "{made}"
+    );
+    assert_eq!(
+        made["topped_up"].as_array().unwrap().len(),
+        planned["top_ups"].as_array().unwrap().len(),
+        "every top-up landed before the close was tried: {made}"
+    );
+    assert_eq!(
+        broadcast(&world) - before,
+        top_ups.len(),
+        "only the top-ups were sent"
+    );
+    assert_eq!(
+        kinds_with_top_ups(&world, &made),
+        vec!["top_up"; top_ups.len()]
+    );
+    assert_eq!(world.market.deployments().len(), open, "no new deployment");
+    assert!(world.market.deployments()[0].open);
+}

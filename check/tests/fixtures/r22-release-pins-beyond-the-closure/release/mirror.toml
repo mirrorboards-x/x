@@ -34,3 +34,8 @@ rev = "6666666666666666666666666666666666666666"
 git = "git@github.com:fixture/notes.git"
 path = "lib/notes"
 rev = "7777777777777777777777777777777777777777"
+
+[[repositories]]
+git = "git@github.com:fixture/xs3.git"
+path = "mirrorboards/mirrorboards-xs3/xs3"
+rev = "6666666666666666666666666666666666666666"

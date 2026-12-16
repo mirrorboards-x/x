@@ -573,6 +573,73 @@ fn r14_refuses_a_test_crate_under_a_rename() {
     );
 }
 
+/// The findings of `rule` alone in the overlay's tree: a test crate that is a normal dependency of
+/// the router breaks R-3 as well as R-14, and each is asserted by itself.
+fn refuses_by(overlay: &str, rule: u16, expected: &[&str]) {
+    let assembled = assemble(Some(overlay));
+    let run = run_on(&assembled.tree, &[rule]);
+    let _ = fs::remove_dir_all(&assembled.mirror);
+
+    assert_eq!(run.exit_code, Some(1), "{overlay}:\n{}", run.output);
+    for finding in &run.findings {
+        assert!(finding.starts_with(&format!("R-{rule} ")), "{}", run.output);
+    }
+    for text in expected {
+        assert!(
+            run.findings.iter().any(|finding| finding.contains(text)),
+            "{overlay} has no finding with `{text}`:\n{}",
+            run.output
+        );
+    }
+}
+
+/// The shipped binary has one channel to a bucket, and the in-process server of XS3 is for tests
+/// only (X-48): the router `s3` takes its three crates as development dependencies, which the good
+/// tree does and R-3 and R-14 allow, and never as normal ones, which this overlay does.
+#[test]
+fn r14_refuses_the_in_process_server_of_xs3_as_a_normal_dependency_of_the_router_s3() {
+    refuses_by(
+        "r14-release-with-xs3-test-crates",
+        14,
+        &[
+            "contains the test crate `xs3-client-front` (x-host-terminal → x-router-s3 → \
+             xs3-client-front)",
+            "contains the test crate `xs3-server-front` (x-host-terminal → x-router-s3 → \
+             xs3-server-front)",
+            "contains the test crate `xs3-server-memory` (x-host-terminal → x-router-s3 → \
+             xs3-server-memory)",
+        ],
+    );
+}
+
+#[test]
+fn r3_lets_the_router_s3_take_the_in_process_server_of_xs3_only_as_a_development_dependency() {
+    refuses_by(
+        "r14-release-with-xs3-test-crates",
+        3,
+        &[
+            "the router `x-router-s3` takes `xs3-client-front` as a normal dependency",
+            "the router `x-router-s3` takes `xs3-server-front` as a normal dependency",
+            "the router `x-router-s3` takes `xs3-server-memory` as a normal dependency",
+        ],
+    );
+}
+
+/// A feature of the router `s3` that turns the in-process server on, which only the browser's
+/// host and the Flutter host turn on, puts it in their builds, which R-14 walks with every feature
+/// as it walks the terminal's with the defaults.
+#[test]
+fn r14_refuses_the_in_process_server_of_xs3_behind_a_feature_another_host_turns_on() {
+    refuses_by(
+        "r14-xs3-test-crate-behind-a-feature-of-another-host",
+        14,
+        &[
+            "the build of `x-host-flutter` with every feature contains the test crate \
+             `xs3-server-memory` (x-host-flutter → x-router-s3 → xs3-server-memory)",
+        ],
+    );
+}
+
 #[test]
 fn r14_refuses_a_test_crate_a_feature_of_another_member_turns_on() {
     refuses(
@@ -1229,7 +1296,7 @@ fn r15_and_r16_refuse_a_spec_that_differs_from_the_lists() {
 /// takes exactly that.
 #[test]
 fn r24_refuses_the_flutter_host_taking_the_vault_beyond_its_client() {
-    refuses(
+    refuses_by(
         "r24-flutter-host-takes-the-vault",
         24,
         &[
@@ -1248,7 +1315,6 @@ fn r24_refuses_the_flutter_host_taking_the_vault_beyond_its_client() {
             "`x-host-flutter` takes `xvault-ports` as a dev dependency, a crate of the vault \
              other than its protocol client and its test vault",
         ],
-        |_| {},
     );
 }
 
@@ -1333,14 +1399,14 @@ fn r24_gives_the_line_of_a_renamed_dependency_of_a_member() {
 /// development dependency.
 #[test]
 fn r24_refuses_the_test_vault_and_the_socket_in_the_places_a_host_could_hide_them() {
-    refuses(
+    // The test vault in the host's build is a finding of R-14 too: R-24's alone is asserted.
+    refuses_by(
         "r24-test-vault-through-a-member",
         24,
         &[
             "ports/x-ports-xvault/Cargo.toml:12: `x-host-flutter` reaches `xvault-host-test`, a \
              crate of the vault other than its protocol client",
         ],
-        |_| {},
     );
     refuses(
         "r24-socket-through-a-member-feature",

@@ -19,3 +19,6 @@ korea-build = { path = "../../../../../lib/korea-build" }
 x-flow = { path = "../../framework/x-flow" }
 x-ports-substitute = { path = "../../framework/x-ports-substitute" }
 x-scenario = { path = "../../framework/x-scenario" }
+xs3-client-front = { path = "../../../../mirrorboards-xs3/xs3/client/xs3-client-front" }
+xs3-server-front = { path = "../../../../mirrorboards-xs3/xs3/server/xs3-server-front" }
+xs3-server-memory = { path = "../../../../mirrorboards-xs3/xs3/server/xs3-server-memory" }

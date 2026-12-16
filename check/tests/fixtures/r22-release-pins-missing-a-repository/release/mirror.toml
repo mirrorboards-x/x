@@ -14,3 +14,8 @@ rev = "3333333333333333333333333333333333333333"
 git = "git@github.com:fixture/aura-chain-sdk.git"
 path = "chain/aura-chain-sdk"
 rev = "5555555555555555555555555555555555555555"
+
+[[repositories]]
+git = "git@github.com:fixture/xs3.git"
+path = "mirrorboards/mirrorboards-xs3/xs3"
+rev = "6666666666666666666666666666666666666666"

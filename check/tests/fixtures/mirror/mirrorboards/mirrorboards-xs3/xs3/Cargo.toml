@@ -1,6 +1,12 @@
 [workspace]
 resolver = "3"
-members = ["framework/xs3-format", "client/xs3-client"]
+members = [
+    "framework/xs3-format",
+    "client/xs3-client",
+    "client/xs3-client-front",
+    "server/xs3-server-front",
+    "server/xs3-server-memory",
+]
 
 [workspace.package]
 edition = "2024"

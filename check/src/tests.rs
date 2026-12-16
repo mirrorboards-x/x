@@ -4310,6 +4310,118 @@ pub const TESTS: &[ListedTest] = &[
                 file: "routers/x-router-s3/tests/scenarios.rs",
                 name: "a_paused_close_gives_the_hosting_account_its_entries_and_each_stranger_his_own",
             },
+            Place::Scenario {
+                file: "routers/x-router-s3/tests/scenarios.rs",
+                name: "the_shipped_binary_answers_tunnel_not_available_and_sends_nothing",
+            },
+            Place::Scenario {
+                file: "routers/x-router-s3/tests/scenarios.rs",
+                name: "the_shipped_channel_answers_every_request_with_tunnel_not_available_and_never_falls_back",
+            },
+            Place::Scenario {
+                file: "routers/x-router-s3/tests/scenarios.rs",
+                name: "a_uri_that_is_wrong_is_refused_before_the_chain_and_the_channel_are_asked",
+            },
+            Place::Scenario {
+                file: "routers/x-router-s3/tests/scenarios.rs",
+                name: "an_unknown_bucket_and_a_bucket_of_custody_platform_are_refused_before_the_channel",
+            },
+            Place::Scenario {
+                file: "routers/x-router-s3/tests/scenarios.rs",
+                name: "ls_of_a_bucket_lists_its_objects_with_their_names_sizes_and_versions",
+            },
+            Place::Scenario {
+                file: "routers/x-router-s3/tests/scenarios.rs",
+                name: "ls_of_an_empty_bucket_gives_no_objects",
+            },
+            Place::Scenario {
+                file: "routers/x-router-s3/tests/scenarios.rs",
+                name: "ls_with_a_prefix_lists_the_keys_under_it_and_a_slash_alone_lists_all",
+            },
+            Place::Scenario {
+                file: "routers/x-router-s3/tests/scenarios.rs",
+                name: "a_listing_follows_every_page_of_the_server_in_its_order",
+            },
+            Place::Scenario {
+                file: "routers/x-router-s3/tests/scenarios.rs",
+                name: "a_continuation_token_the_server_gave_before_ends_the_listing_with_xs3_answer_invalid",
+            },
+            Place::Scenario {
+                file: "routers/x-router-s3/tests/scenarios.rs",
+                name: "the_shipped_channel_gets_one_request_which_it_refuses_and_nothing_falls_back",
+            },
+            Place::Test {
+                file: "check/tests/rules.rs",
+                name: "r14_refuses_the_in_process_server_of_xs3_as_a_normal_dependency_of_the_router_s3",
+            },
+            Place::Test {
+                file: "check/tests/rules.rs",
+                name: "r3_lets_the_router_s3_take_the_in_process_server_of_xs3_only_as_a_development_dependency",
+            },
+            Place::Test {
+                file: "check/tests/rules.rs",
+                name: "r14_refuses_the_in_process_server_of_xs3_behind_a_feature_another_host_turns_on",
+            },
+            Place::Test {
+                file: "routers/x-router-s3/tests/contract.rs",
+                name: "the_objects_of_ls_have_their_schemas_in_the_contract",
+            },
+            Place::Scenario {
+                file: "routers/x-router-s3/tests/scenarios.rs",
+                name: "the_status_of_the_leader_gives_the_limits_before_anything_is_listed",
+            },
+            Place::Scenario {
+                file: "routers/x-router-s3/tests/scenarios.rs",
+                name: "a_recovered_path_is_classified_by_the_format_and_shown_as_recovered",
+            },
+            Place::Scenario {
+                file: "routers/x-router-s3/tests/scenarios.rs",
+                name: "a_recovered_path_is_shown_up_to_1089_bytes_and_no_further",
+            },
+            Place::Scenario {
+                file: "routers/x-router-s3/tests/scenarios.rs",
+                name: "a_listing_that_breaks_the_form_of_a_kind_is_the_server_breaking_the_contract",
+            },
+            Place::Scenario {
+                file: "routers/x-router-s3/tests/scenarios.rs",
+                name: "each_kind_of_transport_failure_has_its_code",
+            },
+            Place::Scenario {
+                file: "routers/x-router-s3/tests/scenarios.rs",
+                name: "a_failure_of_the_channel_ends_a_listing_with_its_code_and_a_read_is_tried_again_only_when_closed",
+            },
+            Place::Scenario {
+                file: "routers/x-router-s3/tests/scenarios.rs",
+                name: "a_body_that_is_cut_is_tunnel_cut",
+            },
+            Place::Scenario {
+                file: "routers/x-router-s3/tests/scenarios.rs",
+                name: "a_refusal_of_the_server_ends_a_listing_with_its_code_and_what_it_said",
+            },
+            Place::Scenario {
+                file: "routers/x-router-s3/tests/scenarios.rs",
+                name: "the_refusals_that_carry_a_header_say_it_and_a_code_outside_the_table_is_invalid",
+            },
+            Place::Scenario {
+                file: "routers/x-router-s3/tests/scenarios.rs",
+                name: "an_error_of_the_client_that_is_no_answer_of_the_server_has_a_code_of_its_own",
+            },
+            Place::Scenario {
+                file: "routers/x-router-s3/tests/scenarios.rs",
+                name: "the_transport_of_a_query_sends_get_and_head_only_and_a_change_is_sent_once",
+            },
+            Place::Scenario {
+                file: "routers/x-router-s3/tests/scenarios.rs",
+                name: "a_repeat_sends_the_top_ups_before_the_close_of_a_paused_deployment_and_counts_its_refund_after_them",
+            },
+            Place::Scenario {
+                file: "routers/x-router-s3/tests/scenarios.rs",
+                name: "a_top_up_over_its_bound_stops_the_repeat_before_the_close_of_the_paused_deployment",
+            },
+            Place::Scenario {
+                file: "routers/x-router-s3/tests/scenarios.rs",
+                name: "a_close_over_its_bound_stops_the_repeat_after_the_top_ups_and_before_the_new_deployment",
+            },
         ],
     },
     ListedTest {
