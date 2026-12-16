@@ -1537,6 +1537,92 @@ async fn a_look_for_the_block_that_failed_is_tried_again() {
     assert_eq!(looks.get(), 3);
 }
 
+/// Sends a transaction whose looks are answered by `answer` (given the look's number from 1; `None`
+/// lets the node answer); the number of looks, and what the submit gave.
+async fn submit_with_looks_answered(
+    answer: fn(u32) -> Option<ServerAnswer>,
+) -> (u32, Result<x_ports::chain::Submitted, ChainError>) {
+    let world = ExampleWorld::new();
+    let looks = Rc::new(Cell::new(0_u32));
+    let counted = looks.clone();
+    place_in_front(&world, move |method, _| {
+        if method != "tx" {
+            return None;
+        }
+        counted.set(counted.get() + 1);
+        answer(counted.get())
+    });
+    let call = localnet_call(&world);
+
+    let submitted = call
+        .ports
+        .chain
+        .submit(
+            &[label("bob")],
+            vec![create("beta-team", "bob")],
+            &shown_fee(&call.ports),
+        )
+        .await;
+
+    (looks.get(), submitted)
+}
+
+fn answered(status: u16, body: &[u8]) -> Option<ServerAnswer> {
+    Some(ServerAnswer::Answer(HttpAnswer {
+        status,
+        body: body.to_vec(),
+    }))
+}
+
+#[scenario]
+async fn a_look_answered_with_neither_a_result_nor_an_error_is_waited_out() {
+    let (looks, submitted) = submit_with_looks_answered(|look| {
+        if look <= 2 {
+            answered(200, br#"{"jsonrpc":"2.0","id":1}"#)
+        } else {
+            None
+        }
+    })
+    .await;
+
+    let submitted = submitted.expect("the third look finds the transaction");
+    assert_eq!(submitted.height, 1201);
+    assert_eq!(looks, 3);
+}
+
+#[scenario]
+async fn a_json_rpc_error_other_than_not_found_ends_the_wait_at_once() {
+    let (looks, submitted) =
+        submit_with_looks_answered(|_| Some(json_rpc_error("transaction indexing is disabled")))
+            .await;
+
+    let Err(ChainError::OutcomeUnknown {
+        failure, included, ..
+    }) = submitted
+    else {
+        panic!("a JSON-RPC error at the look gave {submitted:?}");
+    };
+    assert_eq!(looks, 1, "the wait did not go on");
+    assert_eq!(failure.code, "node_call_failed");
+    assert!(!included);
+}
+
+#[scenario]
+async fn a_failure_that_is_not_transient_ends_the_wait_at_once() {
+    // The network port refuses a redirect, which x never follows: no look after it can differ.
+    let (looks, submitted) = submit_with_looks_answered(|_| answered(302, b"")).await;
+
+    let Err(ChainError::OutcomeUnknown {
+        failure, included, ..
+    }) = submitted
+    else {
+        panic!("a redirect at the look gave {submitted:?}");
+    };
+    assert_eq!(looks, 1, "the wait did not go on");
+    assert_eq!(failure.code, "redirect_not_followed");
+    assert!(!included);
+}
+
 #[scenario]
 async fn a_transaction_no_block_takes_ends_with_tx_not_included_and_its_effect() {
     let world = ExampleWorld::new();

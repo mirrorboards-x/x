@@ -366,6 +366,18 @@ pub const TESTS: &[ListedTest] = &[
             },
             Place::Scenario {
                 file: "framework/x-ports/tests/chain.rs",
+                name: "a_look_answered_with_neither_a_result_nor_an_error_is_waited_out",
+            },
+            Place::Scenario {
+                file: "framework/x-ports/tests/chain.rs",
+                name: "a_json_rpc_error_other_than_not_found_ends_the_wait_at_once",
+            },
+            Place::Scenario {
+                file: "framework/x-ports/tests/chain.rs",
+                name: "a_failure_that_is_not_transient_ends_the_wait_at_once",
+            },
+            Place::Scenario {
+                file: "framework/x-ports/tests/chain.rs",
                 name: "the_bound_network_decides_the_node_and_the_chain",
             },
             Place::Scenario {
@@ -627,6 +639,38 @@ pub const TESTS: &[ListedTest] = &[
             Place::Scenario {
                 file: "framework/x-ports-substitute/tests/node.rs",
                 name: "a_message_of_id_67_inside_msg_exec_is_refused_by_the_ante_handler",
+            },
+            Place::Scenario {
+                file: "framework/x-ports-substitute/tests/node.rs",
+                name: "an_unreadable_answer_to_a_broadcast_leaves_the_transaction_in_its_block",
+            },
+            Place::Scenario {
+                file: "framework/x-ports-substitute/tests/node.rs",
+                name: "a_cut_after_a_broadcast_leaves_the_transaction_in_its_block",
+            },
+            Place::Scenario {
+                file: "framework/x-ports-substitute/tests/node.rs",
+                name: "an_unreadable_answer_to_one_look_at_a_landed_transaction_is_waited_out",
+            },
+            Place::Scenario {
+                file: "framework/x-ports-substitute/tests/node.rs",
+                name: "a_fault_at_the_look_counts_only_the_looks_that_find_the_transaction",
+            },
+            Place::Scenario {
+                file: "framework/x-ports-substitute/tests/node.rs",
+                name: "a_height_past_the_safe_integers_is_read_by_the_port_and_cannot_be_shown",
+            },
+            Place::Scenario {
+                file: "framework/x-ports-substitute/tests/node.rs",
+                name: "a_fault_hits_the_call_it_is_armed_for_once_and_then_it_is_gone",
+            },
+            Place::Scenario {
+                file: "framework/x-ports-substitute/tests/node.rs",
+                name: "no_fault_fires_unless_a_test_armed_it",
+            },
+            Place::Scenario {
+                file: "framework/x-ports-substitute/tests/node.rs",
+                name: "a_cut_at_a_look_for_a_transaction_is_tried_again_by_the_port",
             },
         ],
     },
@@ -3522,6 +3566,14 @@ pub const TESTS: &[ListedTest] = &[
             },
             Place::Scenario {
                 file: "framework/x-ports-substitute/tests/xs3.rs",
+                name: "a_vector_case_with_both_prefixes_and_prefixes_hex_is_refused",
+            },
+            Place::Scenario {
+                file: "framework/x-ports-substitute/tests/xs3.rs",
+                name: "a_vector_case_reads_prefixes_from_hex_and_finds_bytes_that_are_no_utf_8",
+            },
+            Place::Scenario {
+                file: "framework/x-ports-substitute/tests/xs3.rs",
                 name: "the_log_of_a_refused_prefix_names_the_field_the_rule_and_its_bound",
             },
             Place::Scenario {
@@ -4007,6 +4059,90 @@ pub const TESTS: &[ListedTest] = &[
             Place::Test {
                 file: "routers/x-router-s3/src/routes/bucket/_query/fund.rs",
                 name: "the_longest_run_holds_a_swap_wait_for_each_swap_it_waits_for",
+            },
+            Place::Scenario {
+                file: "routers/x-router-s3/tests/scenarios.rs",
+                name: "the_delete_of_rb_whose_answer_cannot_be_shown_names_its_transaction_and_the_closes_go_on",
+            },
+            Place::Scenario {
+                file: "routers/x-router-s3/tests/scenarios.rs",
+                name: "the_close_batch_of_rb_whose_answer_cannot_be_shown_names_its_transaction",
+            },
+            Place::Scenario {
+                file: "routers/x-router-s3/tests/scenarios.rs",
+                name: "the_update_of_a_bucket_whose_answer_cannot_be_shown_names_its_transaction",
+            },
+            Place::Scenario {
+                file: "routers/x-router-s3/tests/scenarios.rs",
+                name: "the_create_of_mb_whose_answer_cannot_be_shown_names_its_transaction",
+            },
+            Place::Scenario {
+                file: "routers/x-router-s3/tests/scenarios.rs",
+                name: "the_create_and_the_deployments_of_mb_both_unshowable_are_both_named",
+            },
+            Place::Scenario {
+                file: "routers/x-router-s3/tests/scenarios.rs",
+                name: "an_unshowable_create_and_a_cut_after_the_deployments_of_mb_name_both",
+            },
+            Place::Scenario {
+                file: "routers/x-router-s3/tests/scenarios.rs",
+                name: "the_close_without_a_bid_of_mb_whose_answer_cannot_be_shown_names_its_transaction",
+            },
+            Place::Scenario {
+                file: "routers/x-router-s3/tests/scenarios.rs",
+                name: "the_close_of_a_paused_deployment_of_mb_whose_answer_cannot_be_shown_names_its_transaction",
+            },
+            Place::Scenario {
+                file: "routers/x-router-s3/tests/scenarios.rs",
+                name: "the_top_up_of_mb_whose_answer_cannot_be_shown_names_its_transaction",
+            },
+            Place::Scenario {
+                file: "routers/x-router-s3/tests/scenarios.rs",
+                name: "the_deployments_of_mb_whose_answer_cannot_be_shown_name_their_transaction",
+            },
+            Place::Scenario {
+                file: "routers/x-router-s3/tests/scenarios.rs",
+                name: "the_lease_of_mb_whose_answer_cannot_be_shown_names_its_transaction",
+            },
+            Place::Scenario {
+                file: "routers/x-router-s3/tests/scenarios.rs",
+                name: "the_declarations_and_the_primary_of_mb_whose_answer_cannot_be_shown_are_named",
+            },
+            Place::Scenario {
+                file: "routers/x-router-s3/tests/scenarios.rs",
+                name: "the_deposits_of_fund_whose_answer_cannot_be_shown_name_their_transaction",
+            },
+            Place::Scenario {
+                file: "routers/x-router-s3/tests/scenarios.rs",
+                name: "a_cut_after_the_create_of_mb_is_an_error_that_names_the_transaction_that_landed",
+            },
+            Place::Scenario {
+                file: "routers/x-router-s3/tests/scenarios.rs",
+                name: "a_cut_after_the_deployments_of_mb_is_unknown_and_names_the_transaction_that_landed",
+            },
+            Place::Scenario {
+                file: "routers/x-router-s3/tests/scenarios.rs",
+                name: "a_cut_after_the_delete_of_rb_that_landed_goes_on_with_the_closes",
+            },
+            Place::Scenario {
+                file: "routers/x-router-s3/tests/scenarios.rs",
+                name: "a_cut_after_the_closes_of_rb_lists_them_as_maybe_still_open",
+            },
+            Place::Scenario {
+                file: "routers/x-router-s3/tests/scenarios.rs",
+                name: "a_cut_after_the_update_of_a_bucket_is_an_error_that_names_the_transaction_that_landed",
+            },
+            Place::Scenario {
+                file: "routers/x-router-s3/tests/scenarios.rs",
+                name: "a_cut_after_a_batch_of_fund_lists_its_deposits_apart_with_the_hash_that_landed",
+            },
+            Place::Scenario {
+                file: "routers/x-router-s3/tests/scenarios.rs",
+                name: "a_dusted_deployment_with_no_bid_is_closed_at_a_bound_that_follows_its_entries",
+            },
+            Place::Scenario {
+                file: "routers/x-router-s3/tests/scenarios.rs",
+                name: "a_paused_close_gives_the_hosting_account_its_entries_and_each_stranger_his_own",
             },
         ],
     },

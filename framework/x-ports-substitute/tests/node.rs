@@ -53,7 +53,8 @@ use x_ports::network::HttpAnswer;
 use x_ports::port_set::{CallBinding, CallLife, CallPorts, PortSet, SimplePorts};
 use x_ports::signer::{Approval, Signer as _, TransactionSigner};
 use x_ports_substitute::chain_node::{
-    BLOCK_INTERVAL_SECONDS, GAS_OF_THE_ANTE_HANDLER, GAS_OF_THE_FEE_DEDUCTION, NodeAccount,
+    BLOCK_INTERVAL_SECONDS, Fault, FaultCall, GAS_OF_THE_ANTE_HANDLER, GAS_OF_THE_FEE_DEDUCTION,
+    NodeAccount, UNREADABLE_ANSWER, UNSHOWABLE_HEIGHT,
 };
 use x_ports_substitute::clock::START_SECONDS;
 use x_ports_substitute::network::{ReceivedCall, ServerAnswer, SubstituteServer as _};
@@ -2872,4 +2873,271 @@ async fn emptying_the_response_of_a_message_no_module_hosts_is_refused() {
         refusal.to_string(),
         "no module runs /cosmos.bank.v1beta1.MsgSend inside a MsgHostingExec"
     );
+}
+
+/// What a send of 1 uakt from `bob` to `alice` through the chain port gives; what the node holds
+/// afterwards is in the world.
+async fn bob_sends_one_to_alice(world: &ExampleWorld) -> Result<Submitted, ChainError> {
+    let signer = Rc::new(SubstituteSigner::with_keys(&["alice", "bob"]));
+    let send = TxMessage::of(&MsgSend {
+        from_address: address("bob"),
+        to_address: address("alice"),
+        amount: vec![uakt(1)],
+    });
+
+    by(world, &signer, "bob", vec![send]).await
+}
+
+/// The balances of `alice` and `bob` and the sequence of `bob`, what a send changes.
+fn bob_and_alice(world: &ExampleWorld) -> (u128, u128, u64) {
+    let uakt_of = |key: &str| {
+        world
+            .node
+            .account(&substitute_public_key(key).address())
+            .unwrap()
+            .balances
+            .iter()
+            .find(|(denom, _)| denom == "uakt")
+            .map_or(0, |(_, amount)| *amount)
+    };
+    let sequence = world
+        .node
+        .account(&substitute_public_key("bob").address())
+        .unwrap()
+        .sequence;
+
+    (uakt_of("alice"), uakt_of("bob"), sequence)
+}
+
+/// The state of a world after a send no fault touched: what every fault leaves.
+async fn state_after_a_send_without_a_fault() -> (u128, u128, u64, u64) {
+    let world = ExampleWorld::new();
+    bob_sends_one_to_alice(&world).await.unwrap();
+    let (alice, bob, sequence) = bob_and_alice(&world);
+
+    (alice, bob, sequence, world.node.height())
+}
+
+/// The state a fault left, to compare with [`state_after_a_send_without_a_fault`].
+fn state_of(world: &ExampleWorld) -> (u128, u128, u64, u64) {
+    let (alice, bob, sequence) = bob_and_alice(world);
+
+    (alice, bob, sequence, world.node.height())
+}
+
+/// The error of a send whose outcome the port does not know: the failure's code, whether a block
+/// took the transaction as far as the port can tell, and the hash.
+fn unknown_outcome(sent: Result<Submitted, ChainError>) -> (String, bool, String) {
+    match sent {
+        Err(ChainError::OutcomeUnknown {
+            hash,
+            failure,
+            included,
+        }) => (failure.code, included, hash),
+        other => panic!("an outcome the port does not know was expected, got {other:?}"),
+    }
+}
+
+#[scenario]
+async fn an_unreadable_answer_to_a_broadcast_leaves_the_transaction_in_its_block() {
+    let world = ExampleWorld::new();
+    world
+        .node
+        .arm_fault(FaultCall::BroadcastTxSync, 1, Fault::UnreadableAnswer);
+
+    let (code, included, hash) = unknown_outcome(bob_sends_one_to_alice(&world).await);
+
+    // The port sent it and cannot read what came back, so it does not know; the block has it.
+    assert_eq!(code, "node_call_failed");
+    assert!(!included, "the port cannot tell");
+    assert_eq!(hash.len(), 64);
+    assert_eq!(
+        state_of(&world),
+        state_after_a_send_without_a_fault().await,
+        "the node wrote what it writes without the fault"
+    );
+    assert_eq!(world.node.faults_armed(), 0, "the fault fired once");
+}
+
+#[scenario]
+async fn a_cut_after_a_broadcast_leaves_the_transaction_in_its_block() {
+    let world = ExampleWorld::new();
+    world
+        .node
+        .arm_fault(FaultCall::BroadcastTxSync, 1, Fault::CutAfterSending);
+
+    let (code, included, hash) = unknown_outcome(bob_sends_one_to_alice(&world).await);
+
+    assert_eq!(code, "request_failed");
+    assert!(!included, "the port cannot tell");
+    assert_eq!(hash.len(), 64);
+    assert_eq!(
+        state_of(&world),
+        state_after_a_send_without_a_fault().await,
+        "the node took the transaction into its block before the connection broke"
+    );
+    assert_eq!(world.node.faults_armed(), 0);
+}
+
+#[scenario]
+async fn an_unreadable_answer_to_one_look_at_a_landed_transaction_is_waited_out() {
+    let world = ExampleWorld::new();
+    world
+        .node
+        .arm_fault(FaultCall::Tx, 1, Fault::UnreadableAnswer);
+
+    let submitted = bob_sends_one_to_alice(&world)
+        .await
+        .expect("the wait for the block rides out a look whose answer cannot be read");
+
+    // The first look found the transaction and could not read the answer, the second read it.
+    assert_eq!(submitted.height, world.node.height());
+    assert_eq!(state_of(&world), state_after_a_send_without_a_fault().await);
+    assert_eq!(world.node.faults_armed(), 0);
+}
+
+/// One look at the transaction of `hash` (the bytes of the hash), as the answer's body.
+fn look_at(world: &ExampleWorld, hash: &[u8]) -> Vec<u8> {
+    let body = json!({
+        "jsonrpc": "2.0", "id": 1, "method": "tx",
+        "params": {"hash": BASE64.encode(hash)},
+    });
+    let answer = world.node.answer(&ReceivedCall {
+        method: "POST".to_owned(),
+        address: "http://localhost:26657".to_owned(),
+        content_type: "application/json".to_owned(),
+        headers: Vec::new(),
+        body: serde_json::to_vec(&body).unwrap(),
+        changing: false,
+        tls_roots: None,
+    });
+    let ServerAnswer::Answer(HttpAnswer { body, .. }) = answer else {
+        panic!("the node did not answer tx");
+    };
+
+    body
+}
+
+#[scenario]
+async fn a_fault_at_the_look_counts_only_the_looks_that_find_the_transaction() {
+    let world = ExampleWorld::new();
+    // The first look finds nothing: no block took the transaction yet.
+    world.node.set_looks_before_inclusion(1);
+    world
+        .node
+        .arm_fault(FaultCall::Tx, 1, Fault::HeightBeyondSafeInteger);
+    let sent = broadcast(
+        &world,
+        &tx_bytes(&bobs("3750", 150_000), vec![send_one("bob", "alice")], true).await,
+    );
+    let hash = hex::decode(sent["hash"].as_str().unwrap()).unwrap();
+
+    let first = serde_json::from_slice::<Value>(&look_at(&world, &hash)).unwrap();
+    let second = serde_json::from_slice::<Value>(&look_at(&world, &hash)).unwrap();
+
+    assert!(
+        first["error"]["data"]
+            .as_str()
+            .unwrap()
+            .contains("not found"),
+        "a look that finds nothing is no call the fault counts: {first}"
+    );
+    assert_eq!(
+        second["result"]["height"],
+        json!(UNSHOWABLE_HEIGHT.to_string())
+    );
+    assert_eq!(world.node.faults_armed(), 0);
+}
+
+#[scenario]
+async fn a_height_past_the_safe_integers_is_read_by_the_port_and_cannot_be_shown() {
+    let world = ExampleWorld::new();
+    world
+        .node
+        .arm_fault(FaultCall::Tx, 1, Fault::HeightBeyondSafeInteger);
+
+    let submitted = bob_sends_one_to_alice(&world)
+        .await
+        .expect("the transaction landed and the answer reads");
+
+    assert_eq!(submitted.height, UNSHOWABLE_HEIGHT);
+    let unshowable = submitted.transaction().unwrap_err();
+    assert_eq!(unshowable.code, "node_answer_unreadable");
+    assert_eq!(state_of(&world), state_after_a_send_without_a_fault().await);
+}
+
+#[scenario]
+async fn a_fault_hits_the_call_it_is_armed_for_once_and_then_it_is_gone() {
+    let world = ExampleWorld::new();
+    let bob_signs = |sequence: u64| TxOf {
+        sequence,
+        ..bobs("3750", 150_000)
+    };
+    // The second look at a transaction is the one that gets the fault.
+    world
+        .node
+        .arm_fault(FaultCall::Tx, 2, Fault::UnreadableAnswer);
+    let first = broadcast(
+        &world,
+        &tx_bytes(&bob_signs(0), vec![send_one("bob", "alice")], true).await,
+    );
+    let hash = hex::decode(first["hash"].as_str().unwrap()).unwrap();
+    let look = |world: &ExampleWorld| {
+        let body = json!({
+            "jsonrpc": "2.0", "id": 1, "method": "tx",
+            "params": {"hash": BASE64.encode(&hash)},
+        });
+        let answer = world.node.answer(&ReceivedCall {
+            method: "POST".to_owned(),
+            address: "http://localhost:26657".to_owned(),
+            content_type: "application/json".to_owned(),
+            headers: Vec::new(),
+            body: serde_json::to_vec(&body).unwrap(),
+            changing: false,
+            tls_roots: None,
+        });
+        let ServerAnswer::Answer(HttpAnswer { body, .. }) = answer else {
+            panic!("the node did not answer tx");
+        };
+        body
+    };
+
+    let looks = [look(&world), look(&world), look(&world)];
+
+    assert!(
+        serde_json::from_slice::<Value>(&looks[0]).unwrap()["result"]["tx_result"]["code"] == 0,
+        "the first look is as usual"
+    );
+    assert_eq!(
+        looks[1], UNREADABLE_ANSWER,
+        "the second look gets the fault"
+    );
+    assert_eq!(looks[2], looks[0], "the fault is gone at the third");
+    assert_eq!(world.node.faults_armed(), 0);
+}
+
+#[scenario]
+async fn no_fault_fires_unless_a_test_armed_it() {
+    let world = ExampleWorld::new();
+
+    let submitted = bob_sends_one_to_alice(&world).await.unwrap();
+
+    assert_eq!(world.node.faults_armed(), 0);
+    assert_eq!(submitted.transaction().unwrap().hash, submitted.hash);
+}
+
+#[scenario]
+async fn a_cut_at_a_look_for_a_transaction_is_tried_again_by_the_port() {
+    let world = ExampleWorld::new();
+    world
+        .node
+        .arm_fault(FaultCall::Tx, 1, Fault::CutAfterSending);
+
+    let submitted = bob_sends_one_to_alice(&world).await;
+
+    assert!(
+        submitted.is_ok(),
+        "a read the connection cut is tried again: {submitted:?}"
+    );
+    assert_eq!(state_of(&world), state_after_a_send_without_a_fault().await);
 }

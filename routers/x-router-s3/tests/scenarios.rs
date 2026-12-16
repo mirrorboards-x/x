@@ -15102,8 +15102,7 @@ fn close_of(planned: &Value) -> u64 {
 }
 
 #[scenario]
-async fn the_step_of_a_paused_close_says_what_the_hosting_account_gets_back_and_the_command_pays_each_depositor()
- {
+async fn a_paused_close_gives_the_hosting_account_its_entries_and_each_stranger_his_own() {
     use aura_chain_sdk::aura::base::deposit::v1::Source;
 
     let world = world_with_a_paused_place().await;
@@ -15126,6 +15125,15 @@ async fn the_step_of_a_paused_close_says_what_the_hosting_account_gets_back_and_
         "{steps}"
     );
 
+    let hosting = account_of_hosting();
+    let before = akt_or_act_of(&world, &hosting, "uact");
+    let known: Vec<u64> = world
+        .market
+        .deployments()
+        .iter()
+        .map(|held| held.dseq)
+        .collect();
+
     let made = make(&world, json!({"plan_digest": digest_of(&planned)}), "alice")
         .await
         .unwrap();
@@ -15135,6 +15143,28 @@ async fn the_step_of_a_paused_close_says_what_the_hosting_account_gets_back_and_
         akt_or_act_of(&world, &stranger, "uact"),
         MIN_DEPOSIT,
         "the stranger's entry went back to the stranger"
+    );
+    // The hosting account got its own entries back. It paid the escrow of the deployment the
+    // command made after the close, and the reserve of the lease that deployment got, the lease's
+    // price (9 `uact`, under the plan's ceiling of 10) times the grace blocks (XS-15): the plan
+    // counts the ceiling, the chain takes the price.
+    assert!(own > 0);
+    let made_after = world
+        .market
+        .deployments()
+        .into_iter()
+        .find(|held| !known.contains(&held.dseq))
+        .expect("the command made a deployment");
+    // The inputs of the sum are the scenario's: the deployment holds the least deposit the market
+    // asks (5 000 000 `uact`), and its lease is at the 9 `uact` the primary's provider bid.
+    assert_eq!(made_after.escrow(), 5_000_000);
+    let price = lease_price_of(&world, made_after.dseq);
+    assert_eq!(price, 9);
+    let reserve = price * u128::from(default_params().grace_reserve_blocks);
+    assert_eq!(
+        akt_or_act_of(&world, &hosting, "uact"),
+        before + own - made_after.escrow() - reserve,
+        "{made}"
     );
 }
 
@@ -15288,5 +15318,616 @@ async fn a_bucket_the_chain_no_longer_has_after_the_closes_is_node_answer_unread
         answer["failure"]["code"],
         json!("node_answer_unreadable"),
         "{answer}"
+    );
+}
+
+// Step "faults of the substitute chain": what the answers of the commands say when the node
+// misbehaves after it took a transaction (X-48: the answer names what landed).
+
+use x_ports_substitute::chain_node::{Fault, FaultCall};
+
+/// The hashes of the transactions the node took after the first `already`.
+fn taken_after(world: &ExampleWorld, already: usize) -> Vec<String> {
+    world.node.included_tx_hashes().split_off(already)
+}
+
+#[scenario]
+async fn the_delete_of_rb_whose_answer_cannot_be_shown_names_its_transaction_and_the_closes_go_on()
+{
+    let world = world_with_logs().await;
+    let already = world.node.included_tx_hashes().len();
+    // The first look at a transaction from now is the delete's: its height is a number no answer
+    // of x shows.
+    world
+        .node
+        .arm_fault(FaultCall::Tx, 1, Fault::HeightBeyondSafeInteger);
+
+    let answer = rb(&world, "alice").await.expect("an answer");
+
+    let taken = taken_after(&world, already);
+    assert_eq!(taken.len(), 2, "the delete and one batch of closes");
+    assert_eq!(answer["failure"]["code"], json!("node_answer_unreadable"));
+    let message = answer["failure"]["message"].as_str().unwrap();
+    assert!(
+        message.starts_with(&format!(
+            "the deletion of the bucket is on the chain in the transaction {}, and its answer \
+             cannot be shown: ",
+            taken[0]
+        )),
+        "{message}"
+    );
+    assert_eq!(answer["transaction"], json!(null), "{answer}");
+    assert_eq!(answer["closed"].as_array().unwrap().len(), 2, "{answer}");
+    assert!(world.xs3.bucket(1).unwrap().deleted || world.xs3.bucket(1).unwrap().destroyed);
+    assert!(world.market.deployments().iter().all(|held| !held.open));
+}
+
+#[scenario]
+async fn the_close_batch_of_rb_whose_answer_cannot_be_shown_names_its_transaction() {
+    let world = world_with_logs().await;
+    let already = world.node.included_tx_hashes().len();
+    // The second look from now is the batch's, after the delete's.
+    world
+        .node
+        .arm_fault(FaultCall::Tx, 2, Fault::HeightBeyondSafeInteger);
+
+    let answer = rb(&world, "alice").await.expect("an answer");
+
+    let taken = taken_after(&world, already);
+    assert_eq!(taken.len(), 2, "the delete and one batch of closes");
+    assert_eq!(answer["failure"]["code"], json!("node_answer_unreadable"));
+    let message = answer["failure"]["message"].as_str().unwrap();
+    assert!(
+        message.starts_with(&format!(
+            "the close of the deployments is on the chain in the transaction {}, and its answer \
+             cannot be shown: ",
+            taken[1]
+        )),
+        "{message}"
+    );
+    assert!(
+        answer["transaction"].is_object(),
+        "the delete's own answer is whole: {answer}"
+    );
+    assert_eq!(answer["closed"].as_array().unwrap().len(), 2, "{answer}");
+    assert_eq!(answer["still_open"], json!([]), "{answer}");
+    assert_eq!(answer["may_still_be_open"], json!([]), "{answer}");
+    assert!(world.market.deployments().iter().all(|held| !held.open));
+}
+
+#[scenario]
+async fn the_update_of_a_bucket_whose_answer_cannot_be_shown_names_its_transaction() {
+    let world = world_with_logs().await;
+    let already = world.node.included_tx_hashes().len();
+    world
+        .node
+        .arm_fault(FaultCall::Tx, 1, Fault::HeightBeyondSafeInteger);
+
+    let answer = update(&world, json!({"expiry": ["tmp/:9"]}), "alice")
+        .await
+        .expect("an answer");
+
+    let taken = taken_after(&world, already);
+    assert_eq!(taken.len(), 1, "the update");
+    assert_eq!(answer["failure"]["code"], json!("node_answer_unreadable"));
+    let message = answer["failure"]["message"].as_str().unwrap();
+    assert!(
+        message.starts_with(&format!(
+            "the update of the settings is on the chain in the transaction {}, and its answer \
+             cannot be shown: ",
+            taken[0]
+        )),
+        "{message}"
+    );
+    assert_eq!(world.xs3.bucket(1).unwrap().expiry.len(), 1, "it landed");
+}
+
+/// A first `mb` of `logs.acme` with the look number `nth` from now answered with a height no answer
+/// shows. The hosting account holds funds to spare, so no swap comes first: the transactions are
+/// the create, the batch of deployments, the two leases, the declarations and the update, in this
+/// order.
+async fn first_mb_with_an_unshowable_look(nth: u32) -> (ExampleWorld, Value, Vec<String>) {
+    let world = ExampleWorld::without_buckets();
+    hosting_with_funds_to_spare(&world);
+    world
+        .node
+        .arm_fault(FaultCall::Tx, nth, Fault::HeightBeyondSafeInteger);
+
+    let made = make(&world, json!({"max_price": "10uact"}), "alice")
+        .await
+        .expect("an answer");
+    let taken = world.node.included_tx_hashes();
+
+    (world, made, taken)
+}
+
+/// That the failure of `made` names the transaction `hash` as what `what` did: it is on the chain.
+fn names_what_landed(made: &Value, what: &str, hash: &str) {
+    assert_eq!(
+        made["failure"]["code"],
+        json!("node_answer_unreadable"),
+        "{made}"
+    );
+    let message = made["failure"]["message"].as_str().unwrap();
+    assert!(
+        message.starts_with(&format!(
+            "{what} is on the chain in the transaction {hash}, and its answer cannot be shown: "
+        )),
+        "{message}"
+    );
+}
+
+#[scenario]
+async fn the_create_of_mb_whose_answer_cannot_be_shown_names_its_transaction() {
+    let (world, made, taken) = first_mb_with_an_unshowable_look(1).await;
+
+    assert_eq!(taken.len(), 6, "{made}");
+    names_what_landed(&made, "the creation of the bucket", &taken[0]);
+    assert_eq!(made["transaction"], json!(null), "{made}");
+    assert!(world.xs3.bucket(1).is_some(), "the create landed");
+    assert_eq!(
+        made["unfinished"],
+        json!(null),
+        "the replica steps went on: {made}"
+    );
+}
+
+#[scenario]
+async fn the_deployments_of_mb_whose_answer_cannot_be_shown_name_their_transaction() {
+    let (world, made, taken) = first_mb_with_an_unshowable_look(2).await;
+
+    names_what_landed(&made, "the creation of the deployments", &taken[1]);
+    assert_eq!(
+        made["unfinished"]["code"],
+        json!("replica_steps_interrupted"),
+        "{made}"
+    );
+    assert_eq!(world.market.deployments().len(), 2, "the batch landed");
+}
+
+#[scenario]
+async fn the_lease_of_mb_whose_answer_cannot_be_shown_names_its_transaction() {
+    let (world, made, taken) = first_mb_with_an_unshowable_look(3).await;
+
+    names_what_landed(&made, "the lease of a replica", &taken[2]);
+    assert_eq!(world.market.leases().len(), 1, "the lease landed");
+}
+
+#[scenario]
+async fn the_declarations_and_the_primary_of_mb_whose_answer_cannot_be_shown_are_named() {
+    let (_, made, taken) = first_mb_with_an_unshowable_look(5).await;
+    names_what_landed(&made, "the declaration of the replicas", &taken[4]);
+
+    let (_, made, taken) = first_mb_with_an_unshowable_look(6).await;
+    names_what_landed(&made, "the setting of the primary of the bucket", &taken[5]);
+}
+
+#[scenario]
+async fn the_create_and_the_deployments_of_mb_both_unshowable_are_both_named() {
+    // A chain whose height is past 2^53 gives every later look such a height too.
+    let world = ExampleWorld::without_buckets();
+    hosting_with_funds_to_spare(&world);
+    for nth in [1, 2] {
+        world
+            .node
+            .arm_fault(FaultCall::Tx, nth, Fault::HeightBeyondSafeInteger);
+    }
+
+    let made = make(&world, json!({"max_price": "10uact"}), "alice")
+        .await
+        .expect("an answer");
+
+    let taken = world.node.included_tx_hashes();
+    let message = made["failure"]["message"].as_str().unwrap();
+    assert!(
+        message.contains(&format!(
+            "the creation of the deployments is on the chain in the transaction {}",
+            taken[1]
+        )),
+        "{message}"
+    );
+    assert!(
+        message.contains(&format!(
+            "the creation of the bucket is on the chain in the transaction {}",
+            taken[0]
+        )),
+        "the later step does not hide the create: {message}"
+    );
+}
+
+#[scenario]
+async fn an_unshowable_create_and_a_cut_after_the_deployments_of_mb_name_both() {
+    let world = ExampleWorld::without_buckets();
+    hosting_with_funds_to_spare(&world);
+    world
+        .node
+        .arm_fault(FaultCall::Tx, 1, Fault::HeightBeyondSafeInteger);
+    world
+        .node
+        .arm_fault(FaultCall::BroadcastTxSync, 2, Fault::CutAfterSending);
+
+    let made = make(&world, json!({"max_price": "10uact"}), "alice")
+        .await
+        .expect("an answer");
+
+    let taken = world.node.included_tx_hashes();
+    let message = made["failure"]["message"].as_str().unwrap();
+    assert!(message.contains(&taken[1]), "the batch: {message}");
+    assert!(
+        message.contains(&format!(
+            "the creation of the bucket is on the chain in the transaction {}",
+            taken[0]
+        )),
+        "the later step does not hide the create: {message}"
+    );
+}
+
+/// A repeat of `mb` whose place 0 holds an open deployment with no lease, no bid will come to: the
+/// command closes it for want of a bid, and the look number `nth` from now answers a height no
+/// answer shows.
+async fn repeat_with_a_close_without_a_bid_and_an_unshowable_look(
+    nth: u32,
+) -> (Value, Vec<String>, usize) {
+    let world = ExampleWorld::without_buckets();
+    make(&world, json!({}), "alice").await.unwrap();
+    let old = world.market.deployments()[0].clone();
+    let market = world.market.clone();
+    let (owner, dseq) = (old.owner.clone(), old.dseq);
+    at_next_block(&world, 1, move |bank| {
+        market.run_out_escrow(bank, &owner, dseq).unwrap();
+    });
+    world.xs3.script_replicas(1, vec![]);
+    world.market.add_deployment_of(
+        &old.owner,
+        old.dseq + 4096,
+        9,
+        old.hash.clone(),
+        old.group.clone(),
+    );
+    hosting_with_funds_to_spare(&world);
+    let already = world.node.included_tx_hashes().len();
+    world
+        .node
+        .arm_fault(FaultCall::Tx, nth, Fault::HeightBeyondSafeInteger);
+
+    let made = make(&world, json!({}), "alice").await.unwrap();
+
+    (made, taken_after(&world, already), already)
+}
+
+#[scenario]
+async fn the_close_without_a_bid_of_mb_whose_answer_cannot_be_shown_names_its_transaction() {
+    let (made, taken, _) = repeat_with_a_close_without_a_bid_and_an_unshowable_look(1).await;
+
+    assert_eq!(taken.len(), 1, "the close alone: {made}");
+    names_what_landed(
+        &made,
+        "the close of the deployment of a replica without a bid",
+        &taken[0],
+    );
+}
+
+/// A repeat whose place 0 holds a deployment the provider paused: the command closes it first.
+async fn repeat_with_a_paused_close_and_an_unshowable_look(nth: u32) -> (Value, Vec<String>) {
+    let world = world_with_a_paused_place().await;
+    let already = world.node.included_tx_hashes().len();
+    world
+        .node
+        .arm_fault(FaultCall::Tx, nth, Fault::HeightBeyondSafeInteger);
+
+    let made = make(&world, json!({}), "alice").await.unwrap();
+
+    (made, taken_after(&world, already))
+}
+
+#[scenario]
+async fn the_close_of_a_paused_deployment_of_mb_whose_answer_cannot_be_shown_names_its_transaction()
+{
+    let (made, taken) = repeat_with_a_paused_close_and_an_unshowable_look(1).await;
+
+    names_what_landed(
+        &made,
+        "the close of the paused deployment of a place",
+        &taken[0],
+    );
+}
+
+#[scenario]
+async fn the_top_up_of_mb_whose_answer_cannot_be_shown_names_its_transaction() {
+    // A repeat of a whole bucket with a longer prepay tops up the escrows first.
+    let world = ExampleWorld::without_buckets();
+    hosting_with_funds_to_spare(&world);
+    make(&world, json!({"max_price": "10uact"}), "alice")
+        .await
+        .unwrap();
+    hosting_with_funds_to_spare(&world);
+    let already = world.node.included_tx_hashes().len();
+    world
+        .node
+        .arm_fault(FaultCall::Tx, 1, Fault::HeightBeyondSafeInteger);
+
+    let made = make(
+        &world,
+        json!({"max_price": "10uact", "prepay": "30d"}),
+        "alice",
+    )
+    .await
+    .unwrap();
+
+    let taken = taken_after(&world, already);
+    assert!(!taken.is_empty(), "the repeat sent a top-up: {made}");
+    names_what_landed(&made, "the top-up of the escrows", &taken[0]);
+}
+
+#[scenario]
+async fn the_deposits_of_fund_whose_answer_cannot_be_shown_name_their_transaction() {
+    let world = logs_with_least_deposit(500_000).await;
+    hosting_with_funds_to_spare(&world);
+    let planned = fund_plan(&world, "1d", "alice").await.unwrap();
+    let already = world.node.included_tx_hashes().len();
+    world
+        .node
+        .arm_fault(FaultCall::Tx, 1, Fault::HeightBeyondSafeInteger);
+
+    let made = fund(
+        &world,
+        json!({"bucket": "xs3://logs.acme", "for": "1d", "plan_digest": digest_of(&planned)}),
+        "alice",
+    )
+    .await
+    .expect("an answer");
+
+    let taken = taken_after(&world, already);
+    assert_eq!(taken.len(), 1, "the one batch of both escrows");
+    names_what_landed(
+        &made,
+        "the deposits into the escrows of the replicas",
+        &taken[0],
+    );
+    assert_eq!(made["funded"].as_array().unwrap().len(), 2, "{made}");
+    assert_eq!(made["transactions"], json!([]), "{made}");
+}
+
+#[scenario]
+async fn a_cut_after_the_create_of_mb_is_an_error_that_names_the_transaction_that_landed() {
+    let world = ExampleWorld::without_buckets();
+    world
+        .node
+        .arm_fault(FaultCall::BroadcastTxSync, 1, Fault::CutAfterSending);
+
+    let refused = make(&world, json!({"max_price": "10uact"}), "alice")
+        .await
+        .expect_err("no answer, and no block seen: no bucket is known");
+
+    assert_eq!(refused.code, "request_failed", "{refused:?}");
+    let taken = world.node.included_tx_hashes();
+    assert!(world.xs3.bucket(1).is_some(), "the create landed");
+    assert!(
+        refused.message.contains(taken.last().unwrap()),
+        "the error names the create: {refused:?}"
+    );
+    assert!(world.market.deployments().is_empty(), "no replica step");
+}
+
+#[scenario]
+async fn a_cut_after_the_deployments_of_mb_is_unknown_and_names_the_transaction_that_landed() {
+    let world = ExampleWorld::without_buckets();
+    // The create is the first broadcast, the batch of deployments the second.
+    world
+        .node
+        .arm_fault(FaultCall::BroadcastTxSync, 2, Fault::CutAfterSending);
+
+    let made = make(&world, json!({"max_price": "10uact"}), "alice")
+        .await
+        .expect("an answer");
+
+    assert_eq!(
+        made["unfinished"]["code"],
+        json!("replica_steps_interrupted"),
+        "{made}"
+    );
+    assert_eq!(made["failure"]["code"], json!("request_failed"), "{made}");
+    let landed = world.node.included_tx_hashes();
+    let message = made["failure"]["message"].as_str().unwrap();
+    assert!(
+        message.contains(landed.last().unwrap()),
+        "the failure names the batch that landed: {message}"
+    );
+    assert_eq!(world.market.deployments().len(), 2, "the batch landed");
+    assert_eq!(
+        replicas_of(&made),
+        [("unknown".to_owned(), None), ("unknown".to_owned(), None)]
+    );
+}
+
+#[scenario]
+async fn a_cut_after_the_delete_of_rb_that_landed_goes_on_with_the_closes() {
+    let world = world_with_logs().await;
+    let already = world.node.included_tx_hashes().len();
+    world
+        .node
+        .arm_fault(FaultCall::BroadcastTxSync, 1, Fault::CutAfterSending);
+
+    let answer = rb(&world, "alice").await.expect("an answer");
+
+    let taken = taken_after(&world, already);
+    assert_eq!(taken.len(), 2, "the delete and one batch of closes");
+    assert_eq!(
+        answer["failure"]["code"],
+        json!("request_failed"),
+        "{answer}"
+    );
+    let message = answer["failure"]["message"].as_str().unwrap();
+    assert!(message.contains(&taken[0]), "{message}");
+    // The read of the bucket found the delete, so the closes went on.
+    assert_eq!(answer["closed"].as_array().unwrap().len(), 2, "{answer}");
+    assert_eq!(answer["still_open"], json!([]), "{answer}");
+    assert!(world.market.deployments().iter().all(|held| !held.open));
+}
+
+#[scenario]
+async fn a_cut_after_the_closes_of_rb_lists_them_as_maybe_still_open() {
+    let world = world_with_logs().await;
+    let already = world.node.included_tx_hashes().len();
+    world
+        .node
+        .arm_fault(FaultCall::BroadcastTxSync, 2, Fault::CutAfterSending);
+
+    let answer = rb(&world, "alice").await.expect("an answer");
+
+    let taken = taken_after(&world, already);
+    assert_eq!(taken.len(), 2, "the delete and one batch of closes");
+    assert_eq!(
+        answer["failure"]["code"],
+        json!("request_failed"),
+        "{answer}"
+    );
+    let message = answer["failure"]["message"].as_str().unwrap();
+    assert!(message.contains(&taken[1]), "{message}");
+    assert_eq!(answer["closed"], json!([]), "{answer}");
+    assert_eq!(
+        answer["may_still_be_open"].as_array().unwrap().len(),
+        2,
+        "{answer}"
+    );
+    assert_eq!(
+        answer["unfinished"]["code"],
+        json!("deployments_still_open")
+    );
+    assert!(
+        world.market.deployments().iter().all(|held| !held.open),
+        "they are closed, which the repeat finds out"
+    );
+}
+
+#[scenario]
+async fn a_cut_after_the_update_of_a_bucket_is_an_error_that_names_the_transaction_that_landed() {
+    let world = world_with_logs().await;
+    let already = world.node.included_tx_hashes().len();
+    world
+        .node
+        .arm_fault(FaultCall::BroadcastTxSync, 1, Fault::CutAfterSending);
+
+    let refused = update(&world, json!({"expiry": ["tmp/:9"]}), "alice")
+        .await
+        .expect_err("no answer: x does not know what landed");
+
+    let taken = taken_after(&world, already);
+    assert_eq!(taken.len(), 1, "the update");
+    assert_eq!(refused.code, "request_failed", "{refused:?}");
+    assert!(refused.message.contains(&taken[0]), "{refused:?}");
+    assert_eq!(world.xs3.bucket(1).unwrap().expiry.len(), 1, "it landed");
+}
+
+#[scenario]
+async fn a_cut_after_a_batch_of_fund_lists_its_deposits_apart_with_the_hash_that_landed() {
+    let world = logs_with_least_deposit(500_000).await;
+    hosting_with_funds_to_spare(&world);
+    let planned = fund_plan(&world, "1d", "alice").await.unwrap();
+    let before: Vec<u128> = (0..2).map(|index| escrow_of_place(&world, index)).collect();
+    let already = world.node.included_tx_hashes().len();
+    world
+        .node
+        .arm_fault(FaultCall::BroadcastTxSync, 1, Fault::CutAfterSending);
+
+    let made = fund(
+        &world,
+        json!({"bucket": "xs3://logs.acme", "for": "1d", "plan_digest": digest_of(&planned)}),
+        "alice",
+    )
+    .await
+    .expect("an answer");
+
+    let taken = taken_after(&world, already);
+    assert_eq!(taken.len(), 1, "the one batch of both escrows");
+    assert_eq!(made["failure"]["code"], json!("request_failed"), "{made}");
+    assert_eq!(made["funded"], json!([]), "{made}");
+    let unknown = made["outcome_unknown"].as_array().unwrap();
+    assert_eq!(unknown.len(), 1, "{made}");
+    assert_eq!(unknown[0]["transaction"], json!(taken[0]), "{made}");
+    assert_eq!(
+        unknown[0]["deposits"].as_array().unwrap().len(),
+        2,
+        "{made}"
+    );
+    assert!(
+        (0..2).all(|index| escrow_of_place(&world, index) > before[index]),
+        "the deposits landed"
+    );
+}
+
+#[scenario]
+async fn a_dusted_deployment_with_no_bid_is_closed_at_a_bound_that_follows_its_entries() {
+    // A repeat whose place 0 holds an open deployment with no lease: its provider's lease ran
+    // out of funds, the group is open, and strangers deposited into the escrow.
+    let world = ExampleWorld::without_buckets();
+    make(&world, json!({}), "alice").await.unwrap();
+    let old = world.market.deployments()[0].clone();
+    let market = world.market.clone();
+    let (owner, dseq) = (old.owner.clone(), old.dseq);
+    at_next_block(&world, 1, move |bank| {
+        market.run_out_escrow(bank, &owner, dseq).unwrap();
+    });
+    world.xs3.script_replicas(1, vec![]);
+    let open_dseq = old.dseq + 4096;
+    world.market.add_deployment_of(
+        &old.owner,
+        open_dseq,
+        9,
+        old.hash.clone(),
+        old.group.clone(),
+    );
+    hosting_with_funds_to_spare(&world);
+    let alone = plan(&world, json!({}), "alice").await.unwrap();
+    let close_of_the_place = |planned: &Value| {
+        planned["transactions"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|each| each["what"] == json!("close_deployment") && each["replica"] == json!(0))
+            .map(gas_of)
+            .unwrap_or_else(|| panic!("a conditional close of the place 0: {planned}"))
+    };
+    for stranger in 0..2 {
+        world.market.deposit_entry(
+            &old.owner,
+            open_dseq,
+            x_ports_substitute::escrow::EscrowEntry::of_balance(
+                &format!("aura1stranger{stranger}"),
+                MIN_DEPOSIT,
+                9,
+            ),
+        );
+    }
+
+    let dusted = plan(&world, json!({}), "alice").await.unwrap();
+
+    // The escrow `add_deployment_of` makes has no entry, and the bound covers one entry; the two
+    // entries of strangers are one beyond it, which costs one slope.
+    let bound = close_of_the_place(&alone) + 25_200;
+    assert_eq!(close_of_the_place(&dusted), bound, "{dusted}");
+
+    // The only simulation of the command is the close's; it takes exactly the bound, which the
+    // simulation times the adjustment would pass, so the key signs the bound itself.
+    world.node.script_simulated_gas(vec![bound]);
+    let made = make(&world, json!({"plan_digest": digest_of(&dusted)}), "alice")
+        .await
+        .unwrap();
+
+    assert_eq!(made["failure"], json!(null), "{made}");
+    let signed = made["replica_transactions"].as_array().unwrap();
+    assert_eq!(signed.len(), 1, "the close alone: {made}");
+    assert_eq!(
+        signed[0]["gas_wanted"],
+        json!(bound),
+        "the close with no bid is signed at the bound of the escrow's entries: {made}"
+    );
+    assert!(
+        world
+            .market
+            .deployments()
+            .iter()
+            .all(|held| held.dseq != open_dseq || !held.open),
+        "the dusted deployment is closed"
     );
 }
