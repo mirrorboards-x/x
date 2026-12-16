@@ -1,8 +1,13 @@
 //! The Cargo workspace of the repository as its manifests declare it, from
 //! `cargo metadata --no-deps`: the members, the dependencies each declares and the features. The
-//! checker builds nothing and asks Cargo for no resolution: [`Workspace::normal_build`] resolves
-//! the features of the members itself, as Cargo does, so it needs no registry and no network.
+//! checker builds nothing. [`Workspace::normal_build`] resolves the features of the members
+//! itself, as Cargo does, and needs no registry and no network; [`Workspace::resolved_build`]
+//! asks Cargo for the resolution of a crate from the lock file (`--locked`), where a rule has to
+//! see the crates of a registry and the versions the lock file chose. None of these calls is
+//! `--offline`: a cargo home that was fetched for one target lacks the crates of the others,
+//! which Cargo has to read to resolve every target.
 
+use std::collections::btree_map::Entry;
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -37,8 +42,6 @@ pub struct Dependency {
     /// renames the package; features name the dependency by it.
     pub rename: Option<String>,
     pub kind: DependencyKind,
-    /// The version requirement the manifest gives (`0.9`, `^0.6.4`).
-    pub requirement: String,
     pub optional: bool,
     pub uses_default_features: bool,
     pub features: Vec<String>,
@@ -69,6 +72,7 @@ impl Package {
 }
 
 pub struct Workspace {
+    root: PathBuf,
     pub packages: Vec<Package>,
 }
 
@@ -90,7 +94,6 @@ struct MetadataDependency {
     name: String,
     rename: Option<String>,
     kind: Option<String>,
-    req: String,
     optional: bool,
     uses_default_features: bool,
     features: Vec<String>,
@@ -140,7 +143,6 @@ impl Workspace {
                             Some("build") => DependencyKind::Build,
                             _ => DependencyKind::Normal,
                         },
-                        requirement: dependency.req,
                         optional: dependency.optional,
                         uses_default_features: dependency.uses_default_features,
                         features: dependency.features,
@@ -151,7 +153,10 @@ impl Workspace {
             })
             .collect();
 
-        Ok(Self { packages })
+        Ok(Self {
+            root: root.to_owned(),
+            packages,
+        })
     }
 
     pub fn package_named(&self, name: &str) -> Option<&Package> {
@@ -175,7 +180,8 @@ impl Workspace {
     ///   `name?/feature` turns nothing on;
     /// - a dependency of any target counts, since a release builds for several;
     /// - dev-dependencies never count, and a crate from a registry is listed, not looked
-    ///   through: it cannot take a member of this workspace; [`every_feature`] is what to
+    ///   through: it cannot take a member of this workspace, and no rule asks what it takes
+    ///   ([`Workspace::resolved_build`] is the walk that does); [`every_feature`] is what to
     ///   request for the build with every feature on.
     pub fn normal_build(&self, start: &Package, requested: &[String]) -> Vec<Built> {
         let mut built: Vec<Built> = Vec::new();
@@ -184,9 +190,6 @@ impl Workspace {
         let mut chains: BTreeMap<String, Vec<String>> =
             BTreeMap::from([(start.name.clone(), vec![start.name.clone()])]);
         let mut first_keys: BTreeMap<String, String> = BTreeMap::new();
-        // The features the build asks of a crate from a registry, by what its dependents say.
-        let mut asked_of_registry: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
-        let mut required: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
 
         // Until no member's features grow: each pass reads every member reached so far.
         let mut changed = true;
@@ -214,11 +217,6 @@ impl Workspace {
                         continue;
                     }
 
-                    required
-                        .entry(dependency.name.clone())
-                        .or_default()
-                        .insert(dependency.requirement.clone());
-
                     if !chains.contains_key(&dependency.name) {
                         let mut longer = chain.clone();
                         longer.push(dependency.name.clone());
@@ -232,8 +230,6 @@ impl Workspace {
                             name: dependency.name.clone(),
                             chain: longer,
                             first_key,
-                            features: BTreeSet::new(),
-                            requirements: BTreeSet::new(),
                         });
                     }
 
@@ -247,10 +243,6 @@ impl Workspace {
                         wanted.extend(features.iter().cloned());
                     }
                     let Some(member) = member else {
-                        asked_of_registry
-                            .entry(dependency.name.clone())
-                            .or_default()
-                            .extend(wanted);
                         continue;
                     };
                     if dependency.uses_default_features {
@@ -266,17 +258,254 @@ impl Workspace {
             }
         }
 
-        for crate_built in &mut built {
-            crate_built.features = requests
-                .get(&crate_built.name)
-                .or_else(|| asked_of_registry.get(&crate_built.name))
-                .cloned()
-                .unwrap_or_default();
-            crate_built.requirements = required.remove(&crate_built.name).unwrap_or_default();
-        }
-
         built
     }
+
+    /// Every crate in the normal build of `package`, as Cargo resolves it for that package alone
+    /// (`cargo build -p`, resolver 2): with every feature on, for every target, from the lock
+    /// file. Each version of a crate is listed once, by the shortest chain that brings it in and
+    /// with the features of every occurrence; a feature that something elsewhere in the
+    /// workspace asks does not reach a build that does not contain it.
+    pub fn resolved_build(&self, package: &Package) -> Result<Vec<Resolved>, ToolError> {
+        let mut crates: BTreeMap<(String, String), Resolved> = BTreeMap::new();
+
+        for (depth, resolved) in self.cargo_tree(package)? {
+            if depth == 0 {
+                continue;
+            }
+            match crates.entry((resolved.name.clone(), resolved.version.clone())) {
+                Entry::Vacant(entry) => {
+                    entry.insert(resolved);
+                }
+                Entry::Occupied(mut entry) => {
+                    let known = entry.get_mut();
+                    known.features.extend(resolved.features);
+                    if resolved.chain.len() < known.chain.len() {
+                        known.chain = resolved.chain;
+                    }
+                }
+            }
+        }
+
+        Ok(crates.into_values().collect())
+    }
+
+    /// The version each dependency of `package` resolves to, of any kind, by the name its
+    /// manifest gives it as the compiler knows it (`-` is `_`, a rename is the name). From
+    /// `cargo metadata` with every feature on: the lock file decides versions, features do not.
+    pub fn resolved_versions(
+        &self,
+        package: &Package,
+    ) -> Result<BTreeMap<String, String>, ToolError> {
+        let cargo = std::env::var_os("CARGO").unwrap_or_else(|| "cargo".into());
+        let output = Command::new(cargo)
+            .current_dir(&self.root)
+            .args([
+                "metadata",
+                "--format-version",
+                "1",
+                "--locked",
+                "--all-features",
+            ])
+            .arg("--manifest-path")
+            .arg(self.root.join("Cargo.toml"))
+            .output()
+            .map_err(|error| ToolError(format!("cannot run cargo metadata: {error}")))?;
+        if !output.status.success() {
+            return Err(ToolError(format!(
+                "cargo metadata of the resolution failed: {}",
+                String::from_utf8_lossy(&output.stderr).trim()
+            )));
+        }
+
+        let metadata: ResolvedMetadata = serde_json::from_slice(&output.stdout)
+            .map_err(|error| ToolError(format!("cannot read cargo metadata: {error}")))?;
+        let versions: BTreeMap<&str, &str> = metadata
+            .packages
+            .iter()
+            .map(|listed| (listed.id.as_str(), listed.version.as_str()))
+            .collect();
+        let own = metadata
+            .packages
+            .iter()
+            .find(|listed| canonical(&listed.manifest_path) == package.manifest_path);
+        let node = own.and_then(|own| metadata.resolve.nodes.iter().find(|node| node.id == own.id));
+
+        Ok(node
+            .into_iter()
+            .flat_map(|node| &node.deps)
+            .filter_map(|dependency| {
+                let version = versions.get(dependency.pkg.as_str())?;
+                Some((dependency.name.clone(), (*version).to_owned()))
+            })
+            .collect())
+    }
+
+    /// The lines of `cargo tree` for `package`, each with its depth. Cargo resolves features and
+    /// versions: the output says which crates a build holds, with what.
+    fn cargo_tree(&self, package: &Package) -> Result<Vec<(usize, Resolved)>, ToolError> {
+        let cargo = std::env::var_os("CARGO").unwrap_or_else(|| "cargo".into());
+        // The directory of the repository: Cargo reads its configuration (a replaced registry)
+        // from where it runs.
+        let output = Command::new(cargo)
+            .current_dir(&self.root)
+            .args(tree_arguments(&self.root, package))
+            .output()
+            .map_err(|error| ToolError(format!("cannot run cargo tree: {error}")))?;
+        if !output.status.success() {
+            return Err(ToolError(format!(
+                "cargo tree of `{}` failed: {}",
+                package.name,
+                String::from_utf8_lossy(&output.stderr).trim()
+            )));
+        }
+
+        let text = String::from_utf8_lossy(&output.stdout);
+        let lines = parse_tree(&text);
+        if lines.is_empty() {
+            return Err(ToolError(format!(
+                "cargo tree of `{}` printed no crate",
+                package.name
+            )));
+        }
+
+        Ok(lines)
+    }
+}
+
+/// The arguments of the `cargo tree` that lists the normal build of `package`, with every
+/// feature on and for every target, from the lock file. Never `--offline`: a cargo home fetched
+/// for one target lacks the crates of the others.
+fn tree_arguments(root: &Path, package: &Package) -> Vec<String> {
+    [
+        "tree",
+        "--manifest-path",
+        &root.join("Cargo.toml").to_string_lossy(),
+        "--package",
+        &package.name,
+        "--edges",
+        "normal",
+        "--all-features",
+        "--target",
+        "all",
+        "--locked",
+        "--prefix",
+        "depth",
+        "--format",
+        "@ {p} ## {f}",
+    ]
+    .map(str::to_owned)
+    .to_vec()
+}
+
+#[derive(Deserialize)]
+struct ResolvedMetadata {
+    packages: Vec<ResolvedPackage>,
+    resolve: Resolve,
+}
+
+#[derive(Deserialize)]
+struct ResolvedPackage {
+    id: String,
+    version: String,
+    manifest_path: PathBuf,
+}
+
+#[derive(Deserialize)]
+struct Resolve {
+    nodes: Vec<ResolveNode>,
+}
+
+#[derive(Deserialize)]
+struct ResolveNode {
+    id: String,
+    deps: Vec<ResolveDependency>,
+}
+
+#[derive(Deserialize)]
+struct ResolveDependency {
+    name: String,
+    pkg: String,
+}
+
+/// A crate in the build Cargo resolves for a package.
+#[derive(Debug, PartialEq, Eq)]
+pub struct Resolved {
+    pub name: String,
+    /// The version Cargo chose, `0.6.4`.
+    pub version: String,
+    /// The features Cargo turns on for it in that build, unified over everything that takes it.
+    pub features: BTreeSet<String>,
+    /// The names of the crates from the package to this one, both included.
+    pub chain: Vec<String>,
+}
+
+impl Resolved {
+    /// The major and the minor of the version, `0.6` of `0.6.4`: what the rules compare
+    /// versions by, exactly (`0.60` is not `0.6`).
+    pub fn series(&self) -> String {
+        series_of(&self.version)
+    }
+
+    /// The chain as a finding shows it, the crate with its version at the end.
+    pub fn path(&self) -> String {
+        let mut names = self.chain.clone();
+        if let Some(last) = names.last_mut() {
+            *last = format!("{last} v{}", self.version);
+        }
+
+        names.join(" → ")
+    }
+}
+
+/// The major and the minor of `version`, `0.6` of `0.6.4`.
+pub fn series_of(version: &str) -> String {
+    version.split('.').take(2).collect::<Vec<_>>().join(".")
+}
+
+/// The crates of `cargo tree --prefix depth --format "@ {p} ## {f}"`, with their depths. Each
+/// line is the depth, `@ `, the package (`name v1.2.3 (/path)`), ` ## `, the features, and ` (*)`
+/// where the crate was printed above in full. Lines that are no crate (the headings of the
+/// kinds of dependency) are skipped.
+fn parse_tree(text: &str) -> Vec<(usize, Resolved)> {
+    let mut lines = Vec::new();
+    let mut chain: Vec<String> = Vec::new();
+
+    for line in text.lines() {
+        let Some((depth, rest)) = line.split_once("@ ") else {
+            continue;
+        };
+        let (Ok(depth), Some((package, features))) =
+            (depth.parse::<usize>(), rest.rsplit_once(" ##"))
+        else {
+            continue;
+        };
+        let mut words = package.split(' ');
+        let (Some(name), Some(version)) = (words.next(), words.next()) else {
+            continue;
+        };
+
+        chain.truncate(depth);
+        chain.push(name.to_owned());
+        lines.push((
+            depth,
+            Resolved {
+                name: name.to_owned(),
+                version: version.trim_start_matches('v').to_owned(),
+                features: features
+                    .trim()
+                    .trim_end_matches("(*)")
+                    .trim()
+                    .split(',')
+                    .filter(|feature| !feature.is_empty())
+                    .map(str::to_owned)
+                    .collect(),
+                chain: chain.clone(),
+            },
+        ));
+    }
+
+    lines
 }
 
 /// Every feature of `package`, as `--all-features` turns them on. `cargo metadata` lists an
@@ -291,12 +520,6 @@ pub struct Built {
     pub chain: Vec<String>,
     /// The name the start's manifest gives the first dependency of the chain.
     pub first_key: String,
-    /// The features the whole build asks of the crate, unified over the members that take it:
-    /// a member's own are the ones asked of it, a crate from a registry's the ones its
-    /// dependents name (its default features not among them).
-    pub features: BTreeSet<String>,
-    /// The version requirements the members of the build give the crate.
-    pub requirements: BTreeSet<String>,
 }
 
 /// What the enabled features of a package turn on: the optional dependencies, by the names the
@@ -399,12 +622,77 @@ mod tests {
             name: name.to_owned(),
             rename: None,
             kind: DependencyKind::Normal,
-            requirement: "*".to_owned(),
             optional: true,
             uses_default_features: true,
             features: Vec::new(),
             path: None,
         }
+    }
+
+    /// What `cargo tree` prints for a crate with `serde` behind `k256` and `rand_core` twice.
+    const TREE: &str = "0@ x-core v0.1.0 (/mirror/x/framework/x-core) ## default
+1@ k256 v0.13.0 ## getrandom
+2@ rand_core v0.6.4 ## alloc,getrandom
+3@ getrandom v0.2.17 ## 
+1@ rand_core v0.6.4 ## alloc,getrandom (*)
+[dev-dependencies]
+1@ 1password v1.0.0 (proc-macro) ## 
+";
+
+    #[test]
+    fn the_tree_gives_each_crate_with_its_chain_and_features() {
+        let lines = parse_tree(TREE);
+
+        assert_eq!(lines.len(), 6);
+        let (depth, getrandom) = &lines[3];
+        assert_eq!(*depth, 3);
+        assert_eq!(getrandom.name, "getrandom");
+        assert_eq!(getrandom.version, "0.2.17");
+        assert!(getrandom.features.is_empty());
+        assert_eq!(
+            getrandom.path(),
+            "x-core → k256 → rand_core → getrandom v0.2.17"
+        );
+        let (_, repeated) = &lines[4];
+        assert_eq!(repeated.chain, ["x-core", "rand_core"]);
+        assert_eq!(
+            repeated.features,
+            BTreeSet::from(["alloc".to_owned(), "getrandom".to_owned()])
+        );
+        // A crate named like a depth keeps its name.
+        assert_eq!(lines[5].1.name, "1password");
+    }
+
+    /// The calls on the real tree are locked and never offline: a cargo home fetched for the host
+    /// alone lacks the crates of the other targets, and `--offline` would fail on them.
+    #[test]
+    fn the_tree_is_asked_locked_and_not_offline() {
+        let package = Package {
+            name: "x-core".to_owned(),
+            manifest_path: PathBuf::new(),
+            dependencies: Vec::new(),
+            features: BTreeMap::new(),
+        };
+        let arguments = tree_arguments(Path::new("/x"), &package);
+
+        assert!(arguments.contains(&"--locked".to_owned()));
+        assert!(arguments.contains(&"--all-features".to_owned()));
+        assert!(!arguments.contains(&"--offline".to_owned()));
+    }
+
+    #[test]
+    fn a_series_is_the_major_and_the_minor_of_the_version() {
+        let resolved = |version: &str| Resolved {
+            name: "rand_core".to_owned(),
+            version: version.to_owned(),
+            features: BTreeSet::new(),
+            chain: Vec::new(),
+        };
+
+        assert_eq!(resolved("0.6.4").series(), "0.6");
+        assert_eq!(resolved("0.60.1").series(), "0.60");
+        assert_ne!(resolved("0.60.1").series(), "0.6");
+        assert_eq!(resolved("1").series(), "1");
     }
 
     #[test]

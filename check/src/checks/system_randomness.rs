@@ -1,11 +1,14 @@
-//! R-21: the framework and the routers take no randomness of the system (decision X-8): no
+//! R-21: the framework and the routers take no randomness of the system (decision X-8). No
 //! dependency of theirs, of any kind, is a crate of `SYSTEM_RANDOMNESS_CRATES`, or `rand_core`
 //! with a feature that reads the system's randomness, asked by the dependency or by a feature of
-//! the crate (`rand_core/getrandom`); and the normal build of each of them, with every feature
-//! on, reaches none of them through the members of x either, as R-24 walks the Flutter host's,
-//! nor builds `rand_core` with such a feature that a member asked for.
+//! the crate (`rand_core/getrandom`). And the whole normal build of each of them, with every
+//! feature on and for every target, as Cargo resolves it for that crate alone, holds none of
+//! them either, whoever brings it in (a member of x, a crate of the mirror, a crate from a
+//! registry), nor `rand_core` with such a feature, which includes `std` of the resolved 0.6.x.
 
-use crate::cargo_graph::{Dependency, Package, every_feature};
+use std::collections::{BTreeMap, BTreeSet};
+
+use crate::cargo_graph::{Dependency, Package, series_of};
 use crate::checks::dependency_finding;
 use crate::context::Context;
 use crate::lists::{
@@ -20,91 +23,64 @@ pub fn check(context: &Context) -> Result<Vec<Finding>, ToolError> {
 
     for layer in CLIPPY_LAYERS {
         for package in context.members_of(*layer) {
-            for dependency in &package.dependencies {
-                let name = dependency.name.as_str();
-                let key = dependency.key();
-
-                let problem = if SYSTEM_RANDOMNESS_CRATES.contains(&name) {
-                    Some(format!(
-                        "`{}`, {}, takes `{name}`, the system's randomness, as a {} dependency",
-                        package.name,
-                        layer.name(),
-                        dependency.kind.name()
-                    ))
-                } else if name == RANDOMNESS_CORE {
-                    asks_system_features(package, dependency).then(|| {
-                        format!(
-                            "`{}`, {}, takes `{name}` with the system's randomness ({})",
-                            package.name,
-                            layer.name(),
-                            system_features_named()
-                        )
-                    })
-                } else {
-                    None
-                };
-
-                if let Some(problem) = problem {
-                    findings.push(dependency_finding(context, RULE, package, key, problem)?);
-                }
-            }
-        }
-    }
-
-    for layer in CLIPPY_LAYERS {
-        for package in context.members_of(*layer) {
-            findings.extend(reached_through_members(context, package, layer.name())?);
+            let (taken, versions_taken_with_them) = takes_directly(context, package, layer.name())?;
+            findings.extend(taken);
+            findings.extend(reaches_in_the_build(
+                context,
+                package,
+                layer.name(),
+                &versions_taken_with_them,
+            )?);
         }
     }
 
     Ok(findings)
 }
 
-/// What the normal build of `package` with every feature reaches of the system's randomness
-/// through the members of x: a crate of the list below the package's own dependencies, and
-/// `rand_core` with a system feature that a member's request turned on for the build.
-fn reached_through_members(
+/// What `package` takes by a dependency of its own, of any kind, with the versions of
+/// `rand_core` it takes with the system's features: [`reaches_in_the_build`] leaves those out.
+fn takes_directly(
     context: &Context,
     package: &Package,
     layer: &str,
-) -> Result<Vec<Finding>, ToolError> {
+) -> Result<(Vec<Finding>, BTreeSet<String>), ToolError> {
     let mut findings = Vec::new();
-
-    for built in context
-        .workspace
-        .normal_build(package, &every_feature(package))
+    let mut versions_taken_with_them = BTreeSet::new();
+    // Only `rand_core` needs the version Cargo resolves a dependency to.
+    let versions = if package
+        .dependencies
+        .iter()
+        .any(|dependency| dependency.name == RANDOMNESS_CORE)
     {
-        let problem = if SYSTEM_RANDOMNESS_CRATES.contains(&built.name.as_str()) {
-            // A direct dependency is the finding of the pass above.
-            (built.chain.len() > 2).then(|| {
-                format!(
-                    "`{}`, {layer}, reaches `{}`, the system's randomness, through the members \
-                     of x ({})",
-                    package.name,
-                    built.name,
-                    built.chain.join(" → ")
-                )
-            })
-        } else if built.name == RANDOMNESS_CORE {
-            let requirements: Vec<&str> = built.requirements.iter().map(String::as_str).collect();
-            let asked: Vec<&str> = built
-                .features
-                .iter()
-                .map(String::as_str)
-                .filter(|feature| reads_system(feature, &requirements))
-                .collect();
-            let is_taken_with_them_by_the_package = built.chain.len() == 2
-                && package.dependencies.iter().any(|dependency| {
-                    dependency.name == RANDOMNESS_CORE && asks_system_features(package, dependency)
-                });
+        context.workspace.resolved_versions(package)?
+    } else {
+        BTreeMap::new()
+    };
 
-            (!asked.is_empty() && !is_taken_with_them_by_the_package).then(|| {
+    for dependency in &package.dependencies {
+        let name = dependency.name.as_str();
+
+        let problem = if SYSTEM_RANDOMNESS_CRATES.contains(&name) {
+            Some(format!(
+                "`{}`, {layer}, takes `{name}`, the system's randomness, as a {} dependency",
+                package.name,
+                dependency.kind.name()
+            ))
+        } else if name == RANDOMNESS_CORE {
+            // The version this dependency resolves to, by the name it has in the manifest.
+            let version = versions.get(&dependency.key().replace('-', "_"));
+            let series = version
+                .map(|version| series_of(version))
+                .unwrap_or_default();
+            let is_asked = asks_system_features(package, dependency, &series);
+            if is_asked {
+                versions_taken_with_them.extend(version.cloned());
+            }
+            is_asked.then(|| {
                 format!(
-                    "`{}`, {layer}, builds `{RANDOMNESS_CORE}` with the system's randomness \
-                     (`{}`), asked in its build ({})",
+                    "`{}`, {layer}, takes `{name}` with the system's randomness ({})",
                     package.name,
-                    asked.join("`, `"),
-                    built.chain.join(" → ")
+                    system_features_named()
                 )
             })
         } else {
@@ -116,29 +92,84 @@ fn reached_through_members(
                 context,
                 RULE,
                 package,
-                &built.first_key,
+                dependency.key(),
                 problem,
             )?);
+        }
+    }
+
+    Ok((findings, versions_taken_with_them))
+}
+
+/// What the normal build of `package` with every feature holds of the system's randomness, past
+/// its own dependencies, which [`takes_directly`] reports: a crate of the list, and `rand_core`
+/// with a system feature that anything in the build turned on.
+fn reaches_in_the_build(
+    context: &Context,
+    package: &Package,
+    layer: &str,
+    versions_taken_with_them: &BTreeSet<String>,
+) -> Result<Vec<Finding>, ToolError> {
+    let mut findings = Vec::new();
+
+    for resolved in context.workspace.resolved_build(package)? {
+        let is_direct = resolved.chain.len() == 2;
+        let problem = if SYSTEM_RANDOMNESS_CRATES.contains(&resolved.name.as_str()) {
+            (!is_direct).then(|| {
+                format!(
+                    "`{}`, {layer}, reaches `{}`, the system's randomness, in its normal build \
+                     ({})",
+                    package.name,
+                    resolved.name,
+                    resolved.path()
+                )
+            })
+        } else if resolved.name == RANDOMNESS_CORE {
+            let series = resolved.series();
+            let asked: Vec<&str> = resolved
+                .features
+                .iter()
+                .map(String::as_str)
+                .filter(|feature| reads_system(feature, &series))
+                .collect();
+            // A direct dependency that asks them itself is the finding of `takes_directly`.
+            let is_taken_with_them_by_the_package =
+                is_direct && versions_taken_with_them.contains(&resolved.version);
+
+            (!asked.is_empty() && !is_taken_with_them_by_the_package).then(|| {
+                format!(
+                    "`{}`, {layer}, builds `{RANDOMNESS_CORE}` with the system's randomness \
+                     (`{}`), asked in its normal build ({})",
+                    package.name,
+                    asked.join("`, `"),
+                    resolved.path()
+                )
+            })
+        } else {
+            None
+        };
+
+        if let Some(problem) = problem {
+            // The manifest knows the first dependency of the chain by its rename, when it has one.
+            let first = resolved.chain[1].as_str();
+            let key = package
+                .dependencies
+                .iter()
+                .find(|dependency| dependency.name == first)
+                .map_or(first, |dependency| dependency.key());
+            findings.push(dependency_finding(context, RULE, package, key, problem)?);
         }
     }
 
     Ok(findings)
 }
 
-/// Whether the feature `feature` of `rand_core`, in a version `requirements` name, reads the
-/// system's randomness.
-fn reads_system(feature: &str, requirements: &[&str]) -> bool {
+/// Whether the feature `feature` of `rand_core` reads the system's randomness in the version of
+/// `series` (major and minor, as Cargo resolves it; empty when unknown).
+fn reads_system(feature: &str, series: &str) -> bool {
     RANDOMNESS_CORE_SYSTEM_FEATURES
         .iter()
-        .any(|(system, version)| {
-            *system == feature
-                && (version.is_empty()
-                    || requirements.iter().any(|requirement| {
-                        requirement
-                            .trim_start_matches(['^', '=', '~', '>', '<', ' '])
-                            .starts_with(version)
-                    }))
-        })
+        .any(|(system, version)| *system == feature && (version.is_empty() || *version == series))
 }
 
 /// The features that read the system's randomness, as a finding names them.
@@ -156,20 +187,42 @@ fn system_features_named() -> String {
         .join(", ")
 }
 
-/// Whether `package` asks the system's features of its dependency `rand_core`, through the
-/// dependency or through a feature of its own.
-fn asks_system_features(package: &Package, dependency: &Dependency) -> bool {
+/// Whether `package` asks the system's features of its dependency `rand_core`, which resolves to
+/// the version of `series`, through the dependency or through a feature of its own.
+fn asks_system_features(package: &Package, dependency: &Dependency, series: &str) -> bool {
     let key = dependency.key();
-    let requirements = [dependency.requirement.as_str()];
     let asked_by_the_crate = package.features.values().flatten().any(|entry| {
         entry.split_once('/').is_some_and(|(of, feature)| {
-            of.trim_end_matches('?') == key && reads_system(feature, &requirements)
+            of.trim_end_matches('?') == key && reads_system(feature, series)
         })
     });
     let asked_by_the_dependency = dependency
         .features
         .iter()
-        .any(|feature| reads_system(feature, &requirements));
+        .any(|feature| reads_system(feature, series));
 
     asked_by_the_crate || asked_by_the_dependency
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_std_feature_reads_the_system_in_the_series_0_6_only() {
+        assert!(reads_system("std", "0.6"));
+        // A series is compared whole: no prefix of it counts.
+        assert!(!reads_system("std", "0.60"));
+        assert!(!reads_system("std", "0.9"));
+        assert!(!reads_system("std", ""));
+    }
+
+    #[test]
+    fn the_getrandom_and_os_rng_features_read_the_system_in_every_series() {
+        for series in ["0.6", "0.60", "0.9", ""] {
+            assert!(reads_system("getrandom", series), "{series}");
+            assert!(reads_system("os_rng", series), "{series}");
+        }
+        assert!(!reads_system("alloc", "0.6"));
+    }
 }
