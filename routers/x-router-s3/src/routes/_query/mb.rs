@@ -532,8 +532,9 @@ pub(crate) struct ReplicaEstimates {
     /// The dearest of the closes of the paused deployments this call sends, which the check of
     /// the block's gas takes; each place's own is in `closes_of_paused`.
     pub dearest_close_of_paused: Estimate,
-    /// The dearest of the closes this call may send in place of a lease, which the checks of the
-    /// block's gas and of the fees take; each place's own is in `closes_without_bid`.
+    /// The dearest of the closes this call may send in place of a lease, which the check of the
+    /// block's gas and the text of the fee ("each <fee>") take; the check of the fees sums each
+    /// place's own, in `closes_without_bid`.
     pub dearest_close_without_bid: Estimate,
     /// The close of the paused deployment of each place, bound by the entries of its escrow.
     pub closes_of_paused: Vec<Estimate>,
@@ -1078,9 +1079,10 @@ pub(crate) async fn planned(
     // What the close of a paused deployment gives back to the hosting account: the entries of
     // its own in `uact`, for each other entry goes back to its depositor. `rb`'s plan truncates
     // each entry to whole units and fails on an overflow, this sums the atoms, truncates the sum
-    // and saturates: the two are equal under aed68a15, which takes entries of whole units only. The closes come right after the top-ups and before the new deployments, so what
-    // the new deployments and the reserves take is counted less it. An escrow stored as overdrawn
-    // or closed returns nothing.
+    // and saturates: the two are equal under aed68a15, which takes entries of whole units only.
+    // The closes come right after the top-ups and before the new deployments, so what the new
+    // deployments and the reserves take is counted less it. An escrow stored as overdrawn or
+    // closed returns nothing.
     let refunds = held
         .places
         .iter()

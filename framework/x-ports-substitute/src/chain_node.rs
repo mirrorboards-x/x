@@ -10,6 +10,7 @@
 //! | `Simulate` | the ante handler but its check of the signer's public key and of the signature, then every message's handler in order, on a copy of the state it drops | `sdk` 6, the log `rpc error: code = Unknown desc = <error> [<place>] with gas used: '<gas>': unknown request` |
 //! | `check_tx` | the decoding, each message's `ValidateBasic` and the ante handler | the error's own codespace and code, the log `<message>: <description>` |
 //! | the block | the ante handler again, then the gas limit, then every message's handler in order | the error's own codespace and code, the log `failed to execute message; message index: <i>: <message>: <description>`, or `out of gas in location: …` |
+//! | a call a test armed a [`Fault`] for | the call as usual, state included | none: only what the node answers changes (see below) |
 //!
 //! The ante handler runs in the SDK's order (`x/auth/ante/ante.go`): one signature for each
 //! signer of the messages, in their order, each once (`MsgSend`'s is its sender, a module
@@ -60,6 +61,16 @@
 //! message's handler takes what the message costs from an account through the node's [`Bank`].
 //! A list answers [`PAGE_LIMIT`] items a page, as the SDK does, and names the next page in
 //! `next_key`.
+//!
+//! A test makes the node misbehave at a chosen call with a [`Fault`]: [`SubstituteNode::arm_fault`]
+//! names the JSON-RPC call ([`FaultCall`]: `broadcast_tx_sync`, or `tx` for the look at a
+//! transaction), which of the matching calls from now it hits (1 is the next) and the fault. The
+//! call runs as usual, so a transaction it carries is in its block and stays there; only the
+//! answer differs ([`Fault::UnreadableAnswer`]: bytes that are no JSON-RPC,
+//! [`Fault::CutAfterSending`]: the connection breaks before any answer,
+//! [`Fault::HeightBeyondSafeInteger`]: the `height` of a transaction in a block is a number no
+//! contract shows). A look at a transaction counts only when it finds it. A fault fires once and
+//! is then gone; nothing fires unless a test armed it.
 
 mod authz;
 mod feegrant;
@@ -150,6 +161,60 @@ pub const PAGE_LIMIT: usize = 100;
 
 /// Where a refusal of a simulation says it was made; the chain names a Go file and line there.
 const PLACE: &str = "x-ports-substitute/src/chain_node.rs";
+
+/// The JSON-RPC calls a [`Fault`] can be armed for.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FaultCall {
+    /// `broadcast_tx_sync`: the transaction is checked and put into its block, and the answer is
+    /// the fault's.
+    BroadcastTxSync,
+    /// `tx`: the look at a transaction. Only a look that finds the transaction counts; one that
+    /// finds nothing (`tx (<hash>) not found`) does not.
+    Tx,
+}
+
+impl FaultCall {
+    /// The call a JSON-RPC `method` is, when a fault can be armed for it.
+    fn of_method(method: &str) -> Option<Self> {
+        match method {
+            "broadcast_tx_sync" => Some(Self::BroadcastTxSync),
+            "tx" => Some(Self::Tx),
+            _ => None,
+        }
+    }
+}
+
+/// How the node misbehaves at a call a test armed it for ([`SubstituteNode::arm_fault`]). A fault
+/// changes what the node answers, never what it writes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Fault {
+    /// The node answers with bytes that are no JSON-RPC (status 200). A transaction the call
+    /// carries is in its block as usual.
+    UnreadableAnswer,
+    /// The node takes the call, runs it, and the connection breaks before an answer comes. A
+    /// transaction the call carries is in its block as usual.
+    CutAfterSending,
+    /// The node answers a look at a transaction a block took with a `height` of
+    /// [`UNSHOWABLE_HEIGHT`], a number the answer of a command cannot show. A look that finds
+    /// nothing is not counted and not changed, so the fault waits for the look that finds the
+    /// transaction. Only for [`FaultCall::Tx`].
+    HeightBeyondSafeInteger,
+}
+
+/// The bytes of [`Fault::UnreadableAnswer`].
+pub const UNREADABLE_ANSWER: &[u8] = b"\xff\xfe<html>this is no JSON-RPC</html>";
+
+/// The height of [`Fault::HeightBeyondSafeInteger`]: 2^53 + 1, the first whole number past the
+/// ones a JSON number holds exactly.
+pub const UNSHOWABLE_HEIGHT: u64 = (1 << 53) + 1;
+
+/// A fault a test armed, counting down the matching calls.
+struct ArmedFault {
+    call: FaultCall,
+    /// The matching calls left before the one that gets the fault: 0 is the next.
+    skipping: u32,
+    fault: Fault,
+}
 
 /// The gRPC code an error was registered with (`errorsmod.RegisterWithGRPCCode`, `Unknown` for
 /// `errorsmod.Register`), or the code of a gRPC status a query's handler makes itself; it decides
@@ -477,6 +542,8 @@ struct NodeState {
     garbles_inclusions: bool,
     /// Whether the node answers `status` with an error.
     status_failing: bool,
+    /// The faults a test armed and none has fired yet.
+    faults: Vec<ArmedFault>,
     /// Whether a message runs for a grantee of `x/authz`, not for its own signer.
     in_authz: bool,
     /// Whether a caller's pause commits the blocks of the seconds that went by.
@@ -750,6 +817,7 @@ impl SubstituteNode {
                 looks_before_inclusion: 0,
                 garbles_inclusions: false,
                 status_failing: false,
+                faults: Vec::new(),
                 in_authz: false,
                 blocks_with_time: false,
                 scripted_gas: VecDeque::new(),
@@ -793,6 +861,20 @@ impl SubstituteNode {
             .find(|included| included.height == height)
             .map(|included| included.tx.clone())
             .expect("a transaction was included at that height")
+    }
+
+    /// The hashes of the transactions the blocks took, upper-case hex as the node names them, in
+    /// the order of their blocks.
+    pub fn included_tx_hashes(&self) -> Vec<String> {
+        let state = self.state.borrow();
+        let mut included: Vec<(&u64, &String)> = state
+            .txs
+            .iter()
+            .map(|(hash, included)| (&included.height, hash))
+            .collect();
+        included.sort();
+
+        included.into_iter().map(|(_, hash)| hash.clone()).collect()
     }
 
     pub fn height(&self) -> u64 {
@@ -913,6 +995,66 @@ impl SubstituteNode {
     /// behind a load balancer that lost it; the other methods go on answering.
     pub fn set_status_failing(&self, failing: bool) {
         self.state.borrow_mut().status_failing = failing;
+    }
+
+    /// Arms `fault` for the `nth` call of the kind `call` from now (1 is the next one). The
+    /// node runs that call as usual and answers as the fault says; then the fault is gone. A look
+    /// at a transaction ([`FaultCall::Tx`]) that finds nothing does not count as a call.
+    ///
+    /// ```ignore
+    /// // The second look at a transaction finds it, and its answer cannot be read.
+    /// node.arm_fault(FaultCall::Tx, 2, Fault::UnreadableAnswer);
+    /// ```
+    ///
+    /// # Panics
+    ///
+    /// For `nth` 0, for a fault already armed for the same call and `nth`, and for
+    /// [`Fault::HeightBeyondSafeInteger`] at a call but [`FaultCall::Tx`]: a test that asks for
+    /// them is wrong.
+    pub fn arm_fault(&self, call: FaultCall, nth: u32, fault: Fault) {
+        assert!(nth >= 1, "the nth call of a fault counts from 1");
+        assert!(
+            fault != Fault::HeightBeyondSafeInteger || call == FaultCall::Tx,
+            "{fault:?} is a fault of the answer to `tx` only"
+        );
+        let mut state = self.state.borrow_mut();
+        assert!(
+            !state
+                .faults
+                .iter()
+                .any(|armed| armed.call == call && armed.skipping == nth - 1),
+            "a fault is armed for the call {nth} of {call:?} already"
+        );
+        state.faults.push(ArmedFault {
+            call,
+            skipping: nth - 1,
+            fault,
+        });
+    }
+
+    /// How many faults are armed and have not fired.
+    pub fn faults_armed(&self) -> usize {
+        self.state.borrow().faults.len()
+    }
+
+    /// Counts the call `call` against the armed faults of its kind, and takes the one that is due.
+    fn take_fault(&self, call: FaultCall) -> Option<Fault> {
+        let mut state = self.state.borrow_mut();
+        let mut due = None;
+        state.faults.retain_mut(|armed| {
+            if armed.call != call {
+                return true;
+            }
+            if armed.skipping > 0 {
+                armed.skipping -= 1;
+                return true;
+            }
+            due = Some(armed.fault);
+
+            false
+        });
+
+        due
     }
 
     /// The gas the next simulations use, one number each, in order; after them a simulation
@@ -2050,6 +2192,7 @@ impl SubstituteServer for SubstituteNode {
         let method = parsed["method"].as_str().unwrap_or_default();
         let params = &parsed["params"];
         let id = parsed["id"].clone();
+        let changing = call.changing;
 
         let outcome = match method {
             "status" if self.state.borrow().status_failing => Err(
@@ -2062,6 +2205,34 @@ impl SubstituteServer for SubstituteNode {
             "consensus_params" => Ok(self.consensus_params()),
             _ => Err(json!({"code": -32601, "message": "Method not found", "data": method})),
         };
+
+        // The call has run; a fault changes only what is answered for it. A look at a
+        // transaction counts for a fault only when it finds the transaction.
+        let fault = FaultCall::of_method(method)
+            .filter(|call| match call {
+                FaultCall::BroadcastTxSync => changing,
+                FaultCall::Tx => outcome.is_ok(),
+            })
+            .and_then(|call| self.take_fault(call));
+        let outcome = match (fault, outcome) {
+            (Some(Fault::HeightBeyondSafeInteger), Ok(mut result)) => {
+                if result.get("height").is_some() {
+                    result["height"] = json!(UNSHOWABLE_HEIGHT.to_string());
+                }
+                Ok(result)
+            }
+            (_, outcome) => outcome,
+        };
+        match fault {
+            Some(Fault::CutAfterSending) => return ServerAnswer::ClosesWithoutAnswer,
+            Some(Fault::UnreadableAnswer) => {
+                return ServerAnswer::Answer(HttpAnswer {
+                    status: 200,
+                    body: UNREADABLE_ANSWER.to_vec(),
+                });
+            }
+            Some(Fault::HeightBeyondSafeInteger) | None => {}
+        }
 
         let body = match outcome {
             Ok(result) => json!({"jsonrpc": "2.0", "id": id, "result": result}),

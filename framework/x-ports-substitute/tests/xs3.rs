@@ -2046,6 +2046,65 @@ const PREFIX_VECTORS: &str = include_str!(concat!(
     "/../../../../mirrorboards-xs3/xs3/framework/xs3-format/vectors/names-v4.json"
 ));
 
+/// The prefixes of a case of the vectors, as the message carries them: a case gives `prefixes` as
+/// text or `prefixes_hex` as hex, never both. `None` when a prefix given as hex is no UTF-8, which
+/// no `String` of the message holds: the vectors must call that case invalid (FORMAT.md section
+/// 30).
+fn prefixes_of(case: &serde_json::Value) -> Option<Vec<String>> {
+    match case.get("prefixes_hex") {
+        Some(hex_list) => {
+            assert!(case.get("prefixes").is_none(), "one of the two: {case}");
+            hex_list
+                .as_array()
+                .expect("prefixes_hex is a list")
+                .iter()
+                .map(|prefix| {
+                    let bytes = hex::decode(prefix.as_str().expect("a prefix is hex text"))
+                        .unwrap_or_else(|_| panic!("lower-case hex in {case}"));
+                    String::from_utf8(bytes).ok()
+                })
+                .collect()
+        }
+        None => Some(
+            case["prefixes"]
+                .as_array()
+                .expect("a case has prefixes")
+                .iter()
+                .map(|prefix| prefix.as_str().expect("a prefix is text").to_owned())
+                .collect(),
+        ),
+    }
+}
+
+/// A case with both `prefixes` and `prefixes_hex` is refused by the test, whatever the field and
+/// the verdict: a vector that gives a prefix twice says nothing.
+#[scenario]
+#[should_panic(expected = "one of the two")]
+async fn a_vector_case_with_both_prefixes_and_prefixes_hex_is_refused() {
+    let case = serde_json::json!({
+        "field": "append_only_prefixes",
+        "prefixes": ["a/"],
+        "prefixes_hex": ["612f"],
+        "verdict": "ok",
+    });
+
+    prefixes_of(&case);
+}
+
+/// A case that gives its prefixes as hex is read as the message carries them, and bytes that are
+/// no UTF-8 are no prefix.
+#[scenario]
+async fn a_vector_case_reads_prefixes_from_hex_and_finds_bytes_that_are_no_utf_8() {
+    let hex_case = serde_json::json!({"prefixes_hex": ["612f", "622f"]});
+    let no_utf_8 = serde_json::json!({"prefixes_hex": ["612f", "ff2f"]});
+
+    assert_eq!(
+        prefixes_of(&hex_case),
+        Some(vec!["a/".to_owned(), "b/".to_owned()])
+    );
+    assert_eq!(prefixes_of(&no_utf_8), None);
+}
+
 /// The prefixes of a bucket's three fields are accepted or refused as the vectors of `xs3-format`
 /// say, in each field, by `MsgUpdateBucket`; a repeated prefix is refused in every field.
 #[scenario]
@@ -2061,32 +2120,7 @@ async fn the_prefixes_of_a_bucket_are_accepted_or_refused_as_the_vectors_say() {
     let (world, signer) = world();
     let id = make(&world, &signer, "alice", (1, 1), "docs", Custody::Platform).await;
     for case in cases {
-        // A prefix given as hex whose bytes are no UTF-8 cannot be a `String` of the message:
-        // the vectors must call the case invalid (FORMAT.md section 30).
-        let prefixes: Option<Vec<String>> = match case.get("prefixes_hex") {
-            Some(hex_list) => {
-                assert!(case.get("prefixes").is_none(), "one of the two: {case}");
-                hex_list
-                    .as_array()
-                    .expect("prefixes_hex is a list")
-                    .iter()
-                    .map(|prefix| {
-                        let bytes = hex::decode(prefix.as_str().expect("a prefix is hex text"))
-                            .unwrap_or_else(|_| panic!("lower-case hex in {case}"));
-                        String::from_utf8(bytes).ok()
-                    })
-                    .collect()
-            }
-            None => Some(
-                case["prefixes"]
-                    .as_array()
-                    .expect("a case has prefixes")
-                    .iter()
-                    .map(|prefix| prefix.as_str().expect("a prefix is text").to_owned())
-                    .collect(),
-            ),
-        };
-        let Some(prefixes) = prefixes else {
+        let Some(prefixes) = prefixes_of(case) else {
             assert_eq!(
                 case["verdict"], "invalid",
                 "bytes that are no UTF-8: {case}"

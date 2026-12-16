@@ -1437,10 +1437,10 @@ fn validate_account_deposit(message: &MsgAccountDeposit) -> Result<(), NodeRefus
 /// a balance; the node models no `DepositAuthorization`, so a grant gives nothing, drift; `market`
 /// code 28 when they fall short. Then `keeper.AccountDeposit` (`keeper.go:479` of aed68a15): an
 /// account stored as closed is refused; otherwise the signer's coins become an entry of the
-/// account, merged into its depositor's and refused past the cap. An account stored as open takes the entry and settles
-/// nothing, however long its funds have run dry, so the next settlement draws from all of them;
-/// one stored as overdrawn settles, pays its debt and refunds what is left, and closes when the
-/// debt is paid.
+/// account, merged into its depositor's and refused past the cap. An account stored as open
+/// takes the entry and settles nothing, however long its funds have run dry, so the next
+/// settlement draws from all of them; one stored as overdrawn settles, pays its debt and refunds
+/// what is left, and closes when the debt is paid.
 fn account_deposit(
     state: &Rc<RefCell<State>>,
     signer: &Address,

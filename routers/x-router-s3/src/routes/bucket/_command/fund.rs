@@ -412,7 +412,13 @@ pub async fn handler(
                 funded.extend(deposits(&batch));
                 match submitted.transaction() {
                     Ok(transaction) => transactions.push(transaction),
-                    Err(unreadable) => failure = Some(MadeFailure::of_failure(unreadable)),
+                    Err(unreadable) => {
+                        failure = Some(MadeFailure::of_landed_unreadable(
+                            "the deposits into the escrows of the replicas",
+                            &submitted.hash,
+                            unreadable,
+                        ));
+                    }
                 }
             }
             // A block took it with code 0: the deposits are made, and only the node's answer for

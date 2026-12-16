@@ -645,6 +645,17 @@ impl MadeFailure {
     }
 }
 
+/// The transaction a block took as an answer shows it. A number of its answer over 2^53 is no
+/// failure of the step: the transaction is on the chain, so the failure names it as what `what`
+/// did.
+pub(crate) fn shown(submitted: &Submitted, what: &str) -> Result<Transaction, Failure> {
+    submitted.transaction().map_err(|unreadable| Failure {
+        message: MadeFailure::of_landed_unreadable(what, &submitted.hash, unreadable.clone())
+            .message,
+        ..unreadable
+    })
+}
+
 /// What a deposit of a repeat put into the escrow of a replica.
 #[derive(Debug, Clone, Serialize, ToSchema)]
 #[schema(as = S3MbToppedUp)]
@@ -925,23 +936,25 @@ pub async fn handler(
     }
 
     // The bucket of a repeat is on the chain already: no create is simulated or sent.
-    let (transaction, created): (Result<Option<Transaction>, Failure>, Result<u64, Failure>) =
-        match &held.bucket {
-            Some(record) => (Ok(None), Ok(record.bucket.id)),
-            None => {
-                make_bucket(&MakeBucket {
-                    ports,
-                    reading: &reading,
-                    plan: &plan,
-                    signers: &signers,
-                    create,
-                    simulated: create_simulated.as_ref(),
-                    estimates: &replica_estimates,
-                    swapped: swapped.as_ref(),
-                })
-                .await?
-            }
-        };
+    let (transaction, created): (
+        Result<Option<Transaction>, MadeFailure>,
+        Result<u64, Failure>,
+    ) = match &held.bucket {
+        Some(record) => (Ok(None), Ok(record.bucket.id)),
+        None => {
+            make_bucket(&MakeBucket {
+                ports,
+                reading: &reading,
+                plan: &plan,
+                signers: &signers,
+                create,
+                simulated: create_simulated.as_ref(),
+                estimates: &replica_estimates,
+                swapped: swapped.as_ref(),
+            })
+            .await?
+        }
+    };
     let bucket_id = created.as_ref().ok().copied();
     // The steps of the replicas need nothing but the identifier; with none, none begins, and
     // after a swap that stopped on a repeat none begins either.
@@ -990,7 +1003,7 @@ pub async fn handler(
     };
     let (transaction, unshown) = match transaction {
         Ok(transaction) => (transaction, None),
-        Err(failure) => (None, Some(MadeFailure::of(failure))),
+        Err(failure) => (None, Some(failure)),
     };
     // What is unfinished comes in the order the steps do: a step that failed, a bid that is
     // missing, a replica that does not vote, and last the key an owner's bucket has not got
@@ -1011,6 +1024,13 @@ pub async fn handler(
         (false, true, false, false) => None,
     };
 
+    // The create is the earliest failure; a later step's or the read-back's does not hide the
+    // transaction it names: the answer keeps both, as rb's does for its delete.
+    let failure = match (unshown, replicas.failure.or(unread)) {
+        (Some(create), Some(later)) => Some(create.then(later)),
+        (create, later) => create.or(later),
+    };
+
     Ok(Response {
         bucket,
         min_copies,
@@ -1021,7 +1041,7 @@ pub async fn handler(
         replicas: replicas.made,
         missing_bids: replicas.missing,
         replica_transactions: replicas.transactions,
-        failure: replicas.failure.or(unread).or(unshown),
+        failure,
     })
 }
 
@@ -1044,7 +1064,13 @@ struct MakeBucket<'a> {
 /// other failure is an error: nothing proves a block took the create.
 async fn make_bucket(
     make: &MakeBucket<'_>,
-) -> Result<(Result<Option<Transaction>, Failure>, Result<u64, Failure>), Refused<Error>> {
+) -> Result<
+    (
+        Result<Option<Transaction>, MadeFailure>,
+        Result<u64, Failure>,
+    ),
+    Refused<Error>,
+> {
     let MakeBucket {
         ports,
         reading,
@@ -1086,8 +1112,15 @@ async fn make_bucket(
 
     Ok(match submitted {
         Ok(submitted) => (
-            // The bucket exists from here.
-            submitted.transaction().map(Some),
+            // The bucket exists from here; a number of its answer over 2^53 is part of the answer,
+            // which names the transaction.
+            submitted.transaction().map(Some).map_err(|unreadable| {
+                MadeFailure::of_landed_unreadable(
+                    "the creation of the bucket",
+                    &submitted.hash,
+                    unreadable,
+                )
+            }),
             plan.hosting
                 .results(&submitted, 0)
                 .and_then(|results| decode::<MsgCreateBucketResponse>(&results, 0))
@@ -1105,7 +1138,7 @@ async fn make_bucket(
                 ..failure
             };
 
-            (Err(failure.clone()), Err(failure))
+            (Err(MadeFailure::of_failure(failure.clone())), Err(failure))
         }
         Err(error) => return Err(refusal_after(error, &plan.address, *swapped)),
     })
@@ -1474,7 +1507,9 @@ impl Sending<'_> {
             {
                 Ok(submitted) => {
                     progress.topped_up.extend(made(batch));
-                    progress.transactions.push(submitted.transaction()?);
+                    progress
+                        .transactions
+                        .push(shown(&submitted, "the top-up of the escrows")?);
                 }
                 // A block took it with code 0: the deposits are made, and only the node's answer
                 // for the transaction is unreadable.
@@ -1526,7 +1561,10 @@ impl Sending<'_> {
             {
                 Ok(submitted) => {
                     progress.states.insert(dseq, DeploymentState::Closed);
-                    progress.transactions.push(submitted.transaction()?);
+                    progress.transactions.push(shown(
+                        &submitted,
+                        "the close of the paused deployment of a place",
+                    )?);
                 }
                 Err(failure) => {
                     if failure.outcome_unknown {
@@ -1580,7 +1618,9 @@ impl Sending<'_> {
                         progress.dseqs[place] = Some(dseq);
                     }
                     progress.set(&self.to_do.deploy, DeploymentState::Open);
-                    progress.transactions.push(submitted.transaction()?);
+                    progress
+                        .transactions
+                        .push(shown(&submitted, "the creation of the deployments")?);
 
                     return Ok(());
                 }
@@ -1728,7 +1768,10 @@ impl Sending<'_> {
                     // that shows `closed` is always in `missing_bids`.
                     progress.states.insert(dseq, DeploymentState::Closed);
                     progress.missing.push(missing);
-                    progress.transactions.push(submitted.transaction()?);
+                    progress.transactions.push(shown(
+                        &submitted,
+                        "the close of the deployment of a replica without a bid",
+                    )?);
                 }
                 Err(failure) => {
                     if failure.outcome_unknown {
@@ -1748,7 +1791,9 @@ impl Sending<'_> {
                         progress.leases.insert(*dseq, id.provider.clone());
                         progress.lease_ids[*place] = Some(lease_of(id));
                     }
-                    progress.transactions.push(submitted.transaction()?);
+                    progress
+                        .transactions
+                        .push(shown(&submitted, "the lease of a replica")?);
                 }
                 Err(failure) => {
                     if failure.outcome_unknown {
@@ -1792,7 +1837,9 @@ impl Sending<'_> {
                             .replica_states
                             .insert(*dseq, DeclaredState::Learning);
                     }
-                    progress.transactions.push(submitted.transaction()?);
+                    progress
+                        .transactions
+                        .push(shown(&submitted, "the declaration of the replicas")?);
                 }
                 Err(failure) => {
                     // A batch whose outcome is unknown may have declared them all.
@@ -1872,7 +1919,10 @@ impl Sending<'_> {
         match self.send(Step::UpdateBucket, message).await {
             Ok(submitted) => {
                 progress.primary_at = Some(0);
-                progress.transactions.push(submitted.transaction()?);
+                progress.transactions.push(shown(
+                    &submitted,
+                    "the setting of the primary of the bucket",
+                )?);
 
                 Ok(())
             }

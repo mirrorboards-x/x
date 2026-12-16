@@ -89,7 +89,8 @@ use self::delegation::{Carried, carried};
 use self::effects::{TX_BROADCAST, TxBroadcast};
 use self::failures::{
     ACCOUNT_CANNOT_SIGN, ACCOUNT_NOT_FOUND, CHAIN_ID_MISMATCH, CHAIN_REFUSED, FEE_NOT_COMPUTABLE,
-    NODE_ANSWER_UNREADABLE, SIGNATURES_MISMATCHED, SIGNERS_INVALID, TX_NOT_INCLUDED,
+    NODE_ANSWER_UNREADABLE, NODE_CALL_FAILED, SIGNATURES_MISMATCHED, SIGNERS_INVALID,
+    TX_NOT_INCLUDED,
 };
 use self::rpc::{RpcAnswer, number_at, text_at};
 pub use self::transaction::TxMessage;
@@ -1134,11 +1135,23 @@ impl Prepared {
     }
 }
 
-/// A failure of the network after which a look for a transaction is tried again.
+/// A failure of a look for a transaction after which it is tried again at the next pause (x-spec,
+/// 05-lancuch: the wait rides out the time limit, a broken connection and a bad answer): the
+/// network failed (a connection, a time limit, a connection broken before the answer), or the
+/// answer is no JSON-RPC (`node_call_failed`), or it is JSON-RPC with a result but a status other
+/// than 200, or with neither a result nor an error (`node_answer_unreadable`). A JSON-RPC error
+/// is no failure here: it comes as an answer, and only "not found" is waited out. Any other
+/// failure, such as a redirect, ends the wait at once.
 fn is_transient(failure: &Failure) -> bool {
-    [CONNECTION_FAILED, REQUEST_TIMED_OUT, REQUEST_FAILED]
-        .iter()
-        .any(|code| code.code == failure.code)
+    [
+        CONNECTION_FAILED,
+        REQUEST_TIMED_OUT,
+        REQUEST_FAILED,
+        NODE_CALL_FAILED,
+        NODE_ANSWER_UNREADABLE,
+    ]
+    .iter()
+    .any(|code| code.code == failure.code)
 }
 
 /// `chain_id_mismatch` when the node of `network` serves `node_chain_id`, another chain.
