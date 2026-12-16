@@ -1,0 +1,12 @@
+[package]
+name = "fixture-macro"
+version = "1.0.0"
+edition = "2021"
+
+# Stands for a derive macro whose own code builds on rand_core 0.6 with `std`: it runs in the
+# compiler, not in the program.
+[lib]
+proc-macro = true
+
+[dependencies]
+rand_core = { version = "0.6", features = ["std"] }

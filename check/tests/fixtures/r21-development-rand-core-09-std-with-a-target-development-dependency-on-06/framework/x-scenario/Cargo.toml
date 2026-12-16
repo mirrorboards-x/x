@@ -1,0 +1,13 @@
+[package]
+name = "x-scenario"
+version.workspace = true
+edition.workspace = true
+
+[lints]
+workspace = true
+
+[dev-dependencies]
+rand_core = { version = "0.9", features = ["std"] }
+
+[target.'cfg(unix)'.dev-dependencies]
+rand_core = "0.6"

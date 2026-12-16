@@ -1,0 +1,8 @@
+[package]
+name = "rcgen"
+version = "0.15.0"
+edition = "2021"
+
+# Stands for a later certificate maker, whose ring takes getrandom 0.3.
+[dependencies]
+ring = "0.18"

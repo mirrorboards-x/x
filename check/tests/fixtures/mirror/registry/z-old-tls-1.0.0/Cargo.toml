@@ -1,0 +1,8 @@
+[package]
+name = "z-old-tls"
+version = "1.0.0"
+edition = "2021"
+
+# Stands for a crate sorted after rcgen that reaches getrandom 0.2 through ring 0.16.
+[dependencies]
+ring = "0.16"

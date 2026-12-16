@@ -1,0 +1,9 @@
+[package]
+name = "rcgen"
+version = "0.13.0"
+edition = "2021"
+
+# Stands for an rcgen that reaches getrandom 0.2 through ring and through a second crate of its own.
+[dependencies]
+ring = "0.17"
+z-seed = "1"

@@ -1,0 +1,8 @@
+[package]
+name = "ring"
+version = "0.18.0"
+edition = "2021"
+
+# Stands for a later TLS crate that takes getrandom 0.3.
+[dependencies]
+getrandom = "0.3"

@@ -79,8 +79,8 @@ fn assemble(overlay: Option<&str>) -> Assembled {
 }
 
 /// Locks the tree's dependencies as the real tree has them locked: R-21 asks Cargo for the
-/// resolution of each crate locked and offline, which resolves against the stand-in registry of
-/// the mirror (`mirror/.cargo/config.toml`).
+/// resolution of each crate from the lock file. Only this lock is offline, against the stand-in
+/// registry of the mirror (`mirror/.cargo/config.toml`); x-check itself never is.
 fn lock(tree: &Path) {
     let cargo = std::env::var_os("CARGO").unwrap_or_else(|| "cargo".into());
     let output = Command::new(cargo)
@@ -869,7 +869,8 @@ fn r21_judges_each_version_of_rand_core_in_a_build_by_its_own_features() {
     );
 }
 
-/// A direct dependency of any kind counts: a development dependency on `rand_core` 0.6 with `std`.
+/// A direct normal or development dependency counts: a development dependency on `rand_core` 0.6
+/// with `std`.
 #[test]
 fn r21_refuses_the_std_feature_of_rand_core_06_a_development_dependency_takes() {
     refuses_r21_alone(
@@ -887,15 +888,226 @@ fn r21_judges_a_renamed_rand_core_by_its_own_version() {
     lets_r21_alone("r21-renamed-rand-core-versions");
 }
 
-/// The test server of x-ports-conformance takes the same dependency as `x-flow`: the exception
-/// allows the first, and only the first.
+/// A dependency is judged by the version of its own kind: a normal `rand_core` 0.9 beside a
+/// development `rand_core` 0.6 with `std`, under the same key, is a finding for the second.
 #[test]
-fn r21_excepts_the_test_server_of_x_ports_conformance_and_no_other_crate() {
+fn r21_judges_a_development_dependency_by_its_own_version_beside_a_normal_one() {
+    refuses_r21_alone(
+        "r21-rand-core-09-with-a-development-dependency-on-06-std",
+        &[
+            "framework/x-scenario/Cargo.toml:13: `x-scenario`, the framework, takes `rand_core` with",
+        ],
+    );
+}
+
+/// The target a dependency is taken for is part of what it is: a development `rand_core` 0.9
+/// beside a development `rand_core` 0.6 with `std` for `cfg(unix)` is a finding for the second,
+/// at its own line.
+#[test]
+fn r21_judges_a_target_development_dependency_by_its_own_version() {
+    refuses_r21_alone(
+        "r21-rand-core-09-with-a-target-development-dependency-on-06-std",
+        &[
+            "framework/x-scenario/Cargo.toml:13: `x-scenario`, the framework, takes `rand_core` with",
+        ],
+    );
+}
+
+/// The same for a normal dependency: the finding about the dependency is at the `cfg(unix)` line
+/// that brings the `std` of 0.6, not at the 0.9 line. The `getrandom` behind it is found as well,
+/// at the first line that names `rand_core`: the tree names the crate, not the version.
+#[test]
+fn r21_names_the_target_dependency_that_brings_the_std_feature_of_rand_core_06() {
+    refuses_r21_alone(
+        "r21-rand-core-09-with-a-target-dependency-on-06-std",
+        &[
+            "framework/x-scenario/Cargo.toml:13: `x-scenario`, the framework, takes `rand_core` with",
+            "framework/x-scenario/Cargo.toml:10: `x-scenario`, the framework, reaches `getrandom`, \
+             the system's randomness, in its normal build (x-scenario → rand_core → getrandom \
+             v0.2.17)",
+        ],
+    );
+}
+
+/// The `std` of a development `rand_core` 0.9 is no finding beside a target development 0.6
+/// without features.
+#[test]
+fn r21_lets_a_development_rand_core_09_take_std_beside_a_target_development_06() {
+    lets_r21_alone("r21-development-rand-core-09-std-with-a-target-development-dependency-on-06");
+}
+
+/// One `rand_core` 0.6, taken plain as a normal dependency and with `std` as a development
+/// one: the development dependency is a finding, the same version notwithstanding.
+#[test]
+fn r21_judges_a_development_dependency_on_the_version_a_normal_one_takes_plain() {
+    refuses_r21_alone(
+        "r21-rand-core-06-plain-with-a-development-dependency-on-06-std",
+        &[
+            "framework/x-scenario/Cargo.toml:13: `x-scenario`, the framework, takes `rand_core` with",
+        ],
+    );
+}
+
+/// A build script is outside X-8 (it runs when the program is built), the crate's own included: a
+/// build dependency on `rand_core` 0.6 with `std` is no finding, beside a normal `rand_core` 0.9.
+#[test]
+fn r21_lets_a_crate_take_the_std_feature_of_rand_core_06_for_its_build_script() {
+    lets_r21_alone("r21-a-build-dependency-on-rand-core-06-std");
+}
+
+/// The version of a dependency is found by the key its manifest gives it, not by the package's
+/// name: `rc6` is `rand_core` 0.6 and the normal `rand_core` is 0.9.
+#[test]
+fn r21_finds_the_version_of_a_renamed_dependency_by_its_key() {
+    refuses_r21_alone(
+        "r21-rand-core-09-with-a-renamed-development-dependency-on-06-std",
+        &["`x-scenario`, the framework, takes `rand_core` with the system's randomness"],
+    );
+}
+
+/// The compiler knows a key with a hyphen by its underscore name, which is what Cargo's
+/// resolution lists.
+#[test]
+fn r21_finds_the_version_of_a_dependency_whose_key_has_a_hyphen() {
+    refuses_r21_alone(
+        "r21-rand-core-09-with-a-hyphenated-development-dependency-on-06-std",
+        &["`x-scenario`, the framework, takes `rand_core` with the system's randomness"],
+    );
+}
+
+/// A proc-macro runs in the compiler, not in the program (X-8): the `rand_core` 0.6 with `std`
+/// it takes is no finding, and its host copy credits no feature to the plain `rand_core` 0.6 the
+/// crate takes itself.
+#[test]
+fn r21_lets_a_proc_macro_take_the_std_feature_of_rand_core_06() {
+    lets_r21_alone("r21-a-proc-macro-takes-rand-core-06-std");
+}
+
+/// The test server of x-ports-conformance takes the same dependency as `x-flow`, the certificate
+/// maker `rcgen`, which reaches `getrandom` through `ring`: the exception allows the first, and
+/// only the first.
+#[test]
+fn r21_excepts_the_tls_chain_of_x_ports_conformance_and_no_other_crate() {
     refuses_r21_alone(
         "r21-exception-of-the-test-server",
         &[
             "framework/x-flow/Cargo.toml:12: `x-flow`, the framework, reaches `getrandom`, the \
-             system's randomness, in its normal build (x-flow → fixture-tls → getrandom v0.2.17)",
+             system's randomness, in its normal build (x-flow → rcgen → ring → getrandom \
+             v0.2.17)",
+        ],
+    );
+}
+
+/// The exception is for the chain of the TLS the test server speaks, `rcgen` and `ring`: a TLS
+/// path through another crate is a finding.
+#[test]
+fn r21_does_not_except_a_tls_path_of_x_ports_conformance_through_another_crate() {
+    refuses_r21_alone(
+        "r21-exception-spares-a-tls-path-through-another-crate",
+        &[
+            "framework/x-ports-conformance/Cargo.toml:11: `x-ports-conformance`, the framework, \
+             reaches `getrandom`, the system's randomness, in its normal build \
+             (x-ports-conformance → fixture-tls → getrandom v0.2.17)",
+        ],
+    );
+}
+
+/// The exception is for `getrandom` 0.2 behind `ring`: a crate that is no TLS and takes
+/// `getrandom` 0.3 is a finding in x-ports-conformance, whatever else the crate takes.
+#[test]
+fn r21_does_not_except_a_getrandom_03_a_crate_of_x_ports_conformance_takes() {
+    refuses_r21_alone(
+        "r21-exception-spares-a-getrandom-03",
+        &[
+            "framework/x-ports-conformance/Cargo.toml:12: `x-ports-conformance`, the framework, \
+             reaches `getrandom`, the system's randomness, in its normal build \
+             (x-ports-conformance → fixture-seed → getrandom v0.3.0)",
+        ],
+    );
+}
+
+/// The exception is for the one path `rcgen`, `ring`, `getrandom`: `getrandom` also reached
+/// through another crate is a finding of its own, beside the excepted path.
+#[test]
+fn r21_does_not_except_a_tls_path_through_another_crate_beside_rcgen() {
+    refuses_r21_alone(
+        "r21-a-tls-path-behind-rcgen",
+        &[
+            "framework/x-ports-conformance/Cargo.toml:12: `x-ports-conformance`, the framework, \
+             reaches `getrandom`, the system's randomness, in its normal build \
+             (x-ports-conformance → tls-probe → fixture-tls → getrandom v0.2.17)",
+        ],
+    );
+}
+
+/// The exception is for `getrandom` 0.2 directly behind `ring`, whoever takes `ring`: a crate
+/// sorted before `rcgen` that takes the same `ring` is excepted, as is one sorted after it, so the
+/// result does not depend on which path Cargo prints.
+#[test]
+fn r21_excepts_a_path_through_ring_whatever_crate_takes_it() {
+    lets_r21_alone("r21-a-ring-path-before-rcgen");
+    lets_r21_alone("r21-a-ring-path-after-rcgen");
+}
+
+/// Two versions of `ring` are two parents of `getrandom`, each under a crate of its own: both
+/// paths are findings outside the excepted crate, not one.
+#[test]
+fn r21_gives_each_version_of_a_parent_its_own_finding() {
+    refuses_r21_alone(
+        "r21-two-versions-of-ring-under-different-crates",
+        &[
+            "framework/x-flow/Cargo.toml:12: `x-flow`, the framework, reaches `getrandom`, the \
+             system's randomness, in its normal build (x-flow → rcgen → ring → getrandom v0.2.17)",
+            "framework/x-flow/Cargo.toml:13: `x-flow`, the framework, reaches `getrandom`, the \
+             system's randomness, in its normal build (x-flow → z-old-tls → ring → getrandom \
+             v0.2.17)",
+        ],
+    );
+}
+
+/// `rcgen` reaches `getrandom` 0.2 through `ring` and through a crate of its own: the second path
+/// is not behind `ring`, and it is a finding beside the excepted one.
+#[test]
+fn r21_does_not_except_a_second_path_of_the_crate_that_takes_ring() {
+    refuses_r21_alone(
+        "r21-a-second-crate-under-rcgen-takes-getrandom",
+        &[
+            "framework/x-ports-conformance/Cargo.toml:11: `x-ports-conformance`, the framework, \
+             reaches `getrandom`, the system's randomness, in its normal build \
+             (x-ports-conformance → rcgen → z-seed → getrandom v0.2.17)",
+        ],
+    );
+}
+
+/// A development `rand_core` 0.6 with `std` does not hide the `std` that the normal build gets
+/// from a crate outside x: the version is taken with the system's features by the development
+/// dependency, but the normal build is judged on its own.
+#[test]
+fn r21_judges_the_normal_build_beside_a_development_dependency_on_the_same_version() {
+    refuses_r21_alone(
+        "r21-development-rand-core-06-std-beside-a-normal-asker",
+        &[
+            "framework/x-scenario/Cargo.toml:14: `x-scenario`, the framework, takes `rand_core` with",
+            "framework/x-scenario/Cargo.toml:11: `x-scenario`, the framework, builds `rand_core` \
+             with the system's randomness (`getrandom`, `std`), asked in its normal build \
+             (x-scenario → rand_core v0.6.4)",
+            "framework/x-scenario/Cargo.toml:10: `x-scenario`, the framework, reaches `getrandom`, \
+             the system's randomness, in its normal build (x-scenario → fixture-curve → rand_core \
+             → getrandom v0.2.17)",
+        ],
+    );
+}
+
+/// The exception names `getrandom` 0.2: the chain `rcgen`, `ring`, `getrandom` with a `getrandom`
+/// 0.3 is a finding.
+#[test]
+fn r21_does_not_except_a_getrandom_03_behind_ring() {
+    refuses_r21_alone(
+        "r21-exception-spares-getrandom-03-behind-ring",
+        &[
+            "framework/x-ports-conformance/Cargo.toml:11: `x-ports-conformance`, the framework, \
+             reaches `getrandom`, the system's randomness, in its normal build \
+             (x-ports-conformance → rcgen → ring → getrandom v0.3.0)",
         ],
     );
 }

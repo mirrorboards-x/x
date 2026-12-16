@@ -1,0 +1,8 @@
+[package]
+name = "fixture-seed"
+version = "1.0.0"
+edition = "2021"
+
+# Stands for a crate that is no TLS and takes getrandom 0.3.
+[dependencies]
+getrandom = "0.3"

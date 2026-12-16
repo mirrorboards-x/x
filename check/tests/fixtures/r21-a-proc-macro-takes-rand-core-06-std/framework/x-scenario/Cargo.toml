@@ -1,0 +1,11 @@
+[package]
+name = "x-scenario"
+version.workspace = true
+edition.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+fixture-macro = "1"
+rand_core = "0.6"

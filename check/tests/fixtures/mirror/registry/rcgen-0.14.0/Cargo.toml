@@ -1,0 +1,8 @@
+[package]
+name = "rcgen"
+version = "0.14.0"
+edition = "2021"
+
+# Stands for the certificate maker of the test server, which signs with ring.
+[dependencies]
+ring = "0.17"

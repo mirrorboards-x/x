@@ -1,0 +1,8 @@
+[package]
+name = "tls-probe"
+version = "1.0.0"
+edition = "2021"
+
+# Stands for a TLS crate other than rcgen, sorted after it, that reaches getrandom 0.2 one step deeper.
+[dependencies]
+fixture-tls = "1"

@@ -1,0 +1,12 @@
+[package]
+name = "x-ports-conformance"
+version.workspace = true
+edition.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+x-ports = { path = "../x-ports" }
+rcgen = "0.14"
+fixture-seed = "1"
