@@ -2500,7 +2500,15 @@ pub const TESTS: &[ListedTest] = &[
                    a nieznany wynik usunięcia odczytuje albo odpowiada `deployments_still_open`; \
                    `bucket update` wysyła pełny zestaw ustawień, także z czyszczeniem list, \
                    i odmawia `nothing_to_update`, `list_given_and_cleared`, `expiry_too_short` \
-                   i `primary_unusable`, zanim cokolwiek zostanie podpisane. Krok z pułapem gazu \
+                   i `primary_unusable`, zanim cokolwiek zostanie podpisane. \
+                   `bucket primary <URI> --provider <adres>` ustawia głównego jedną transakcją \
+                   `MsgUpdateBucket`, którą podpisuje zarządca jak `bucket update`, z ustawieniami \
+                   łańcucha bez zmian i tylko z nowym głównym; celem jest replika tego providera w trybie `sync` w stanie \
+                   `learning` albo `voting`, inaczej `primary_unusable` z providerem, stanem \
+                   i trybem repliki, stan starego głównego nie przeszkadza, a replika, która \
+                   jest głównym, to `already_primary`, wszystko zanim cokolwiek zostanie \
+                   podpisane; plan pokazuje starego i nowego głównego, a pułap gazu i opłaty \
+                   to pułap `bucket update`. Krok z pułapem gazu \
                    podpisuje symulację razy mnożnik sieci, najwyżej pułap, a plan pokazuje \
                    pułap jako górną granicę opłaty. Pułap zamknięcia w `rb` rośnie z wpisami \
                    escrow czytanymi z łańcucha, paczki mieszczą się w limicie gazu bloku, \
@@ -4147,6 +4155,50 @@ pub const TESTS: &[ListedTest] = &[
             Place::Scenario {
                 file: "routers/x-router-s3/tests/scenarios.rs",
                 name: "a_cut_after_the_update_of_a_bucket_is_an_error_that_names_the_transaction_that_landed",
+            },
+            Place::Scenario {
+                file: "routers/x-router-s3/tests/scenarios.rs",
+                name: "the_plan_and_the_answer_of_primary_for_a_voting_sync_replica",
+            },
+            Place::Scenario {
+                file: "routers/x-router-s3/tests/scenarios.rs",
+                name: "primary_makes_a_learning_sync_replica_the_primary",
+            },
+            Place::Scenario {
+                file: "routers/x-router-s3/tests/scenarios.rs",
+                name: "primary_refuses_a_target_that_is_no_sync_replica_learning_or_voting",
+            },
+            Place::Scenario {
+                file: "routers/x-router-s3/tests/scenarios.rs",
+                name: "primary_takes_a_provider_that_is_no_address_as_provider_invalid",
+            },
+            Place::Scenario {
+                file: "routers/x-router-s3/tests/scenarios.rs",
+                name: "the_state_of_the_old_primary_does_not_block_primary",
+            },
+            Place::Scenario {
+                file: "routers/x-router-s3/tests/scenarios.rs",
+                name: "making_the_primary_the_primary_already_is_refused_as_already_primary_and_signs_nothing",
+            },
+            Place::Scenario {
+                file: "routers/x-router-s3/tests/scenarios.rs",
+                name: "primary_is_bound_by_the_gas_and_the_fee_of_the_update_of_settings",
+            },
+            Place::Scenario {
+                file: "routers/x-router-s3/tests/scenarios.rs",
+                name: "primary_is_signed_by_the_active_key_of_the_buckets_identity_itself_or_by_its_grant",
+            },
+            Place::Scenario {
+                file: "routers/x-router-s3/tests/scenarios.rs",
+                name: "primary_is_signed_by_a_delegated_key_through_its_grant_and_refused_without_the_scope",
+            },
+            Place::Scenario {
+                file: "routers/x-router-s3/tests/scenarios.rs",
+                name: "the_primary_whose_answer_cannot_be_shown_names_its_transaction",
+            },
+            Place::Scenario {
+                file: "routers/x-router-s3/tests/scenarios.rs",
+                name: "a_cut_after_the_change_of_the_primary_is_an_error_that_names_the_transaction_that_landed",
             },
             Place::Scenario {
                 file: "routers/x-router-s3/tests/scenarios.rs",

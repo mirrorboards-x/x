@@ -16045,3 +16045,562 @@ async fn a_dusted_deployment_with_no_bid_is_closed_at_a_bound_that_follows_its_e
         "the dusted deployment is closed"
     );
 }
+
+// `bucket primary`: the manager names a replica by its provider, and one `MsgUpdateBucket` sends
+// the chain's settings unchanged with only the primary replaced (step 14c-1a).
+
+fn primary_request(provider: &str) -> Value {
+    json!({"bucket": "xs3://logs.acme", "provider": provider})
+}
+
+async fn primary_plan(
+    world: &ExampleWorld,
+    request: Value,
+    key: &str,
+) -> Result<Value, korea_core::neutral::CallError> {
+    flow_on(world)
+        .call(call("s3.bucket.query.primary", request, Some(key)))
+        .await
+}
+
+async fn primary(
+    world: &ExampleWorld,
+    request: Value,
+    key: &str,
+) -> Result<Value, korea_core::neutral::CallError> {
+    flow_on(world)
+        .call(managed_call("s3.bucket.command.primary", request, key))
+        .await
+}
+
+/// The leases of the replicas of `logs.acme` in the chain's order: the primary's, then the backup's.
+async fn leases_of(world: &ExampleWorld) -> Vec<Value> {
+    let shown = flow_on(world)
+        .call(bucket_call("replicas", "logs.acme"))
+        .await
+        .unwrap();
+
+    shown["replicas"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|replica| replica["lease"].clone())
+        .collect()
+}
+
+fn lease_id_of(lease: &Value) -> LeaseId {
+    LeaseId {
+        owner: lease["owner"].as_str().unwrap().to_owned(),
+        dseq: lease["dseq"].as_str().unwrap().parse().unwrap(),
+        gseq: u32::try_from(lease["gseq"].as_u64().unwrap()).unwrap(),
+        oseq: u32::try_from(lease["oseq"].as_u64().unwrap()).unwrap(),
+        provider: lease["provider"].as_str().unwrap().to_owned(),
+        bseq: u32::try_from(lease["bseq"].as_u64().unwrap()).unwrap(),
+    }
+}
+
+/// Replaces the replicas of `logs.acme` by the two it has, the backup in the given state and mode.
+async fn backup_scripted(world: &ExampleWorld, state: ReplicaState, mode: ReplicaMode) -> String {
+    let leases = leases_of(world).await;
+    let replica = |lease: &Value, state: ReplicaState, mode: ReplicaMode| Replica {
+        bucket_id: 1,
+        lease: Some(lease_id_of(lease)),
+        state: state as i32,
+        mode: mode as i32,
+        ..Replica::default()
+    };
+    world.xs3.script_replicas(
+        1,
+        vec![
+            replica(&leases[0], ReplicaState::Voting, ReplicaMode::Sync),
+            replica(&leases[1], state, mode),
+        ],
+    );
+
+    leases[1]["provider"].as_str().unwrap().to_owned()
+}
+
+#[scenario]
+async fn the_plan_and_the_answer_of_primary_for_a_voting_sync_replica() {
+    let world = world_with_logs().await;
+    fixed_settings(&world);
+    let leases = leases_of(&world).await;
+    let backup = leases[1]["provider"].as_str().unwrap().to_owned();
+    let before = broadcast(&world);
+
+    let planned = primary_plan(&world, primary_request(&backup), "alice")
+        .await
+        .unwrap();
+
+    assert_eq!(planned["address"], json!("logs.acme"), "{planned}");
+    assert_eq!(planned["identity"], json!("acme"));
+    assert_eq!(planned["plan"]["consent"], json!("required"));
+    assert_eq!(
+        planned["signer"],
+        json!({"signer": provider("alice"), "via": "direct"})
+    );
+    assert_eq!(planned["replica"]["lease"], leases[1], "{planned}");
+    assert_eq!(planned["replica"]["replica_state"], json!("voting"));
+    assert_eq!(planned["replica"]["mode"], json!("sync"));
+    // The old and the new primary, and every other setting sent as the chain holds it.
+    assert_eq!(planned["before"]["primary"], leases[0], "{planned}");
+    assert_eq!(planned["after"]["primary"], leases[1], "{planned}");
+    let (mut was, mut will) = (planned["before"].clone(), planned["after"].clone());
+    was["primary"] = json!(null);
+    will["primary"] = json!(null);
+    assert_eq!(was, will, "only the primary differs: {planned}");
+    assert_eq!(
+        planned["after"]["expiry"],
+        json!([{"prefix": "tmp/", "days": 4}])
+    );
+    assert_eq!(broadcast(&world), before, "a plan signs nothing");
+
+    let mut request = primary_request(&backup);
+    request["plan_digest"] = digest_of(&planned);
+    let answered = primary(&world, request, "alice").await.unwrap();
+
+    assert_eq!(answered["failure"], json!(null), "{answered}");
+    assert_eq!(answered["address"], json!("logs.acme"));
+    assert_eq!(answered["settings"]["primary"], leases[1], "{answered}");
+    assert_eq!(
+        answered["settings"]["expiry"],
+        json!([{"prefix": "tmp/", "days": 4}])
+    );
+    assert!(answered["transaction"]["hash"].is_string(), "{answered}");
+    assert_eq!(broadcast(&world), before + 1);
+    let held = world.xs3.bucket(1).unwrap();
+    assert_eq!(held.primary, Some(lease_id_of(&leases[1])));
+    assert_eq!(held.retention.unwrap().noncurrent_days, 9, "kept");
+    assert_eq!(held.append_only_prefixes, ["logs/"], "kept");
+    assert_eq!(held.notification_prefixes, ["events/"], "kept");
+}
+
+#[scenario]
+async fn primary_makes_a_learning_sync_replica_the_primary() {
+    let world = world_with_logs().await;
+    let backup = backup_scripted(&world, ReplicaState::Learning, ReplicaMode::Sync).await;
+    let leases = leases_of(&world).await;
+
+    let planned = primary_plan(&world, primary_request(&backup), "alice")
+        .await
+        .unwrap();
+    assert_eq!(planned["replica"]["replica_state"], json!("learning"));
+    assert_eq!(planned["after"]["primary"], leases[1], "{planned}");
+
+    let mut request = primary_request(&backup);
+    request["plan_digest"] = digest_of(&planned);
+    let answered = primary(&world, request, "alice").await.unwrap();
+
+    assert_eq!(answered["settings"]["primary"], leases[1], "{answered}");
+    assert_eq!(
+        world.xs3.bucket(1).unwrap().primary,
+        Some(lease_id_of(&leases[1]))
+    );
+}
+
+#[scenario]
+async fn primary_refuses_a_target_that_is_no_sync_replica_learning_or_voting() {
+    // No replica of that provider.
+    let world = world_with_logs().await;
+    let before = broadcast(&world);
+    let nobody = provider("nobody");
+    for refused in [
+        primary_plan(&world, primary_request(&nobody), "alice")
+            .await
+            .unwrap_err(),
+        primary(&world, primary_request(&nobody), "alice")
+            .await
+            .unwrap_err(),
+    ] {
+        assert_eq!(refused.code, "primary_unusable", "{refused:?}");
+        assert!(refused.message.contains(&nobody), "{refused:?}");
+        assert!(refused.message.contains("no replica"), "{refused:?}");
+        assert!(
+            refused.message.contains("nothing was signed"),
+            "{refused:?}"
+        );
+    }
+
+    // A replica that is retained, or in the mode async: the message names both.
+    for (state, mode, words) in [
+        (
+            ReplicaState::Retained,
+            ReplicaMode::Sync,
+            ["retained", "sync"],
+        ),
+        (
+            ReplicaState::Voting,
+            ReplicaMode::Async,
+            ["voting", "async"],
+        ),
+        (
+            ReplicaState::Learning,
+            ReplicaMode::Async,
+            ["learning", "async"],
+        ),
+    ] {
+        let world = world_with_logs().await;
+        let backup = backup_scripted(&world, state, mode).await;
+        let before = broadcast(&world);
+        for refused in [
+            primary_plan(&world, primary_request(&backup), "alice")
+                .await
+                .unwrap_err(),
+            primary(&world, primary_request(&backup), "alice")
+                .await
+                .unwrap_err(),
+        ] {
+            assert_eq!(refused.code, "primary_unusable", "{words:?}: {refused:?}");
+            assert!(refused.message.contains(&backup), "{refused:?}");
+            for word in words {
+                assert!(refused.message.contains(word), "{word}: {refused:?}");
+            }
+        }
+        assert_eq!(broadcast(&world), before, "{words:?}");
+    }
+    assert_eq!(broadcast(&world), before);
+}
+
+#[scenario]
+async fn primary_takes_a_provider_that_is_no_address_as_provider_invalid() {
+    let world = world_with_logs().await;
+    let before = broadcast(&world);
+
+    for text in ["provider-a", "aura1notanaddress"] {
+        for refused in [
+            primary_plan(&world, primary_request(text), "alice")
+                .await
+                .unwrap_err(),
+            primary(&world, primary_request(text), "alice")
+                .await
+                .unwrap_err(),
+        ] {
+            assert_eq!(refused.code, "provider_invalid", "{text:?}: {refused:?}");
+        }
+    }
+    assert_eq!(broadcast(&world), before);
+}
+
+#[scenario]
+async fn the_state_of_the_old_primary_does_not_block_primary() {
+    // The chain's primary is no replica of the bucket at all.
+    let world = world_with_logs().await;
+    let leases = leases_of(&world).await;
+    let mut gone = lease_id_of(&leases[0]);
+    gone.dseq += 1000;
+    world
+        .xs3
+        .script_settings(1, |bucket| bucket.primary = Some(gone.clone()));
+    let planned = primary_plan(
+        &world,
+        primary_request(leases[1]["provider"].as_str().unwrap()),
+        "alice",
+    )
+    .await
+    .unwrap();
+    assert_eq!(
+        planned["before"]["primary"]["dseq"],
+        json!(gone.dseq.to_string())
+    );
+    let mut request = primary_request(leases[1]["provider"].as_str().unwrap());
+    request["plan_digest"] = digest_of(&planned);
+    primary(&world, request, "alice").await.unwrap();
+    assert_eq!(
+        world.xs3.bucket(1).unwrap().primary,
+        Some(lease_id_of(&leases[1]))
+    );
+
+    // The old primary is a replica that is retained.
+    let world = world_with_logs().await;
+    let leases = leases_of(&world).await;
+    let replica = |lease: &Value, state: ReplicaState| Replica {
+        bucket_id: 1,
+        lease: Some(lease_id_of(lease)),
+        state: state as i32,
+        mode: ReplicaMode::Sync as i32,
+        ..Replica::default()
+    };
+    world.xs3.script_replicas(
+        1,
+        vec![
+            replica(&leases[0], ReplicaState::Retained),
+            replica(&leases[1], ReplicaState::Voting),
+        ],
+    );
+    let answered = primary(
+        &world,
+        primary_request(leases[1]["provider"].as_str().unwrap()),
+        "alice",
+    )
+    .await
+    .unwrap();
+    assert_eq!(answered["settings"]["primary"], leases[1], "{answered}");
+}
+
+#[scenario]
+async fn making_the_primary_the_primary_already_is_refused_as_already_primary_and_signs_nothing() {
+    let world = world_with_logs().await;
+    let leases = leases_of(&world).await;
+    let primary_provider = leases[0]["provider"].as_str().unwrap().to_owned();
+    let before = broadcast(&world);
+
+    for refused in [
+        primary_plan(&world, primary_request(&primary_provider), "alice")
+            .await
+            .unwrap_err(),
+        primary(&world, primary_request(&primary_provider), "alice")
+            .await
+            .unwrap_err(),
+    ] {
+        assert_eq!(refused.code, "already_primary", "{refused:?}");
+        assert!(refused.message.contains(&primary_provider), "{refused:?}");
+        assert!(
+            refused.message.contains("nothing was signed"),
+            "{refused:?}"
+        );
+    }
+    assert_eq!(broadcast(&world), before);
+}
+
+#[scenario]
+async fn primary_is_bound_by_the_gas_and_the_fee_of_the_update_of_settings() {
+    let bound = ManagerStep::UpdateSettings.expected_gas(Path::Direct, 2);
+    let world = world_with_logs().await;
+    let backup = leases_of(&world).await[1]["provider"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+
+    // The plan shows the bound and the fee of the bound, and the digest holds the bound only.
+    let planned = primary_plan(&world, primary_request(&backup), "alice")
+        .await
+        .unwrap();
+    assert_eq!(planned["transaction"]["what"], json!("update_settings"));
+    assert_eq!(gas_of(&planned["transaction"]), bound, "{planned}");
+    assert_eq!(
+        amount_of(&planned["transaction"]["fee"]),
+        u128::from(bound.div_ceil(40))
+    );
+    world.node.script_simulated_gas(vec![200_000]);
+    assert_eq!(
+        primary_plan(&world, primary_request(&backup), "alice")
+            .await
+            .unwrap(),
+        planned
+    );
+
+    // A simulation lower than the bound signs its gas times the adjustment and the fee of that.
+    let mut request = primary_request(&backup);
+    request["plan_digest"] = digest_of(&planned);
+    let answered = primary(&world, request.clone(), "alice").await.unwrap();
+    assert_eq!(
+        answered["transaction"]["gas_wanted"],
+        json!(300_000),
+        "{answered}"
+    );
+    assert_eq!(amount_of(&answered["transaction"]["fee"]), 7_500);
+
+    // A simulation at the bound signs exactly what the plan showed.
+    let world = world_with_logs().await;
+    world.node.script_simulated_gas(vec![bound]);
+    let answered = primary(&world, primary_request(&backup_of(&world).await), "alice")
+        .await
+        .unwrap();
+    assert_eq!(answered["transaction"]["gas_wanted"], json!(bound));
+    assert_eq!(
+        amount_of(&answered["transaction"]["fee"]),
+        u128::from(bound.div_ceil(40))
+    );
+
+    // One above the bound signs nothing.
+    let world = world_with_logs().await;
+    let backup = backup_of(&world).await;
+    let before = broadcast(&world);
+    world.node.script_simulated_gas(vec![bound + 1]);
+    let refused = primary(&world, primary_request(&backup), "alice")
+        .await
+        .unwrap_err();
+    assert_eq!(refused.code, "gas_over_expected", "{refused:?}");
+    assert_eq!(broadcast(&world), before);
+
+    // A plan that changed since the person saw it is refused before anything is signed.
+    let mut stale = primary_request(&backup);
+    stale["plan_digest"] = digest_of(&json!({"another": "plan"}));
+    let refused = primary(&world, stale, "alice").await.unwrap_err();
+    assert_eq!(refused.code, "plan_changed", "{refused:?}");
+    assert_eq!(broadcast(&world), before);
+}
+
+async fn backup_of(world: &ExampleWorld) -> String {
+    leases_of(world).await[1]["provider"]
+        .as_str()
+        .unwrap()
+        .to_owned()
+}
+
+#[scenario]
+async fn primary_is_signed_by_the_active_key_of_the_buckets_identity_itself_or_by_its_grant() {
+    use prost::Name;
+
+    let world = ExampleWorld::without_buckets();
+    let bob = substitute_public_key("bob").address();
+    world.aura.add_owned_identity("acme/bob", "acme", &bob);
+    world.node.set_grant(
+        &bob,
+        &substitute_public_key("alice").address(),
+        &aura_chain_sdk::aura::xs3::v1::MsgUpdateBucket::type_url(),
+        None,
+    );
+    make(
+        &world,
+        json!({"identity": "acme/bob", "primary": provider("provider-a")}),
+        "alice",
+    )
+    .await
+    .unwrap();
+    let backup = backup_of(&world).await;
+
+    // `alice` holds the grant of `bob`'s `MsgUpdateBucket`: she sends it in her `MsgExec`, and the
+    // plan shows the exec bound.
+    let planned = primary_plan(&world, primary_request(&backup), "alice")
+        .await
+        .unwrap();
+    assert_eq!(
+        planned["signer"],
+        json!({"signer": bob.to_string(), "via": "grant"})
+    );
+    assert_eq!(
+        gas_of(&planned["transaction"]),
+        ManagerStep::UpdateSettings.expected_gas(Path::Exec, 2)
+    );
+    primary(&world, primary_request(&backup), "alice")
+        .await
+        .unwrap();
+    assert_eq!(
+        world.xs3.bucket(1).unwrap().primary.unwrap().provider,
+        backup
+    );
+
+    // `bob` sends it directly.
+    let planned = primary_plan(&world, primary_request(&provider("provider-a")), "bob")
+        .await
+        .unwrap();
+    assert_eq!(
+        planned["signer"],
+        json!({"signer": bob.to_string(), "via": "direct"})
+    );
+
+    // A key with no grant is refused before anything is signed.
+    let world = ExampleWorld::without_buckets();
+    world.aura.add_owned_identity("acme/bob", "acme", &bob);
+    make(&world, json!({}), "alice").await.unwrap();
+    let backup = backup_of(&world).await;
+    let before = broadcast(&world);
+    let refused = primary(&world, primary_request(&backup), "bob")
+        .await
+        .unwrap_err();
+    assert_eq!(refused.code, "bucket_manager_not_allowed", "{refused:?}");
+    assert_eq!(broadcast(&world), before);
+}
+
+#[scenario]
+async fn primary_is_signed_by_a_delegated_key_through_its_grant_and_refused_without_the_scope() {
+    // The delegated key `pulumi` has `MsgUpdateBucket` in its scope and the grant of `alice`.
+    let world = world_of_pulumi(true, true);
+    make(&world, json!({}), "alice").await.unwrap();
+    let backup = backup_of(&world).await;
+    let planned = primary_plan(&world, primary_request(&backup), "pulumi")
+        .await
+        .unwrap();
+    assert_eq!(
+        planned["signer"],
+        json!({"signer": provider("alice"), "via": "grant"}),
+        "{planned}"
+    );
+    assert_eq!(
+        gas_of(&planned["transaction"]),
+        ManagerStep::UpdateSettings.expected_gas(Path::Exec, 2)
+    );
+    let answered = primary(&world, primary_request(&backup), "pulumi")
+        .await
+        .unwrap();
+    assert_eq!(answered["failure"], json!(null), "{answered}");
+    assert_eq!(
+        world.xs3.bucket(1).unwrap().primary.unwrap().provider,
+        backup
+    );
+
+    // Its scope does not list the message.
+    let world = world_of_pulumi(false, true);
+    make(&world, json!({}), "alice").await.unwrap();
+    let backup = backup_of(&world).await;
+    let before = broadcast(&world);
+    let refused = primary(&world, primary_request(&backup), "pulumi")
+        .await
+        .unwrap_err();
+    assert_eq!(refused.code, "bucket_manager_not_allowed", "{refused:?}");
+    assert!(
+        refused.message.contains("scope does not list"),
+        "{refused:?}"
+    );
+    assert_eq!(broadcast(&world), before);
+}
+
+#[scenario]
+async fn the_primary_whose_answer_cannot_be_shown_names_its_transaction() {
+    let world = world_with_logs().await;
+    let leases = leases_of(&world).await;
+    let backup = leases[1]["provider"].as_str().unwrap().to_owned();
+    let already = world.node.included_tx_hashes().len();
+    world
+        .node
+        .arm_fault(FaultCall::Tx, 1, Fault::HeightBeyondSafeInteger);
+
+    let answer = primary(&world, primary_request(&backup), "alice")
+        .await
+        .expect("an answer");
+
+    let taken = taken_after(&world, already);
+    assert_eq!(taken.len(), 1, "the update");
+    assert_eq!(answer["transaction"], json!(null), "{answer}");
+    assert_eq!(answer["failure"]["code"], json!("node_answer_unreadable"));
+    let message = answer["failure"]["message"].as_str().unwrap();
+    assert!(
+        message.starts_with(&format!(
+            "the change of the primary is on the chain in the transaction {}, and its answer \
+             cannot be shown: ",
+            taken[0]
+        )),
+        "{message}"
+    );
+    assert_eq!(
+        answer["settings"]["primary"], leases[1],
+        "it landed: {answer}"
+    );
+}
+
+#[scenario]
+async fn a_cut_after_the_change_of_the_primary_is_an_error_that_names_the_transaction_that_landed()
+{
+    let world = world_with_logs().await;
+    let leases = leases_of(&world).await;
+    let backup = leases[1]["provider"].as_str().unwrap().to_owned();
+    let already = world.node.included_tx_hashes().len();
+    world
+        .node
+        .arm_fault(FaultCall::BroadcastTxSync, 1, Fault::CutAfterSending);
+
+    let refused = primary(&world, primary_request(&backup), "alice")
+        .await
+        .expect_err("no answer: x does not know what landed");
+
+    let taken = taken_after(&world, already);
+    assert_eq!(taken.len(), 1, "the update");
+    assert_eq!(refused.code, "request_failed", "{refused:?}");
+    assert!(refused.message.contains(&taken[0]), "{refused:?}");
+    assert_eq!(
+        world.xs3.bucket(1).unwrap().primary,
+        Some(lease_id_of(&leases[1])),
+        "it landed"
+    );
+}
