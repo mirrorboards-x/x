@@ -903,7 +903,7 @@ pub async fn handler(
         {
             Ok(()) => {}
             Err(stop) if stop.after_broadcast && held.bucket.is_some() => {
-                stopped = Some(swap_refusal(stop.failed));
+                stopped = Some(MadeFailure::of(swap_refusal(stop.failed)));
             }
             Err(stop) => return Err(swap_refusal(stop.failed)),
         }
@@ -927,9 +927,16 @@ pub async fn handler(
                 failed,
                 after_broadcast: true,
                 settled,
+                unshown,
             }) if held.bucket.is_some() => {
                 swapped = settled.map(|settled| *settled);
-                stopped = Some(swap_refusal(failed));
+                let refusal = MadeFailure::of(swap_refusal(failed));
+                // A swap on the chain whose answer cannot be shown is named beside why it
+                // stopped, with the code of the stop.
+                stopped = Some(match unshown {
+                    Some(unreadable) => MadeFailure::of_failure(*unreadable).then(refusal),
+                    None => refusal,
+                });
             }
             Err(stop) => return Err(swap_refusal(stop.failed)),
         }
@@ -959,7 +966,7 @@ pub async fn handler(
     // The steps of the replicas need nothing but the identifier; with none, none begins, and
     // after a swap that stopped on a repeat none begins either.
     let replicas = match (created, stopped) {
-        (Ok(_), Some(refused)) => Progress::of(&held).finish(Some(MadeFailure::of(refused))),
+        (Ok(_), Some(refused)) => Progress::of(&held).finish(Some(refused)),
         (Ok(bucket_id), None) => {
             Sending {
                 ports,

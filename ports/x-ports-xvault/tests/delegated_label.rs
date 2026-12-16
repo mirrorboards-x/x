@@ -2,8 +2,9 @@
 //! when `X_DELEGATED_KEY_LABEL` names one. It lists that one key with its scope, asks the vault
 //! to approve only a transaction of that key, which the vault signs without a window when it has
 //! the one shape of XV-61, and refuses every label that is no delegated key of the vault with
-//! `key_not_found` on every call of the port. The refusal of both sources of a delegated key,
-//! the file and the label, is refused by the host (tests/process.rs of x-host-terminal).
+//! `key_not_found` on every call of the port. Both sources of a delegated key, the file and the
+//! label, are no case of the port: the host refuses them before the flow runs (tests/process.rs
+//! of x-host-terminal).
 
 mod common;
 

@@ -20,7 +20,7 @@ use crate::bucket::coin_of;
 use crate::gas::MINT_ACT_GAS;
 use crate::hosting::Hosting;
 use crate::ports::S3Ports;
-use crate::routes::_command::mb::{decode, unknown_with_its_hash};
+use crate::routes::_command::mb::{decode, shown, unknown_with_its_hash};
 use crate::steps::{Unsigned, estimate_to_sign};
 use crate::swap::{ACT, AKT, Burn, PRICE_THRESHOLD_BPS, Rule, parse_price};
 
@@ -346,6 +346,9 @@ pub(crate) struct Stop {
     /// command that has made something already answers, and does not fail (D1).
     pub after_broadcast: bool,
     pub settled: Option<Box<SwapDone>>,
+    /// The swap settled and is on the chain, but its answer cannot be shown (a number over 2^53):
+    /// the failure names its transaction, which `settled` cannot.
+    pub unshown: Option<Box<Failure>>,
 }
 
 impl<E: Into<Failed>> From<E> for Stop {
@@ -354,7 +357,17 @@ impl<E: Into<Failed>> From<E> for Stop {
             failed: error.into(),
             after_broadcast: false,
             settled: None,
+            unshown: None,
         }
+    }
+}
+
+/// `failure` of a step after the swap was taken by a block, with the transaction named: the swap
+/// is on the chain whatever the step then found.
+fn landed(hash: &str, failure: Failure) -> Failure {
+    Failure {
+        message: format!("{} (the swap is the transaction {hash})", failure.message),
+        ..failure
     }
 }
 
@@ -547,32 +560,39 @@ impl Swapping<'_> {
                 ),
                 failed: Failed::Other(unknown_with_its_hash(error)),
                 settled: None,
+                unshown: None,
             })?;
-        let results = hosting.results(&submitted, 0).map_err(Stop::after)?;
-        let minted: MsgMintActResponse = decode(&results, 0).map_err(Stop::after)?;
+        let hash = submitted.hash.as_str();
+        let results = hosting
+            .results(&submitted, 0)
+            .map_err(|failure| Stop::after(landed(hash, failure)))?;
+        let minted: MsgMintActResponse =
+            decode(&results, 0).map_err(|failure| Stop::after(landed(hash, failure)))?;
         let id = minted.id.ok_or_else(|| {
-            Stop::after(
+            Stop::after(landed(
+                hash,
                 NODE_ANSWER_UNREADABLE.failure("the chain answered a swap without its identifier"),
-            )
+            ))
         })?;
 
         match reading
             .wait_for_settlement(&id)
             .await
-            .map_err(Stop::after)?
+            .map_err(|error| Stop::after(landed(hash, error)))?
         {
             Settlement::Executed => {}
             Settlement::Canceled(reason) => {
                 return Err(Stop::after(Failed::Cancelled {
                     amount: format!("{} {}", amount.amount, amount.denom),
-                    reason: reason.describe(),
+                    reason: format!("{} (the swap is the transaction {hash})", reason.describe()),
                 }));
             }
             Settlement::Pending => {
-                return Err(Stop::after(
+                return Err(Stop::after(landed(
+                    hash,
                     NODE_ANSWER_UNREADABLE
                         .failure("the wait for a swap ended on a swap that is pending"),
-                ));
+                )));
             }
         }
         let done = |transaction| SwapDone {
@@ -580,12 +600,20 @@ impl Swapping<'_> {
             transaction,
         };
         if let Err(stop) = check_funds_after(reading, funding, hosting).await {
+            let (settled, unshown) = match shown(&submitted, "the swap") {
+                Ok(transaction) => (Some(Box::new(done(transaction))), None),
+                Err(unreadable) => (None, Some(Box::new(unreadable))),
+            };
+
             return Err(Stop {
-                settled: submitted.transaction().ok().map(done).map(Box::new),
+                settled,
+                unshown,
                 ..stop
             });
         }
 
-        Ok(Some(done(submitted.transaction().map_err(Stop::after)?)))
+        Ok(Some(done(
+            shown(&submitted, "the swap").map_err(Stop::after)?,
+        )))
     }
 }

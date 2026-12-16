@@ -41,7 +41,9 @@ outside its list), 3 a response that waits.
 
 With `X_DELEGATED_KEY_FILE` naming the file `xvault key export` wrote (`0600`), `x` signs with that
 one delegated key alone, without the vault's daemon and the localnet keys: CI acts for its
-identity's active key through its grants.
+identity's active key through its grants. With `X_DELEGATED_KEY_LABEL` naming a delegated key of the
+vault, `x` signs with that key alone, without a window. Both variables together refuse every call
+with `delegated_key_source_ambiguous`.
 
 Networks: the built-in `localnet` and `[[network]]` entries of
 `$XDG_CONFIG_HOME/x/networks.toml`, and `[[key_service]]` entries there that give a network, the

@@ -7,12 +7,12 @@ use std::rc::Rc;
 use std::sync::Arc;
 
 use x_core::Cancellation;
+use x_host_terminal::failures::DELEGATED_KEY_SOURCE_AMBIGUOUS;
 use x_host_terminal::networks::{configuration_directory, data_directory, known_networks};
 use x_host_terminal::program::{Configuration, ConfigurationError, TerminalHost, run_program};
 use x_host_terminal::show::ExitStatus;
 use x_host_terminal::terminal::{Terminal, cancel_on_interrupt};
 use x_ports::signer::Signer;
-use x_ports::signer::failures::DELEGATED_KEY_SOURCE_AMBIGUOUS;
 use x_ports_delegated_key::DelegatedKeyFileSigner;
 use x_ports_system::{
     SystemClock, SystemConnection, SystemConnectionOptions, SystemFiles, SystemNetwork,
@@ -93,49 +93,53 @@ const DELEGATED_KEY_LABEL: &str = "X_DELEGATED_KEY_LABEL";
 /// The networks of the built-in list and of `networks.toml`, and the signer: the delegated key
 /// of the file `X_DELEGATED_KEY_FILE` names, alone (X-32); the vault's delegated key of the label
 /// `X_DELEGATED_KEY_LABEL` names, alone (X-41); both variables together, no key at all, and every
-/// call, `network list` too, `delegated_key_source_ambiguous`; without them the vault, whose daemon's socket the
-/// environment gives, and with the cargo feature `localnet-keys` the localnet keys on the data
-/// directory beside it.
+/// call, `network list` too, `delegated_key_source_ambiguous`, before `networks.toml` is read;
+/// without them the vault, whose daemon's socket the environment gives, and with the cargo
+/// feature `localnet-keys` the localnet keys on the data directory beside it.
 fn configuration() -> Result<Configuration, ConfigurationError> {
-    let networks = known_networks(configuration_directory().as_deref())?;
-    let (file, label) = (
+    let networks = || known_networks(configuration_directory().as_deref());
+
+    // A variable set and empty is a mistake, which the signer of its source refuses on every
+    // call, never a silent fall back to the vault.
+    match (
         std::env::var_os(DELEGATED_KEY_FILE),
         std::env::var_os(DELEGATED_KEY_LABEL),
-    );
-    // Two sources of one delegated key end every call before the flow runs, so that nothing goes
-    // to the network or the vault, a call that needs no key included (X-41).
-    if file.is_some() && label.is_some() {
-        return Err(ConfigurationError::Refused(
+    ) {
+        // Two sources of one delegated key end every call before the flow runs, so that nothing
+        // is read, and nothing goes to the network or the vault, a call that needs no key
+        // included (X-41).
+        (Some(_), Some(_)) => Err(ConfigurationError::Refused(
             DELEGATED_KEY_SOURCE_AMBIGUOUS.failure(
                 "X_DELEGATED_KEY_FILE and X_DELEGATED_KEY_LABEL are both set, and x signs with \
                  the delegated key of neither: unset one of them"
                     .to_owned(),
             ),
-        ));
-    }
-    // A variable set and empty is a mistake, which the signer of its source refuses on every
-    // call, never a silent fall back to the vault.
-    let signer: Rc<dyn Signer> = match (file, label) {
-        (Some(_), Some(_)) => unreachable!("both variables were refused above"),
-        (Some(path), None) => Rc::new(DelegatedKeyFileSigner::new(path.into())),
-        (None, Some(label)) => Rc::new(DelegatedLabelSigner::new(
-            XvaultSigner::new(vault_client()?),
-            label.to_string_lossy().into_owned(),
         )),
+        (Some(path), None) => Ok(Configuration {
+            networks: networks()?,
+            signer: Rc::new(DelegatedKeyFileSigner::new(path.into())),
+        }),
+        (None, Some(label)) => Ok(Configuration {
+            networks: networks()?,
+            signer: Rc::new(DelegatedLabelSigner::new(
+                XvaultSigner::new(vault_client()?),
+                label.to_string_lossy().into_owned(),
+            )),
+        }),
         (None, None) => {
+            let networks = networks()?;
             let data_directory = data_directory().ok_or(
                 "neither XDG_DATA_HOME nor HOME is set, so x has no place for its data".to_owned(),
             )?;
-
-            signer_of(
+            let signer = signer_of(
                 XvaultSigner::new(vault_client()?),
                 &data_directory,
                 &networks,
-            )
-        }
-    };
+            );
 
-    Ok(Configuration { networks, signer })
+            Ok(Configuration { networks, signer })
+        }
+    }
 }
 
 /// The client of the vault's daemon, whose socket the environment gives (X-8).

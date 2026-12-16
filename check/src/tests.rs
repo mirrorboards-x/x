@@ -4098,6 +4098,22 @@ pub const TESTS: &[ListedTest] = &[
             },
             Place::Scenario {
                 file: "routers/x-router-s3/tests/scenarios.rs",
+                name: "the_swap_of_mb_whose_answer_cannot_be_shown_names_its_transaction",
+            },
+            Place::Scenario {
+                file: "routers/x-router-s3/tests/scenarios.rs",
+                name: "the_swap_of_a_repeat_that_falls_short_and_cannot_be_shown_names_its_transaction",
+            },
+            Place::Scenario {
+                file: "routers/x-router-s3/tests/scenarios.rs",
+                name: "the_swap_before_the_top_ups_of_a_repeat_whose_answer_cannot_be_shown_names_its_transaction",
+            },
+            Place::Scenario {
+                file: "routers/x-router-s3/tests/scenarios.rs",
+                name: "a_swap_the_module_cancels_names_its_transaction",
+            },
+            Place::Scenario {
+                file: "routers/x-router-s3/tests/scenarios.rs",
                 name: "the_deployments_of_mb_whose_answer_cannot_be_shown_name_their_transaction",
             },
             Place::Scenario {
@@ -4385,13 +4401,18 @@ pub const TESTS: &[ListedTest] = &[
                    a lista kluczy to ten jeden klucz z łańcuchem i zakresem bez kluczy \
                    aktywnego i kontrolnego; etykieta, która nie wskazuje klucza delegowanego \
                    skarbca (żadna, klucza aktywnego albo kontrolnego, w złym kształcie, pusta), \
-                   kończy każde wywołanie portu kodem `key_not_found`, także otwarcie kluczy bucketu i zatwierdzenie \
-                   klucza skarbca poza listą, zanim skarbiec cokolwiek zobaczy; transakcja poza \
+                   kończy każde wywołanie portu kodem `key_not_found`; pod właściwą \
+                   etykietą `key_not_found` to też drugi klucz delegowany skarbca i \
+                   zatwierdzenie klucza skarbca spoza listy, zanim skarbiec dostanie \
+                   zatwierdzenie, oraz otwarcie kluczy bucketu; transakcja poza \
                    kształtem XV-61 to `approval_out_of_scope` skarbca; port przechodzi zestaw \
                    zgodności podpisu jako podpis jednego klucza; `X_DELEGATED_KEY_FILE` \
                    i `X_DELEGATED_KEY_LABEL` naraz kończą każde wywołanie kodem \
-                   `delegated_key_source_ambiguous`, także wywołanie bez klucza i `network list`, \
-                   zanim cokolwiek zostanie wysłane, do skarbca i do sieci; z samym plikiem terminal działa jak przed X-41 (T-21), \
+                   `delegated_key_source_ambiguous`, także wywołanie bez klucza i \
+                   `network list`, przed odczytem `networks.toml` i zanim cokolwiek zostanie \
+                   wysłane, do skarbca i do sieci; odmowa ma format wybrany przez `-o` (wiersze \
+                   w `text`, `name` i `csv`), a w strumieniu to jeden zwarty wiersz w `-o json`; \
+                   z samym plikiem terminal działa jak przed X-41 (T-21), \
                    a bez obu zmiennych podpisuje skarbcem.",
         level: 2,
         decisions: &["X-41", "X-32", "X-18"],
@@ -4443,6 +4464,26 @@ pub const TESTS: &[ListedTest] = &[
             Place::Test {
                 file: "hosts/x-host-terminal/tests/process.rs",
                 name: "with_both_variables_every_call_is_delegated_key_source_ambiguous_and_nothing_is_sent",
+            },
+            Place::Test {
+                file: "hosts/x-host-terminal/tests/process.rs",
+                name: "with_both_variables_the_refusal_is_in_the_format_asked_for",
+            },
+            Place::Test {
+                file: "hosts/x-host-terminal/tests/process.rs",
+                name: "with_both_variables_a_call_is_refused_in_the_format_asked_for",
+            },
+            Place::Test {
+                file: "hosts/x-host-terminal/tests/process.rs",
+                name: "with_both_variables_and_no_home_the_refusal_comes_first",
+            },
+            Place::Test {
+                file: "hosts/x-host-terminal/tests/process.rs",
+                name: "with_both_variables_and_a_broken_networks_file_the_refusal_comes_first",
+            },
+            Place::Test {
+                file: "hosts/x-host-terminal/tests/streams.rs",
+                name: "a_refusal_of_the_configuration_ends_a_stream_in_one_compact_line_in_json",
             },
             Place::Test {
                 file: "hosts/x-host-terminal/tests/process.rs",

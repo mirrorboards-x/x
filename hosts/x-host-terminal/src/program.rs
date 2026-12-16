@@ -153,19 +153,19 @@ pub async fn run_program(
             print(terminal, &completion_script(command_line.parser(), shell))
         }
         Parsed::NetworkList(format) => {
-            let Some(flow) = configured_flow(host, terminal, format) else {
+            let Some(flow) = configured_flow(host, terminal, format, false) else {
                 return ExitStatus::Error;
             };
             let (response, shape) = network_list(flow.networks());
             show_response(terminal, &response, &shape, format)
         }
         Parsed::Call(call) => {
-            let Some(flow) = configured_flow(host, terminal, call.output) else {
-                return ExitStatus::Error;
-            };
             let contract = command_line.contract();
             let output = call.output;
             let is_a_stream = runs_a_stream(contract, &call);
+            let Some(flow) = configured_flow(host, terminal, output, is_a_stream) else {
+                return ExitStatus::Error;
+            };
 
             match run_call(&flow, contract, call, terminal, cancellation).await {
                 Ok((response, shape)) if is_a_stream => {
@@ -196,11 +196,13 @@ fn runs_a_stream(contract: &HostContract, call: &Call) -> bool {
 }
 
 /// The flow on the host's configuration, or `None` after the problem with it was told, or the
-/// refusal of the configuration was shown as the answer in `format`.
+/// refusal of the configuration was shown as the answer in `format`: the last thing of a stream's
+/// run when the call is one (`is_a_stream`, X-33), the one thing of any other.
 fn configured_flow(
     host: &TerminalHost,
     terminal: &Terminal,
     format: OutputFormat,
+    is_a_stream: bool,
 ) -> Option<CallFlow> {
     match host.configured_flow() {
         Ok(flow) => Some(flow),
@@ -209,7 +211,12 @@ fn configured_flow(
             None
         }
         Err(ConfigurationError::Refused(failure)) => {
-            show_error(terminal, &CallError::from(failure), format);
+            let error = CallError::from(failure);
+            if is_a_stream {
+                show_stream_error(terminal, &error, format);
+            } else {
+                show_error(terminal, &error, format);
+            }
             None
         }
     }

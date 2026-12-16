@@ -29,7 +29,7 @@
 //!
 //! [`TwoSources`] is the terminal's signer: the vault and the localnet keys together (decision
 //! X-27). [`DelegatedLabelSigner`] is the terminal's signer with `X_DELEGATED_KEY_LABEL`: the
-//! vault's delegated key of that label alone (decision X-41),.
+//! vault's delegated key of that label alone (decision X-41).
 
 #![forbid(unsafe_code)]
 

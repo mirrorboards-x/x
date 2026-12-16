@@ -60,14 +60,6 @@ pub const DELEGATED_KEY_FILE_INVALID: ErrorCode = ErrorCode {
     description: "The file of the delegated key X_DELEGATED_KEY_FILE names does not read, is open to other users than its owner (chmod 600 it), is not of the format xvault/delegated-key/v3, or holds no secp256k1 private key of its address; x signs nothing with it.",
 };
 
-/// Both variables of a delegated key's source are set, `X_DELEGATED_KEY_FILE` (decision X-32) and
-/// `X_DELEGATED_KEY_LABEL` (decision X-41): x takes neither and sends nothing.
-pub const DELEGATED_KEY_SOURCE_AMBIGUOUS: ErrorCode = ErrorCode {
-    code: "delegated_key_source_ambiguous",
-    kind: ErrorKind::BadRequest,
-    description: "X_DELEGATED_KEY_FILE and X_DELEGATED_KEY_LABEL are both set, and x picks neither: unset one of them; nothing was signed and nothing was sent.",
-};
-
 /// A label both of the terminal's sources of keys hold, the vault and the localnet keys, or a
 /// public key both hold (decision X-27).
 pub const KEY_LABEL_AMBIGUOUS: ErrorCode = ErrorCode {
@@ -428,7 +420,6 @@ pub const ALL: &[ErrorCode] = &[
     KEY_FOR_ANOTHER_CHAIN,
     VAULT_SIGNATURE_INVALID,
     DELEGATED_KEY_FILE_INVALID,
-    DELEGATED_KEY_SOURCE_AMBIGUOUS,
     KEY_LABEL_AMBIGUOUS,
     VAULT_ABSENT,
     VAULT_LOCKED,

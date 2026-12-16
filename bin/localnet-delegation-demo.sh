@@ -65,9 +65,9 @@
 #
 # Needs jq and shasum; it checks them before anything else.
 set -eu
-# A delegated key's file in the environment would make every call of x sign with it alone; the
-# script names the file only where a step means it.
-unset X_DELEGATED_KEY_FILE
+# A delegated key's file or label in the environment would make every call of x sign with it
+# alone; the script names them only where a step means it.
+unset X_DELEGATED_KEY_FILE X_DELEGATED_KEY_LABEL
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 
