@@ -13,9 +13,8 @@ use x_ports::chain::xs3::replicas;
 use crate::bucket::{BucketState, Lease, ReplicaMode, ReplicaState};
 use crate::gas::ManagerStep;
 use crate::managed;
-use crate::manager::Manager;
+use crate::manager::{Costed, Manager, costed};
 use crate::routes::_query::mb::Warning;
-use crate::routes::bucket::_query::update::{Costed, costed};
 use crate::steps::{G2_NOTE, PlannedStep};
 
 pub use crate::routes::bucket::_command::suspend::{Error, Request};

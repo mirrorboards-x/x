@@ -1,54 +1,24 @@
-use std::time::Duration;
-
 use aura_chain_sdk::aura::xs3::v1::{
-    Bucket as ChainBucket, LeaseId, MsgUpdateBucket, Replica as ChainReplica,
-    ReplicaMode as ChainReplicaMode, ReplicaState as ChainReplicaState,
+    LeaseId, MsgUpdateBucket, ReplicaMode as ChainReplicaMode, ReplicaState as ChainReplicaState,
 };
 use korea_core::neutral::{PlanWithConsent, Refused, operation};
 use prost::Name;
 use serde::Serialize;
 use utoipa::ToSchema;
-use x_core::{CallContext, Failure, NamedKey};
+use x_core::{CallContext, Failure};
+use x_ports::chain::ChainRead;
 use x_ports::chain::xs3::replicas;
-use x_ports::chain::{ChainRead, Estimate};
-use x_ports::clock::UnixTime;
 
-use crate::bucket::{ExpiryRule, Lease, Retention};
-use crate::gas::{ManagerStep, Path};
+use crate::gas::ManagerStep;
 use crate::managed;
-use crate::manager::Manager;
+use crate::manager::{Costed, Manager, costed};
 use crate::routes::_query::mb::Warning;
-use crate::settings::{self, Invalid, Settings as Wanted, parse_expiry};
-use crate::steps::{CostRefusal, G2_NOTE, PlannedStep, check_costs};
+use crate::settings::{
+    self, Invalid, Settings, Shown, parse_expiry, update_message, why_unusable_as_primary,
+};
+use crate::steps::{G2_NOTE, PlannedStep};
 
 pub use crate::routes::bucket::_command::update::{Error, Request};
-
-/// The settings of a bucket, as `MsgUpdateBucket` replaces them.
-#[derive(Debug, Serialize, ToSchema)]
-#[schema(as = S3BucketSettings)]
-pub struct Settings {
-    pub retention: Retention,
-    pub min_copies: u32,
-    pub append_only_prefixes: Vec<String>,
-    pub expiry: Vec<ExpiryRule>,
-    pub notification_prefixes: Vec<String>,
-    /// The lease of the primary replica, which the update sends as the chain holds it, since the
-    /// message replaces it too; `null` when none is set.
-    pub primary: Option<Lease>,
-}
-
-impl Settings {
-    pub fn of_chain(bucket: &ChainBucket) -> Result<Self, Failure> {
-        Ok(Self {
-            retention: Retention::of_chain(bucket),
-            min_copies: bucket.min_copies,
-            append_only_prefixes: bucket.append_only_prefixes.clone(),
-            expiry: bucket.expiry.iter().map(ExpiryRule::of_chain).collect(),
-            notification_prefixes: bucket.notification_prefixes.clone(),
-            primary: Lease::of_chain(bucket.primary.as_ref()),
-        })
-    }
-}
 
 /// One setting the update changes.
 #[derive(Debug, Serialize, ToSchema)]
@@ -76,9 +46,9 @@ pub struct Response {
     /// The settings the request changes; the others stay as the chain holds them.
     pub changes: Vec<Change>,
     /// The settings as the chain holds them now: each list before the update.
-    pub before: Settings,
+    pub before: Shown,
     /// The settings after the update.
-    pub after: Settings,
+    pub after: Shown,
     pub transaction: PlannedStep,
     pub warnings: Vec<Warning>,
 }
@@ -109,140 +79,6 @@ fn shown_expiry(list: &[(String, u32)]) -> String {
             .map(|(prefix, days)| format!("{prefix}:{days}"))
             .collect::<Vec<_>>(),
     )
-}
-
-/// The `MsgUpdateBucket` that replaces the settings of `held` by `after`, with `primary`.
-pub(crate) fn update_message(
-    signer: &str,
-    held: &ChainBucket,
-    after: &Wanted,
-    primary: Option<LeaseId>,
-) -> MsgUpdateBucket {
-    MsgUpdateBucket {
-        signer: signer.to_owned(),
-        bucket_id: held.id,
-        retention: Some(aura_chain_sdk::aura::xs3::v1::Retention {
-            noncurrent_versions: after.noncurrent_versions,
-            noncurrent_days: after.noncurrent_days,
-        }),
-        min_copies: after.min_copies,
-        append_only_prefixes: after.append_only_prefixes.clone(),
-        expiry: after
-            .expiry
-            .iter()
-            .map(|(prefix, days)| aura_chain_sdk::aura::xs3::v1::ExpiryRule {
-                prefix: prefix.clone(),
-                days: *days,
-            })
-            .collect(),
-        notification_prefixes: after.notification_prefixes.clone(),
-        primary,
-    }
-}
-
-/// What the plan of a message of the bucket's manager needs of its cost: the bound, the estimate at
-/// the bound and the acting key.
-pub(crate) struct Costed<'a> {
-    pub bound: u64,
-    pub estimate: Estimate,
-    pub key: &'a NamedKey,
-}
-
-/// Why a message of the bucket's manager cannot be afforded.
-pub(crate) enum Unaffordable {
-    Costs(CostRefusal),
-    GrantExpiresTooSoon {
-        grant: String,
-        expires: String,
-        until: String,
-        run: u64,
-    },
-    Failed(Failure),
-}
-
-impl From<Failure> for Unaffordable {
-    fn from(failure: Failure) -> Self {
-        Self::Failed(failure)
-    }
-}
-
-impl From<x_ports::chain::ChainError> for Unaffordable {
-    fn from(error: x_ports::chain::ChainError) -> Self {
-        Self::Failed(Failure::from(error))
-    }
-}
-
-/// The bound of `step`, the transaction of the message `signer` sends, through `signer`, its
-/// estimate, and the checks of the plan: the block's gas, the fee of the acting key, and a grant the
-/// message goes through outlasting the command (one transaction and its block).
-pub(crate) async fn costed<'a>(
-    context: &'a CallContext,
-    chain: &ChainRead,
-    signer: &Manager,
-    step: ManagerStep,
-    replicas_count: u64,
-) -> Result<Costed<'a>, Unaffordable> {
-    let path = signer.path();
-    let bound = step.expected_gas(path, replicas_count);
-    let estimate = chain.estimate_of_gas_wanted(bound)?;
-    let key = context.required_acting_key()?;
-    if let Some(refusal) = check_costs(chain, &key.acting_address(), &[(step, &estimate)]).await? {
-        return Err(Unaffordable::Costs(refusal));
-    }
-    if let (Path::Exec, Some(expires)) = (path, signer.grant_expires()) {
-        let run: Duration = chain.limits().block_wait;
-        let now = chain.last_block_time().await?;
-        let until = UnixTime {
-            seconds: now
-                .seconds
-                .saturating_add(i64::try_from(run.as_secs()).unwrap_or(i64::MAX)),
-            nanoseconds: now.nanoseconds,
-        };
-        if expires <= until {
-            return Err(Unaffordable::GrantExpiresTooSoon {
-                grant: format!(
-                    "{} from {} to {}",
-                    signer.url(),
-                    signer.signer,
-                    key.address()
-                ),
-                expires: expires.to_string(),
-                until: until.to_string(),
-                run: run.as_secs(),
-            });
-        }
-    }
-
-    Ok(Costed {
-        bound,
-        estimate,
-        key,
-    })
-}
-
-/// Why `replica` is no replica the chain takes as a primary (`ErrReplicaState`, `ErrReplicaMode`):
-/// it is LEARNING or VOTING, and in the mode SYNC. `None` when it is one.
-pub(crate) fn why_unusable_as_primary(replica: &ChainReplica) -> Option<String> {
-    let state = match ChainReplicaState::try_from(replica.state) {
-        Ok(ChainReplicaState::Learning) => "learning",
-        Ok(ChainReplicaState::Voting) => "voting",
-        Ok(ChainReplicaState::Retained) => "retained",
-        _ => "of a state XS3 has not",
-    };
-    let mode = match ChainReplicaMode::try_from(replica.mode) {
-        Ok(ChainReplicaMode::Sync) => "sync",
-        Ok(ChainReplicaMode::Async) => "async",
-        _ => "of a mode XS3 has not",
-    };
-    if replica.state != ChainReplicaState::Learning as i32
-        && replica.state != ChainReplicaState::Voting as i32
-    {
-        return Some(format!(
-            "a replica that is neither learning nor voting (it is {state}, in the mode {mode})"
-        ));
-    }
-    (replica.mode != ChainReplicaMode::Sync as i32)
-        .then(|| format!("a replica in the mode {mode} (it is {state})"))
 }
 
 /// The plan of `s3 bucket update`: the settings of the bucket as the chain holds them, changed by
@@ -303,7 +139,7 @@ pub(crate) async fn planned(
     let managed =
         managed::read(context, chain, &request.bucket, MsgUpdateBucket::type_url()).await?;
     let held = &managed.identified.record.bucket;
-    let before = Wanted::of_chain(held);
+    let before = Settings::of_chain(held);
     let mut after = before.clone();
     if let Some(versions) = request.noncurrent_versions {
         after.noncurrent_versions = versions;
@@ -508,8 +344,8 @@ pub(crate) async fn planned(
         identity: managed.identified.identity.name.clone(),
         signer: managed.signer,
         changes,
-        before: Settings::of_chain(held)?,
-        after: Settings::of_chain(&after_chain)?,
+        before: Shown::of_chain(held)?,
+        after: Shown::of_chain(&after_chain)?,
         transaction,
         warnings,
     };

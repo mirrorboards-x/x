@@ -99,6 +99,7 @@ pub mod funding;
 pub mod gas;
 pub mod hosting;
 pub mod key_check;
+pub mod made;
 pub mod managed;
 pub mod manager;
 pub mod period;

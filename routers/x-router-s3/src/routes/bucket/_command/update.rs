@@ -2,17 +2,17 @@ use korea_core::neutral::{OperationError, OperationRequest, PlanDigest, Refused,
 use serde::{Deserialize, Serialize};
 use utoipa::ToSchema;
 use x_core::plan::refuse_a_changed_plan;
-use x_core::{CallContext, Failure, Transaction};
-use x_ports::chain::xs3::bucket;
-use x_ports::chain::{ChainRead, TxMessage};
+use x_core::{CallContext, Transaction};
+use x_ports::chain::TxMessage;
 
 use crate::gas::ManagerStep;
+use crate::made::MadeFailure;
 use crate::managed::{ReadReason, Reason};
-use crate::manager::Manager;
+use crate::manager::{NotSent, Sent, Unaffordable, send};
 use crate::ports::S3Ports;
-use crate::routes::_command::mb::MadeFailure;
-use crate::routes::bucket::_query::update::{Planned, Settings, Unaffordable, planned};
-use crate::steps::{CostRefusal, Sender, StepFailure};
+use crate::routes::bucket::_query::update::{Planned, planned};
+use crate::settings::{Shown, read_back};
+use crate::steps::CostRefusal;
 
 /// The command and its plan take this request. A field not given keeps the chain's value; a list
 /// given replaces the whole list, since the chain replaces the whole set of settings at once.
@@ -314,7 +314,7 @@ pub struct Response {
     pub address: String,
     /// The settings as the chain holds them after the transaction; as `x` sent them when the read
     /// of the chain's record failed (`failure` says so).
-    pub settings: Settings,
+    pub settings: Shown,
     /// The transaction that replaced them, signed by the acting key; `null` when a block took it
     /// with code 0 but the node's answer for it could not be read (`failure` names its hash).
     pub transaction: Option<Transaction>,
@@ -322,114 +322,6 @@ pub struct Response {
     /// could not be read, or the read of the bucket after it failed, and then the settings shown
     /// are what `x` sent and not what the chain holds; `null` otherwise.
     pub failure: Option<MadeFailure>,
-}
-
-/// Why the update was not sent.
-pub(crate) enum NotSent {
-    /// Nothing was signed, or the transaction changed nothing.
-    Failure(Failure),
-    /// The simulation used more gas than the plan assumed.
-    OverExpected { gas: u64, expected: u64 },
-}
-
-/// What a sent message of the bucket's manager left: the transaction, or why its answer cannot be shown while a
-/// block took it.
-pub(crate) struct Sent {
-    pub transaction: Option<Transaction>,
-    pub failure: Option<MadeFailure>,
-}
-
-/// Sends the message of the bucket's manager through `signer`, simulated first and signed by G2.
-/// `what` names it in the failure of a transaction a block took whose answer cannot be shown.
-pub(crate) async fn send(
-    context: &CallContext,
-    ports: &S3Ports,
-    reading: &ChainRead,
-    signer: &Manager,
-    message: TxMessage,
-    bound: u64,
-    what: &str,
-) -> Result<Sent, NotSent> {
-    let sender = Sender {
-        ports,
-        reading,
-        signers: &[context
-            .required_acting_key()
-            .map_err(NotSent::Failure)?
-            .label
-            .clone()],
-    };
-    let transaction = signer.message(message);
-    match sender.send(bound, transaction).await {
-        // The transaction is in a block: a number of its answer over 2^53 is part of the answer,
-        // which names the transaction.
-        Ok(submitted) => Ok(match submitted.transaction() {
-            Ok(transaction) => Sent {
-                transaction: Some(transaction),
-                failure: None,
-            },
-            Err(unreadable) => Sent {
-                transaction: None,
-                failure: Some(MadeFailure::of_landed_unreadable(
-                    what,
-                    &submitted.hash,
-                    unreadable,
-                )),
-            },
-        }),
-        Err(
-            StepFailure::NotSent(failure)
-            | StepFailure::Refused(failure)
-            | StepFailure::Unknown {
-                failure,
-                included: false,
-                ..
-            },
-        ) => Err(NotSent::Failure(failure)),
-        Err(StepFailure::OverExpected { gas, expected }) => {
-            Err(NotSent::OverExpected { gas, expected })
-        }
-        // A block took it with code 0: the message took effect, and only the node's answer for
-        // the transaction is unreadable (D1).
-        Err(StepFailure::Unknown {
-            failure,
-            included: true,
-            ..
-        }) => Ok(Sent {
-            transaction: None,
-            failure: Some(MadeFailure::of_failure(failure)),
-        }),
-    }
-}
-
-/// The settings of the bucket as the chain holds them after the transaction, which is in a block:
-/// whatever fails now is part of the answer, and then the settings are `fallback`, what `x` sent.
-pub(crate) async fn read_back(
-    reading: &ChainRead,
-    bucket_id: u64,
-    fallback: Settings,
-    failure: &mut Option<MadeFailure>,
-) -> Settings {
-    match bucket(reading, bucket_id).await {
-        Ok(Some(record)) => match Settings::of_chain(&record.bucket) {
-            Ok(settings) => settings,
-            Err(unreadable) => {
-                failure.get_or_insert(MadeFailure::of_failure(unreadable));
-                fallback
-            }
-        },
-        Ok(None) => {
-            failure.get_or_insert(MadeFailure::of_failure(
-                x_ports::chain::failures::NODE_ANSWER_UNREADABLE
-                    .failure("the chain has no bucket of the identifier it updated"),
-            ));
-            fallback
-        }
-        Err(error) => {
-            failure.get_or_insert(MadeFailure::of_failure(error.into()));
-            fallback
-        }
-    }
 }
 
 /// Replaces the settings of a bucket with the chain's own, changed by the fields the request

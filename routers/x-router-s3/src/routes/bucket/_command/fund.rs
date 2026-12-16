@@ -6,9 +6,9 @@ use x_core::{CallContext, Coin, DecimalString, Transaction};
 use x_ports::chain::failures::NODE_ANSWER_UNREADABLE;
 
 use crate::gas::ManagerStep;
+use crate::made::MadeFailure;
 use crate::managed::Reason;
 use crate::ports::S3Ports;
-use crate::routes::_command::mb::MadeFailure;
 use crate::routes::bucket::_query::fund::{Planned, planned};
 use crate::steps::{Sender, StepFailure};
 use crate::swapping::{Failed, Stop, SwapDone, Swapping, wait_for_pending_swaps};

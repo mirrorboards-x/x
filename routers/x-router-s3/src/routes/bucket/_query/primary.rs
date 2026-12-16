@@ -10,11 +10,8 @@ use x_ports::chain::xs3::replicas;
 use crate::bucket::{Lease, Replica, ReplicaMode, ReplicaState};
 use crate::gas::ManagerStep;
 use crate::managed;
-use crate::manager::Manager;
-use crate::routes::bucket::_query::update::{
-    Costed, Settings, costed, update_message, why_unusable_as_primary,
-};
-use crate::settings::Settings as Wanted;
+use crate::manager::{Costed, Manager, costed};
+use crate::settings::{Settings, Shown, update_message, why_unusable_as_primary};
 use crate::steps::{G2_NOTE, PlannedStep};
 
 pub use crate::routes::bucket::_command::primary::{Error, Request};
@@ -44,9 +41,9 @@ pub struct Response {
     /// The replica of the provider the request names, which becomes the primary.
     pub replica: Target,
     /// The settings as the chain holds them now, the old primary among them.
-    pub before: Settings,
+    pub before: Shown,
     /// The settings after the change: the same, and the new primary.
-    pub after: Settings,
+    pub after: Shown,
     pub transaction: PlannedStep,
 }
 
@@ -115,7 +112,7 @@ pub(crate) async fn planned(
         replica_state: shown.replica_state,
         mode: shown.mode,
     };
-    let before = Wanted::of_chain(held);
+    let before = Settings::of_chain(held);
     let message = update_message(&managed.signer.signer, held, &before, Some(lease.clone()));
     let Costed {
         bound,
@@ -167,8 +164,8 @@ pub(crate) async fn planned(
         identity: managed.identified.identity.name.clone(),
         signer: managed.signer,
         replica: target,
-        before: Settings::of_chain(held)?,
-        after: Settings::of_chain(&after_chain)?,
+        before: Shown::of_chain(held)?,
+        after: Shown::of_chain(&after_chain)?,
         transaction,
     };
 

@@ -191,7 +191,7 @@ impl Sender<'_> {
                 } => StepFailure::Unknown {
                     included,
                     hash: hash.clone(),
-                    failure: crate::routes::_command::mb::unknown_with_its_hash(error),
+                    failure: crate::made::unknown_with_its_hash(error),
                 },
                 error => StepFailure::Refused(Failure::from(error)),
             })

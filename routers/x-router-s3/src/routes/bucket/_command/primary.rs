@@ -6,12 +6,12 @@ use x_core::{CallContext, Transaction};
 use x_ports::chain::TxMessage;
 
 use crate::gas::ManagerStep;
+use crate::made::MadeFailure;
 use crate::managed::{ReadReason, Reason};
+use crate::manager::{NotSent, Sent, Unaffordable, send};
 use crate::ports::S3Ports;
-use crate::routes::_command::mb::MadeFailure;
-use crate::routes::bucket::_command::update::{NotSent, Sent, read_back, send};
 use crate::routes::bucket::_query::primary::{Planned, planned};
-use crate::routes::bucket::_query::update::{Settings, Unaffordable};
+use crate::settings::{Shown, read_back};
 use crate::steps::CostRefusal;
 
 /// The command and its plan take this request.
@@ -245,7 +245,7 @@ pub struct Response {
     pub address: String,
     /// The settings as the chain holds them after the transaction, the new primary among them; as
     /// `x` sent them when the read of the chain's record failed (`failure` says so).
-    pub settings: Settings,
+    pub settings: Shown,
     /// The transaction that set the primary, signed by the acting key; `null` when a block took it
     /// with code 0 but the node's answer for it could not be read (`failure` names its hash).
     pub transaction: Option<Transaction>,

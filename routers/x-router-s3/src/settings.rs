@@ -2,15 +2,28 @@
 //! XS-75, XS-79, XS-81, XS-84), with the keeper's own validation, as `ValidateSettings` of the
 //! SDK writes it (`ErrInvalidBucket`), and the rule of `x` for the expiry of the `runs/` prefix
 //! (XJ-48, XS-79). `MsgUpdateBucket` replaces the whole set at once, so the command reads the
-//! bucket first, changes the fields the request gives and sends the full set.
+//! bucket first, changes the fields the request gives and sends the full set. The module has too what
+//! `bucket update`, `bucket primary` and `bucket suspend` share of it: the settings as the answer
+//! shows them ([`Shown`]), the `MsgUpdateBucket` that carries them, the test of a primary, and the
+//! read of the settings after the transaction.
 
 use aura_chain_sdk::aura::xs3::v1::{
-    Bucket as ChainBucket, ExpiryRule as ChainExpiryRule, Retention as ChainRetention,
+    Bucket as ChainBucket, ExpiryRule as ChainExpiryRule, LeaseId, MsgUpdateBucket,
+    Replica as ChainReplica, ReplicaMode as ChainReplicaMode, ReplicaState as ChainReplicaState,
+    Retention as ChainRetention,
 };
+use serde::Serialize;
+use utoipa::ToSchema;
+use x_core::Failure;
+use x_ports::chain::ChainRead;
+use x_ports::chain::xs3::bucket;
 use xs3_format::{
     APPEND_ONLY_MOST, APPEND_ONLY_PREFIX_MOST, EXPIRY_MOST, EXPIRY_PREFIX_MOST, NOTIFICATION_MOST,
     NOTIFICATION_PREFIX_MOST, prefixes_within_bounds,
 };
+
+use crate::bucket::{ExpiryRule, Lease, Retention};
+use crate::made::MadeFailure;
 
 /// The largest `noncurrent_versions` (`MaxNoncurrentVersions`).
 pub const MAX_NONCURRENT_VERSIONS: u32 = 10_000;
@@ -201,4 +214,115 @@ pub fn parse_expiry(text: &str) -> Result<(String, u32), String> {
     })?;
 
     Ok((prefix.to_owned(), days))
+}
+
+/// The settings of a bucket, as `MsgUpdateBucket` replaces them.
+#[derive(Debug, Serialize, ToSchema)]
+#[schema(as = S3BucketSettings)]
+pub struct Shown {
+    pub retention: Retention,
+    pub min_copies: u32,
+    pub append_only_prefixes: Vec<String>,
+    pub expiry: Vec<ExpiryRule>,
+    pub notification_prefixes: Vec<String>,
+    /// The lease of the primary replica, which the update sends as the chain holds it, since the
+    /// message replaces it too; `null` when none is set.
+    pub primary: Option<Lease>,
+}
+
+impl Shown {
+    pub fn of_chain(bucket: &ChainBucket) -> Result<Self, Failure> {
+        Ok(Self {
+            retention: Retention::of_chain(bucket),
+            min_copies: bucket.min_copies,
+            append_only_prefixes: bucket.append_only_prefixes.clone(),
+            expiry: bucket.expiry.iter().map(ExpiryRule::of_chain).collect(),
+            notification_prefixes: bucket.notification_prefixes.clone(),
+            primary: Lease::of_chain(bucket.primary.as_ref()),
+        })
+    }
+}
+
+/// The `MsgUpdateBucket` that replaces the settings of `held` by `after`, with `primary`.
+pub(crate) fn update_message(
+    signer: &str,
+    held: &ChainBucket,
+    after: &Settings,
+    primary: Option<LeaseId>,
+) -> MsgUpdateBucket {
+    MsgUpdateBucket {
+        signer: signer.to_owned(),
+        bucket_id: held.id,
+        retention: Some(aura_chain_sdk::aura::xs3::v1::Retention {
+            noncurrent_versions: after.noncurrent_versions,
+            noncurrent_days: after.noncurrent_days,
+        }),
+        min_copies: after.min_copies,
+        append_only_prefixes: after.append_only_prefixes.clone(),
+        expiry: after
+            .expiry
+            .iter()
+            .map(|(prefix, days)| aura_chain_sdk::aura::xs3::v1::ExpiryRule {
+                prefix: prefix.clone(),
+                days: *days,
+            })
+            .collect(),
+        notification_prefixes: after.notification_prefixes.clone(),
+        primary,
+    }
+}
+
+/// Why `replica` is no replica the chain takes as a primary (`ErrReplicaState`, `ErrReplicaMode`):
+/// it is LEARNING or VOTING, and in the mode SYNC. `None` when it is one.
+pub(crate) fn why_unusable_as_primary(replica: &ChainReplica) -> Option<String> {
+    let state = match ChainReplicaState::try_from(replica.state) {
+        Ok(ChainReplicaState::Learning) => "learning",
+        Ok(ChainReplicaState::Voting) => "voting",
+        Ok(ChainReplicaState::Retained) => "retained",
+        _ => "of a state XS3 has not",
+    };
+    let mode = match ChainReplicaMode::try_from(replica.mode) {
+        Ok(ChainReplicaMode::Sync) => "sync",
+        Ok(ChainReplicaMode::Async) => "async",
+        _ => "of a mode XS3 has not",
+    };
+    if replica.state != ChainReplicaState::Learning as i32
+        && replica.state != ChainReplicaState::Voting as i32
+    {
+        return Some(format!(
+            "a replica that is neither learning nor voting (it is {state}, in the mode {mode})"
+        ));
+    }
+    (replica.mode != ChainReplicaMode::Sync as i32)
+        .then(|| format!("a replica in the mode {mode} (it is {state})"))
+}
+
+/// The settings of the bucket as the chain holds them after the transaction, which is in a block:
+/// whatever fails now is part of the answer, and then the settings are `fallback`, what `x` sent.
+pub(crate) async fn read_back(
+    reading: &ChainRead,
+    bucket_id: u64,
+    fallback: Shown,
+    failure: &mut Option<MadeFailure>,
+) -> Shown {
+    match bucket(reading, bucket_id).await {
+        Ok(Some(record)) => match Shown::of_chain(&record.bucket) {
+            Ok(settings) => settings,
+            Err(unreadable) => {
+                failure.get_or_insert(MadeFailure::of_failure(unreadable));
+                fallback
+            }
+        },
+        Ok(None) => {
+            failure.get_or_insert(MadeFailure::of_failure(
+                x_ports::chain::failures::NODE_ANSWER_UNREADABLE
+                    .failure("the chain has no bucket of the identifier it updated"),
+            ));
+            fallback
+        }
+        Err(error) => {
+            failure.get_or_insert(MadeFailure::of_failure(error.into()));
+            fallback
+        }
+    }
 }
