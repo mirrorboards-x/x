@@ -4378,6 +4378,90 @@ pub const TESTS: &[ListedTest] = &[
             },
         ],
     },
+    ListedTest {
+        number: 33,
+        sentence: "Klucz delegowany ze skarbca po etykiecie (X-41): terminal z \
+                   `X_DELEGATED_KEY_LABEL` podpisuje tylko tym kluczem skarbca, bez okna, \
+                   a lista kluczy to ten jeden klucz z łańcuchem i zakresem bez kluczy \
+                   aktywnego i kontrolnego; etykieta, która nie wskazuje klucza delegowanego \
+                   skarbca (żadna, klucza aktywnego albo kontrolnego, w złym kształcie, pusta), \
+                   kończy każde wywołanie portu kodem `key_not_found`, także otwarcie kluczy bucketu i zatwierdzenie \
+                   klucza skarbca poza listą, zanim skarbiec cokolwiek zobaczy; transakcja poza \
+                   kształtem XV-61 to `approval_out_of_scope` skarbca; port przechodzi zestaw \
+                   zgodności podpisu jako podpis jednego klucza; `X_DELEGATED_KEY_FILE` \
+                   i `X_DELEGATED_KEY_LABEL` naraz kończą każde wywołanie kodem \
+                   `delegated_key_source_ambiguous`, także wywołanie bez klucza i `network list`, \
+                   zanim cokolwiek zostanie wysłane, do skarbca i do sieci; z samym plikiem terminal działa jak przed X-41 (T-21), \
+                   a bez obu zmiennych podpisuje skarbcem.",
+        level: 2,
+        decisions: &["X-41", "X-32", "X-18"],
+        places: &[
+            Place::Test {
+                file: "ports/x-ports-xvault/tests/delegated_label.rs",
+                name: "a_label_lists_its_delegated_key_alone_with_its_scope",
+            },
+            Place::Test {
+                file: "ports/x-ports-xvault/tests/delegated_label.rs",
+                name: "a_label_signs_its_delegated_key_s_msg_exec_without_a_window",
+            },
+            Place::Test {
+                file: "ports/x-ports-xvault/tests/delegated_label.rs",
+                name: "a_label_that_is_no_delegated_key_is_key_not_found_on_every_call",
+            },
+            Place::Test {
+                file: "ports/x-ports-xvault/tests/delegated_label.rs",
+                name: "with_a_label_no_other_key_of_the_vault_signs",
+            },
+            Place::Test {
+                file: "ports/x-ports-xvault/tests/delegated_label.rs",
+                name: "a_second_delegated_key_of_the_vault_is_no_key_of_the_label_s_signer",
+            },
+            Place::Test {
+                file: "ports/x-ports-xvault/tests/delegated_label.rs",
+                name: "under_its_own_label_the_signer_opens_no_key_of_a_bucket",
+            },
+            Place::Test {
+                file: "ports/x-ports-xvault/tests/delegated_label.rs",
+                name: "a_transaction_off_the_one_shape_is_the_vault_s_approval_out_of_scope",
+            },
+            Place::Test {
+                file: "ports/x-ports-xvault/tests/delegated_label.rs",
+                name: "the_signer_of_a_label_conforms",
+            },
+            Place::Test {
+                file: "hosts/x-host-terminal/tests/process.rs",
+                name: "with_neither_variable_the_terminal_lists_every_key_of_the_vault",
+            },
+            Place::Test {
+                file: "hosts/x-host-terminal/tests/process.rs",
+                name: "with_a_label_the_terminal_lists_the_vault_s_delegated_key_alone",
+            },
+            Place::Test {
+                file: "hosts/x-host-terminal/tests/process.rs",
+                name: "a_label_that_is_no_delegated_key_of_the_vault_is_key_not_found",
+            },
+            Place::Test {
+                file: "hosts/x-host-terminal/tests/process.rs",
+                name: "with_both_variables_every_call_is_delegated_key_source_ambiguous_and_nothing_is_sent",
+            },
+            Place::Test {
+                file: "hosts/x-host-terminal/tests/process.rs",
+                name: "with_a_label_the_vault_s_active_key_cannot_be_asked_to_sign",
+            },
+            Place::Test {
+                file: "hosts/x-host-terminal/tests/process.rs",
+                name: "the_terminal_signs_with_the_vault_s_delegated_key_by_its_label_without_a_window",
+            },
+            Place::Test {
+                file: "hosts/x-host-terminal/tests/process.rs",
+                name: "a_delegated_key_s_file_is_the_terminal_s_one_key",
+            },
+            Place::Test {
+                file: "hosts/x-host-terminal/tests/process.rs",
+                name: "the_terminal_signs_with_the_delegated_key_s_file_alone",
+            },
+        ],
+    },
 ];
 
 pub fn listed_test(number: u16) -> Option<&'static ListedTest> {

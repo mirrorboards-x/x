@@ -3335,6 +3335,7 @@ dependencies = [
  "x-router-s3",
  "x-router-service",
  "xvault-client",
+ "xvault-host-test",
 ]
 
 [[package]]

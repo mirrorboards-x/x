@@ -6,14 +6,17 @@
 use std::future::Future;
 use std::time::Duration;
 
+use aura_chain_sdk::aura::service::v1::{MsgCreateService, MsgDeleteService};
 use aura_chain_sdk::aura::xs3::v1::{
     MsgRotateBucketKey, OwnerEpochKey, WrappedKey as ChainWrapped,
 };
+use aura_chain_sdk::cosmos::authz::v1beta1::MsgExec;
+use aura_chain_sdk::cosmos::base::v1beta1::Coin;
+use aura_chain_sdk::cosmos::tx::v1beta1::{Fee, TxBody};
 use k256::ecdsa::signature::Verifier as _;
 use k256::ecdsa::{Signature as EcdsaSignature, VerifyingKey};
 use pbjson_types::Any;
-use prost::Message as _;
-use prost::Name as _;
+use prost::{Message, Name};
 use x_core::PublicKey;
 use x_ports::data_keys::BucketId;
 use x_ports::signer::bucket_keys::{EpochRecord, WrappedKey};
@@ -25,7 +28,7 @@ use xvault_client::{
     BucketEpoch, BucketKeyRequest, BucketRecipient, BucketRotation, EncryptionHolder, NewKey,
     RecipientKey,
 };
-use xvault_host_test::{TestKey, TestVault};
+use xvault_host_test::{TEST_IDENTITY, TestKey, TestVault};
 
 /// A chain the test vault's keys were not made for.
 pub const ANOTHER_CHAIN: &str = "aura-1";
@@ -199,5 +202,93 @@ pub fn vault_opening(vault: &TestVault) -> OpeningCase {
         },
         check: std::rc::Rc::new(StubKeyCheck),
         epochs: vec![2, 1],
+    }
+}
+
+/// The label of the test's delegated key.
+pub const DELEGATED: &str = "ci-demo";
+
+/// The type its scope holds.
+pub fn in_scope() -> String {
+    MsgCreateService::type_url()
+}
+
+/// The public key of the signing key `key add` answered: it answers a signing key or, for an
+/// identity's encryption key, an `encryption_key` instead, which a delegated key never is.
+pub fn public_key_of(added: &xvault_client::KeyAdded) -> PublicKey {
+    match &added.key {
+        Some(key) => PublicKey::parse_hex(&key.public_key).unwrap(),
+        None => panic!("key add answered no signing key: {added:?}"),
+    }
+}
+
+/// The test vault with the delegated key [`DELEGATED`] of its identity, whose scope is
+/// [`in_scope`], made after the window types the guardian's secret (XV-58); its public key.
+pub fn vault_with_a_delegated_key() -> (TestVault, PublicKey) {
+    let vault = TestVault::start().unwrap();
+    let added = run(vault.client().add_key(
+        TEST_IDENTITY,
+        &NewKey::Delegated {
+            label: DELEGATED.to_owned(),
+            messages: vec![in_scope()],
+            hosting_exec_messages: Vec::new(),
+            mesh: None,
+        },
+        None,
+    ))
+    .unwrap();
+    let delegated = public_key_of(&added);
+    vault.window().take_shown();
+
+    (vault, delegated)
+}
+
+pub fn any_of<M: Message + Name>(message: &M) -> Any {
+    Any {
+        type_url: M::type_url(),
+        value: message.encode_to_vec().into(),
+    }
+}
+
+pub fn create_service(signer: &PublicKey) -> Any {
+    any_of(&MsgCreateService {
+        signer: signer.address().to_string(),
+        name: "billing".to_owned(),
+        kind: "xmcp".to_owned(),
+        capabilities_hash: vec![0xcd; 32].into(),
+        sealed: false,
+    })
+}
+
+pub fn delete_service(signer: &PublicKey) -> Any {
+    any_of(&MsgDeleteService {
+        signer: signer.address().to_string(),
+        service_id: 1,
+    })
+}
+
+pub fn exec(grantee: &PublicKey, messages: Vec<Any>) -> Any {
+    any_of(&MsgExec {
+        grantee: grantee.address().to_string(),
+        msgs: messages,
+    })
+}
+
+/// The transaction of `messages` whose fee `granter`'s allowance pays, when there is one.
+pub fn transaction(messages: Vec<Any>, granter: Option<&PublicKey>) -> SuiteTransaction {
+    SuiteTransaction {
+        body: TxBody {
+            messages,
+            ..Default::default()
+        },
+        fee: Fee {
+            amount: vec![Coin {
+                denom: "uakt".to_owned(),
+                amount: "3750".to_owned(),
+            }],
+            gas_limit: 150_000,
+            granter: granter.map_or_else(String::new, |key| key.address().to_string()),
+            ..Default::default()
+        },
     }
 }

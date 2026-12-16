@@ -214,7 +214,8 @@ pub const VAULT_CLIENT_SOCKET_FEATURE: &str = "socket";
 pub const VAULT_TEST_CRATE: &str = "xvault-host-test";
 
 /// The crates of tests that a release never contains (decisions X-13, X-24 and X-26): x's own,
-/// and the vault's test vault, which only the tests of the vault's signer take.
+/// and the vault's test vault, which only the tests of the vault's signer (x-ports-xvault), of the
+/// Flutter host (x-host-flutter) and of the terminal's process (x-host-terminal) take.
 pub const TEST_CRATES: &[&str] = &[
     "x-fixture-router",
     "x-ports-substitute",

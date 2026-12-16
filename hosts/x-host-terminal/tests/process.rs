@@ -17,8 +17,15 @@ use serde_json::Value;
 /// How long the test waits for `x` to ask, or to end.
 const PATIENCE: Duration = Duration::from_secs(30);
 
+/// The program with neither variable of a delegated key in its environment, so that a variable
+/// exported where the tests run (CI) cannot change what a test says; a test that wants one sets it.
 fn x() -> Command {
-    Command::new(env!("CARGO_BIN_EXE_x"))
+    let mut command = Command::new(env!("CARGO_BIN_EXE_x"));
+    command
+        .env_remove("X_DELEGATED_KEY_FILE")
+        .env_remove("X_DELEGATED_KEY_LABEL");
+
+    command
 }
 
 /// A pseudo-terminal: the side the test reads, and the terminal the program gets.
@@ -460,15 +467,67 @@ fn serve_until_it_ends(
     }
 }
 
+/// The substitute node of the identity `demo-7` with the keys `control` and `active`, whose
+/// active key has funds and has granted `delegated` the right to create services and a fee
+/// allowance for `MsgExec`.
+fn node_of_demo_7(
+    control: &x_core::Address,
+    active: &x_core::Address,
+    delegated: &x_core::Address,
+) -> x_ports_substitute::SubstituteNode {
+    use x_ports_substitute::chain_node::NodeAccount;
+    use x_ports_substitute::{SubstituteAura, SubstituteNode};
+
+    let node = SubstituteNode::new("aura-local-1", 100);
+    node.set_account(
+        active,
+        NodeAccount::base(1, 0, vec![("uakt".to_owned(), 100_000_000)]),
+    );
+    let aura = SubstituteAura::mount_on(&node);
+    aura.add_identity("demo-7", control, active);
+    // The deposit of the service comes from the hosting account of the identity (SV-9).
+    node.set_account(
+        &x_ports::chain::identity::hosting_account(1),
+        NodeAccount::base(2, 0, vec![("uakt".to_owned(), 10_000_000)]),
+    );
+    node.set_grant(active, delegated, "/aura.service.v1.MsgCreateService", None);
+    node.set_allowance(
+        active,
+        delegated,
+        &[("uakt", 1_000_000)],
+        None,
+        &["/cosmos.authz.v1beta1.MsgExec".to_owned()],
+    );
+
+    node
+}
+
+/// The configuration directory under `data` whose `networks.toml` names the network `substitute`
+/// at the address of `listener`; its path.
+fn write_networks(data: &std::path::Path, listener: &std::net::TcpListener) -> std::path::PathBuf {
+    let port = listener.local_addr().unwrap().port();
+    let configuration = data.join("config");
+    std::fs::create_dir_all(configuration.join("x")).unwrap();
+    std::fs::write(
+        configuration.join("x/networks.toml"),
+        format!(
+            "[[network]]\nname = \"substitute\"\nchain_id = \"aura-local-1\"\n\
+             rpc = \"http://127.0.0.1:{port}\"\nfee_denom = \"uakt\"\ngas_price = \"0.025\"\n\
+             gas_adjustment = \"1.5\"\nkind = \"local\"\n"
+        ),
+    )
+    .unwrap();
+
+    configuration
+}
+
 /// With `X_DELEGATED_KEY_FILE` the terminal signs with the file's key alone (X-32): the delegated
 /// key of `demo-7` creates a service as its identity's active key, which the flow reads from the
 /// node, through that key's grant, its fee paid by that key's allowance; no vault is asked.
 #[test]
 fn the_terminal_signs_with_the_delegated_key_s_file_alone() {
     use std::os::unix::fs::PermissionsExt as _;
-    use x_ports_substitute::chain_node::NodeAccount;
     use x_ports_substitute::signer::substitute_public_key;
-    use x_ports_substitute::{SubstituteAura, SubstituteNode};
 
     let data = tempfile::tempdir().unwrap();
     let delegated = x_core::Address::parse("aura1j2spud8qnkvexw0wnuhyny0pcft3ul54u9feye").unwrap();
@@ -488,49 +547,11 @@ fn the_terminal_signs_with_the_delegated_key_s_file_alone() {
     std::fs::write(&file, serde_json::to_vec(&json).unwrap()).unwrap();
     std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o600)).unwrap();
 
-    let node = SubstituteNode::new("aura-local-1", 100);
     let active = substitute_public_key("demo-7-active").address();
-    node.set_account(
-        &active,
-        NodeAccount::base(1, 0, vec![("uakt".to_owned(), 100_000_000)]),
-    );
-    let aura = SubstituteAura::mount_on(&node);
-    aura.add_identity(
-        "demo-7",
-        &substitute_public_key("demo-7-control").address(),
-        &active,
-    );
-    // The deposit of the service comes from the hosting account of the identity (SV-9).
-    node.set_account(
-        &x_ports::chain::identity::hosting_account(1),
-        NodeAccount::base(2, 0, vec![("uakt".to_owned(), 10_000_000)]),
-    );
-    node.set_grant(
-        &active,
-        &delegated,
-        "/aura.service.v1.MsgCreateService",
-        None,
-    );
-    node.set_allowance(
-        &active,
-        &delegated,
-        &[("uakt", 1_000_000)],
-        None,
-        &["/cosmos.authz.v1beta1.MsgExec".to_owned()],
-    );
+    let control = substitute_public_key("demo-7-control").address();
+    let node = node_of_demo_7(&control, &active, &delegated);
     let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-    let port = listener.local_addr().unwrap().port();
-    let configuration = data.path().join("config");
-    std::fs::create_dir_all(configuration.join("x")).unwrap();
-    std::fs::write(
-        configuration.join("x/networks.toml"),
-        format!(
-            "[[network]]\nname = \"substitute\"\nchain_id = \"aura-local-1\"\n\
-             rpc = \"http://127.0.0.1:{port}\"\nfee_denom = \"uakt\"\ngas_price = \"0.025\"\n\
-             gas_adjustment = \"1.5\"\nkind = \"local\"\n"
-        ),
-    )
-    .unwrap();
+    let configuration = write_networks(data.path(), &listener);
 
     let mut child = x()
         .args([
@@ -573,4 +594,367 @@ fn the_terminal_signs_with_the_delegated_key_s_file_alone() {
     let fee = node.delivered_fees().pop().unwrap();
     assert_eq!(fee.granter, active.to_string());
     assert_eq!(node.account(&delegated).unwrap().sequence, 1);
+}
+
+/// What a test of the delegated key by its label needs: a test vault that holds the delegated key
+/// `ci-demo` of the identity `demo-7`, a runtime directory that leads a client to the vault's
+/// socket as `XDG_RUNTIME_DIR` does, and the public key of the delegated key. The window of the
+/// vault has shown nothing yet.
+struct VaultWithADelegatedKey {
+    vault: xvault_host_test::TestVault,
+    runtime: xvault_host_test::RuntimeDirectory,
+    delegated: x_core::PublicKey,
+}
+
+impl VaultWithADelegatedKey {
+    fn start() -> Self {
+        use xvault_client::NewKey;
+
+        let vault = xvault_host_test::TestVault::start().unwrap();
+        let runtime =
+            xvault_host_test::RuntimeDirectory::link("x-process-", vault.socket()).unwrap();
+        let added = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap()
+            .block_on(vault.client().add_key(
+                xvault_host_test::TEST_IDENTITY,
+                &NewKey::Delegated {
+                    label: "ci-demo".to_owned(),
+                    messages: vec!["/aura.service.v1.MsgCreateService".to_owned()],
+                    hosting_exec_messages: Vec::new(),
+                    mesh: None,
+                },
+                None,
+            ))
+            .unwrap();
+        let delegated = x_core::PublicKey::parse_hex(&added.key.unwrap().public_key).unwrap();
+        vault.window().take_shown();
+
+        Self {
+            vault,
+            runtime,
+            delegated,
+        }
+    }
+
+    /// `x key list -o json` with the vault's socket in the environment, and `label` and `file`
+    /// as the two variables of a delegated key when they are given.
+    fn list_keys(
+        &self,
+        data: &std::path::Path,
+        label: Option<&str>,
+        file: Option<&std::path::Path>,
+    ) -> std::process::Output {
+        let mut command = x();
+        command.args(["key", "list", "-o", "json"]);
+        self.environment(&mut command, data, label, file);
+
+        command.stdin(Stdio::null()).output().unwrap()
+    }
+
+    fn environment(
+        &self,
+        command: &mut Command,
+        data: &std::path::Path,
+        label: Option<&str>,
+        file: Option<&std::path::Path>,
+    ) {
+        command
+            .env_remove("X_DELEGATED_KEY_LABEL")
+            .env_remove("X_DELEGATED_KEY_FILE")
+            .env("XDG_CONFIG_HOME", data.join("config"))
+            .env("XDG_DATA_HOME", data.join("data"))
+            .env("XDG_RUNTIME_DIR", self.runtime.path());
+        if let Some(label) = label {
+            command.env("X_DELEGATED_KEY_LABEL", label);
+        }
+        if let Some(file) = file {
+            command.env("X_DELEGATED_KEY_FILE", file);
+        }
+    }
+}
+
+/// The labels of the keys `x key list -o json` listed.
+fn listed_labels(listed: &std::process::Output) -> Vec<String> {
+    assert_eq!(listed.status.code(), Some(0), "{listed:?}");
+    let keys: Value = serde_json::from_slice(&listed.stdout).unwrap();
+
+    keys["keys"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|key| key["label"].as_str().unwrap().to_owned())
+        .collect()
+}
+
+/// The code of the error a call ended with, which it wrote as JSON, with its exit code 1.
+fn error_code_of(failed: &std::process::Output) -> String {
+    assert_eq!(failed.status.code(), Some(1), "{failed:?}");
+    let error: Value = serde_json::from_slice(&failed.stdout).unwrap();
+
+    error["error"]["code"].as_str().unwrap().to_owned()
+}
+
+/// Without `X_DELEGATED_KEY_LABEL` and without `X_DELEGATED_KEY_FILE` the terminal signs with the
+/// vault, as before X-41: the list of keys is every key of the vault, the delegated key among them.
+#[test]
+fn with_neither_variable_the_terminal_lists_every_key_of_the_vault() {
+    let data = tempfile::tempdir().unwrap();
+    let held = VaultWithADelegatedKey::start();
+
+    let listed = held.list_keys(data.path(), None, None);
+
+    let labels = listed_labels(&listed);
+    assert!(labels.contains(&"ci-demo".to_owned()), "{labels:?}");
+    assert!(
+        labels.contains(&held.vault.active_key().label),
+        "{labels:?}"
+    );
+    assert!(
+        labels.contains(&held.vault.control_key().label),
+        "{labels:?}"
+    );
+}
+
+/// With `X_DELEGATED_KEY_LABEL` the terminal signs with that delegated key of the vault alone
+/// (X-41): the list of keys is that key, with its chain and its scope, and not the vault's active
+/// and control keys.
+#[test]
+fn with_a_label_the_terminal_lists_the_vault_s_delegated_key_alone() {
+    let data = tempfile::tempdir().unwrap();
+    let held = VaultWithADelegatedKey::start();
+
+    let listed = held.list_keys(data.path(), Some("ci-demo"), None);
+
+    assert_eq!(listed.status.code(), Some(0), "{listed:?}");
+    let keys: Value = serde_json::from_slice(&listed.stdout).unwrap();
+    assert_eq!(
+        keys,
+        serde_json::json!({"keys": [{
+            "label": "ci-demo",
+            "public_key": keys["keys"][0]["public_key"],
+            "address": held.delegated.address().to_string(),
+            "signs_for": {"kind": "chain", "chain_id": held.vault.chain_id()},
+            "delegation": {
+                "identity": "demo-7",
+                "messages": ["/aura.service.v1.MsgCreateService"],
+                "hosting_exec_messages": [],
+            },
+        }]})
+    );
+}
+
+/// A label that is no delegated key of the vault ends every call with `key_not_found`: a label no
+/// key has, the label of the vault's active key, which is a key but no delegated one, and the
+/// empty label, which is never a silent fall back to the vault.
+#[test]
+fn a_label_that_is_no_delegated_key_of_the_vault_is_key_not_found() {
+    let data = tempfile::tempdir().unwrap();
+    let held = VaultWithADelegatedKey::start();
+    let active = held.vault.active_key().label.clone();
+
+    for (case, label) in [
+        ("a label no key has", "nobody"),
+        ("the active key", active.as_str()),
+        ("the empty label", ""),
+    ] {
+        let listed = held.list_keys(data.path(), Some(label), None);
+
+        assert_eq!(error_code_of(&listed), "key_not_found", "{case}");
+    }
+}
+
+/// `X_DELEGATED_KEY_FILE` and `X_DELEGATED_KEY_LABEL` together end every call of x with
+/// `delegated_key_source_ambiguous`, before anything is sent: a call that signs, a call that
+/// needs no key (`account show`) and `network list`; nothing goes to the network, and no
+/// connection is made to the vault's socket.
+#[test]
+fn with_both_variables_every_call_is_delegated_key_source_ambiguous_and_nothing_is_sent() {
+    use std::os::unix::net::UnixListener;
+
+    let data = tempfile::tempdir().unwrap();
+    let held = VaultWithADelegatedKey::start();
+    let file = data.path().join("ci-demo.json");
+    std::fs::write(&file, b"not even read").unwrap();
+    let node = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    node.set_nonblocking(true).unwrap();
+    write_networks(data.path(), &node);
+    // A socket where the vault's is looked for, which the test listens on.
+    let socket_directory = tempfile::tempdir().unwrap();
+    let socket = socket_directory.path().join("listening.sock");
+    let daemon = UnixListener::bind(&socket).unwrap();
+    daemon.set_nonblocking(true).unwrap();
+    let runtime = xvault_host_test::RuntimeDirectory::link("x-process-", &socket).unwrap();
+    let receipts = held.vault.harness().receipts();
+    let delegated = held.delegated.address().to_string();
+    let calls: [&[&str]; 4] = [
+        &["key", "list", "-o", "json"],
+        &[
+            "account",
+            "show",
+            &delegated,
+            "--network",
+            "substitute",
+            "-o",
+            "json",
+        ],
+        &["network", "list", "-o", "json"],
+        &[
+            "service",
+            "create",
+            "demo-7:agent",
+            "--kind",
+            "xmcp",
+            "--capabilities-hash",
+            &"ab".repeat(32),
+            "--key",
+            "ci-demo",
+            "--network",
+            "substitute",
+            "--yes",
+            "-o",
+            "json",
+        ],
+    ];
+
+    for arguments in calls {
+        let mut command = x();
+        command.args(arguments);
+        held.environment(&mut command, data.path(), Some("ci-demo"), Some(&file));
+        let ended = command
+            .env("XDG_RUNTIME_DIR", runtime.path())
+            .stdin(Stdio::null())
+            .output()
+            .unwrap();
+
+        assert_eq!(
+            error_code_of(&ended),
+            "delegated_key_source_ambiguous",
+            "{arguments:?}: {ended:?}"
+        );
+    }
+
+    assert!(node.accept().is_err(), "x sent a request to the network");
+    assert!(daemon.accept().is_err(), "x connected to the vault");
+    assert_eq!(held.vault.harness().receipts(), receipts);
+    let shown = held.vault.window().take_shown();
+    assert!(shown.is_empty(), "{shown:?}");
+}
+
+/// With `X_DELEGATED_KEY_LABEL` no other key of the vault signs (X-41): `--key` with the label of
+/// the vault's active key is `key_not_found`, and the vault sees no approval and shows nothing.
+#[test]
+fn with_a_label_the_vault_s_active_key_cannot_be_asked_to_sign() {
+    let data = tempfile::tempdir().unwrap();
+    let held = VaultWithADelegatedKey::start();
+    let node = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    write_networks(data.path(), &node);
+    let receipts = held.vault.harness().receipts();
+    let active = held.vault.active_key().label.clone();
+    let mut create = x();
+    create.args([
+        "service",
+        "create",
+        "demo-7:agent",
+        "--kind",
+        "xmcp",
+        "--capabilities-hash",
+        &"ab".repeat(32),
+        "--key",
+        &active,
+        "--network",
+        "substitute",
+        "--yes",
+        "-o",
+        "json",
+    ]);
+    held.environment(&mut create, data.path(), Some("ci-demo"), None);
+    let mut child = create
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let substitute = node_of_demo_7(
+        &x_core::Address::parse("aura1wxy7errz3ffywptgw370l6c2l4hs5enf2jnv33").unwrap(),
+        &x_core::Address::parse("aura18tyeuhyp6j5r5zm68czdk0e70wh8h5k37u846s").unwrap(),
+        &held.delegated.address(),
+    );
+    let status = serve_until_it_ends(&node, &substitute, &mut child);
+
+    let mut output = String::new();
+    child
+        .stdout
+        .take()
+        .unwrap()
+        .read_to_string(&mut output)
+        .unwrap();
+    assert_eq!(status.code(), Some(1), "{output}");
+    let error: Value = serde_json::from_str(&output).unwrap();
+    assert_eq!(error["error"]["code"], "key_not_found", "{error}");
+    assert_eq!(held.vault.harness().receipts(), receipts);
+    let shown = held.vault.window().take_shown();
+    assert!(shown.is_empty(), "{shown:?}");
+}
+
+/// With `X_DELEGATED_KEY_LABEL` the terminal signs with the vault's delegated key alone (X-41):
+/// the key of `demo-7` creates a service as its identity's active key, through that key's grant,
+/// its fee paid by that key's allowance, and the vault asks no window.
+#[test]
+fn the_terminal_signs_with_the_vault_s_delegated_key_by_its_label_without_a_window() {
+    let data = tempfile::tempdir().unwrap();
+    let held = VaultWithADelegatedKey::start();
+    let active = x_core::PublicKey::from_bytes(&held.vault.active_key().public_key)
+        .unwrap()
+        .address();
+    let control = x_core::PublicKey::from_bytes(&held.vault.control_key().public_key)
+        .unwrap()
+        .address();
+    let delegated = held.delegated.address();
+    let node = node_of_demo_7(&control, &active, &delegated);
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    write_networks(data.path(), &listener);
+
+    let mut create = x();
+    create.args([
+        "service",
+        "create",
+        "demo-7:agent",
+        "--kind",
+        "xmcp",
+        "--capabilities-hash",
+        &"ab".repeat(32),
+        "--key",
+        "ci-demo",
+        "--network",
+        "substitute",
+        "--yes",
+        "-o",
+        "json",
+    ]);
+    held.environment(&mut create, data.path(), Some("ci-demo"), None);
+    let mut child = create
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let status = serve_until_it_ends(&listener, &node, &mut child);
+
+    let mut output = String::new();
+    child
+        .stdout
+        .take()
+        .unwrap()
+        .read_to_string(&mut output)
+        .unwrap();
+    assert_eq!(status.code(), Some(0), "{output}");
+    let created: Value = serde_json::from_str(&output).unwrap();
+    assert_eq!(created["address"], "demo-7:agent", "{created}");
+    let fee = node.delivered_fees().pop().unwrap();
+    assert_eq!(fee.granter, active.to_string());
+    assert_eq!(node.account(&delegated).unwrap().sequence, 1);
+    let shown = held.vault.window().take_shown();
+    assert!(shown.is_empty(), "{shown:?}");
 }

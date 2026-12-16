@@ -7,12 +7,10 @@
 
 mod common;
 
-use aura_chain_sdk::aura::service::v1::{MsgCreateService, MsgDeleteService};
+use aura_chain_sdk::aura::service::v1::MsgCreateService;
 use aura_chain_sdk::cosmos::authz::v1beta1::MsgExec;
-use aura_chain_sdk::cosmos::base::v1beta1::Coin;
-use aura_chain_sdk::cosmos::tx::v1beta1::{Fee, TxBody};
 use pbjson_types::Any;
-use prost::{Message, Name};
+use prost::Name;
 use std::rc::Rc;
 use std::sync::Arc;
 
@@ -24,7 +22,7 @@ use x_core::{
 use x_ports::chain::TxMessage;
 use x_ports::port_set::{CallBinding, PortSet, SimplePorts};
 use x_ports::signer::{Signer as _, SignerRead as _};
-use x_ports_conformance::signer::{SuiteTransaction, approval_of};
+use x_ports_conformance::signer::approval_of;
 use x_ports_substitute::chain_node::NodeAccount;
 use x_ports_substitute::{
     SeededRandomness, SteeredClock, SubstituteAura, SubstituteConnection, SubstituteFiles,
@@ -34,95 +32,10 @@ use x_ports_xvault::XvaultSigner;
 use xvault_client::NewKey;
 use xvault_host_test::{TEST_IDENTITY, TestVault};
 
-use common::{run, vault_key};
-
-/// The label of the test's delegated key.
-const DELEGATED: &str = "ci-demo";
-
-/// The type its scope holds.
-fn in_scope() -> String {
-    MsgCreateService::type_url()
-}
-
-/// The public key of the signing key `key add` answered: it answers a signing key or, for an
-/// identity's encryption key, an `encryption_key` instead, which a delegated key never is.
-fn public_key_of(added: &xvault_client::KeyAdded) -> PublicKey {
-    match &added.key {
-        Some(key) => PublicKey::parse_hex(&key.public_key).unwrap(),
-        None => panic!("key add answered no signing key: {added:?}"),
-    }
-}
-
-/// The test vault with the delegated key [`DELEGATED`] of its identity, whose scope is
-/// [`in_scope`], made after the window types the guardian's secret (XV-58); its public key.
-fn vault_with_a_delegated_key() -> (TestVault, PublicKey) {
-    let vault = TestVault::start().unwrap();
-    let added = run(vault.client().add_key(
-        TEST_IDENTITY,
-        &NewKey::Delegated {
-            label: DELEGATED.to_owned(),
-            messages: vec![in_scope()],
-            hosting_exec_messages: Vec::new(),
-            mesh: None,
-        },
-        None,
-    ))
-    .unwrap();
-    let delegated = public_key_of(&added);
-    vault.window().take_shown();
-
-    (vault, delegated)
-}
-
-fn any_of<M: Message + Name>(message: &M) -> Any {
-    Any {
-        type_url: M::type_url(),
-        value: message.encode_to_vec().into(),
-    }
-}
-
-fn create_service(signer: &PublicKey) -> Any {
-    any_of(&MsgCreateService {
-        signer: signer.address().to_string(),
-        name: "billing".to_owned(),
-        kind: "xmcp".to_owned(),
-        capabilities_hash: vec![0xcd; 32].into(),
-        sealed: false,
-    })
-}
-
-fn delete_service(signer: &PublicKey) -> Any {
-    any_of(&MsgDeleteService {
-        signer: signer.address().to_string(),
-        service_id: 1,
-    })
-}
-
-fn exec(grantee: &PublicKey, messages: Vec<Any>) -> Any {
-    any_of(&MsgExec {
-        grantee: grantee.address().to_string(),
-        msgs: messages,
-    })
-}
-
-/// The transaction of `messages` whose fee `granter`'s allowance pays, when there is one.
-fn transaction(messages: Vec<Any>, granter: Option<&PublicKey>) -> SuiteTransaction {
-    SuiteTransaction {
-        body: TxBody {
-            messages,
-            ..Default::default()
-        },
-        fee: Fee {
-            amount: vec![Coin {
-                denom: "uakt".to_owned(),
-                amount: "3750".to_owned(),
-            }],
-            gas_limit: 150_000,
-            granter: granter.map_or_else(String::new, |key| key.address().to_string()),
-            ..Default::default()
-        },
-    }
-}
+use common::{
+    DELEGATED, any_of, create_service, delete_service, exec, in_scope, public_key_of, run,
+    transaction, vault_key, vault_with_a_delegated_key,
+};
 
 /// The vault's listing of a delegated key carries its identity and the types of its scope; every
 /// other key of the vault has none.

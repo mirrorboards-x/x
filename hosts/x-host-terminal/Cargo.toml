@@ -75,6 +75,9 @@ prost = "0.13"
 rcgen = { version = "0.14", default-features = false, features = ["crypto", "pem", "ring"] }
 tempfile = "3"
 x-ports-substitute = { path = "../../framework/x-ports-substitute" }
+# tests/process.rs: the test vault, whose daemon the program reaches through `XDG_RUNTIME_DIR`
+# (X-41). A test crate, which a release never contains (R-14).
+xvault-host-test = { path = "../../../../mirrorboards-xvault/xvault/hosts/xvault-host-test" }
 
 # tests/process.rs: the program under a pseudo-terminal, and Ctrl-C as the signal it sends.
 [target.'cfg(unix)'.dev-dependencies]
