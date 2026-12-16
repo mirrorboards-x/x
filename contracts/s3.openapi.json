@@ -2118,9 +2118,10 @@
           "code": {
             "anyOf": [
               {
-                "description": "`key_without_identity` (not_found): The acting key is the active key of no identity.",
+                "description": "`key_without_identity` (not_found): The acting key is the active key of no identity.\n`bucket_custody_platform` (conflict): The bucket is of custody `platform`, whose key comes from the key service.",
                 "enum": [
-                  "key_without_identity"
+                  "key_without_identity",
+                  "bucket_custody_platform"
                 ],
                 "type": "string"
               },
@@ -2150,28 +2151,47 @@
       },
       "S3LsRequest": {
         "additionalProperties": false,
-        "description": "`s3 ls` takes no field: the buckets are those of the acting identity's organization.",
+        "description": "`s3 ls [<URI>]`: without a URI the buckets of the acting identity's organization, with\n`xs3://<bucket>[/<prefix>]` the objects of one bucket.",
+        "properties": {
+          "uri": {
+            "description": "The bucket as `xs3://<target>`, its address `<name>.<organization>` (XS-5) or its ref\n(XS-68), and optionally a prefix of the keys, `xs3://<target>/<prefix>`, written as FORMAT.md\n§29.1 writes a key. Without it the buckets of the organization are listed.",
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
         "type": "object",
-        "x-korea-words": []
+        "x-korea-words": [
+          "uri"
+        ]
       },
       "S3LsResponse": {
-        "description": "The buckets of the organization.",
+        "description": "The buckets of the organization, or the objects of one bucket.",
         "properties": {
           "organization": {
-            "description": "The organization whose buckets are listed, e.g. `acme`: the top-level part of the name of\nthe identity whose active key is the acting key.",
+            "description": "The organization whose buckets are listed, e.g. `acme`: the top-level part of the name of\nthe identity whose active key is the acting key; for the objects of a bucket, the\norganization of the identity the bucket belongs to.",
             "type": "string"
           },
           "buckets": {
-            "description": "The buckets in the order of their names, of every identity of the organization (XS-5); a\ndestroyed one is a tombstone that holds only its name in the chain's history, and the\nchain's index of an organization's buckets leaves it out.",
+            "description": "The buckets in the order of their names, of every identity of the organization (XS-5); a\ndestroyed one is a tombstone that holds only its name in the chain's history, and the\nchain's index of an organization's buckets leaves it out. Empty when the request names a\nbucket.",
             "items": {
               "$ref": "#/components/schemas/S3Bucket"
+            },
+            "type": "array"
+          },
+          "objects": {
+            "description": "The objects of the named bucket under the prefix, every page of the server's listing in its\norder, the recovered copies and entries among them. Empty when the request names no bucket.",
+            "items": {
+              "$ref": "#/components/schemas/S3Object"
             },
             "type": "array"
           }
         },
         "required": [
           "organization",
-          "buckets"
+          "buckets",
+          "objects"
         ],
         "type": "object",
         "x-korea-presentation": {
@@ -3275,6 +3295,81 @@
         ],
         "type": "string"
       },
+      "S3Object": {
+        "description": "One object of a listing, as the server lists it. The type is not called `Object`, which the\nschema generator reads as a free-form object and leaves out of the contract.",
+        "properties": {
+          "key": {
+            "description": "The key as the server lists it, a recovered path of at most 1089 bytes included.",
+            "type": "string"
+          },
+          "kind": {
+            "$ref": "#/components/schemas/S3ObjectKind"
+          },
+          "version": {
+            "$ref": "#/components/schemas/KoreaDecimalString",
+            "description": "The number of the version."
+          },
+          "size": {
+            "$ref": "#/components/schemas/KoreaDecimalString",
+            "description": "The bytes of the plaintext of a version, or the bytes of a recovered stream entry."
+          },
+          "stored_size": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/KoreaDecimalString",
+                "description": "The bytes the version takes stored (the segments with their headers and tags); `null` for a\nrecovered stream entry."
+              }
+            ]
+          },
+          "author": {
+            "$ref": "#/components/schemas/KoreaDecimalString",
+            "description": "The number of the author, the identity that wrote it."
+          },
+          "written": {
+            "description": "When the version was written, by the leader's clock.",
+            "type": "string"
+          },
+          "etag": {
+            "description": "The ETag of the version with its quotes (XS-38).",
+            "type": "string"
+          },
+          "recovered": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/S3RecoveredPath",
+                "description": "What the key says when it is a recovered path; `null` for a key a person chose."
+              }
+            ]
+          }
+        },
+        "required": [
+          "key",
+          "kind",
+          "version",
+          "size",
+          "stored_size",
+          "author",
+          "written",
+          "etag",
+          "recovered"
+        ],
+        "type": "object"
+      },
+      "S3ObjectKind": {
+        "description": "How an object is stored, which the sizes and the key tell.",
+        "enum": [
+          "version",
+          "recovered_object",
+          "recovered_stream_entry"
+        ],
+        "type": "string"
+      },
       "S3Placement": {
         "description": "One replica of the new bucket.",
         "properties": {
@@ -3807,6 +3902,36 @@
           "already_returned"
         ],
         "type": "string"
+      },
+      "S3RecoveredPath": {
+        "description": "What a recovered path says (FORMAT.md §29.1), read by the format's own parser.",
+        "properties": {
+          "term": {
+            "$ref": "#/components/schemas/KoreaDecimalString",
+            "description": "The term of the leader that recovered it."
+          },
+          "name": {
+            "description": "The key of the object the copy is of, or the name of the stream the entry is of.",
+            "type": "string"
+          },
+          "number": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/KoreaDecimalString",
+                "description": "The number of the entry in its stream; `null` for the copy of an object."
+              }
+            ]
+          }
+        },
+        "required": [
+          "term",
+          "name",
+          "number"
+        ],
+        "type": "object"
       },
       "S3Replica": {
         "description": "A replica of a bucket.",
@@ -5691,7 +5816,7 @@
     },
     "/query/ls": {
       "post": {
-        "description": "The buckets of the organization of the identity the acting key is the active key of, every page of them, of any identity of the organization (`BucketsByOrganization`).",
+        "description": "The buckets of the organization of the identity the acting key is the active key of, every page of them, of any identity of the organization (`BucketsByOrganization`); or, with a bucket's URI, the objects of that bucket of custody `owner`, every page of the listing the server gives through the call's channel, which in the shipped binary is `tunnel_not_available` until the mesh tunnel is built.",
         "operationId": "s3.query.ls",
         "requestBody": {
           "content": {
@@ -5757,7 +5882,8 @@
                           "stale": false,
                           "state": "active"
                         }
-                      ]
+                      ],
+                      "objects": []
                     }
                   }
                 },
@@ -5779,7 +5905,7 @@
             "description": "Error response"
           }
         },
-        "summary": "List the buckets of the acting identity's organization",
+        "summary": "List the buckets of the acting identity's organization, or the objects of one bucket",
         "tags": [
           "s3"
         ],

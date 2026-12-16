@@ -2416,6 +2416,10 @@ pub const TESTS: &[ListedTest] = &[
                    buckety organizacji \
                    tożsamości klucza działającego, także tożsamości w jej przestrzeni, z ich \
                    stanami i bez nagrobków, bez flagi tożsamości, \
+                   a z URI `xs3://<bucket>[/<prefix>]` obiekty bucketu `owner` ze wszystkich \
+                   stron listy serwera, z rozpoznaną ścieżką obiektów odzyskanych (token, który \
+                   serwer już dał, to `xs3_answer_invalid`, bucket `platform` to \
+                   `bucket_custody_platform`, a kanał wydania `tunnel_not_available`), \
                    `bucket show` stan (`new`, `active`, `read_only`, `deleted`, `destroyed`), \
                    lidera, repliki i początek stanu tylko do odczytu, a koniec karencji, czyli \
                    najpóźniejsze `retained_until`, tylko gdy żadna replika nie uczy się ani nie \

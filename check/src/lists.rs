@@ -218,6 +218,9 @@ pub const PROGRAM_COMMANDS: &[&[&str]] = &[&["version"], &["completion"], &["net
 /// The feature of the terminal that brings the localnet keys (decision X-13).
 pub const LOCALNET_KEYS_FEATURE: &str = "localnet-keys";
 
+/// The browser's host, which ships in a page and holds no test crate (R-14).
+pub const BROWSER_HOST: &str = "x-host-browser";
+
 /// The Flutter host, which takes the vault's protocol client and no other crate of the vault
 /// (decision X-63).
 pub const FLUTTER_HOST: &str = "x-host-flutter";
@@ -237,8 +240,11 @@ pub const VAULT_CLIENT_SOCKET_FEATURE: &str = "socket";
 pub const VAULT_TEST_CRATE: &str = "xvault-host-test";
 
 /// The crates of tests that a release never contains (decisions X-13, X-24 and X-26): x's own,
-/// and the vault's test vault, which only the tests of the vault's signer (x-ports-xvault), of the
-/// Flutter host (x-host-flutter) and of the terminal's process (x-host-terminal) take.
+/// the vault's test vault, which only the tests of the vault's signer (x-ports-xvault), of the
+/// Flutter host (x-host-flutter) and of the terminal's process (x-host-terminal) take, and the
+/// three crates of XS3 that make a server inside the process of a test, which only the tests of
+/// the router `s3` take: the shipped binary has one channel to a bucket, the mesh tunnel, and
+/// until it is built that channel answers `tunnel_not_available` (decision X-48).
 pub const TEST_CRATES: &[&str] = &[
     "x-fixture-router",
     "x-ports-substitute",
@@ -247,6 +253,9 @@ pub const TEST_CRATES: &[&str] = &[
     "x-ports-localnet-keys",
     "wasm-bindgen-test",
     "xvault-host-test",
+    "xs3-client-front",
+    "xs3-server-front",
+    "xs3-server-memory",
 ];
 
 /// The release workflow, which builds the terminal for a tag (decision X-24).

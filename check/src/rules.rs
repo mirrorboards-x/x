@@ -112,7 +112,9 @@ pub const RULES: &[Rule] = &[
                    `utoipa`, `prost`, `futures`, `async-trait`, `hex`, `sha2`), a w testach \
                    także od `x-flow`, `x-ports-substitute`, `x-scenario` i `wasm-bindgen-test`; \
                    router modułu zależy też od kratek swojego modułu i tylko on, żadna inna \
-                   kratka `x` (`s3`: `xs3-format`, `xs3-client` i `xs3-hpke`).",
+                   kratka `x` (`s3`: `xs3-format`, `xs3-client` i `xs3-hpke`), a router `s3` \
+                   w testach i tylko w nich także od serwera XS3 w procesie testu \
+                   (`xs3-client-front`, `xs3-server-front`, `xs3-server-memory`).",
         decisions: &["X-5", "X-8"],
         fix: "remove the dependency and reach the surroundings through a port; a router takes \
               x-core, x-ports, korea-core, aura-chain-sdk, serde, serde_json, utoipa, \
@@ -224,11 +226,14 @@ pub const RULES: &[Rule] = &[
     Rule {
         number: 14,
         sentence: "Wydanie nie ma portów zastępczych, kratek zgodności, scenariuszy ani testów, \
-                   także skarbca testowego `xvault-host-test`, ani cechy `localnet-keys`: zwykła \
-                   budowa terminala bez cech ich nie zawiera, cecha jest domyślnie wyłączona, \
-                   a `release.yml` buduje bez `--features`.",
+                   także skarbca testowego `xvault-host-test` i serwera XS3 w procesie testu \
+                   (`xs3-client-front`, `xs3-server-front`, `xs3-server-memory`), ani cechy \
+                   `localnet-keys`: nie zawiera ich zwykła budowa terminala bez cech ani budowa \
+                   hosta przeglądarki i hosta Fluttera ze wszystkimi cechami, cecha jest \
+                   domyślnie wyłączona, a `release.yml` buduje bez `--features`.",
         decisions: &["X-13", "X-24", "X-26"],
-        fix: "keep the test crates, the test vault xvault-host-test included, in \
+        fix: "keep the test crates, the test vault xvault-host-test and xs3-client-front, \
+              xs3-server-front and xs3-server-memory included, in \
               dev-dependencies and the localnet keys behind the feature localnet-keys, off by \
               default, and build the release without features (X-13, X-24, X-26)",
         check: Check::Tool(release::check),

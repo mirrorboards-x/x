@@ -4,19 +4,36 @@
 //! none to give, and the call ends before the router runs.
 
 use std::rc::Rc;
+use std::sync::Arc;
 
 use x_ports::chain::{Chain, ChainRead};
 use x_ports::port_set::{CallPorts, CallPortsRead, FromCallPorts, FromCallPortsRead};
+use x_ports::randomness::Randomness;
+use xs3_client::http::HttpTransport;
 
-/// The ports of the queries and plans.
+use crate::transport::NoTunnel;
+
+/// The ports of the queries and plans, and the channel to a bucket's objects.
+///
+/// The channel is no port of the host: the only channel of a release is the mesh tunnel, and until
+/// it is built it is [`NoTunnel`], which every request meets with `tunnel_not_available`
+/// ([`crate::transport`]). The field is public so that a test of the router gives it another one,
+/// an XS3 server inside the process of the test; no host does, and the crates of that server are
+/// development dependencies that R-14 keeps out of a release.
 pub struct S3PortsRead {
     pub chain: Rc<ChainRead>,
+    /// The source of randomness of the format (X-35), for the client of XS3.
+    pub randomness: Arc<dyn Randomness>,
+    /// The channel to a bucket's server, under the transport of the client.
+    pub channel: Rc<dyn HttpTransport>,
 }
 
 impl FromCallPortsRead for S3PortsRead {
     fn from_call_ports_read(ports: &CallPortsRead) -> Self {
         Self {
             chain: ports.chain.clone(),
+            randomness: ports.randomness.clone(),
+            channel: Rc::new(NoTunnel),
         }
     }
 }

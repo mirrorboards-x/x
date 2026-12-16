@@ -3,6 +3,12 @@
 //!
 //! - `s3 ls` gives the buckets of the organization of the identity whose active key is the acting
 //!   key, those of every identity in its space included (`BucketsByOrganization`);
+//! - `s3 ls xs3://<bucket>[/<prefix>]` gives the objects of a bucket of custody `owner`, every
+//!   page of its listing, through the client of XS3 over the call's channel ([`objects`],
+//!   [`transport`]). The shipped binary has one channel to a bucket, the mesh tunnel of a later
+//!   step, and until then it answers `tunnel_not_available` and tries no other; the in-process
+//!   server of XS3 is a development dependency, which only the tests of this router take. A bucket
+//!   of custody `platform` is refused until the key service's step;
 //! - `s3 bucket show xs3://<target>` gives a bucket's state, leader, term, epoch, replicas, expiry
 //!   rules and the end of its grace (XS-10, XS-64's chain part);
 //! - `s3 bucket replicas xs3://<target>` gives its replicas and their states (`Replicas`);
@@ -95,6 +101,7 @@ pub mod bucket;
 pub mod closing;
 pub mod continuation;
 pub mod escrow;
+pub mod failures;
 pub mod funding;
 pub mod gas;
 pub mod hosting;
@@ -102,6 +109,7 @@ pub mod key_check;
 pub mod made;
 pub mod managed;
 pub mod manager;
+pub mod objects;
 pub mod period;
 pub mod pipeline;
 pub mod placement;
@@ -114,6 +122,7 @@ pub mod settings;
 pub mod steps;
 pub mod swap;
 pub mod swapping;
+pub mod transport;
 
 korea_core::neutral_router! {
     router: XS3Router,

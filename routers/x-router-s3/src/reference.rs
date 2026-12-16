@@ -74,6 +74,48 @@ pub fn parse_object_uri(text: &str) -> Result<VersionUri, Failure> {
     VersionUri::parse(text).map_err(|reason| refusal(reason, text, true))
 }
 
+/// What `x s3 ls xs3://<target>[/<prefix>]` names: a bucket and the prefix of the keys to list,
+/// which is empty for the whole bucket.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ListingUri {
+    pub bucket: BucketTarget,
+    pub prefix: String,
+}
+
+/// The bucket and the prefix of a listing's URI. A URI with nothing after the target, or only a
+/// `/`, lists the whole bucket; one with a prefix reads it as the format reads a key (C36), so it
+/// is written in the one canonical form and its target is judged as a bucket's is. A listing has no
+/// version: `?v=` is `object_uri_invalid`.
+pub fn listing_uri(text: &str) -> Result<ListingUri, Failure> {
+    let whole_bucket = |bucket| ListingUri {
+        bucket,
+        prefix: String::new(),
+    };
+    // Without the scheme the text is refused as a bucket's is, with the hint that names the form.
+    let Some(rest) = text.strip_prefix(URI_SCHEME) else {
+        return bucket_target(text).map(whole_bucket);
+    };
+
+    match rest.split_once('/') {
+        None => bucket_target(text).map(whole_bucket),
+        Some((target, "")) => bucket_target(&format!("{URI_SCHEME}{target}")).map(whole_bucket),
+        Some(_) => {
+            let uri = parse_object_uri(text)?;
+            if uri.version().is_some() {
+                return Err(OBJECT_URI_INVALID.failure(format!(
+                    "{text:?} names a version: a listing has none, write `{URI_SCHEME}<target>` \
+                     or `{URI_SCHEME}<target>/<prefix>`"
+                )));
+            }
+
+            Ok(ListingUri {
+                bucket: uri.bucket().clone(),
+                prefix: uri.key().to_owned(),
+            })
+        }
+    }
+}
+
 /// The target of a URI text, up to the first `/`, without the scheme.
 fn target_of(text: &str) -> &str {
     let rest = text.strip_prefix(URI_SCHEME).unwrap_or(text);

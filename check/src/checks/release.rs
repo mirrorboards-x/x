@@ -1,13 +1,16 @@
 //! R-14: a release holds no test crate and not the localnet keys (decisions X-13 and X-24). The
 //! terminal's normal build with the release's features, its defaults, contains none of
 //! `TEST_CRATES` as Cargo resolves the features of the whole build (a rename and a feature
-//! another member turns on included); its default features do not turn `localnet-keys` on; and
+//! another member turns on included), and neither does the normal build of the browser's host and
+//! of the Flutter host with every feature on, which a feature of a router turns on as well; its default features do not turn `localnet-keys` on; and
 //! no cargo command of the release workflow turns a feature on, in any form (`--features`,
 //! `--features=…`, `-F`, `-F…`, `-rF…`, `--all-features`).
 
-use crate::cargo_graph::enabled_features;
+use crate::cargo_graph::{enabled_features, every_feature};
 use crate::context::Context;
-use crate::lists::{LOCALNET_KEYS_FEATURE, RELEASE_WORKFLOW, TERMINAL, TEST_CRATES};
+use crate::lists::{
+    BROWSER_HOST, FLUTTER_HOST, LOCALNET_KEYS_FEATURE, RELEASE_WORKFLOW, TERMINAL, TEST_CRATES,
+};
 use crate::report::{Finding, ToolError};
 use crate::repository::{line_containing, manifest_line_of_dependency, read_text};
 
@@ -52,6 +55,30 @@ pub fn check(context: &Context) -> Result<Vec<Finding>, ToolError> {
                     built.chain.join(" → ")
                 ),
             ));
+        }
+    }
+
+    // The browser's host and the Flutter host ship in an app: their builds with every feature on
+    // hold no test crate either, whatever feature of a router turns one on.
+    for name in [BROWSER_HOST, FLUTTER_HOST] {
+        let Some(host) = context.workspace.package_named(name) else {
+            continue;
+        };
+        let manifest = context.display(&host.manifest_path);
+        let manifest_text = read_text(&host.manifest_path)?;
+        for built in context.workspace.normal_build(host, &every_feature(host)) {
+            if TEST_CRATES.contains(&built.name.as_str()) {
+                findings.push(Finding::new(
+                    RULE,
+                    manifest.clone(),
+                    manifest_line_of_dependency(&manifest_text, &built.first_key),
+                    format!(
+                        "the build of `{name}` with every feature contains the test crate `{}` ({})",
+                        built.name,
+                        built.chain.join(" → ")
+                    ),
+                ));
+            }
         }
     }
 
