@@ -198,7 +198,6 @@ version = "0.1.0"
 dependencies = [
  "aura-delegation",
  "base64 0.22.1",
- "k256",
  "pbjson",
  "pbjson-types",
  "prost",
