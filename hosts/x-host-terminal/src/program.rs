@@ -14,7 +14,7 @@ use std::sync::Arc;
 use korea_core::neutral::CallError;
 use serde_json::Value;
 use x_core::failures::KEY_LABEL_INVALID;
-use x_core::{Cancellation, KeyLabel, Network};
+use x_core::{Cancellation, Failure, KeyLabel, Network};
 use x_flow::{CallFlow, CallOptions, Consent, ConsentAnswer, PersonAtHost, WhoActs};
 use x_ports::clock::Clock;
 use x_ports::connection::Connection;
@@ -46,7 +46,23 @@ pub struct TerminalHost {
     /// program, and for a test that mounts more, e.g. the test router of the streams.
     pub routers: fn(CallFlow) -> CallFlow,
     /// Reads the configuration and the data of the host: the networks it knows and the signer.
-    pub configure: Box<dyn Fn() -> Result<Configuration, String>>,
+    pub configure: Box<dyn Fn() -> Result<Configuration, ConfigurationError>>,
+}
+
+/// Why the configuration gives no call anything.
+pub enum ConfigurationError {
+    /// The configuration or the data cannot be read: told on standard error, in a line of its own.
+    Unreadable(String),
+    /// The environment asks for something x refuses on every call, e.g. two sources of one
+    /// delegated key (X-41): the failure is the answer of every call and of `network list`, in
+    /// the format asked for, before the flow runs and anything is sent.
+    Refused(Failure),
+}
+
+impl From<String> for ConfigurationError {
+    fn from(problem: String) -> Self {
+        Self::Unreadable(problem)
+    }
 }
 
 /// What the configuration and the data of a host give a call.
@@ -72,7 +88,7 @@ impl TerminalHost {
     }
 
     /// The routers on the host's ports and its configuration, for a command that needs it.
-    pub fn configured_flow(&self) -> Result<CallFlow, String> {
+    pub fn configured_flow(&self) -> Result<CallFlow, ConfigurationError> {
         let Configuration { networks, signer } = (self.configure)()?;
         let ports = SimplePorts {
             network: self.network.clone(),
@@ -137,14 +153,14 @@ pub async fn run_program(
             print(terminal, &completion_script(command_line.parser(), shell))
         }
         Parsed::NetworkList(format) => {
-            let Some(flow) = configured_flow(host, terminal) else {
+            let Some(flow) = configured_flow(host, terminal, format) else {
                 return ExitStatus::Error;
             };
             let (response, shape) = network_list(flow.networks());
             show_response(terminal, &response, &shape, format)
         }
         Parsed::Call(call) => {
-            let Some(flow) = configured_flow(host, terminal) else {
+            let Some(flow) = configured_flow(host, terminal, call.output) else {
                 return ExitStatus::Error;
             };
             let contract = command_line.contract();
@@ -179,12 +195,21 @@ fn runs_a_stream(contract: &HostContract, call: &Call) -> bool {
         && !call.preview
 }
 
-/// The flow on the host's configuration, or `None` after the problem with it was told.
-fn configured_flow(host: &TerminalHost, terminal: &Terminal) -> Option<CallFlow> {
+/// The flow on the host's configuration, or `None` after the problem with it was told, or the
+/// refusal of the configuration was shown as the answer in `format`.
+fn configured_flow(
+    host: &TerminalHost,
+    terminal: &Terminal,
+    format: OutputFormat,
+) -> Option<CallFlow> {
     match host.configured_flow() {
         Ok(flow) => Some(flow),
-        Err(problem) => {
+        Err(ConfigurationError::Unreadable(problem)) => {
             terminal.tell(&format!("x: {problem}\n"));
+            None
+        }
+        Err(ConfigurationError::Refused(failure)) => {
+            show_error(terminal, &CallError::from(failure), format);
             None
         }
     }

@@ -28,15 +28,18 @@
 //!   [`x_ports::signer::failures::VAULT`], and any code outside the list is `answer_unreadable`.
 //!
 //! [`TwoSources`] is the terminal's signer: the vault and the localnet keys together (decision
-//! X-27).
+//! X-27). [`DelegatedLabelSigner`] is the terminal's signer with `X_DELEGATED_KEY_LABEL`: the
+//! vault's delegated key of that label alone (decision X-41),.
 
 #![forbid(unsafe_code)]
 
 mod answer;
 mod bucket_keys;
 mod codes;
+mod delegated_label;
 mod two_sources;
 
+pub use delegated_label::DelegatedLabelSigner;
 pub use two_sources::TwoSources;
 
 use async_trait::async_trait;

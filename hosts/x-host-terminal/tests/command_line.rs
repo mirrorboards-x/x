@@ -396,7 +396,7 @@ fn help_version_and_completion_read_no_configuration() {
     let world = ExampleWorld::new();
     let host = host_configured_by(
         &world,
-        Box::new(|| Err("networks.toml is broken".to_owned())),
+        Box::new(|| Err("networks.toml is broken".to_owned().into())),
     );
 
     for arguments in [

@@ -9,7 +9,7 @@ use std::rc::Rc;
 
 use futures::executor::block_on;
 use x_core::Cancellation;
-use x_host_terminal::program::{Configuration, TerminalHost, run_program};
+use x_host_terminal::program::{Configuration, ConfigurationError, TerminalHost, run_program};
 use x_host_terminal::show::ExitStatus;
 use x_host_terminal::terminal::{Answer, Person, Terminal};
 use x_host_terminal::with_the_terminals_routers;
@@ -95,7 +95,7 @@ pub fn host_on(world: &ExampleWorld) -> TerminalHost {
 /// The host on `world` whose configuration `configure` reads, e.g. a broken one.
 pub fn host_configured_by(
     world: &ExampleWorld,
-    configure: Box<dyn Fn() -> Result<Configuration, String>>,
+    configure: Box<dyn Fn() -> Result<Configuration, ConfigurationError>>,
 ) -> TerminalHost {
     let ports = world.simple_ports();
 
