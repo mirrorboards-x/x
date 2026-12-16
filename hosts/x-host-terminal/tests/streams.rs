@@ -11,12 +11,15 @@ mod common;
 use std::rc::Rc;
 
 use serde_json::{Value, json};
-use x_core::Cancellation;
+use x_core::{Cancellation, ErrorCode, ErrorKind};
 use x_host_terminal::show::ExitStatus;
 use x_host_terminal::terminal::Person;
 use x_ports_substitute::ExampleWorld;
 
-use common::{ScriptedPerson, host_with_streams, run_cancelled_after_lines, run_host};
+use common::{
+    ScriptedPerson, host_configured_by, host_with_streams, run_cancelled_after_lines, run_host,
+    with_the_test_router,
+};
 
 fn run_streams(world: &ExampleWorld, arguments: &[&str]) -> common::Run {
     run_host(
@@ -278,4 +281,42 @@ fn the_plan_query_of_a_stream_is_no_command_of_its_own() {
 
     assert!(printed.standard_output.contains("--preview"), "{printed:?}");
     assert!(printed.standard_output.contains("--yes"), "{printed:?}");
+}
+
+/// A refusal of the host's configuration, as the terminal's program gives for two sources of one
+/// delegated key.
+const REFUSED: ErrorCode = ErrorCode {
+    code: "delegated_key_source_ambiguous",
+    kind: ErrorKind::BadRequest,
+    description: "Two sources of one delegated key.",
+};
+
+#[test]
+fn a_refusal_of_the_configuration_ends_a_stream_in_one_compact_line_in_json() {
+    let world = ExampleWorld::new();
+    let host = x_host_terminal::program::TerminalHost {
+        routers: with_the_test_router,
+        ..host_configured_by(
+            &world,
+            Box::new(|| {
+                Err(x_host_terminal::program::ConfigurationError::Refused(
+                    REFUSED.failure("both are set".to_owned()),
+                ))
+            }),
+        )
+    };
+
+    let printed = run_host(
+        &host,
+        &["fixture", "count", "3", "-o", "json"],
+        None,
+        Cancellation::new(),
+    );
+
+    assert_eq!(printed.status, ExitStatus::Error, "{printed:?}");
+    let output = lines(&printed.standard_output);
+    assert_eq!(output.len(), 1, "{printed:?}");
+    let error: Value = serde_json::from_str(output[0]).unwrap();
+    assert_eq!(error["error"]["code"], "delegated_key_source_ambiguous");
+    assert_eq!(printed.standard_error, "");
 }

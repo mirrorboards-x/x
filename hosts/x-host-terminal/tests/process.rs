@@ -842,6 +842,117 @@ fn with_both_variables_every_call_is_delegated_key_source_ambiguous_and_nothing_
     assert!(shown.is_empty(), "{shown:?}");
 }
 
+/// `x` with both variables of a delegated key set, under the configuration directory of `data`.
+fn x_with_both_variables(data: &std::path::Path) -> Command {
+    let mut command = x();
+    command
+        .env("X_DELEGATED_KEY_FILE", data.join("ci-demo.json"))
+        .env("X_DELEGATED_KEY_LABEL", "ci-demo")
+        .env("XDG_CONFIG_HOME", data.join("config"))
+        .env("XDG_DATA_HOME", data.join("data"))
+        .stdin(Stdio::null());
+
+    command
+}
+
+/// The refusal for both variables follows the format asked for (X-15): lines for people in
+/// `text`, `name` and `csv`, never the JSON object, which only `-o json` writes.
+#[test]
+fn with_both_variables_the_refusal_is_in_the_format_asked_for() {
+    let data = tempfile::tempdir().unwrap();
+
+    for format in ["text", "name", "csv"] {
+        let ended = x_with_both_variables(data.path())
+            .args(["network", "list", "-o", format])
+            .output()
+            .unwrap();
+
+        assert_eq!(ended.status.code(), Some(1), "{format}: {ended:?}");
+        let written = String::from_utf8(ended.stdout).unwrap();
+        assert!(
+            serde_json::from_str::<Value>(&written).is_err(),
+            "{format}: {written}"
+        );
+        assert!(written.starts_with("error: "), "{format}: {written}");
+        assert!(
+            written.contains("\ncode: delegated_key_source_ambiguous\n"),
+            "{format}: {written}"
+        );
+    }
+}
+
+/// A call that signs or reads is refused for both variables in the format asked for, as
+/// `network list` is, not only the command that needs no key.
+#[test]
+fn with_both_variables_a_call_is_refused_in_the_format_asked_for() {
+    let data = tempfile::tempdir().unwrap();
+
+    for format in ["text", "name", "csv"] {
+        let ended = x_with_both_variables(data.path())
+            .args(["key", "list", "-o", format])
+            .output()
+            .unwrap();
+
+        assert_eq!(ended.status.code(), Some(1), "{format}: {ended:?}");
+        let written = String::from_utf8(ended.stdout).unwrap();
+        assert!(
+            serde_json::from_str::<Value>(&written).is_err(),
+            "{format}: {written}"
+        );
+        assert!(written.starts_with("error: "), "{format}: {written}");
+        assert!(
+            written.contains("\ncode: delegated_key_source_ambiguous\n"),
+            "{format}: {written}"
+        );
+    }
+}
+
+/// With no place for the data (no `HOME`, no `XDG_*`), both variables are still the refusal, not
+/// the problem of the missing directory.
+#[test]
+fn with_both_variables_and_no_home_the_refusal_comes_first() {
+    let data = tempfile::tempdir().unwrap();
+
+    let ended = x_with_both_variables(data.path())
+        .env_remove("HOME")
+        .env_remove("XDG_CONFIG_HOME")
+        .env_remove("XDG_DATA_HOME")
+        .args(["key", "list", "-o", "json"])
+        .output()
+        .unwrap();
+
+    assert_eq!(
+        error_code_of(&ended),
+        "delegated_key_source_ambiguous",
+        "{ended:?}"
+    );
+}
+
+/// Both variables end every call before anything is read (X-41), a `networks.toml` that does not
+/// parse included: the refusal is the answer, not the file's problem.
+#[test]
+fn with_both_variables_and_a_broken_networks_file_the_refusal_comes_first() {
+    let data = tempfile::tempdir().unwrap();
+    std::fs::create_dir_all(data.path().join("config/x")).unwrap();
+    std::fs::write(data.path().join("config/x/networks.toml"), b"[[network\n").unwrap();
+
+    for arguments in [
+        ["network", "list", "-o", "json"],
+        ["key", "list", "-o", "json"],
+    ] {
+        let ended = x_with_both_variables(data.path())
+            .args(arguments)
+            .output()
+            .unwrap();
+
+        assert_eq!(
+            error_code_of(&ended),
+            "delegated_key_source_ambiguous",
+            "{arguments:?}: {ended:?}"
+        );
+    }
+}
+
 /// With `X_DELEGATED_KEY_LABEL` no other key of the vault signs (X-41): `--key` with the label of
 /// the vault's active key is `key_not_found`, and the vault sees no approval and shows nothing.
 #[test]
@@ -877,8 +988,12 @@ fn with_a_label_the_vault_s_active_key_cannot_be_asked_to_sign() {
         .spawn()
         .unwrap();
     let substitute = node_of_demo_7(
-        &x_core::Address::parse("aura1wxy7errz3ffywptgw370l6c2l4hs5enf2jnv33").unwrap(),
-        &x_core::Address::parse("aura18tyeuhyp6j5r5zm68czdk0e70wh8h5k37u846s").unwrap(),
+        &x_core::PublicKey::from_bytes(&held.vault.control_key().public_key)
+            .unwrap()
+            .address(),
+        &x_core::PublicKey::from_bytes(&held.vault.active_key().public_key)
+            .unwrap()
+            .address(),
         &held.delegated.address(),
     );
     let status = serve_until_it_ends(&node, &substitute, &mut child);

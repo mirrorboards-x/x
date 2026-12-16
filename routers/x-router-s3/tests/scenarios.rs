@@ -15536,6 +15536,120 @@ async fn the_create_and_the_deployments_of_mb_both_unshowable_are_both_named() {
 }
 
 #[scenario]
+async fn the_swap_of_mb_whose_answer_cannot_be_shown_names_its_transaction() {
+    let world = ExampleWorld::without_buckets();
+    world.node.set_blocks_with_time(true);
+    replica_deposits_in_act(&world, 20_000_000, 100_000_000, 0);
+    // The first look at a transaction from now is the swap's.
+    world
+        .node
+        .arm_fault(FaultCall::Tx, 1, Fault::HeightBeyondSafeInteger);
+
+    // Nothing else was made, so the swap's failure is the error of the call.
+    let refused = make(&world, json!({}), "alice").await.unwrap_err();
+
+    let taken = world.node.included_tx_hashes();
+    assert_eq!(refused.code, "node_answer_unreadable", "{refused:?}");
+    assert!(
+        refused.message.starts_with(&format!(
+            "the swap is on the chain in the transaction {}, and its answer cannot be shown: ",
+            taken[0]
+        )),
+        "{}",
+        refused.message
+    );
+}
+
+#[scenario]
+async fn the_swap_of_a_repeat_that_falls_short_and_cannot_be_shown_names_its_transaction() {
+    let (world, unlock) = stopped_after_the_create_needing_another_swap();
+    first_mb_stopped_after_the_create(&world, &unlock).await;
+    let bme = world.bme.clone();
+    world.node.on_end_block(move |_height, _bank| {
+        if bme.pending() > 0 {
+            bme.set_akt_price(900_000);
+        }
+    });
+    let already = world.node.included_tx_hashes().len();
+    // The first look at a transaction from now is the swap's.
+    world
+        .node
+        .arm_fault(FaultCall::Tx, 1, Fault::HeightBeyondSafeInteger);
+
+    let second = make(&world, json!({"max_price": "10uact"}), "alice")
+        .await
+        .expect("the bucket exists, so an answer");
+
+    let taken = taken_after(&world, already);
+    assert_eq!(
+        second["failure"]["code"],
+        json!("swap_fell_short"),
+        "{second}"
+    );
+    let message = second["failure"]["message"].as_str().unwrap();
+    assert!(
+        message.contains(&format!(
+            "the swap is on the chain in the transaction {}, and its answer cannot be shown: ",
+            taken[0]
+        )),
+        "{message}"
+    );
+    assert_eq!(second["swap"], json!(null), "{second}");
+}
+
+#[scenario]
+async fn the_swap_before_the_top_ups_of_a_repeat_whose_answer_cannot_be_shown_names_its_transaction()
+ {
+    let world = logs_with_least_deposit(500_000).await;
+    world.node.set_blocks_with_time(true);
+    world.node.set_account(
+        &account_of_hosting(),
+        NodeAccount::base(
+            9,
+            0,
+            vec![
+                ("uakt".to_owned(), 100_000_000),
+                ("uact".to_owned(), 1_000_000),
+            ],
+        ),
+    );
+    let longer = json!({"prepay": "90d"});
+    let planned = plan(&world, longer.clone(), "alice").await.unwrap();
+    let mut request = longer;
+    request["plan_digest"] = digest_of(&planned);
+    let already = world.node.included_tx_hashes().len();
+    world
+        .node
+        .arm_fault(FaultCall::Tx, 1, Fault::HeightBeyondSafeInteger);
+
+    let made = make(&world, request, "alice")
+        .await
+        .expect("the bucket exists, so an answer");
+
+    let taken = taken_after(&world, already);
+    names_what_landed(&made, "the swap", &taken[0]);
+}
+
+#[scenario]
+async fn a_swap_the_module_cancels_names_its_transaction() {
+    let world = ExampleWorld::without_buckets();
+    world.node.set_blocks_with_time(true);
+    replica_deposits_in_act(&world, 20_000_000, 100_000_000, 0);
+    let bme = world.bme.clone();
+    world.node.on_end_block(move |_height, _bank| {
+        if bme.pending() > 0 {
+            bme.set_min_mint(u128::MAX);
+        }
+    });
+
+    let refused = make(&world, json!({}), "alice").await.unwrap_err();
+
+    let taken = world.node.included_tx_hashes();
+    assert_eq!(refused.code, "swap_cancelled", "{refused:?}");
+    assert!(refused.message.contains(&taken[0]), "{}", refused.message);
+}
+
+#[scenario]
 async fn an_unshowable_create_and_a_cut_after_the_deployments_of_mb_name_both() {
     let world = ExampleWorld::without_buckets();
     hosting_with_funds_to_spare(&world);
