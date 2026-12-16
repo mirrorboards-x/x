@@ -1993,6 +1993,15 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "ace1a365f55004297f2cf24acfd96d02966246ca423385273b58a7dc873ee14d"
 
 [[package]]
+name = "quick-xml"
+version = "0.41.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "e660451e55124f798a69a5af3f49ccfbefbd41910eefd25caf2393e1f3473ec1"
+dependencies = [
+ "memchr",
+]
+
+[[package]]
 name = "quinn"
 version = "0.11.12"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -3691,6 +3700,7 @@ dependencies = [
 name = "x-router-s3"
 version = "0.1.0"
 dependencies = [
+ "async-trait",
  "aura-chain-sdk",
  "futures",
  "hex",
@@ -3707,7 +3717,11 @@ dependencies = [
  "x-ports",
  "x-ports-substitute",
  "x-scenario",
+ "xs3-client",
+ "xs3-client-front",
  "xs3-format",
+ "xs3-server-front",
+ "xs3-server-memory",
 ]
 
 [[package]]
@@ -3758,6 +3772,47 @@ dependencies = [
 ]
 
 [[package]]
+name = "xs3-api"
+version = "0.1.0"
+dependencies = [
+ "async-trait",
+ "futures-core",
+ "xs3-format",
+]
+
+[[package]]
+name = "xs3-bucket"
+version = "0.1.0"
+dependencies = [
+ "sha2 0.11.3",
+ "xs3-api",
+ "xs3-format",
+]
+
+[[package]]
+name = "xs3-client"
+version = "0.1.0"
+dependencies = [
+ "async-trait",
+ "futures-core",
+ "http",
+ "xs3-api",
+ "xs3-format",
+ "xs3-rest",
+]
+
+[[package]]
+name = "xs3-client-front"
+version = "0.1.0"
+dependencies = [
+ "async-trait",
+ "futures-core",
+ "xs3-client",
+ "xs3-rest",
+ "xs3-server-front",
+]
+
+[[package]]
 name = "xs3-format"
 version = "0.1.0"
 dependencies = [
@@ -3783,6 +3838,40 @@ dependencies = [
  "sha2 0.11.3",
  "subtle",
  "zeroize",
+]
+
+[[package]]
+name = "xs3-rest"
+version = "0.1.0"
+dependencies = [
+ "futures-core",
+ "http",
+ "percent-encoding",
+ "quick-xml",
+ "serde_json",
+ "xs3-api",
+ "xs3-format",
+]
+
+[[package]]
+name = "xs3-server-front"
+version = "0.1.0"
+dependencies = [
+ "http",
+ "xs3-api",
+ "xs3-format",
+ "xs3-rest",
+]
+
+[[package]]
+name = "xs3-server-memory"
+version = "0.1.0"
+dependencies = [
+ "async-trait",
+ "futures-core",
+ "xs3-api",
+ "xs3-bucket",
+ "xs3-format",
 ]
 
 [[package]]

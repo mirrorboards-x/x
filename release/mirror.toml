@@ -43,4 +43,4 @@ rev = "255dc4610a9b3031588ea241b67586054f664e04"
 [[repositories]]
 git = "git@github.com:mirrorboards-xs3/xs3.git"
 path = "mirrorboards/mirrorboards-xs3/xs3"
-rev = "de6b132107587590f18d2e52faab7793a8918ef1"
+rev = "778a1e76bd97b0b1e36f43dbdd80735c8cfae196"

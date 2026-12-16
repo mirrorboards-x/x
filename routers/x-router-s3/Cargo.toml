@@ -12,6 +12,8 @@ publish.workspace = true
 workspace = true
 
 [dependencies]
+# The transport trait of `xs3-client` has `async fn` without `Send`.
+async-trait = "0.1"
 # A key check and a tag are bytes written as hex.
 hex = "0.4"
 # The chain's protobuf types, only from aura-chain-sdk (decision X-22).
@@ -30,6 +32,9 @@ x-ports = { path = "../../framework/x-ports" }
 # The format of XS3: the key check of the keys of a bucket (FORMAT.md §5), by path as x takes
 # every repository of its closure (decision R-22).
 xs3-format = { path = "../../../../mirrorboards-xs3/xs3/framework/xs3-format" }
+# The client of XS3 with its adapter over HTTP (`HttpApi`, `HttpTransport`), which the router
+# gives a channel of its own (decision X-48); it does no input or output and builds for wasm32.
+xs3-client = { path = "../../../../mirrorboards-xs3/xs3/client/xs3-client", features = ["http"] }
 
 [build-dependencies]
 korea-build = { path = "../../../../../mirrorboards-lib/mirrorboards-korea/korea-build" }
@@ -42,6 +47,12 @@ serde_json = "1"
 x-flow = { path = "../../framework/x-flow" }
 x-ports-substitute = { path = "../../framework/x-ports-substitute" }
 x-scenario = { path = "../../framework/x-scenario" }
+# An XS3 server inside the process of a test, with no socket, as the one channel a test gives the
+# router. These three are test crates that R-14 keeps out of every release: they stay here, in
+# `[dev-dependencies]`, and never become a normal dependency.
+xs3-client-front = { path = "../../../../mirrorboards-xs3/xs3/client/xs3-client-front" }
+xs3-server-front = { path = "../../../../mirrorboards-xs3/xs3/server/xs3-server-front" }
+xs3-server-memory = { path = "../../../../mirrorboards-xs3/xs3/server/xs3-server-memory" }
 
 [target.'cfg(target_arch = "wasm32")'.dev-dependencies]
 wasm-bindgen-test = "0.3"

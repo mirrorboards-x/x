@@ -118,12 +118,35 @@ pub const ROUTER_DEPENDENCIES: &[&str] = &[
 pub const ROUTER_MODULE_DEPENDENCIES: &[(&str, &[&str])] =
     &[("s3", &["xs3-format", "xs3-client", "xs3-hpke"])];
 
+/// What only the router of a module takes in its tests: the module's crates that make a server
+/// inside the process of a test, for the scope's router alone and as a development dependency
+/// alone. They are test crates (`TEST_CRATES`), which no release contains: the shipped binary has
+/// one channel to a bucket, the mesh tunnel, and until it is built that channel answers
+/// `tunnel_not_available` (decision X-48). R-3 refuses them as a normal dependency, R-14 as a part
+/// of a build.
+pub const ROUTER_MODULE_TEST_DEPENDENCIES: &[(&str, &[&str])] = &[(
+    "s3",
+    &["xs3-client-front", "xs3-server-front", "xs3-server-memory"],
+)];
+
 /// The crates the router of the package `name` takes as its module's, none for any other package.
 pub fn module_dependencies(name: &str) -> &'static [&'static str] {
     let Some(scope) = name.strip_prefix(ROUTER_CRATE_PREFIX) else {
         return &[];
     };
     ROUTER_MODULE_DEPENDENCIES
+        .iter()
+        .find(|(module, _)| *module == scope)
+        .map_or(&[], |(_, crates)| crates)
+}
+
+/// The crates the router of the package `name` takes as its module's test crates, in
+/// `[dev-dependencies]` only, none for any other package.
+pub fn module_test_dependencies(name: &str) -> &'static [&'static str] {
+    let Some(scope) = name.strip_prefix(ROUTER_CRATE_PREFIX) else {
+        return &[];
+    };
+    ROUTER_MODULE_TEST_DEPENDENCIES
         .iter()
         .find(|(module, _)| *module == scope)
         .map_or(&[], |(_, crates)| crates)

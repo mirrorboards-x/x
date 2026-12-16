@@ -2,14 +2,17 @@
 //! the short list of crates without surroundings; its tests also on the call flow, the
 //! substitute ports and the scenarios (decisions X-5 and X-8). The router of a module takes also
 //! the crates its module gives, and no other crate of x does, of any dependency kind (`s3`:
-//! `xs3-format`, `xs3-client`). The test router of the framework depends as a router does.
+//! `xs3-format`, `xs3-client`); the module's test crates (`s3`: `xs3-client-front`,
+//! `xs3-server-front`, `xs3-server-memory`) only as development dependencies of that router. The
+//! test router of the framework depends as a router does.
 
 use crate::cargo_graph::DependencyKind;
 use crate::checks::dependency_finding;
 use crate::context::Context;
 use crate::lists::{
     FIXTURE_ROUTER_CRATE, Layer, ROUTER_BUILD_DEPENDENCIES, ROUTER_DEPENDENCIES,
-    ROUTER_MODULE_DEPENDENCIES, ROUTER_TEST_DEPENDENCIES, module_dependencies, router_crate,
+    ROUTER_MODULE_DEPENDENCIES, ROUTER_MODULE_TEST_DEPENDENCIES, ROUTER_TEST_DEPENDENCIES,
+    module_dependencies, module_test_dependencies, router_crate,
 };
 use crate::report::{Finding, ToolError};
 
@@ -28,6 +31,7 @@ pub fn check(context: &Context) -> Result<Vec<Finding>, ToolError> {
         for dependency in &package.dependencies {
             let name = dependency.name.as_str();
             let is_module_crate = module_dependencies(&package.name).contains(&name);
+            let is_module_test_crate = module_test_dependencies(&package.name).contains(&name);
             let is_allowed = match dependency.kind {
                 DependencyKind::Normal => ROUTER_DEPENDENCIES.contains(&name) || is_module_crate,
                 DependencyKind::Build => ROUTER_BUILD_DEPENDENCIES.contains(&name),
@@ -35,6 +39,7 @@ pub fn check(context: &Context) -> Result<Vec<Finding>, ToolError> {
                     ROUTER_DEPENDENCIES.contains(&name)
                         || ROUTER_TEST_DEPENDENCIES.contains(&name)
                         || is_module_crate
+                        || is_module_test_crate
                 }
             };
             if is_allowed {
@@ -61,6 +66,7 @@ pub fn check(context: &Context) -> Result<Vec<Finding>, ToolError> {
             let name = dependency.name.as_str();
             let Some((scope, _)) = ROUTER_MODULE_DEPENDENCIES
                 .iter()
+                .chain(ROUTER_MODULE_TEST_DEPENDENCIES)
                 .find(|(_, crates)| crates.contains(&name))
             else {
                 continue;
