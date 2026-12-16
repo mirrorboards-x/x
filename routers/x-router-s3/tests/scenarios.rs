@@ -107,8 +107,8 @@ async fn every_example_gives_its_response() {
     let operations = flow_on(&ExampleWorld::new()).operations();
     assert_eq!(
         operations.len(),
-        14,
-        "ls, show, replicas, keys, mb, rb, bucket update, bucket fund and bucket primary, each with its plan"
+        16,
+        "ls, show, replicas, keys, mb, rb, bucket update, bucket fund, bucket primary and bucket suspend, each with its plan"
     );
 
     let mut mismatches = Vec::new();
@@ -6298,6 +6298,17 @@ fn world_of_pulumi_scoped(
     update_grant: bool,
     more: &[String],
 ) -> ExampleWorld {
+    world_of_pulumi_for(&update_and_exec().0, scope_has_update, update_grant, more)
+}
+
+/// [`world_of_pulumi_scoped`] for the message of the manager `message`, the one the scope lists
+/// when `scope_has_update` and the one `alice` grants when `update_grant`.
+fn world_of_pulumi_for(
+    message: &str,
+    scope_has_update: bool,
+    update_grant: bool,
+    more: &[String],
+) -> ExampleWorld {
     use x_core::Delegation;
     use x_ports_substitute::signer::SubstituteSigner;
 
@@ -6315,7 +6326,7 @@ fn world_of_pulumi_scoped(
         .collect();
     let mut messages = vec!["/aura.identity.v1.MsgHostingExec".to_owned()];
     if scope_has_update {
-        messages.push(update_and_exec().0);
+        messages.push(message.to_owned());
     }
     world.signer = Rc::new(SubstituteSigner::with_keys(&["alice", "bob"]).delegating(
         "pulumi",
@@ -6331,9 +6342,7 @@ fn world_of_pulumi_scoped(
         .node
         .set_hosting_exec_grant(&alice, &pulumi, &granted, None);
     if update_grant {
-        world
-            .node
-            .set_grant(&alice, &pulumi, &update_and_exec().0, None);
+        world.node.set_grant(&alice, &pulumi, message, None);
     }
     world.node.set_allowance(
         &alice,
@@ -16602,5 +16611,988 @@ async fn a_cut_after_the_change_of_the_primary_is_an_error_that_names_the_transa
         world.xs3.bucket(1).unwrap().primary,
         Some(lease_id_of(&leases[1])),
         "it landed"
+    );
+}
+
+// `bucket suspend`: the manager names a replica by its provider, and one `MsgSuspendReplica` sets
+// it from voting back to learning; the last leading replica only with `--read-only` (step 14c-1b).
+
+fn suspend_request(provider: &str) -> Value {
+    json!({"bucket": "xs3://logs.acme", "provider": provider})
+}
+
+fn suspend_read_only_request(provider: &str) -> Value {
+    json!({"bucket": "xs3://logs.acme", "provider": provider, "read_only": true})
+}
+
+async fn suspend_plan(
+    world: &ExampleWorld,
+    request: Value,
+    key: &str,
+) -> Result<Value, korea_core::neutral::CallError> {
+    flow_on(world)
+        .call(call("s3.bucket.query.suspend", request, Some(key)))
+        .await
+}
+
+async fn suspend(
+    world: &ExampleWorld,
+    request: Value,
+    key: &str,
+) -> Result<Value, korea_core::neutral::CallError> {
+    flow_on(world)
+        .call(managed_call("s3.bucket.command.suspend", request, key))
+        .await
+}
+
+/// The replicas of `logs.acme` as `bucket replicas` shows them, in the chain's order.
+async fn replicas_shown(world: &ExampleWorld) -> Vec<Value> {
+    let shown = flow_on(world)
+        .call(bucket_call("replicas", "logs.acme"))
+        .await
+        .unwrap();
+
+    shown["replicas"].as_array().unwrap().clone()
+}
+
+/// Replaces the replicas of `logs.acme` by the two it has, in the given states and modes, and
+/// gives the bucket the term and `min_copies` given and the first replica as its leader (when the
+/// term is above 0). Returns the providers of the two.
+async fn scripted_pair(
+    world: &ExampleWorld,
+    first: (ReplicaState, ReplicaMode),
+    second: (ReplicaState, ReplicaMode),
+    term: u64,
+    min_copies: u32,
+) -> [String; 2] {
+    let leases = leases_of(world).await;
+    let replica = |lease: &Value, (state, mode): (ReplicaState, ReplicaMode)| Replica {
+        bucket_id: 1,
+        lease: Some(lease_id_of(lease)),
+        state: state as i32,
+        mode: mode as i32,
+        voting_since: if state == ReplicaState::Voting { 7 } else { 0 },
+        ..Replica::default()
+    };
+    world.xs3.script_replicas(
+        1,
+        vec![replica(&leases[0], first), replica(&leases[1], second)],
+    );
+    let leader = lease_id_of(&leases[0]);
+    world.xs3.script_settings(1, |bucket| {
+        bucket.term = term;
+        bucket.min_copies = min_copies;
+        if term > 0 {
+            bucket.leader = Some(leader);
+        }
+    });
+
+    [
+        leases[0]["provider"].as_str().unwrap().to_owned(),
+        leases[1]["provider"].as_str().unwrap().to_owned(),
+    ]
+}
+
+const VOTING_SYNC: (ReplicaState, ReplicaMode) = (ReplicaState::Voting, ReplicaMode::Sync);
+const VOTING_ASYNC: (ReplicaState, ReplicaMode) = (ReplicaState::Voting, ReplicaMode::Async);
+const LEARNING_SYNC: (ReplicaState, ReplicaMode) = (ReplicaState::Learning, ReplicaMode::Sync);
+
+#[scenario]
+async fn the_plan_and_the_answer_of_suspend_for_a_voting_replica() {
+    let world = world_with_logs().await;
+    let leases = leases_of(&world).await;
+    let backup = leases[1]["provider"].as_str().unwrap().to_owned();
+    let before = broadcast(&world);
+    let voting_since = replicas_shown(&world).await[1]["voting_since"].clone();
+
+    let planned = suspend_plan(&world, suspend_request(&backup), "alice")
+        .await
+        .unwrap();
+
+    assert_eq!(planned["address"], json!("logs.acme"), "{planned}");
+    assert_eq!(planned["identity"], json!("acme"));
+    assert_eq!(planned["plan"]["consent"], json!("required"));
+    assert_eq!(
+        planned["signer"],
+        json!({"signer": provider("alice"), "via": "direct"})
+    );
+    assert_eq!(planned["replica"]["lease"], leases[1], "{planned}");
+    assert_eq!(planned["replica"]["replica_state"], json!("voting"));
+    assert_eq!(planned["replica"]["mode"], json!("sync"));
+    assert_eq!(planned["replica"]["leads"], json!(false));
+    // The primary stays voting and leading: the bucket has a leading replica after the change,
+    // and, at term 0, no leader yet.
+    assert_eq!(
+        planned["effect"],
+        json!({"replica_state": "learning", "bucket_state": "new", "leading_replicas": 1}),
+        "{planned}"
+    );
+    assert_eq!(planned["transaction"]["what"], json!("suspend_replica"));
+    let steps = planned["plan"]["steps"].to_string();
+    assert!(steps.contains("MsgSuspendReplica"), "{steps}");
+    assert!(
+        steps.contains("voting again when its server confirms it"),
+        "{steps}"
+    );
+    assert!(
+        steps.contains("no deposit, reserve or escrow moves"),
+        "{steps}"
+    );
+    assert_eq!(planned["warnings"], json!([]), "{planned}");
+    assert!(
+        steps.contains("1.5 times the simulated gas, rounded up to 10 000"),
+        "{steps}"
+    );
+    assert_eq!(broadcast(&world), before, "a plan signs nothing");
+
+    let mut request = suspend_request(&backup);
+    request["plan_digest"] = digest_of(&planned);
+    let answered = suspend(&world, request, "alice").await.unwrap();
+
+    assert_eq!(answered["failure"], json!(null), "{answered}");
+    assert_eq!(answered["address"], json!("logs.acme"));
+    assert_eq!(answered["replica"]["lease"], leases[1], "{answered}");
+    assert_eq!(answered["replica"]["replica_state"], json!("learning"));
+    assert_eq!(answered["bucket_state"], json!("new"));
+    assert!(answered["transaction"]["hash"].is_string(), "{answered}");
+    assert_eq!(broadcast(&world), before + 1);
+    // The primary's replica is untouched, and the suspended one keeps when it began to vote.
+    let held = replicas_shown(&world).await;
+    assert_eq!(held[0]["replica_state"], json!("voting"), "{held:?}");
+    assert_eq!(held[1]["replica_state"], json!("learning"), "{held:?}");
+    assert_eq!(held[1]["voting_since"], voting_since, "kept: {held:?}");
+}
+
+#[scenario]
+async fn suspend_refuses_a_replica_that_is_not_voting() {
+    for (state, word) in [
+        (ReplicaState::Learning, "learning"),
+        (ReplicaState::Retained, "retained"),
+    ] {
+        let world = world_with_logs().await;
+        let [_, backup] =
+            scripted_pair(&world, VOTING_SYNC, (state, ReplicaMode::Sync), 0, 1).await;
+        let before = broadcast(&world);
+        for refused in [
+            suspend_plan(&world, suspend_request(&backup), "alice")
+                .await
+                .unwrap_err(),
+            suspend(&world, suspend_request(&backup), "alice")
+                .await
+                .unwrap_err(),
+        ] {
+            assert_eq!(refused.code, "replica_not_voting", "{word}: {refused:?}");
+            assert!(refused.message.contains(&backup), "{refused:?}");
+            assert!(refused.message.contains(word), "{refused:?}");
+            assert!(
+                refused.message.contains("nothing was signed"),
+                "{refused:?}"
+            );
+        }
+        assert_eq!(broadcast(&world), before, "{word}");
+    }
+
+    // A provider with a retained replica and a voting one: the voting one is suspended.
+    let world = world_with_logs().await;
+    let leases = leases_of(&world).await;
+    let backup = leases[1]["provider"].as_str().unwrap().to_owned();
+    let mut retained = lease_id_of(&leases[1]);
+    retained.dseq += 1000;
+    let replica = |lease: LeaseId, state: ReplicaState| Replica {
+        bucket_id: 1,
+        lease: Some(lease),
+        state: state as i32,
+        mode: ReplicaMode::Sync as i32,
+        ..Replica::default()
+    };
+    world.xs3.script_replicas(
+        1,
+        vec![
+            replica(lease_id_of(&leases[0]), ReplicaState::Voting),
+            replica(retained, ReplicaState::Retained),
+            replica(lease_id_of(&leases[1]), ReplicaState::Voting),
+        ],
+    );
+    let answered = suspend(&world, suspend_request(&backup), "alice")
+        .await
+        .unwrap();
+    assert_eq!(answered["replica"]["lease"], leases[1], "{answered}");
+    assert_eq!(answered["replica"]["replica_state"], json!("learning"));
+}
+
+#[scenario]
+async fn suspend_refuses_a_provider_with_no_replica_and_one_that_is_no_address() {
+    let world = world_with_logs().await;
+    let before = broadcast(&world);
+    let nobody = provider("nobody");
+    for refused in [
+        suspend_plan(&world, suspend_request(&nobody), "alice")
+            .await
+            .unwrap_err(),
+        suspend(&world, suspend_request(&nobody), "alice")
+            .await
+            .unwrap_err(),
+    ] {
+        assert_eq!(refused.code, "replica_not_found", "{refused:?}");
+        assert!(refused.message.contains(&nobody), "{refused:?}");
+        assert!(
+            refused.message.contains("nothing was signed"),
+            "{refused:?}"
+        );
+    }
+    for text in ["provider-a", "aura1notanaddress"] {
+        for refused in [
+            suspend_plan(&world, suspend_request(text), "alice")
+                .await
+                .unwrap_err(),
+            suspend(&world, suspend_request(text), "alice")
+                .await
+                .unwrap_err(),
+        ] {
+            assert_eq!(refused.code, "provider_invalid", "{text:?}: {refused:?}");
+        }
+    }
+    assert_eq!(broadcast(&world), before);
+}
+
+#[scenario]
+async fn suspending_the_last_leading_replica_is_refused_without_read_only_and_makes_the_bucket_read_only_with_it()
+ {
+    // Term 1, the primary leads and is the only replica voting: it is the last leading replica.
+    let world = world_with_logs().await;
+    let [primary_provider, _] = scripted_pair(&world, VOTING_SYNC, LEARNING_SYNC, 1, 1).await;
+    let before = broadcast(&world);
+
+    for refused in [
+        suspend_plan(&world, suspend_request(&primary_provider), "alice")
+            .await
+            .unwrap_err(),
+        suspend(&world, suspend_request(&primary_provider), "alice")
+            .await
+            .unwrap_err(),
+    ] {
+        assert_eq!(refused.code, "last_leading_replica", "{refused:?}");
+        assert!(refused.message.contains(&primary_provider), "{refused:?}");
+        assert!(refused.message.contains("--read-only"), "{refused:?}");
+        assert!(refused.message.contains("read-only"), "{refused:?}");
+        assert!(
+            refused.message.contains("x s3 bucket recover"),
+            "the way out: {refused:?}"
+        );
+        assert!(
+            refused.message.contains("nothing was signed"),
+            "{refused:?}"
+        );
+    }
+    assert_eq!(broadcast(&world), before);
+
+    // With `--read-only` the plan says what follows, and the command suspends it.
+    let planned = suspend_plan(
+        &world,
+        suspend_read_only_request(&primary_provider),
+        "alice",
+    )
+    .await
+    .unwrap();
+    assert_eq!(planned["replica"]["leads"], json!(true), "{planned}");
+    assert_eq!(
+        planned["effect"],
+        json!({"replica_state": "learning", "bucket_state": "read_only", "leading_replicas": 0}),
+        "{planned}"
+    );
+    let steps = planned["plan"]["steps"].to_string();
+    assert!(steps.contains("read-only"), "{steps}");
+    assert!(steps.contains("x s3 bucket recover"), "{steps}");
+    // The chain takes no certificate of a server in a read-only bucket: only the manager's
+    // recovery after the freshness window ends it, so the plan does not promise a server's return.
+    assert!(!steps.contains("confirms it again"), "{steps}");
+    assert!(!steps.contains("confirming it again"), "{steps}");
+    assert!(!steps.contains("brings a replica back"), "{steps}");
+    assert!(steps.contains("ends the read-only state"), "{steps}");
+    assert!(steps.contains("30 s"), "{steps}");
+    assert_eq!(
+        planned["warnings"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|warning| warning["code"].clone())
+            .collect::<Vec<_>>(),
+        [json!("bucket_becomes_read_only")],
+        "{planned}"
+    );
+
+    let mut request = suspend_read_only_request(&primary_provider);
+    request["plan_digest"] = digest_of(&planned);
+    let answered = suspend(&world, request, "alice").await.unwrap();
+    assert_eq!(answered["failure"], json!(null), "{answered}");
+    assert_eq!(answered["replica"]["replica_state"], json!("learning"));
+    // The chain's leader stays the replica that was suspended, with no leading replica left.
+    assert_eq!(answered["replica"]["leads"], json!(true), "{answered}");
+    assert_eq!(answered["bucket_state"], json!("read_only"), "{answered}");
+    assert!(world.xs3.bucket(1).unwrap().read_only_since.is_some());
+    assert_eq!(broadcast(&world), before + 1);
+
+    // At term 0 the bucket has no leader and takes no read-only state: no flag is needed.
+    let world = world_with_logs().await;
+    let [primary_provider, _] = scripted_pair(&world, VOTING_SYNC, LEARNING_SYNC, 0, 1).await;
+    let answered = suspend(&world, suspend_request(&primary_provider), "alice")
+        .await
+        .unwrap();
+    assert_eq!(answered["bucket_state"], json!("new"), "{answered}");
+    assert!(world.xs3.bucket(1).unwrap().read_only_since.is_none());
+}
+
+#[scenario]
+async fn the_last_leading_replica_follows_the_mode_and_min_copies_of_the_bucket() {
+    // Another replica voting in the mode sync leads too: no flag is needed.
+    let world = world_with_logs().await;
+    let [first, _] = scripted_pair(&world, VOTING_SYNC, VOTING_SYNC, 1, 2).await;
+    let planned = suspend_plan(&world, suspend_request(&first), "alice")
+        .await
+        .unwrap();
+    assert_eq!(planned["effect"]["bucket_state"], json!("active"));
+    assert_eq!(planned["effect"]["leading_replicas"], json!(1));
+    let answered = suspend(&world, suspend_request(&first), "alice")
+        .await
+        .unwrap();
+    assert_eq!(answered["bucket_state"], json!("active"), "{answered}");
+    // Whether the replica still leads is the chain's election at the end of the block, which the
+    // substitute does not run: no word on `leads` here.
+    assert!(world.xs3.bucket(1).unwrap().read_only_since.is_none());
+
+    // A replica voting in the mode async leads only in a bucket of `min_copies` 1.
+    let world = world_with_logs().await;
+    let [first, _] = scripted_pair(&world, VOTING_SYNC, VOTING_ASYNC, 1, 1).await;
+    let planned = suspend_plan(&world, suspend_request(&first), "alice")
+        .await
+        .unwrap();
+    assert_eq!(
+        planned["effect"]["bucket_state"],
+        json!("active"),
+        "{planned}"
+    );
+    assert_eq!(planned["effect"]["leading_replicas"], json!(1));
+
+    let world = world_with_logs().await;
+    let [first, second] = scripted_pair(&world, VOTING_SYNC, VOTING_ASYNC, 1, 2).await;
+    let before = broadcast(&world);
+    let refused = suspend(&world, suspend_request(&first), "alice")
+        .await
+        .unwrap_err();
+    assert_eq!(refused.code, "last_leading_replica", "{refused:?}");
+    assert_eq!(broadcast(&world), before);
+
+    // A replica that does not lead (voting in the mode async, `min_copies` 2) is suspended
+    // freely, even when it is the only other replica.
+    let planned = suspend_plan(&world, suspend_request(&second), "alice")
+        .await
+        .unwrap();
+    assert_eq!(
+        planned["effect"]["bucket_state"],
+        json!("active"),
+        "{planned}"
+    );
+    assert_eq!(planned["effect"]["leading_replicas"], json!(1));
+
+    // A bucket that is read-only already stays so.
+    let world = world_with_logs().await;
+    let [_, second] = scripted_pair(&world, LEARNING_SYNC, VOTING_ASYNC, 1, 2).await;
+    world.xs3.script_settings(1, |bucket| {
+        bucket
+            .read_only_since
+            .get_or_insert_with(Default::default)
+            .seconds = 5;
+    });
+    let planned = suspend_plan(&world, suspend_request(&second), "alice")
+        .await
+        .unwrap();
+    assert_eq!(
+        planned["effect"]["bucket_state"],
+        json!("read_only"),
+        "{planned}"
+    );
+}
+
+#[scenario]
+async fn suspend_is_bound_by_the_gas_and_the_fee_of_its_step() {
+    // The chain's limit of the row, `replicaGasLimits` (aura-node 6e3025cc, step 6 of
+    // `app/xs3_replica_steps_gas_test.go`): 1.5 times the simulated gas (1.76M direct, 1.78M
+    // through `MsgExec`), rounded up to 10 000.
+    let bound: u64 = 2_650_000;
+    let world = world_with_logs().await;
+    let backup = backup_of(&world).await;
+
+    // The plan shows the bound and the fee of the bound, and the digest holds the bound only.
+    let planned = suspend_plan(&world, suspend_request(&backup), "alice")
+        .await
+        .unwrap();
+    assert_eq!(gas_of(&planned["transaction"]), bound, "{planned}");
+    assert_eq!(
+        amount_of(&planned["transaction"]["fee"]),
+        u128::from(bound.div_ceil(40))
+    );
+    world.node.script_simulated_gas(vec![200_000]);
+    assert_eq!(
+        suspend_plan(&world, suspend_request(&backup), "alice")
+            .await
+            .unwrap(),
+        planned
+    );
+
+    // A simulation lower than the bound signs its gas times the adjustment and the fee of that.
+    let mut request = suspend_request(&backup);
+    request["plan_digest"] = digest_of(&planned);
+    let answered = suspend(&world, request, "alice").await.unwrap();
+    assert_eq!(
+        answered["transaction"]["gas_wanted"],
+        json!(300_000),
+        "{answered}"
+    );
+    assert_eq!(amount_of(&answered["transaction"]["fee"]), 7_500);
+
+    // A simulation at the bound signs exactly what the plan showed.
+    let world = world_with_logs().await;
+    world.node.script_simulated_gas(vec![bound]);
+    let answered = suspend(&world, suspend_request(&backup_of(&world).await), "alice")
+        .await
+        .unwrap();
+    assert_eq!(answered["transaction"]["gas_wanted"], json!(bound));
+    assert_eq!(
+        amount_of(&answered["transaction"]["fee"]),
+        u128::from(bound.div_ceil(40))
+    );
+
+    // One above the bound signs nothing.
+    let world = world_with_logs().await;
+    let backup = backup_of(&world).await;
+    let before = broadcast(&world);
+    world.node.script_simulated_gas(vec![bound + 1]);
+    let refused = suspend(&world, suspend_request(&backup), "alice")
+        .await
+        .unwrap_err();
+    assert_eq!(refused.code, "gas_over_expected", "{refused:?}");
+    assert_eq!(broadcast(&world), before);
+
+    // A plan that changed since the person saw it is refused before anything is signed.
+    let mut stale = suspend_request(&backup);
+    stale["plan_digest"] = digest_of(&json!({"another": "plan"}));
+    let refused = suspend(&world, stale, "alice").await.unwrap_err();
+    assert_eq!(refused.code, "plan_changed", "{refused:?}");
+    assert_eq!(broadcast(&world), before);
+
+    // A block that takes less gas than the bound refuses the plan.
+    let world = world_with_logs().await;
+    let backup = backup_of(&world).await;
+    let before = broadcast(&world);
+    world
+        .node
+        .set_block_max_gas(i64::try_from(bound - 1).unwrap());
+    let refused = suspend_plan(&world, suspend_request(&backup), "alice")
+        .await
+        .unwrap_err();
+    assert_eq!(refused.code, "transaction_over_block_gas", "{refused:?}");
+    assert_eq!(broadcast(&world), before);
+}
+
+#[scenario]
+async fn suspend_is_signed_by_the_active_key_of_the_buckets_identity_itself_or_by_its_grant() {
+    use prost::Name;
+
+    let world = ExampleWorld::without_buckets();
+    let bob = substitute_public_key("bob").address();
+    world.aura.add_owned_identity("acme/bob", "acme", &bob);
+    world.node.set_grant(
+        &bob,
+        &substitute_public_key("alice").address(),
+        &aura_chain_sdk::aura::xs3::v1::MsgSuspendReplica::type_url(),
+        None,
+    );
+    world.node.set_grant(
+        &bob,
+        &substitute_public_key("alice").address(),
+        &aura_chain_sdk::aura::xs3::v1::MsgUpdateBucket::type_url(),
+        None,
+    );
+    make(
+        &world,
+        json!({"identity": "acme/bob", "primary": provider("provider-a")}),
+        "alice",
+    )
+    .await
+    .unwrap();
+    let backup = backup_of(&world).await;
+
+    // `alice` holds the grant of `bob`'s `MsgSuspendReplica`: she sends it in her `MsgExec`, and
+    // the plan shows the exec bound.
+    let planned = suspend_plan(&world, suspend_request(&backup), "alice")
+        .await
+        .unwrap();
+    assert_eq!(
+        planned["signer"],
+        json!({"signer": bob.to_string(), "via": "grant"})
+    );
+    assert_eq!(gas_of(&planned["transaction"]), 2_670_000, "{planned}");
+    suspend(&world, suspend_request(&backup), "alice")
+        .await
+        .unwrap();
+    assert_eq!(
+        replicas_shown(&world).await[1]["replica_state"],
+        json!("learning")
+    );
+
+    // `bob` sends it directly.
+    let planned = suspend_plan(&world, suspend_request(&provider("provider-a")), "bob")
+        .await
+        .unwrap();
+    assert_eq!(
+        planned["signer"],
+        json!({"signer": bob.to_string(), "via": "direct"})
+    );
+    assert_eq!(gas_of(&planned["transaction"]), 2_650_000, "{planned}");
+
+    // A key with no grant is refused before anything is signed.
+    let world = ExampleWorld::without_buckets();
+    world.aura.add_owned_identity("acme/bob", "acme", &bob);
+    make(&world, json!({}), "alice").await.unwrap();
+    let backup = backup_of(&world).await;
+    let before = broadcast(&world);
+    let refused = suspend(&world, suspend_request(&backup), "bob")
+        .await
+        .unwrap_err();
+    assert_eq!(refused.code, "bucket_manager_not_allowed", "{refused:?}");
+    assert_eq!(broadcast(&world), before);
+}
+
+#[scenario]
+async fn suspend_is_signed_by_a_delegated_key_through_its_grant_and_refused_without_the_scope() {
+    use prost::Name;
+
+    let message = aura_chain_sdk::aura::xs3::v1::MsgSuspendReplica::type_url();
+
+    // The delegated key `pulumi` has `MsgSuspendReplica` in its scope and the grant of `alice`.
+    let world = world_of_pulumi_for(&message, true, true, &[]);
+    make(&world, json!({}), "alice").await.unwrap();
+    let backup = backup_of(&world).await;
+    let planned = suspend_plan(&world, suspend_request(&backup), "pulumi")
+        .await
+        .unwrap();
+    assert_eq!(
+        planned["signer"],
+        json!({"signer": provider("alice"), "via": "grant"}),
+        "{planned}"
+    );
+    assert_eq!(gas_of(&planned["transaction"]), 2_670_000, "{planned}");
+    let answered = suspend(&world, suspend_request(&backup), "pulumi")
+        .await
+        .unwrap();
+    assert_eq!(answered["failure"], json!(null), "{answered}");
+    assert_eq!(answered["replica"]["replica_state"], json!("learning"));
+
+    // Its scope does not list the message.
+    let world = world_of_pulumi_for(&message, false, true, &[]);
+    make(&world, json!({}), "alice").await.unwrap();
+    let backup = backup_of(&world).await;
+    let before = broadcast(&world);
+    let refused = suspend(&world, suspend_request(&backup), "pulumi")
+        .await
+        .unwrap_err();
+    assert_eq!(refused.code, "bucket_manager_not_allowed", "{refused:?}");
+    assert!(
+        refused.message.contains("scope does not list"),
+        "{refused:?}"
+    );
+    assert_eq!(broadcast(&world), before);
+}
+
+#[scenario]
+async fn the_suspension_whose_answer_cannot_be_shown_names_its_transaction() {
+    let world = world_with_logs().await;
+    let backup = backup_of(&world).await;
+    let already = world.node.included_tx_hashes().len();
+    world
+        .node
+        .arm_fault(FaultCall::Tx, 1, Fault::HeightBeyondSafeInteger);
+
+    let answer = suspend(&world, suspend_request(&backup), "alice")
+        .await
+        .expect("an answer");
+
+    let taken = taken_after(&world, already);
+    assert_eq!(taken.len(), 1, "the suspension");
+    assert_eq!(answer["transaction"], json!(null), "{answer}");
+    assert_eq!(answer["failure"]["code"], json!("node_answer_unreadable"));
+    let message = answer["failure"]["message"].as_str().unwrap();
+    assert!(
+        message.starts_with(&format!(
+            "the suspension of the replica is on the chain in the transaction {}, and its \
+             answer cannot be shown: ",
+            taken[0]
+        )),
+        "{message}"
+    );
+    assert_eq!(
+        answer["replica"]["replica_state"],
+        json!("learning"),
+        "it landed: {answer}"
+    );
+}
+
+#[scenario]
+async fn a_cut_after_the_suspension_is_an_error_that_names_the_transaction_that_landed() {
+    let world = world_with_logs().await;
+    let backup = backup_of(&world).await;
+    let already = world.node.included_tx_hashes().len();
+    world
+        .node
+        .arm_fault(FaultCall::BroadcastTxSync, 1, Fault::CutAfterSending);
+
+    let refused = suspend(&world, suspend_request(&backup), "alice")
+        .await
+        .expect_err("no answer: x does not know what landed");
+
+    let taken = taken_after(&world, already);
+    assert_eq!(taken.len(), 1, "the suspension");
+    assert_eq!(refused.code, "request_failed", "{refused:?}");
+    assert!(refused.message.contains(&taken[0]), "{refused:?}");
+    assert_eq!(
+        replicas_shown(&world).await[1]["replica_state"],
+        json!("learning"),
+        "it landed"
+    );
+}
+
+#[scenario]
+async fn the_plan_of_suspend_states_the_one_case_that_holds() {
+    let step_two = |planned: &Value| planned["plan"]["steps"][1].as_str().unwrap().to_owned();
+
+    // No leader yet.
+    let world = world_with_logs().await;
+    let planned = suspend_plan(&world, suspend_request(&backup_of(&world).await), "alice")
+        .await
+        .unwrap();
+    let text = step_two(&planned);
+    assert!(text.contains("no leader yet (term 0)"), "{text}");
+    assert!(!text.contains(" or "), "one case, not a list: {text}");
+
+    // Another replica keeps leading.
+    let world = world_with_logs().await;
+    let [first, _] = scripted_pair(&world, VOTING_SYNC, VOTING_SYNC, 1, 2).await;
+    let planned = suspend_plan(&world, suspend_request(&first), "alice")
+        .await
+        .unwrap();
+    let text = step_two(&planned);
+    assert!(text.contains("keeps 1 leading replica"), "{text}");
+    assert!(!text.contains(" or the "), "one case, not a list: {text}");
+
+    // The replica does not lead.
+    let world = world_with_logs().await;
+    let [_, second] = scripted_pair(&world, VOTING_SYNC, VOTING_ASYNC, 1, 2).await;
+    let planned = suspend_plan(&world, suspend_request(&second), "alice")
+        .await
+        .unwrap();
+    let text = step_two(&planned);
+    assert!(text.contains("does not lead"), "{text}");
+    assert!(!text.contains("keeps"), "one case, not a list: {text}");
+    // An async replica at min_copies 2 is no copy the leader counts: no stall.
+    assert_eq!(planned["warnings"], json!([]), "{planned}");
+
+    // The bucket is read-only already.
+    let world = world_with_logs().await;
+    let [_, second] = scripted_pair(&world, LEARNING_SYNC, VOTING_ASYNC, 1, 2).await;
+    world.xs3.script_settings(1, |bucket| {
+        bucket
+            .read_only_since
+            .get_or_insert_with(Default::default)
+            .seconds = 5;
+    });
+    let planned = suspend_plan(&world, suspend_request(&second), "alice")
+        .await
+        .unwrap();
+    let text = step_two(&planned);
+    assert!(text.contains("read-only already"), "{text}");
+    assert!(!text.contains("keeps"), "one case, not a list: {text}");
+
+    // `--read-only` where it changes nothing says so.
+    let world = world_with_logs().await;
+    let planned = suspend_plan(
+        &world,
+        suspend_read_only_request(&backup_of(&world).await),
+        "alice",
+    )
+    .await
+    .unwrap();
+    let text = step_two(&planned);
+    assert!(
+        text.starts_with("--read-only changes nothing here"),
+        "{text}"
+    );
+}
+
+#[scenario]
+async fn the_plan_of_suspend_warns_of_a_write_stall_at_min_copies_2() {
+    // Two voting replicas in the mode sync and min_copies 2: one copy stays, and the leader
+    // confirms no write on one copy (XS-23, XS-75).
+    let world = world_with_logs().await;
+    let [first, _] = scripted_pair(&world, VOTING_SYNC, VOTING_SYNC, 1, 2).await;
+    let planned = suspend_plan(&world, suspend_request(&first), "alice")
+        .await
+        .unwrap();
+    let warnings = planned["warnings"].as_array().unwrap();
+    assert_eq!(warnings.len(), 1, "{planned}");
+    assert_eq!(warnings[0]["code"], json!("writes_wait_for_a_second_copy"));
+    let text = warnings[0]["text"].as_str().unwrap();
+    assert!(text.contains("min_copies 2"), "{text}");
+    assert!(text.contains("XS-23"), "{text}");
+    assert!(text.contains("until the replica returns"), "{text}");
+    assert!(!text.contains("voting again"), "{text}");
+
+    // The same with min_copies 1 stalls nothing, and so does a bucket with no leader yet.
+    let world = world_with_logs().await;
+    let [first, _] = scripted_pair(&world, VOTING_SYNC, VOTING_SYNC, 1, 1).await;
+    let planned = suspend_plan(&world, suspend_request(&first), "alice")
+        .await
+        .unwrap();
+    assert_eq!(planned["warnings"], json!([]), "{planned}");
+    let world = world_with_logs().await;
+    let [first, _] = scripted_pair(&world, VOTING_SYNC, VOTING_SYNC, 0, 2).await;
+    let planned = suspend_plan(&world, suspend_request(&first), "alice")
+        .await
+        .unwrap();
+    assert_eq!(planned["warnings"], json!([]), "{planned}");
+
+    // The last leading replica of a bucket of min_copies 2 makes the bucket read-only, which is
+    // no stall of writes that waits for a copy: the read-only warning alone.
+    let world = world_with_logs().await;
+    let [first, _] = scripted_pair(&world, VOTING_SYNC, LEARNING_SYNC, 1, 2).await;
+    let planned = suspend_plan(&world, suspend_read_only_request(&first), "alice")
+        .await
+        .unwrap();
+    let codes: Vec<&str> = planned["warnings"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|warning| warning["code"].as_str().unwrap())
+        .collect();
+    assert_eq!(codes, ["bucket_becomes_read_only"], "{planned}");
+}
+
+#[scenario]
+async fn an_async_replica_that_leads_alone_at_min_copies_1_is_the_last_leading_replica() {
+    let world = world_with_logs().await;
+    let [_, second] = scripted_pair(&world, LEARNING_SYNC, VOTING_ASYNC, 1, 1).await;
+    let before = broadcast(&world);
+
+    for refused in [
+        suspend_plan(&world, suspend_request(&second), "alice")
+            .await
+            .unwrap_err(),
+        suspend(&world, suspend_request(&second), "alice")
+            .await
+            .unwrap_err(),
+    ] {
+        assert_eq!(refused.code, "last_leading_replica", "{refused:?}");
+    }
+    assert_eq!(broadcast(&world), before);
+
+    let answered = suspend(&world, suspend_read_only_request(&second), "alice")
+        .await
+        .unwrap();
+    assert_eq!(answered["bucket_state"], json!("read_only"), "{answered}");
+    assert_eq!(answered["replica"]["replica_state"], json!("learning"));
+}
+
+#[scenario]
+async fn a_grant_of_suspend_that_ends_inside_the_run_is_refused_naming_the_message_it_is_of() {
+    use prost::Name;
+
+    let world = ExampleWorld::without_buckets();
+    let alice = substitute_public_key("alice").address();
+    let bob = substitute_public_key("bob").address();
+    world.aura.add_owned_identity("acme/bob", "acme", &bob);
+    world.node.set_grant(
+        &bob,
+        &alice,
+        &aura_chain_sdk::aura::xs3::v1::MsgUpdateBucket::type_url(),
+        None,
+    );
+    make(
+        &world,
+        json!({"identity": "acme/bob", "primary": provider("provider-a")}),
+        "alice",
+    )
+    .await
+    .unwrap();
+    let backup = backup_of(&world).await;
+    let now = world.node.block_time();
+    let until = UnixTime {
+        seconds: now.seconds + 5,
+        nanoseconds: now.nanoseconds,
+    };
+    world.node.set_grant(
+        &bob,
+        &alice,
+        &aura_chain_sdk::aura::xs3::v1::MsgSuspendReplica::type_url(),
+        Some(until),
+    );
+    let before = broadcast(&world);
+
+    for refused in [
+        suspend_plan(&world, suspend_request(&backup), "alice")
+            .await
+            .unwrap_err(),
+        suspend(&world, suspend_request(&backup), "alice")
+            .await
+            .unwrap_err(),
+    ] {
+        assert_eq!(refused.code, "grant_expires_too_soon", "{refused:?}");
+        assert!(refused.message.contains("MsgSuspendReplica"), "{refused:?}");
+        assert!(!refused.message.contains("MsgUpdateBucket"), "{refused:?}");
+    }
+    assert_eq!(broadcast(&world), before);
+}
+
+#[scenario]
+async fn a_read_that_fails_after_the_suspension_is_an_answer_that_names_the_transaction() {
+    // The read of the bucket fails.
+    let world = world_with_logs().await;
+    let backup = backup_of(&world).await;
+    let reads = bucket_reads_fail(&world);
+    let answered = suspend(&world, suspend_request(&backup), "alice")
+        .await
+        .expect("the suspension landed, so the answer is no error");
+    assert!(reads.get() >= 1, "{answered}");
+    assert!(answered["transaction"]["hash"].is_string(), "{answered}");
+    assert_eq!(answered["replica"], json!(null), "{answered}");
+    assert_eq!(answered["bucket_state"], json!(null), "{answered}");
+    assert!(answered["failure"]["code"].is_string(), "{answered}");
+
+    // The read of the replicas fails: the bucket's state is still read.
+    let world = world_with_logs().await;
+    let [_, backup] = scripted_pair(&world, VOTING_SYNC, VOTING_SYNC, 1, 1).await;
+    let scripted = {
+        let leases = leases_of(&world).await;
+        [VOTING_SYNC, VOTING_SYNC]
+            .into_iter()
+            .zip(leases)
+            .map(|((state, mode), lease)| Replica {
+                bucket_id: 1,
+                lease: Some(lease_id_of(&lease)),
+                state: state as i32,
+                mode: mode as i32,
+                ..Replica::default()
+            })
+            .collect::<Vec<_>>()
+    };
+    let calls = Rc::new(Cell::new(0));
+    let counted = calls.clone();
+    world
+        .node
+        .answer_query(x_ports::chain::xs3::REPLICAS, move |_| {
+            counted.set(counted.get() + 1);
+            if counted.get() == 1 {
+                return Ok(aura_chain_sdk::aura::xs3::v1::QueryReplicasResponse {
+                    replicas: scripted.clone(),
+                });
+            }
+            Err(x_ports_substitute::chain_node::NodeRefusal::status(
+                x_ports_substitute::chain_node::GrpcCode::Internal,
+                "the node is down",
+            ))
+        });
+    let answered = suspend(&world, suspend_request(&backup), "alice")
+        .await
+        .expect("an answer");
+    assert!(answered["transaction"]["hash"].is_string(), "{answered}");
+    assert_eq!(answered["replica"], json!(null), "{answered}");
+    assert_eq!(answered["bucket_state"], json!("active"), "{answered}");
+    assert!(answered["failure"]["code"].is_string(), "{answered}");
+}
+
+#[scenario]
+async fn a_read_that_fails_after_a_suspension_whose_answer_cannot_be_shown_keeps_the_first_failure()
+{
+    let world = world_with_logs().await;
+    let backup = backup_of(&world).await;
+    bucket_reads_fail(&world);
+    let already = world.node.included_tx_hashes().len();
+    world
+        .node
+        .arm_fault(FaultCall::Tx, 1, Fault::HeightBeyondSafeInteger);
+
+    let answer = suspend(&world, suspend_request(&backup), "alice")
+        .await
+        .expect("an answer");
+
+    let taken = taken_after(&world, already);
+    assert_eq!(taken.len(), 1, "the suspension");
+    assert_eq!(answer["transaction"], json!(null), "{answer}");
+    assert_eq!(answer["replica"], json!(null), "{answer}");
+    assert_eq!(answer["bucket_state"], json!(null), "{answer}");
+    let message = answer["failure"]["message"].as_str().unwrap();
+    assert!(
+        message.starts_with(&format!(
+            "the suspension of the replica is on the chain in the transaction {}, and its \
+             answer cannot be shown: ",
+            taken[0]
+        )),
+        "the transaction first, not the failed read: {message}"
+    );
+}
+
+#[scenario]
+async fn primary_sends_every_other_setting_unchanged_and_targets_the_active_replica_of_a_provider_that_also_has_a_retained_one()
+ {
+    let world = world_with_logs().await;
+    fixed_settings(&world);
+    let backup = backup_of(&world).await;
+    let was = world.xs3.bucket(1).unwrap();
+    primary(&world, primary_request(&backup), "alice")
+        .await
+        .unwrap();
+    let held = world.xs3.bucket(1).unwrap();
+    assert_eq!(held.primary.as_ref().unwrap().provider, backup);
+    assert_eq!(
+        Bucket {
+            primary: None,
+            ..held
+        },
+        Bucket {
+            primary: None,
+            ..was
+        },
+        "only the primary changes"
+    );
+
+    // The retained replica of the same provider comes first in the chain's order.
+    let world = world_with_logs().await;
+    let leases = leases_of(&world).await;
+    let backup = leases[1]["provider"].as_str().unwrap().to_owned();
+    let mut old = lease_id_of(&leases[1]);
+    old.dseq += 1000;
+    let replica = |lease: LeaseId, state: ReplicaState| Replica {
+        bucket_id: 1,
+        lease: Some(lease),
+        state: state as i32,
+        mode: ReplicaMode::Sync as i32,
+        ..Replica::default()
+    };
+    world.xs3.script_replicas(
+        1,
+        vec![
+            replica(lease_id_of(&leases[0]), ReplicaState::Voting),
+            replica(old, ReplicaState::Retained),
+            replica(lease_id_of(&leases[1]), ReplicaState::Voting),
+        ],
+    );
+    let planned = primary_plan(&world, primary_request(&backup), "alice")
+        .await
+        .unwrap();
+    assert_eq!(planned["replica"]["lease"], leases[1], "{planned}");
+    let mut request = primary_request(&backup);
+    request["plan_digest"] = digest_of(&planned);
+    primary(&world, request, "alice").await.unwrap();
+    assert_eq!(
+        world.xs3.bucket(1).unwrap().primary,
+        Some(lease_id_of(&leases[1]))
     );
 }

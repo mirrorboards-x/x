@@ -2508,7 +2508,25 @@ pub const TESTS: &[ListedTest] = &[
                    i trybem repliki, stan starego głównego nie przeszkadza, a replika, która \
                    jest głównym, to `already_primary`, wszystko zanim cokolwiek zostanie \
                    podpisane; plan pokazuje starego i nowego głównego, a pułap gazu i opłaty \
-                   to pułap `bucket update`. Krok z pułapem gazu \
+                   to pułap `bucket update`. \
+                   `bucket suspend <URI> --provider <adres>` wstrzymuje replikę tego providera \
+                   jedną transakcją `MsgSuspendReplica`, którą podpisuje zarządca (sam albo \
+                   przez grant, także klucz delegowany) i którą ogranicza własny pułap gazu: \
+                   replika w stanie `voting` wraca do `learning`, inna to `replica_not_voting`, \
+                   brak repliki providera to `replica_not_found`, a ostatnia replika prowadząca \
+                   (term powyżej 0 i brak innej prowadzącej: `voting` w trybie `sync`, a przy \
+                   `min_copies` 1 w obu trybach) to `last_leading_replica`, chyba że podano \
+                   `--read-only`; plan mówi, że bucket stanie się tylko do odczytu, i że replika \
+                   wróci do `voting`, gdy jej serwer potwierdzi ją znowu; w buckecie tylko do \
+                   odczytu łańcuch nie przyjmuje świadectwa serwera, więc kończy go tylko zarządca \
+                   przez `bucket recover` po oknie świeżości 30 s; plan niesie ostrzeżenie \
+                   `bucket_becomes_read_only` w tym przypadku, a `writes_wait_for_a_second_copy` \
+                   tylko wtedy, gdy przy `min_copies` 2 zostaje jedna kopia i bucket nie jest \
+                   tylko do odczytu; odpowiedź podaje nowy stan repliki i bucketu i nie czeka. \
+                   Zastępczy węzeł wykonuje `MsgSuspendReplica` jak keeper, w jego kolejności: \
+                   bucket, replika, jej stan i zarządca; replika wraca do `learning` z \
+                   `voting_since`, wstrzymanie nie rusza lidera, a bucket z terminem, który traci \
+                   ostatnią prowadzącą replikę, jest tylko do odczytu. Krok z pułapem gazu \
                    podpisuje symulację razy mnożnik sieci, najwyżej pułap, a plan pokazuje \
                    pułap jako górną granicę opłaty. Pułap zamknięcia w `rb` rośnie z wpisami \
                    escrow czytanymi z łańcucha, paczki mieszczą się w limicie gazu bloku, \
@@ -3625,6 +3643,18 @@ pub const TESTS: &[ListedTest] = &[
                 name: "the_escrow_that_runs_out_retains_the_replica_of_a_bucket_with_a_leader",
             },
             Place::Scenario {
+                file: "framework/x-ports-substitute/tests/replicas.rs",
+                name: "a_suspension_sets_a_voting_replica_back_to_learning_and_keeps_when_it_began_to_vote",
+            },
+            Place::Scenario {
+                file: "framework/x-ports-substitute/tests/replicas.rs",
+                name: "a_suspension_is_refused_for_a_replica_that_is_none_of_the_bucket_or_not_voting_or_a_signer_that_is_no_manager",
+            },
+            Place::Scenario {
+                file: "framework/x-ports-substitute/tests/replicas.rs",
+                name: "a_suspension_keeps_the_leader_and_makes_the_bucket_read_only_when_no_leading_replica_stays",
+            },
+            Place::Scenario {
                 file: "routers/x-router-s3/tests/scenarios.rs",
                 name: "rb_declares_no_refusal_it_can_never_return",
             },
@@ -4199,6 +4229,74 @@ pub const TESTS: &[ListedTest] = &[
             Place::Scenario {
                 file: "routers/x-router-s3/tests/scenarios.rs",
                 name: "a_cut_after_the_change_of_the_primary_is_an_error_that_names_the_transaction_that_landed",
+            },
+            Place::Scenario {
+                file: "routers/x-router-s3/tests/scenarios.rs",
+                name: "the_plan_and_the_answer_of_suspend_for_a_voting_replica",
+            },
+            Place::Scenario {
+                file: "routers/x-router-s3/tests/scenarios.rs",
+                name: "suspend_refuses_a_replica_that_is_not_voting",
+            },
+            Place::Scenario {
+                file: "routers/x-router-s3/tests/scenarios.rs",
+                name: "suspend_refuses_a_provider_with_no_replica_and_one_that_is_no_address",
+            },
+            Place::Scenario {
+                file: "routers/x-router-s3/tests/scenarios.rs",
+                name: "suspending_the_last_leading_replica_is_refused_without_read_only_and_makes_the_bucket_read_only_with_it",
+            },
+            Place::Scenario {
+                file: "routers/x-router-s3/tests/scenarios.rs",
+                name: "the_last_leading_replica_follows_the_mode_and_min_copies_of_the_bucket",
+            },
+            Place::Scenario {
+                file: "routers/x-router-s3/tests/scenarios.rs",
+                name: "suspend_is_bound_by_the_gas_and_the_fee_of_its_step",
+            },
+            Place::Scenario {
+                file: "routers/x-router-s3/tests/scenarios.rs",
+                name: "suspend_is_signed_by_the_active_key_of_the_buckets_identity_itself_or_by_its_grant",
+            },
+            Place::Scenario {
+                file: "routers/x-router-s3/tests/scenarios.rs",
+                name: "suspend_is_signed_by_a_delegated_key_through_its_grant_and_refused_without_the_scope",
+            },
+            Place::Scenario {
+                file: "routers/x-router-s3/tests/scenarios.rs",
+                name: "the_suspension_whose_answer_cannot_be_shown_names_its_transaction",
+            },
+            Place::Scenario {
+                file: "routers/x-router-s3/tests/scenarios.rs",
+                name: "a_cut_after_the_suspension_is_an_error_that_names_the_transaction_that_landed",
+            },
+            Place::Scenario {
+                file: "routers/x-router-s3/tests/scenarios.rs",
+                name: "the_plan_of_suspend_states_the_one_case_that_holds",
+            },
+            Place::Scenario {
+                file: "routers/x-router-s3/tests/scenarios.rs",
+                name: "the_plan_of_suspend_warns_of_a_write_stall_at_min_copies_2",
+            },
+            Place::Scenario {
+                file: "routers/x-router-s3/tests/scenarios.rs",
+                name: "an_async_replica_that_leads_alone_at_min_copies_1_is_the_last_leading_replica",
+            },
+            Place::Scenario {
+                file: "routers/x-router-s3/tests/scenarios.rs",
+                name: "a_grant_of_suspend_that_ends_inside_the_run_is_refused_naming_the_message_it_is_of",
+            },
+            Place::Scenario {
+                file: "routers/x-router-s3/tests/scenarios.rs",
+                name: "a_read_that_fails_after_the_suspension_is_an_answer_that_names_the_transaction",
+            },
+            Place::Scenario {
+                file: "routers/x-router-s3/tests/scenarios.rs",
+                name: "a_read_that_fails_after_a_suspension_whose_answer_cannot_be_shown_keeps_the_first_failure",
+            },
+            Place::Scenario {
+                file: "routers/x-router-s3/tests/scenarios.rs",
+                name: "primary_sends_every_other_setting_unchanged_and_targets_the_active_replica_of_a_provider_that_also_has_a_retained_one",
             },
             Place::Scenario {
                 file: "routers/x-router-s3/tests/scenarios.rs",

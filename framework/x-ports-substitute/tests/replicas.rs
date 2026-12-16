@@ -20,7 +20,7 @@ use aura_chain_sdk::aura::identity::v1::MsgHostingExec;
 use aura_chain_sdk::aura::market::v1::BidId;
 use aura_chain_sdk::aura::market::v1beta5::MsgCreateLease;
 use aura_chain_sdk::aura::xs3::v1::{
-    LeaseId, MsgDeclareReplica, MsgUpdateBucket, QueryBucketByLeaseRequest,
+    LeaseId, MsgDeclareReplica, MsgSuspendReplica, MsgUpdateBucket, QueryBucketByLeaseRequest,
     QueryOrganizationFundsRequest, QueryReplicasRequest, Replica, ReplicaMode, ReplicaState,
 };
 use aura_chain_sdk::cosmos::base::v1beta1::DecCoin;
@@ -1567,4 +1567,253 @@ async fn the_escrow_that_runs_out_retains_the_replica_of_a_bucket_with_a_leader(
         left + GRACE_SECONDS
     );
     assert_eq!(held[1].state, ReplicaState::Voting as i32);
+}
+
+fn suspension(lease: LeaseId) -> MsgSuspendReplica {
+    MsgSuspendReplica {
+        signer: address("alice"),
+        bucket_id: 1,
+        lease: Some(lease),
+    }
+}
+
+async fn suspend_replica(
+    world: &ExampleWorld,
+    signer: &Rc<SubstituteSigner>,
+    key: &str,
+    message: MsgSuspendReplica,
+) -> Result<(), (String, u32, String)> {
+    let message = MsgSuspendReplica {
+        signer: address(key),
+        ..message
+    };
+
+    match common::send(
+        world,
+        signer,
+        key,
+        vec![x_ports::chain::TxMessage::of(&message)],
+    )
+    .await
+    {
+        Ok(_) => Ok(()),
+        Err(error) => Err(refusal(Err(error))),
+    }
+}
+
+/// `MsgSuspendReplica` (XS-23, `SuspendReplica` of the keeper): the manager sets a replica VOTING
+/// back to LEARNING, which keeps `voting_since`; the replica must be one of the bucket and VOTING,
+/// and the signer the manager. The keeper's order is the bucket, the replica, its state, the signer.
+#[scenario]
+async fn a_suspension_sets_a_voting_replica_back_to_learning_and_keeps_when_it_began_to_vote() {
+    let (world, signer) = with_two_replicas(0).await;
+    let before = replicas(&world, &signer).await;
+    assert_eq!(before[0].state, ReplicaState::Voting as i32);
+    assert!(before[0].voting_since > 0);
+
+    suspend_replica(
+        &world,
+        &signer,
+        "alice",
+        suspension(lease_of(5, "provider-b")),
+    )
+    .await
+    .unwrap();
+
+    let after = replicas(&world, &signer).await;
+    assert_eq!(after[0].state, ReplicaState::Learning as i32);
+    assert_eq!(after[0].voting_since, before[0].voting_since, "kept");
+    assert_eq!(after[0].mode, before[0].mode);
+    assert_eq!(after[0].reserve, before[0].reserve, "no money moves");
+    assert_eq!(after[1], before[1], "the other replica is untouched");
+    // Term 0: no leader yet, so the bucket is not read-only whatever leads.
+    assert!(world.xs3.bucket(1).unwrap().read_only_since.is_none());
+
+    // A replica that is LEARNING is no replica to suspend (`ErrReplicaState`, 8).
+    let refused = suspend_replica(
+        &world,
+        &signer,
+        "alice",
+        suspension(lease_of(5, "provider-b")),
+    )
+    .await
+    .unwrap_err();
+    assert_eq!(
+        (refused.0.as_str(), refused.1),
+        ("xs3", x_ports::chain::xs3::REPLICA_STATE.code),
+        "{refused:?}"
+    );
+}
+
+#[scenario]
+async fn a_suspension_is_refused_for_a_replica_that_is_none_of_the_bucket_or_not_voting_or_a_signer_that_is_no_manager()
+ {
+    let (world, signer) = with_two_replicas(0).await;
+    let code = |refused: (String, u32, String)| (refused.0, refused.1);
+    let expect = |error: x_ports::chain::RegisteredError| ("xs3".to_owned(), error.code);
+
+    // No replica at the lease (`ErrReplicaNotFound`, 7), and no bucket (`ErrBucketNotFound`, 2).
+    let refused = suspend_replica(
+        &world,
+        &signer,
+        "alice",
+        suspension(lease_of(9, "provider-b")),
+    )
+    .await
+    .unwrap_err();
+    assert_eq!(
+        code(refused),
+        expect(x_ports::chain::xs3::REPLICA_NOT_FOUND)
+    );
+    let refused = suspend_replica(
+        &world,
+        &signer,
+        "alice",
+        MsgSuspendReplica {
+            bucket_id: 99,
+            ..suspension(lease_of(5, "provider-b"))
+        },
+    )
+    .await
+    .unwrap_err();
+    assert_eq!(code(refused), expect(x_ports::chain::xs3::BUCKET_NOT_FOUND));
+
+    // A replica RETAINED is no voting replica, and the state is checked before the signer.
+    let replica = |dseq: u64, label: &str, state: ReplicaState| Replica {
+        bucket_id: 1,
+        lease: Some(lease_of(dseq, label)),
+        state: state as i32,
+        mode: ReplicaMode::Sync as i32,
+        ..Replica::default()
+    };
+    world.xs3.script_replicas(
+        1,
+        vec![
+            replica(5, "provider-b", ReplicaState::Retained),
+            replica(6, "provider-c", ReplicaState::Voting),
+        ],
+    );
+    let bob = x_ports_substitute::signer::substitute_public_key("bob").address();
+    world.aura.add_owned_identity("acme/ci", "acme", &bob);
+    for key in ["alice", "bob"] {
+        let refused = suspend_replica(&world, &signer, key, suspension(lease_of(5, "provider-b")))
+            .await
+            .unwrap_err();
+        assert_eq!(
+            code(refused),
+            expect(x_ports::chain::xs3::REPLICA_STATE),
+            "{key}"
+        );
+    }
+
+    // The active key of another identity of the organization is no manager (`ErrNotAllowed`, 18),
+    // and nothing changed.
+    let refused = suspend_replica(
+        &world,
+        &signer,
+        "bob",
+        suspension(lease_of(6, "provider-c")),
+    )
+    .await
+    .unwrap_err();
+    assert_eq!(code(refused), expect(x_ports::chain::xs3::NOT_ALLOWED));
+    let held = replicas(&world, &signer).await;
+    assert_eq!(held[1].state, ReplicaState::Voting as i32);
+
+    // `ValidateBasic`: a lease that is no lease is `ErrInvalidBucket` ("lease: ...").
+    let refused = suspend_replica(&world, &signer, "alice", suspension(LeaseId::default()))
+        .await
+        .unwrap_err();
+    assert_eq!(
+        (refused.0.as_str(), refused.1),
+        ("xs3", x_ports::chain::xs3::INVALID_BUCKET.code),
+        "{refused:?}"
+    );
+    assert!(refused.2.contains("lease"), "{refused:?}");
+}
+
+#[scenario]
+async fn a_suspension_keeps_the_leader_and_makes_the_bucket_read_only_when_no_leading_replica_stays()
+ {
+    // The bucket has a term and the replica of provider-b is its leader.
+    let (world, signer) = with_two_replicas(1).await;
+    world
+        .xs3
+        .script_settings(1, |bucket| bucket.leader = Some(lease_of(5, "provider-b")));
+
+    // The other replica leads too: the bucket stays as it is. The keeper never writes the leader
+    // in a suspension (XS-11: only the EndBlocker does), and the substitute elects none, so the
+    // leader stays the replica that was suspended.
+    suspend_replica(
+        &world,
+        &signer,
+        "alice",
+        suspension(lease_of(5, "provider-b")),
+    )
+    .await
+    .unwrap();
+    let bucket = world.xs3.bucket(1).unwrap();
+    assert_eq!(
+        bucket.leader,
+        Some(lease_of(5, "provider-b")),
+        "a suspension leaves the leader as it is"
+    );
+    assert!(bucket.read_only_since.is_none(), "provider-c still leads");
+    assert_eq!(bucket.term, 1);
+
+    // The last leading replica: the manager may suspend it (XS-23), and the bucket reads only
+    // from the block of the suspension (`settleReadOnly`).
+    world
+        .xs3
+        .script_settings(1, |bucket| bucket.leader = Some(lease_of(6, "provider-c")));
+    let at = world.node.block_time().seconds;
+    suspend_replica(
+        &world,
+        &signer,
+        "alice",
+        suspension(lease_of(6, "provider-c")),
+    )
+    .await
+    .unwrap();
+    let bucket = world.xs3.bucket(1).unwrap();
+    assert!(bucket.read_only_since.is_some(), "{bucket:?}");
+    assert!(bucket.read_only_since.unwrap().seconds >= at);
+    assert_eq!(
+        bucket.leader,
+        Some(lease_of(6, "provider-c")),
+        "with no leading replica left the leader stays"
+    );
+    let held = replicas(&world, &signer).await;
+    assert!(
+        held.iter()
+            .all(|replica| replica.state == ReplicaState::Learning as i32),
+        "{held:?}"
+    );
+
+    // A replica in the mode ASYNC leads only in a bucket of `min_copies` 1: with 2 it is not
+    // leading, so its suspension does not end the leading of the bucket.
+    let (world, signer) = with_two_replicas(1).await;
+    world.xs3.script_settings(1, |bucket| bucket.min_copies = 2);
+    let mut scripted = replicas(&world, &signer).await;
+    scripted[1].mode = ReplicaMode::Async as i32;
+    world.xs3.script_replicas(1, scripted);
+    suspend_replica(
+        &world,
+        &signer,
+        "alice",
+        suspension(lease_of(6, "provider-c")),
+    )
+    .await
+    .unwrap();
+    assert!(world.xs3.bucket(1).unwrap().read_only_since.is_none());
+    // The one that leads was the last: the bucket is read-only.
+    suspend_replica(
+        &world,
+        &signer,
+        "alice",
+        suspension(lease_of(5, "provider-b")),
+    )
+    .await
+    .unwrap();
+    assert!(world.xs3.bucket(1).unwrap().read_only_since.is_some());
 }
