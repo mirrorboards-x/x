@@ -1,0 +1,8 @@
+[package]
+name = "fixture-tls"
+version = "1.0.0"
+edition = "2021"
+
+# Stands for a TLS crate that takes getrandom 0.2, as ring does.
+[dependencies]
+getrandom = "0.2"

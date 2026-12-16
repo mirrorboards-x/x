@@ -1,0 +1,11 @@
+[package]
+name = "x-scenario"
+version.workspace = true
+edition.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+rand_core = "0.6"
+fixture-curve = { version = "2", features = ["os_rng"] }

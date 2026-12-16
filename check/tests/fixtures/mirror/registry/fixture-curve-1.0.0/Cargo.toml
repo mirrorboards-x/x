@@ -1,0 +1,12 @@
+[package]
+name = "fixture-curve"
+version = "1.0.0"
+edition = "2021"
+
+# Stands for a curve crate over rand_core 0.6.
+[features]
+getrandom = ["rand_core/getrandom"]
+std = ["rand_core/std"]
+
+[dependencies]
+rand_core = { version = "0.6", default-features = false }

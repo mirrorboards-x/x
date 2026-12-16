@@ -1,0 +1,13 @@
+[package]
+name = "x-flow"
+version.workspace = true
+edition.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+rand_core = { version = "0.9", features = ["std"] }
+rc6 = { package = "rand_core", version = "0.6" }
+x-core = { path = "../x-core" }
+x-ports = { path = "../x-ports" }

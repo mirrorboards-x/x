@@ -1,0 +1,11 @@
+[package]
+name = "rand_core"
+version = "0.6.4"
+edition = "2021"
+
+[features]
+alloc = []
+std = ["alloc", "getrandom", "getrandom/std"]
+
+[dependencies]
+getrandom = { version = "0.2", optional = true }

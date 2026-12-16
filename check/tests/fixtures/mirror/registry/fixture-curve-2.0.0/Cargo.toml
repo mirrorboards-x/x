@@ -1,0 +1,12 @@
+[package]
+name = "fixture-curve"
+version = "2.0.0"
+edition = "2021"
+
+# Stands for a curve crate over rand_core 0.9.
+[features]
+os_rng = ["rand_core/os_rng"]
+std = ["rand_core/std"]
+
+[dependencies]
+rand_core = { version = "0.9", default-features = false }

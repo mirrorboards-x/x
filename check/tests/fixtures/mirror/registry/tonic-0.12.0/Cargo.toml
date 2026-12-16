@@ -1,0 +1,4 @@
+[package]
+name = "tonic"
+version = "0.12.0"
+edition = "2021"

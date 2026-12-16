@@ -292,8 +292,8 @@ pub const RULES: &[Rule] = &[
         number: 21,
         sentence: "Framework i routery nie zależą od kratek losowości systemu (`rand`, \
                    `getrandom`, `fastrand`, `rand_os`) ani od `rand_core` z cechą `getrandom` albo \
-                   `os_rng`, ani od `rand_core` 0.6 z cechą `std`: ani wprost, ani przez kratki \
-                   `x` w zwykłej budowie ze wszystkimi cechami.",
+                   `os_rng`, ani od `rand_core` 0.6 z cechą `std`: ani wprost, ani w zwykłej \
+                   budowie ze wszystkimi cechami, także przez kratki spoza `x`.",
         decisions: &["X-8"],
         fix: "remove the dependency: the framework and the routers take no randomness of the \
               system; one needs a decision of x-spec and an exception in check/src/rules.rs (X-8)",
@@ -439,6 +439,18 @@ pub const EXCEPTIONS: &[Exception] = &[
         decision: "X-18",
         reason: "the same program, which waits on its thread while the server serves (X-18)",
     },
+    Exception {
+        rule: 21,
+        path: "framework/x-ports-conformance/Cargo.toml",
+        about: "`x-ports-conformance`, the framework, reaches `getrandom`, the system's randomness, \
+                in its normal build (x-ports-conformance → ",
+        decision: "X-18",
+        reason: "the test server and the conformance suites (X-18) need TLS, which reaches \
+                 getrandom through rcgen, rustls, tokio-rustls and ring; R-14 keeps the crate, \
+                 which is in TEST_CRATES, out of every release, so no release reads the \
+                 system's randomness through it. Only that finding: a rand or a getrandom the \
+                 crate takes itself, or a rand_core with the system's features, stays one",
+    },
 ];
 
 /// The exception that allows a finding, if one does.
@@ -452,4 +464,51 @@ pub fn exception_for(finding: &Finding) -> Option<usize> {
 
 pub fn rule(number: u16) -> Option<&'static Rule> {
     RULES.iter().find(|rule| rule.number == number)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::lists::TEST_CRATES;
+
+    /// The crate an exception of R-21 allows: its path is that crate's manifest,
+    /// `<layer>/<crate>/Cargo.toml`.
+    fn crate_of_r21_exception(exception: &Exception) -> &'static str {
+        let parts: Vec<&str> = exception.path.split('/').collect();
+        assert!(
+            parts.len() == 3 && parts[2] == "Cargo.toml",
+            "an exception of R-21 is for a crate's manifest, not `{}`",
+            exception.path
+        );
+
+        parts[1]
+    }
+
+    /// An exception of R-21 allows a crate that R-14 keeps out of every release: no crate a
+    /// release contains reaches the system's randomness (X-8).
+    #[test]
+    fn r21_exceptions_name_only_test_crates() {
+        for exception in EXCEPTIONS.iter().filter(|exception| exception.rule == 21) {
+            let name = crate_of_r21_exception(exception);
+
+            assert!(
+                TEST_CRATES.contains(&name),
+                "the exception of R-21 for `{name}`, which is not in TEST_CRATES: a release may \
+                 contain it"
+            );
+        }
+    }
+
+    /// The one exception of R-21 is the test server and the conformance suites (X-18): they
+    /// need TLS, which reaches `getrandom` through rcgen, rustls and ring.
+    #[test]
+    fn r21_has_one_exception_the_conformance_test_server() {
+        let named: Vec<&str> = EXCEPTIONS
+            .iter()
+            .filter(|exception| exception.rule == 21)
+            .map(crate_of_r21_exception)
+            .collect();
+
+        assert_eq!(named, ["x-ports-conformance"]);
+    }
 }

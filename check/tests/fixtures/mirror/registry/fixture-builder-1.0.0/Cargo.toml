@@ -1,0 +1,8 @@
+[package]
+name = "fixture-builder"
+version = "1.0.0"
+edition = "2021"
+
+# Stands for a crate whose build script takes getrandom: nothing of it is in the normal build.
+[build-dependencies]
+getrandom = "0.3"

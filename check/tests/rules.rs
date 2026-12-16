@@ -78,7 +78,27 @@ fn assemble(overlay: Option<&str>) -> Assembled {
     Assembled { mirror, tree }
 }
 
+/// Locks the tree's dependencies as the real tree has them locked: R-21 asks Cargo for the
+/// resolution of each crate locked and offline, which resolves against the stand-in registry of
+/// the mirror (`mirror/.cargo/config.toml`).
+fn lock(tree: &Path) {
+    let cargo = std::env::var_os("CARGO").unwrap_or_else(|| "cargo".into());
+    let output = Command::new(cargo)
+        .args(["generate-lockfile", "--offline"])
+        .current_dir(tree)
+        .output()
+        .expect("cargo runs");
+
+    assert!(
+        output.status.success(),
+        "{} does not lock:\n{}",
+        tree.display(),
+        String::from_utf8_lossy(&output.stderr)
+    );
+}
+
 fn run_on(tree: &Path, rules: &[u16]) -> Run {
+    lock(tree);
     let mut arguments = vec!["--root".to_owned(), tree.to_string_lossy().into_owned()];
     for rule in rules {
         arguments.push("--rule".to_owned());
@@ -654,7 +674,7 @@ fn r21_refuses_the_systems_randomness_a_framework_crate_reaches_through_a_member
         21,
         &[
             "framework/x-flow/Cargo.toml:10: `x-flow`, the framework, reaches `getrandom`, the \
-             system's randomness, through the members of x (x-flow → x-core → getrandom)",
+             system's randomness, in its normal build (x-flow → x-core → getrandom v0.3.0)",
             "`x-core`, the framework, takes `getrandom`, the system's randomness, as a normal",
         ],
         |_| {},
@@ -677,21 +697,46 @@ fn r21_refuses_the_system_feature_of_rand_core_a_member_turns_on_for_the_build()
     );
 }
 
-/// Runs R-21 alone on the overlay: the fixtures below put a port beside the framework, which R-2
-/// refuses and which is not what they are about.
-fn refuses_r21_alone(overlay: &str, expected: &[&str]) {
+/// Runs R-21 alone on the overlay and gives its run: the fixtures below put a port beside the
+/// framework, which R-2 refuses and which is not what they are about.
+fn r21_alone(overlay: &str) -> Run {
     let assembled = assemble(Some(overlay));
     let run = run_on(&assembled.tree, &[21]);
     let _ = fs::remove_dir_all(&assembled.mirror);
 
+    run
+}
+
+/// The findings of R-21 alone on the overlay are exactly `expected`: each text is in a finding of
+/// its own, and there is no finding more.
+fn refuses_r21_alone(overlay: &str, expected: &[&str]) {
+    let run = r21_alone(overlay);
+
     assert_eq!(run.exit_code, Some(1), "{overlay}:\n{}", run.output);
+    assert_eq!(
+        run.findings.len(),
+        expected.len(),
+        "{overlay} has other findings than {expected:#?}:\n{}",
+        run.output
+    );
+    let mut left: Vec<&String> = run.findings.iter().collect();
     for text in expected {
-        assert!(
-            run.findings.iter().any(|finding| finding.contains(text)),
-            "{overlay} has no finding with `{text}`:\n{}",
-            run.output
-        );
+        let Some(position) = left.iter().position(|finding| finding.contains(text)) else {
+            panic!(
+                "{overlay} has no further finding with `{text}`:\n{}",
+                run.output
+            );
+        };
+        left.remove(position);
     }
+}
+
+/// R-21 alone on the overlay finds nothing.
+fn lets_r21_alone(overlay: &str) {
+    let run = r21_alone(overlay);
+
+    assert_eq!(run.exit_code, Some(0), "{overlay}:\n{}", run.output);
+    assert!(run.findings.is_empty(), "{overlay}:\n{}", run.output);
 }
 
 /// Every feature of the crate is on: a feature that is no default one brings in an optional port,
@@ -702,20 +747,23 @@ fn r21_refuses_the_systems_randomness_an_optional_member_a_feature_brings_in() {
         "r21-optional-port-through-a-feature",
         &[
             "framework/x-flow/Cargo.toml:15: `x-flow`, the framework, reaches `getrandom`, the \
-             system's randomness, through the members of x (x-flow → x-ports-system → getrandom)",
+             system's randomness, in its normal build (x-flow → x-ports-system → getrandom v0.3.0)",
         ],
     );
 }
 
 /// A feature of the crate that asks a feature of a member, which asks `rand_core/os_rng`: the
-/// build has `rand_core` with it, though no dependency line of the crate says so.
+/// build has `rand_core` with it, though no dependency line of the crate says so, and with it
+/// `getrandom`.
 #[test]
 fn r21_refuses_the_rand_core_feature_a_member_asks_through_its_own_features_table() {
     refuses_r21_alone(
         "r21-rand-core-through-a-members-feature",
         &[
             "framework/x-flow/Cargo.toml:13: `x-flow`, the framework, builds `rand_core` with the \
-             system's randomness (`os_rng`)",
+             system's randomness (`os_rng`), asked in its normal build (x-flow → rand_core v0.9.0)",
+            "framework/x-flow/Cargo.toml:13: `x-flow`, the framework, reaches `getrandom`, the \
+             system's randomness, in its normal build (x-flow → rand_core → getrandom v0.3.0)",
         ],
     );
 }
@@ -735,12 +783,133 @@ fn r21_refuses_the_std_feature_of_rand_core() {
 /// finding, unlike the `std` of 0.6.
 #[test]
 fn r21_lets_the_framework_take_the_std_feature_of_rand_core_09() {
-    let assembled = assemble(Some("r21-rand-core-09-std"));
-    let run = run_on(&assembled.tree, &[21]);
-    let _ = fs::remove_dir_all(&assembled.mirror);
+    lets_r21_alone("r21-rand-core-09-std");
+}
 
-    assert_eq!(run.exit_code, Some(0), "{}", run.output);
-    assert!(run.findings.is_empty(), "{}", run.output);
+/// The walk goes through crates from a registry too, as Cargo resolves them: `fixture-curve` is
+/// no member of x, and its `getrandom` feature asks `rand_core` 0.6 for `getrandom`, which is the
+/// system's randomness of `getrandom` 0.2.
+#[test]
+fn r21_refuses_the_systems_randomness_a_framework_crate_reaches_through_a_crate_outside_x() {
+    refuses_r21_alone(
+        "r21-getrandom-through-a-crate-outside-x",
+        &[
+            "framework/x-scenario/Cargo.toml:10: `x-scenario`, the framework, reaches `getrandom`, \
+             the system's randomness, in its normal build (x-scenario → fixture-curve → rand_core \
+             → getrandom v0.2.17)",
+            "framework/x-scenario/Cargo.toml:10: `x-scenario`, the framework, builds `rand_core` \
+             with the system's randomness (`getrandom`), asked in its normal build (x-scenario → \
+             fixture-curve → rand_core v0.6.4)",
+        ],
+    );
+}
+
+/// `std` of `rand_core` 0.6 turns `getrandom` on, here through a crate outside x.
+#[test]
+fn r21_refuses_the_std_feature_of_rand_core_06_a_crate_outside_x_turns_on() {
+    refuses_r21_alone(
+        "r21-rand-core-06-std-through-a-crate-outside-x",
+        &[
+            "framework/x-scenario/Cargo.toml:10: `x-scenario`, the framework, builds `rand_core` \
+             with the system's randomness (`getrandom`, `std`), asked in its normal build \
+             (x-scenario → fixture-curve → rand_core v0.6.4)",
+            "framework/x-scenario/Cargo.toml:10: `x-scenario`, the framework, reaches `getrandom`, \
+             the system's randomness, in its normal build (x-scenario → fixture-curve → \
+             rand_core → getrandom v0.2.17)",
+        ],
+    );
+}
+
+/// `std` of `rand_core` 0.9 is only `getrandom?/std`, also when a crate outside x turns it on.
+#[test]
+fn r21_lets_a_crate_outside_x_turn_on_the_std_feature_of_rand_core_09() {
+    lets_r21_alone("r21-rand-core-09-std-through-a-crate-outside-x");
+}
+
+/// Features unify over the build of one crate, not over the workspace: a port that asks
+/// `rand_core` for `os_rng` taints no framework crate whose build does not contain the port.
+#[test]
+fn r21_unifies_the_features_only_inside_the_build_of_the_crate() {
+    lets_r21_alone("r21-unified-beyond-the-build");
+}
+
+/// A dependency of one target counts: a release builds for several.
+#[test]
+fn r21_refuses_the_systems_randomness_a_target_specific_dependency_reaches() {
+    refuses_r21_alone(
+        "r21-target-specific-dependency",
+        &[
+            "framework/x-flow/Cargo.toml:14: `x-flow`, the framework, reaches `getrandom`, the \
+             system's randomness, in its normal build (x-flow → fixture-tls → getrandom v0.2.17)",
+        ],
+    );
+}
+
+/// A build dependency of a dependency is not in the normal build: its `getrandom` runs on the
+/// machine that builds, not in the program.
+#[test]
+fn r21_lets_a_dependency_take_getrandom_for_its_build_script() {
+    lets_r21_alone("r21-a-build-dependency-of-a-dependency");
+}
+
+/// Two versions of `rand_core` are in one build, each with the features Cargo gives it: the one
+/// the crate takes plain is clean, and the other, which a crate outside x asks `os_rng` of, is
+/// not.
+#[test]
+fn r21_judges_each_version_of_rand_core_in_a_build_by_its_own_features() {
+    refuses_r21_alone(
+        "r21-two-versions-of-rand-core",
+        &[
+            "`x-scenario`, the framework, builds `rand_core` with the system's randomness \
+             (`os_rng`), asked in its normal build (x-scenario → fixture-curve → rand_core \
+             v0.9.0)",
+            "`x-scenario`, the framework, reaches `getrandom`, the system's randomness, in its \
+             normal build (x-scenario → fixture-curve → rand_core → getrandom v0.3.0)",
+        ],
+    );
+}
+
+/// A direct dependency of any kind counts: a development dependency on `rand_core` 0.6 with `std`.
+#[test]
+fn r21_refuses_the_std_feature_of_rand_core_06_a_development_dependency_takes() {
+    refuses_r21_alone(
+        "r21-a-development-dependency-on-rand-core-06-std",
+        &[
+            "framework/x-scenario/Cargo.toml:10: `x-scenario`, the framework, takes `rand_core` with",
+        ],
+    );
+}
+
+/// A dependency is judged by the version it resolves to: `rand_core` 0.9 with `std` is clean
+/// beside a renamed `rand_core` 0.6, which asks nothing.
+#[test]
+fn r21_judges_a_renamed_rand_core_by_its_own_version() {
+    lets_r21_alone("r21-renamed-rand-core-versions");
+}
+
+/// The test server of x-ports-conformance takes the same dependency as `x-flow`: the exception
+/// allows the first, and only the first.
+#[test]
+fn r21_excepts_the_test_server_of_x_ports_conformance_and_no_other_crate() {
+    refuses_r21_alone(
+        "r21-exception-of-the-test-server",
+        &[
+            "framework/x-flow/Cargo.toml:12: `x-flow`, the framework, reaches `getrandom`, the \
+             system's randomness, in its normal build (x-flow → fixture-tls → getrandom v0.2.17)",
+        ],
+    );
+}
+
+/// The exception is for the TLS case, the `getrandom` the test server reaches in its build: a
+/// `rand` the crate takes itself is a finding.
+#[test]
+fn r21_does_not_except_a_rand_the_test_server_takes_itself() {
+    refuses_r21_alone(
+        "r21-exception-spares-a-direct-rand",
+        &[
+            "framework/x-ports-conformance/Cargo.toml:11: `x-ports-conformance`, the framework, takes `rand`",
+        ],
+    );
 }
 
 #[test]
