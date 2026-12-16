@@ -755,6 +755,232 @@
         "type": "object",
         "x-korea-presentation": {}
       },
+      "S3BucketPrimaryError": {
+        "description": "An error of `s3.bucket.command.primary`.",
+        "properties": {
+          "error_type": {
+            "$ref": "#/components/schemas/KoreaErrorKind"
+          },
+          "code": {
+            "anyOf": [
+              {
+                "description": "`provider_invalid` (bad_request): The provider is no account address.\n`primary_unusable` (conflict): The bucket has no replica the chain takes as a primary at that provider (`ErrReplicaNotFound`, `ErrReplicaState`, `ErrReplicaMode`).\n`already_primary` (conflict): The replica of the provider is the primary already.\n`key_without_identity` (not_found): The acting key is the active key of no identity.\n`bucket_organization_mismatch` (bad_request): The bucket is of another organization than the acting key's.\n`bucket_stale` (conflict): The bucket belongs to the seller of its organization after a takeover (XS-57).\n`bucket_destroyed` (conflict): The bucket is a tombstone.\n`identity_disabled` (conflict): The identity of the bucket or the acting key's is disabled.\n`bucket_manager_not_allowed` (forbidden): The acting key may not send the message of the bucket's manager (XS-41).\n`grant_expires_too_soon` (forbidden): A grant the command needs ends before the command's longest run.\n`signer_funds_insufficient` (bad_request): The key whose fee the transaction takes cannot pay it.\n`transaction_over_block_gas` (conflict): The transaction asks for more gas than a block of the chain takes.\n`gas_over_expected` (conflict): The simulation of the transaction uses more gas than the plan assumed.",
+                "enum": [
+                  "provider_invalid",
+                  "primary_unusable",
+                  "already_primary",
+                  "key_without_identity",
+                  "bucket_organization_mismatch",
+                  "bucket_stale",
+                  "bucket_destroyed",
+                  "identity_disabled",
+                  "bucket_manager_not_allowed",
+                  "grant_expires_too_soon",
+                  "signer_funds_insufficient",
+                  "transaction_over_block_gas",
+                  "gas_over_expected"
+                ],
+                "type": "string"
+              },
+              {
+                "description": "A code of the framework or of a port, e.g. `invalid_request` or `unavailable`.",
+                "type": "string"
+              }
+            ],
+            "description": "The operation's own code, or a code from outside the operation."
+          },
+          "message": {
+            "type": "string"
+          },
+          "effects": {
+            "description": "What happened before the operation failed.",
+            "items": {},
+            "type": "array"
+          }
+        },
+        "required": [
+          "error_type",
+          "code",
+          "message",
+          "effects"
+        ],
+        "type": "object"
+      },
+      "S3BucketPrimaryPlan": {
+        "description": "What the change of the primary does, as far as the chain's reads say.",
+        "properties": {
+          "plan": {
+            "$ref": "#/components/schemas/KoreaPlanWithConsent",
+            "description": "A change of the primary is a signed transaction of the bucket's manager, so it asks the\nperson."
+          },
+          "address": {
+            "description": "`<name>.<organization>` of the bucket.",
+            "type": "string"
+          },
+          "identity": {
+            "description": "The identity the bucket belongs to, e.g. `acme/xyz`.",
+            "type": "string"
+          },
+          "signer": {
+            "$ref": "#/components/schemas/S3Manager",
+            "description": "Who signs the `MsgUpdateBucket`, and how it is sent: as `bucket update` sends it (XS-41)."
+          },
+          "replica": {
+            "$ref": "#/components/schemas/S3PrimaryReplica",
+            "description": "The replica of the provider the request names, which becomes the primary."
+          },
+          "before": {
+            "$ref": "#/components/schemas/S3BucketSettings",
+            "description": "The settings as the chain holds them now, the old primary among them."
+          },
+          "after": {
+            "$ref": "#/components/schemas/S3BucketSettings",
+            "description": "The settings after the change: the same, and the new primary."
+          },
+          "transaction": {
+            "$ref": "#/components/schemas/S3ManagedTransaction"
+          }
+        },
+        "required": [
+          "plan",
+          "address",
+          "identity",
+          "signer",
+          "replica",
+          "before",
+          "after",
+          "transaction"
+        ],
+        "type": "object",
+        "x-korea-presentation": {}
+      },
+      "S3BucketPrimaryPlanError": {
+        "description": "An error of `s3.bucket.query.primary`.",
+        "properties": {
+          "error_type": {
+            "$ref": "#/components/schemas/KoreaErrorKind"
+          },
+          "code": {
+            "anyOf": [
+              {
+                "description": "`provider_invalid` (bad_request): The provider is no account address.\n`primary_unusable` (conflict): The bucket has no replica the chain takes as a primary at that provider (`ErrReplicaNotFound`, `ErrReplicaState`, `ErrReplicaMode`).\n`already_primary` (conflict): The replica of the provider is the primary already.\n`key_without_identity` (not_found): The acting key is the active key of no identity.\n`bucket_organization_mismatch` (bad_request): The bucket is of another organization than the acting key's.\n`bucket_stale` (conflict): The bucket belongs to the seller of its organization after a takeover (XS-57).\n`bucket_destroyed` (conflict): The bucket is a tombstone.\n`identity_disabled` (conflict): The identity of the bucket or the acting key's is disabled.\n`bucket_manager_not_allowed` (forbidden): The acting key may not send the message of the bucket's manager (XS-41).\n`grant_expires_too_soon` (forbidden): A grant the command needs ends before the command's longest run.\n`signer_funds_insufficient` (bad_request): The key whose fee the transaction takes cannot pay it.\n`transaction_over_block_gas` (conflict): The transaction asks for more gas than a block of the chain takes.\n`gas_over_expected` (conflict): The simulation of the transaction uses more gas than the plan assumed.",
+                "enum": [
+                  "provider_invalid",
+                  "primary_unusable",
+                  "already_primary",
+                  "key_without_identity",
+                  "bucket_organization_mismatch",
+                  "bucket_stale",
+                  "bucket_destroyed",
+                  "identity_disabled",
+                  "bucket_manager_not_allowed",
+                  "grant_expires_too_soon",
+                  "signer_funds_insufficient",
+                  "transaction_over_block_gas",
+                  "gas_over_expected"
+                ],
+                "type": "string"
+              },
+              {
+                "description": "A code of the framework or of a port, e.g. `invalid_request` or `unavailable`.",
+                "type": "string"
+              }
+            ],
+            "description": "The operation's own code, or a code from outside the operation."
+          },
+          "message": {
+            "type": "string"
+          },
+          "effects": {
+            "description": "What happened before the operation failed.",
+            "items": {},
+            "type": "array"
+          }
+        },
+        "required": [
+          "error_type",
+          "code",
+          "message",
+          "effects"
+        ],
+        "type": "object"
+      },
+      "S3BucketPrimaryRequest": {
+        "additionalProperties": false,
+        "description": "The command and its plan take this request.",
+        "properties": {
+          "bucket": {
+            "description": "The bucket as `xs3://<target>`: its address `<name>.<organization>`, e.g. `xs3://docs.acme`\n(XS-5), or its ref (XS-68). The bare address or ref is refused (lead, C40).",
+            "type": "string"
+          },
+          "provider": {
+            "description": "The provider of the replica that becomes the primary, `aura1…` as in `mb --primary`: the\nbucket must have a replica of it in the mode `sync` that is learning or voting.",
+            "type": "string"
+          },
+          "plan_digest": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/KoreaPlanDigest",
+                "description": "The digest of the plan the person saw; the host fills it."
+              }
+            ]
+          }
+        },
+        "required": [
+          "bucket",
+          "provider"
+        ],
+        "type": "object",
+        "x-korea-words": [
+          "bucket"
+        ]
+      },
+      "S3BucketPrimaryResponse": {
+        "description": "The primary and the settings of the bucket after the transaction.",
+        "properties": {
+          "address": {
+            "description": "`<name>.<organization>` of the bucket.",
+            "type": "string"
+          },
+          "settings": {
+            "$ref": "#/components/schemas/S3BucketSettings",
+            "description": "The settings as the chain holds them after the transaction, the new primary among them; as\n`x` sent them when the read of the chain's record failed (`failure` says so)."
+          },
+          "transaction": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/Transaction",
+                "description": "The transaction that set the primary, signed by the acting key; `null` when a block took it\nwith code 0 but the node's answer for it could not be read (`failure` names its hash)."
+              }
+            ]
+          },
+          "failure": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/S3MbFailure",
+                "description": "Why the answer is not whole, when the transaction is in a block: the node's answer for it\ncould not be read, or the read of the bucket after it failed; `null` otherwise."
+              }
+            ]
+          }
+        },
+        "required": [
+          "address",
+          "settings",
+          "transaction",
+          "failure"
+        ],
+        "type": "object",
+        "x-korea-presentation": {}
+      },
       "S3BucketReplicasError": {
         "description": "An error of `s3.bucket.query.replicas`.",
         "properties": {
@@ -2804,6 +3030,26 @@
         ],
         "type": "object"
       },
+      "S3PrimaryReplica": {
+        "description": "The replica the request names.",
+        "properties": {
+          "lease": {
+            "$ref": "#/components/schemas/S3Lease"
+          },
+          "replica_state": {
+            "$ref": "#/components/schemas/S3ReplicaState"
+          },
+          "mode": {
+            "$ref": "#/components/schemas/S3ReplicaMode"
+          }
+        },
+        "required": [
+          "lease",
+          "replica_state",
+          "mode"
+        ],
+        "type": "object"
+      },
       "S3Quota": {
         "description": "The capacity of each replica.",
         "properties": {
@@ -3578,7 +3824,7 @@
     }
   },
   "info": {
-    "description": "List the buckets of XS3, show their state, replicas and keys, make one, update its settings and delete it.",
+    "description": "List the buckets of XS3, show their state, replicas and keys, make one, update its settings and primary and delete it.",
     "title": "s3",
     "version": "0.1.0"
   },
@@ -3670,6 +3916,94 @@
           }
         },
         "summary": "Fund the escrow of the replicas of a bucket of XS3",
+        "tags": [
+          "bucket"
+        ],
+        "x-korea-audience": "person",
+        "x-korea-identity": "required"
+      }
+    },
+    "/bucket/command/primary": {
+      "post": {
+        "description": "Sets the primary of a bucket to the replica of a provider with one `MsgUpdateBucket` (`bucket update`'s message, signed the same way): the chain's settings go unchanged and only the primary is replaced. The message has no compare-and-set, so a manager's update that lands between the read of the bucket and the send of the transaction is overwritten by it. A plan that changed since the person saw it is `plan_changed` before anything is signed.",
+        "operationId": "s3.bucket.command.primary",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "examples": {
+                "the_backup_of_docs": {
+                  "value": {
+                    "bucket": "xs3://docs.acme",
+                    "provider": "aura1xaxs2wfap95472x0g7n6ssj00tj8nkh7y2tds3"
+                  }
+                }
+              },
+              "schema": {
+                "$ref": "#/components/schemas/S3BucketPrimaryRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "examples": {
+                  "the_backup_of_docs": {
+                    "value": {
+                      "address": "docs.acme",
+                      "failure": null,
+                      "settings": {
+                        "append_only_prefixes": [],
+                        "expiry": [],
+                        "min_copies": 1,
+                        "notification_prefixes": [],
+                        "primary": {
+                          "bseq": 0,
+                          "dseq": "12",
+                          "gseq": 1,
+                          "oseq": 1,
+                          "owner": "aura1h7466yaq0a7jktaucsh4943wtxgs5ped2y5qv5p4y02lne9dun4su6ed4x",
+                          "provider": "aura1xaxs2wfap95472x0g7n6ssj00tj8nkh7y2tds3"
+                        },
+                        "retention": {
+                          "noncurrent_days": 0,
+                          "noncurrent_versions": 0
+                        }
+                      },
+                      "transaction": {
+                        "fee": {
+                          "amount": "3750",
+                          "denom": "uakt"
+                        },
+                        "gas_used": 100000,
+                        "gas_wanted": 150000,
+                        "hash": "62AD482FD22915F649B4916D6E4087437A6E4B3D3AEC73FE088C951DEB93FDBE",
+                        "height": 1201
+                      }
+                    }
+                  }
+                },
+                "schema": {
+                  "$ref": "#/components/schemas/S3BucketPrimaryResponse"
+                }
+              }
+            },
+            "description": "Successful response"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/S3BucketPrimaryError"
+                }
+              }
+            },
+            "description": "Error response"
+          }
+        },
+        "summary": "Set the primary replica of a bucket of XS3",
         "tags": [
           "bucket"
         ],
@@ -3990,6 +4324,135 @@
           "bucket"
         ],
         "x-korea-audience": "person"
+      }
+    },
+    "/bucket/query/primary": {
+      "post": {
+        "description": "The plan of `s3 bucket primary`: what the command would do and what it needs, from the chain's reads; the person confirms it, and the command refuses a plan that changed (`plan_changed`).",
+        "operationId": "s3.bucket.query.primary",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "examples": {
+                "the_backup_of_docs": {
+                  "value": {
+                    "bucket": "xs3://docs.acme",
+                    "provider": "aura1xaxs2wfap95472x0g7n6ssj00tj8nkh7y2tds3"
+                  }
+                }
+              },
+              "schema": {
+                "$ref": "#/components/schemas/S3BucketPrimaryRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "examples": {
+                  "the_backup_of_docs": {
+                    "value": {
+                      "address": "docs.acme",
+                      "after": {
+                        "append_only_prefixes": [],
+                        "expiry": [],
+                        "min_copies": 1,
+                        "notification_prefixes": [],
+                        "primary": {
+                          "bseq": 0,
+                          "dseq": "12",
+                          "gseq": 1,
+                          "oseq": 1,
+                          "owner": "aura1h7466yaq0a7jktaucsh4943wtxgs5ped2y5qv5p4y02lne9dun4su6ed4x",
+                          "provider": "aura1xaxs2wfap95472x0g7n6ssj00tj8nkh7y2tds3"
+                        },
+                        "retention": {
+                          "noncurrent_days": 0,
+                          "noncurrent_versions": 0
+                        }
+                      },
+                      "before": {
+                        "append_only_prefixes": [],
+                        "expiry": [],
+                        "min_copies": 1,
+                        "notification_prefixes": [],
+                        "primary": {
+                          "bseq": 0,
+                          "dseq": "11",
+                          "gseq": 1,
+                          "oseq": 1,
+                          "owner": "aura1h7466yaq0a7jktaucsh4943wtxgs5ped2y5qv5p4y02lne9dun4su6ed4x",
+                          "provider": "aura16vspmhcncw8gqnm7kl9xxve6fezwkpc30g509m"
+                        },
+                        "retention": {
+                          "noncurrent_days": 0,
+                          "noncurrent_versions": 0
+                        }
+                      },
+                      "identity": "acme",
+                      "plan": {
+                        "consent": "required",
+                        "digest": "a59fd8541342a5415c779c1b22cd2b15b48890cebd5c48c739d1b79c8ca6bf15",
+                        "steps": [
+                          "set the primary of the bucket docs.acme of the identity acme to the replica of the provider aura1xaxs2wfap95472x0g7n6ssj00tj8nkh7y2tds3, now voting in the mode sync, with MsgUpdateBucket, a plain transaction, not of the hosting account (XS-41): its signer is the active key aura1dp3qa77cvdc6rzytlu96aftw7exzp0ekrzz07u of the identity, which is the acting key, so it sends the message itself; it replaces every setting at once and carries the settings as the chain holds them now, with only the primary replaced, and it has no compare-and-set, so a manager's update that lands between this read and the send is overwritten; the acting key `alice` (aura1dp3qa77cvdc6rzytlu96aftw7exzp0ekrzz07u) signs it through the call's signer, asking at most 3370000 gas for a fee of at most 84250 uakt (the step's bound, the chain's measurement times 1.5: the command simulates it right before it signs, and signs the gas of that simulation times the network's adjustment, not more than the bound)",
+                          "primary aura1h7466yaq0a7jktaucsh4943wtxgs5ped2y5qv5p4y02lne9dun4su6ed4x/11/1/1/aura16vspmhcncw8gqnm7kl9xxve6fezwkpc30g509m -> aura1h7466yaq0a7jktaucsh4943wtxgs5ped2y5qv5p4y02lne9dun4su6ed4x/12/1/1/aura1xaxs2wfap95472x0g7n6ssj00tj8nkh7y2tds3"
+                        ]
+                      },
+                      "replica": {
+                        "lease": {
+                          "bseq": 0,
+                          "dseq": "12",
+                          "gseq": 1,
+                          "oseq": 1,
+                          "owner": "aura1h7466yaq0a7jktaucsh4943wtxgs5ped2y5qv5p4y02lne9dun4su6ed4x",
+                          "provider": "aura1xaxs2wfap95472x0g7n6ssj00tj8nkh7y2tds3"
+                        },
+                        "mode": "sync",
+                        "replica_state": "voting"
+                      },
+                      "signer": {
+                        "signer": "aura1dp3qa77cvdc6rzytlu96aftw7exzp0ekrzz07u",
+                        "via": "direct"
+                      },
+                      "transaction": {
+                        "fee": {
+                          "amount": "84250",
+                          "denom": "uakt"
+                        },
+                        "gas": 3370000,
+                        "gas_assumed": true,
+                        "what": "update_settings"
+                      }
+                    }
+                  }
+                },
+                "schema": {
+                  "$ref": "#/components/schemas/S3BucketPrimaryPlan"
+                }
+              }
+            },
+            "description": "Successful response"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/S3BucketPrimaryPlanError"
+                }
+              }
+            },
+            "description": "Error response"
+          }
+        },
+        "summary": "Plan the change of the primary replica of a bucket",
+        "tags": [
+          "bucket"
+        ],
+        "x-korea-audience": "person",
+        "x-korea-identity": "required"
       }
     },
     "/bucket/query/replicas": {
@@ -5333,7 +5796,7 @@
       "name": "bucket"
     },
     {
-      "description": "List the buckets of XS3, show their state, replicas and keys, make one, update its settings and delete it.",
+      "description": "List the buckets of XS3, show their state, replicas and keys, make one, update its settings and primary and delete it.",
       "name": "s3"
     }
   ]

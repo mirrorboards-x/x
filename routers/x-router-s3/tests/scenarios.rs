@@ -107,8 +107,8 @@ async fn every_example_gives_its_response() {
     let operations = flow_on(&ExampleWorld::new()).operations();
     assert_eq!(
         operations.len(),
-        12,
-        "ls, show, replicas, keys, mb, rb, bucket update and bucket fund, each with its plan"
+        14,
+        "ls, show, replicas, keys, mb, rb, bucket update, bucket fund and bucket primary, each with its plan"
     );
 
     let mut mismatches = Vec::new();

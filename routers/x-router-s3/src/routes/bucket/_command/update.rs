@@ -1,17 +1,19 @@
+use aura_chain_sdk::aura::xs3::v1::MsgUpdateBucket;
 use korea_core::neutral::{OperationError, OperationRequest, PlanDigest, Refused, operation};
 use serde::{Deserialize, Serialize};
 use utoipa::ToSchema;
 use x_core::plan::refuse_a_changed_plan;
-use x_core::{CallContext, Transaction};
-use x_ports::chain::TxMessage;
+use x_core::{CallContext, Failure, Transaction};
 use x_ports::chain::xs3::bucket;
+use x_ports::chain::{ChainRead, TxMessage};
 
 use crate::gas::ManagerStep;
 use crate::managed::{ReadReason, Reason};
+use crate::manager::Manager;
 use crate::ports::S3Ports;
 use crate::routes::_command::mb::MadeFailure;
-use crate::routes::bucket::_query::update::{Planned, Settings, planned};
-use crate::steps::{Sender, StepFailure};
+use crate::routes::bucket::_query::update::{Planned, Settings, Unaffordable, planned};
+use crate::steps::{CostRefusal, Sender, StepFailure};
 
 /// The command and its plan take this request. A field not given keeps the chain's value; a list
 /// given replaces the whole list, since the chain replaces the whole set of settings at once.
@@ -229,6 +231,47 @@ pub enum Error {
     },
 }
 
+impl Error {
+    /// The refusal of a plan whose costs cannot be met.
+    pub(crate) fn from_costs(unaffordable: Unaffordable) -> Refused<Self> {
+        match unaffordable {
+            Unaffordable::Costs(CostRefusal::OverBlockGas {
+                transaction,
+                gas,
+                limit,
+            }) => Self::TransactionOverBlockGas {
+                transaction: transaction.to_owned(),
+                gas,
+                limit,
+            }
+            .into(),
+            Unaffordable::Costs(CostRefusal::SignerFunds {
+                key,
+                needed,
+                balance,
+            }) => Self::SignerFundsInsufficient {
+                key,
+                needed,
+                balance,
+            }
+            .into(),
+            Unaffordable::GrantExpiresTooSoon {
+                grant,
+                expires,
+                until,
+                run,
+            } => Self::GrantExpiresTooSoon {
+                grant,
+                expires,
+                until,
+                run,
+            }
+            .into(),
+            Unaffordable::Failed(failure) => failure.into(),
+        }
+    }
+}
+
 impl From<Reason> for Refused<Error> {
     fn from(reason: Reason) -> Self {
         match reason {
@@ -282,6 +325,114 @@ pub struct Response {
     pub failure: Option<MadeFailure>,
 }
 
+/// Why the update was not sent.
+pub(crate) enum NotSent {
+    /// Nothing was signed, or the transaction changed nothing.
+    Failure(Failure),
+    /// The simulation used more gas than the plan assumed.
+    OverExpected { gas: u64, expected: u64 },
+}
+
+/// What a sent `MsgUpdateBucket` left: the transaction, or why its answer cannot be shown while a
+/// block took it.
+pub(crate) struct Sent {
+    pub transaction: Option<Transaction>,
+    pub failure: Option<MadeFailure>,
+}
+
+/// Sends the update through `signer`, simulated first and signed by G2. `what` names it in the
+/// failure of a transaction a block took whose answer cannot be shown.
+pub(crate) async fn send(
+    context: &CallContext,
+    ports: &S3Ports,
+    reading: &ChainRead,
+    signer: &Manager,
+    message: &MsgUpdateBucket,
+    bound: u64,
+    what: &str,
+) -> Result<Sent, NotSent> {
+    let sender = Sender {
+        ports,
+        reading,
+        signers: &[context
+            .required_acting_key()
+            .map_err(NotSent::Failure)?
+            .label
+            .clone()],
+    };
+    let transaction = signer.message(TxMessage::of(message));
+    match sender.send(bound, transaction).await {
+        // The settings are replaced: a number of its answer over 2^53 is part of the answer,
+        // which names the transaction.
+        Ok(submitted) => Ok(match submitted.transaction() {
+            Ok(transaction) => Sent {
+                transaction: Some(transaction),
+                failure: None,
+            },
+            Err(unreadable) => Sent {
+                transaction: None,
+                failure: Some(MadeFailure::of_landed_unreadable(
+                    what,
+                    &submitted.hash,
+                    unreadable,
+                )),
+            },
+        }),
+        Err(
+            StepFailure::NotSent(failure)
+            | StepFailure::Refused(failure)
+            | StepFailure::Unknown {
+                failure,
+                included: false,
+                ..
+            },
+        ) => Err(NotSent::Failure(failure)),
+        Err(StepFailure::OverExpected { gas, expected }) => {
+            Err(NotSent::OverExpected { gas, expected })
+        }
+        // A block took it with code 0: the settings are replaced, and only the node's answer for
+        // the transaction is unreadable (D1).
+        Err(StepFailure::Unknown {
+            failure,
+            included: true,
+            ..
+        }) => Ok(Sent {
+            transaction: None,
+            failure: Some(MadeFailure::of_failure(failure)),
+        }),
+    }
+}
+
+/// The settings of the bucket as the chain holds them after the transaction, which is in a block:
+/// whatever fails now is part of the answer, and then the settings are `fallback`, what `x` sent.
+pub(crate) async fn read_back(
+    reading: &ChainRead,
+    bucket_id: u64,
+    fallback: Settings,
+    failure: &mut Option<MadeFailure>,
+) -> Settings {
+    match bucket(reading, bucket_id).await {
+        Ok(Some(record)) => match Settings::of_chain(&record.bucket) {
+            Ok(settings) => settings,
+            Err(unreadable) => {
+                failure.get_or_insert(MadeFailure::of_failure(unreadable));
+                fallback
+            }
+        },
+        Ok(None) => {
+            failure.get_or_insert(MadeFailure::of_failure(
+                x_ports::chain::failures::NODE_ANSWER_UNREADABLE
+                    .failure("the chain has no bucket of the identifier it updated"),
+            ));
+            fallback
+        }
+        Err(error) => {
+            failure.get_or_insert(MadeFailure::of_failure(error.into()));
+            fallback
+        }
+    }
+}
+
 /// Replaces the settings of a bucket with the chain's own, changed by the fields the request
 /// gives (`MsgUpdateBucket`, XS-6): the command reads the bucket, sends the whole set and the
 /// primary as the chain holds them, and answers with what the chain holds after. The message has
@@ -305,75 +456,31 @@ pub async fn handler(
     } = planned(context, &reading, &request).await?;
     refuse_a_changed_plan(&plan, request.plan_digest.as_ref())?;
 
-    let sender = Sender {
+    let sent = send(
+        context,
         ports,
-        reading: &reading,
-        signers: &[context.required_acting_key()?.label.clone()],
-    };
-    let transaction = plan.signer.message(TxMessage::of(&message));
-    let (transaction, mut failure) = match sender.send(bound, transaction).await {
-        // The settings are replaced: a number of its answer over 2^53 is part of the answer,
-        // which names the transaction.
-        Ok(submitted) => match submitted.transaction() {
-            Ok(transaction) => (Some(transaction), None),
-            Err(unreadable) => (
-                None,
-                Some(MadeFailure::of_landed_unreadable(
-                    "the update of the settings",
-                    &submitted.hash,
-                    unreadable,
-                )),
-            ),
-        },
-        Err(
-            StepFailure::NotSent(failure)
-            | StepFailure::Refused(failure)
-            | StepFailure::Unknown {
-                failure,
-                included: false,
-                ..
-            },
-        ) => {
-            return Err(failure.into());
+        &reading,
+        &plan.signer,
+        &message,
+        bound,
+        "the update of the settings",
+    )
+    .await
+    .map_err(|not_sent| match not_sent {
+        NotSent::Failure(failure) => Refused::from(failure),
+        NotSent::OverExpected { gas, expected } => Error::GasOverExpected {
+            step: ManagerStep::UpdateSettings.text().to_owned(),
+            address: plan.address.clone(),
+            gas,
+            expected,
         }
-        Err(StepFailure::OverExpected { gas, expected }) => {
-            return Err(Error::GasOverExpected {
-                step: ManagerStep::UpdateSettings.text().to_owned(),
-                address: plan.address.clone(),
-                gas,
-                expected,
-            }
-            .into());
-        }
-        // A block took it with code 0: the settings are replaced, and only the node's answer for
-        // the transaction is unreadable (D1).
-        Err(StepFailure::Unknown {
-            failure,
-            included: true,
-            ..
-        }) => (None, Some(MadeFailure::of_failure(failure))),
-    };
-    // The transaction is in a block: whatever fails now is part of the answer.
-    let settings = match bucket(&reading, message.bucket_id).await {
-        Ok(Some(record)) => match Settings::of_chain(&record.bucket) {
-            Ok(settings) => settings,
-            Err(unreadable) => {
-                failure.get_or_insert(MadeFailure::of_failure(unreadable));
-                plan.after
-            }
-        },
-        Ok(None) => {
-            failure.get_or_insert(MadeFailure::of_failure(
-                x_ports::chain::failures::NODE_ANSWER_UNREADABLE
-                    .failure("the chain has no bucket of the identifier it updated"),
-            ));
-            plan.after
-        }
-        Err(error) => {
-            failure.get_or_insert(MadeFailure::of_failure(error.into()));
-            plan.after
-        }
-    };
+        .into(),
+    })?;
+    let Sent {
+        transaction,
+        mut failure,
+    } = sent;
+    let settings = read_back(&reading, message.bucket_id, plan.after, &mut failure).await;
 
     Ok(Response {
         address: plan.address,

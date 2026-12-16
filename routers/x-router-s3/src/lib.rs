@@ -52,8 +52,15 @@
 //!   and has no compare-and-set), after the keeper's own checks ([`settings`]) and the rule of `x`
 //!   that the expiry of `runs/` is 8 days at least (`expiry_too_short`); settings equal to the
 //!   bucket's own are `nothing_to_update`. The same signer as for `rb`.
+//! - `s3 bucket primary xs3://<target> --provider <address>` makes the replica of that provider the
+//!   bucket's primary with one `MsgUpdateBucket`: the settings the chain holds go unchanged and
+//!   only the primary is replaced, signed and bounded as `bucket update` is. The target must be a
+//!   replica in the mode SYNC that is learning or voting (`primary_unusable` names its state and
+//!   mode otherwise); the state of the old primary does not matter, and the replica that is the
+//!   primary already is `already_primary`, as settings equal to the bucket's own are for
+//!   `bucket update`.
 //!
-//! The gas of `rb` and `bucket update` is the step's bound, the chain's measurement times 1.5
+//! The gas of `rb`, `bucket update` and `bucket primary` is the step's bound, the chain's measurement times 1.5
 //! ([`gas::ManagerStep`]); `rb` closes the deployments in batches of at most 16 per
 //! `MsgHostingExec`. A plan shows the gas and the fee of each transaction as the most it takes;
 //! the command simulates the transaction right before it signs and signs the gas of that
@@ -100,7 +107,7 @@ korea_core::neutral_router! {
     command_ports: ports::S3Ports,
     namespace: "s3",
     description: "List the buckets of XS3, show their state, replicas and keys, make one, \
-                  update its settings and delete it.",
+                  update its settings and primary and delete it.",
     groups: {
         "bucket": "One bucket of XS3: its state, its replicas and the keys the chain holds of it.",
     },
