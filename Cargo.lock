@@ -3708,12 +3708,14 @@ dependencies = [
  "bech32",
  "ciborium",
  "curve25519-dalek",
+ "hex",
  "hmac 0.13.0",
  "k256",
  "pbjson-types",
  "prost",
  "ripemd",
  "sha2 0.11.3",
+ "subtle",
  "xs3-format",
  "xs3-hpke",
  "xvault-core",
@@ -3738,6 +3740,7 @@ name = "xvault-client"
 version = "0.1.0"
 dependencies = [
  "base64 0.22.1",
+ "hex",
  "korea-core",
  "korea-http-transport",
  "serde",
@@ -3759,6 +3762,7 @@ dependencies = [
  "curve25519-dalek",
  "k256",
  "sha2 0.10.9",
+ "subtle",
  "xvault-format",
  "zeroize",
 ]
@@ -3770,12 +3774,14 @@ dependencies = [
  "aes-gcm",
  "aes-kw",
  "argon2",
+ "base64 0.22.1",
  "ciborium",
  "ed25519-dalek",
  "hkdf 0.12.4",
  "hmac 0.12.1",
  "p256",
  "sha2 0.10.9",
+ "subtle",
  "unicode-normalization",
  "zeroize",
 ]
@@ -3790,6 +3796,7 @@ dependencies = [
  "futures-channel",
  "futures-util",
  "ghash",
+ "hex",
  "libproc",
  "polyval",
  "rustix",
@@ -3832,6 +3839,7 @@ name = "xvault-host-test"
 version = "0.1.0"
 dependencies = [
  "getrandom 0.4.4",
+ "hex",
  "tempfile",
  "tokio",
  "xvault-aura",
@@ -3850,6 +3858,7 @@ name = "xvault-ports"
 version = "0.1.0"
 dependencies = [
  "aes-gcm",
+ "subtle",
  "xvault-core",
  "xvault-format",
  "zeroize",
@@ -3882,6 +3891,7 @@ dependencies = [
 name = "xvault-ports-pinentry"
 version = "0.1.0"
 dependencies = [
+ "hex",
  "rustix",
  "xvault-core",
  "xvault-ports",
@@ -3905,6 +3915,7 @@ dependencies = [
  "base64 0.22.1",
  "futures-channel",
  "futures-util",
+ "hex",
  "korea-core",
  "korea-http-transport",
  "serde",
@@ -3922,6 +3933,7 @@ dependencies = [
  "futures-channel",
  "futures-executor",
  "futures-util",
+ "hex",
  "korea-core",
  "serde_json",
  "sha2 0.10.9",
@@ -3937,6 +3949,7 @@ version = "0.1.0"
 dependencies = [
  "exacl",
  "getrandom 0.4.4",
+ "hex",
  "rustix",
  "xvault-core",
  "xvault-format",
@@ -3950,6 +3963,7 @@ dependencies = [
  "base64 0.22.1",
  "futures-channel",
  "futures-util",
+ "hex",
  "korea-build",
  "korea-core",
  "serde",
@@ -3967,6 +3981,7 @@ dependencies = [
  "base64 0.22.1",
  "futures-channel",
  "futures-util",
+ "hex",
  "korea-build",
  "korea-core",
  "serde",
