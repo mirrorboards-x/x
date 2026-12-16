@@ -925,6 +925,271 @@ async fn a_whole_acceptance_at_the_price_zero_creates_no_account() {
     );
 }
 
+/// The time of a node's block as the chain's `Timestamp` holds it.
+fn timestamp_of(time: UnixTime) -> Timestamp {
+    Timestamp {
+        seconds: time.seconds,
+        nanos: i32::try_from(time.nanoseconds).unwrap(),
+    }
+}
+
+/// The acceptance of the control key `bob` of the identity `name` in `mode`, with no price.
+fn control_acceptance(name: &str, mode: TransferMode) -> Any {
+    let bob = substitute_public_key("bob").address();
+
+    any_of(&MsgAcceptKey {
+        key: bob.to_string(),
+        name: name.to_owned(),
+        role: KeyRole::Control as i32,
+        transfer_mode: mode as i32,
+        price: if mode == TransferMode::Whole {
+            price("0")
+        } else {
+            None
+        },
+        ..Default::default()
+    })
+}
+
+/// ID-68: an identity that no control key has taken over has no `taken_over_at`.
+#[scenario]
+async fn an_identity_no_control_key_took_over_has_no_taken_over_at() {
+    let world = ExampleWorld::new();
+    let control = substitute_public_key("delta-control").address();
+    world.aura.add_identity("delta-team", &control, &control);
+
+    assert_eq!(
+        world.aura.identity("delta-team").unwrap().taken_over_at,
+        None
+    );
+}
+
+/// ID-68: the acceptance of a control key in the mode `WHOLE` writes the time of its block to
+/// `taken_over_at` of the identity.
+#[scenario]
+async fn a_whole_acceptance_sets_taken_over_at_to_the_block_time() {
+    let world = ExampleWorld::new();
+    let sequence = Cell::new(0);
+    let bob = substitute_public_key("bob").address();
+    let control = substitute_public_key("delta-control").address();
+    world.aura.add_identity("delta-team", &control, &control);
+    world
+        .aura
+        .offer_control_key("delta-team", &bob, TransferMode::Whole, None, price("0"));
+
+    let accept = control_acceptance("delta-team", TransferMode::Whole);
+
+    assert_eq!(outcome(&world, &sequence, accept).await, (String::new(), 0));
+    assert_eq!(
+        world.aura.identity("delta-team").unwrap().taken_over_at,
+        Some(timestamp_of(world.node.block_time()))
+    );
+}
+
+/// ID-68: a `ROTATE` acceptance leaves `taken_over_at` as it was, empty before any takeover and
+/// the time of the last one after it.
+#[scenario]
+async fn a_rotate_acceptance_leaves_taken_over_at_as_it_was() {
+    let world = ExampleWorld::new();
+    let sequence = Cell::new(0);
+    let bob = substitute_public_key("bob").address();
+    let control = substitute_public_key("delta-control").address();
+    world.aura.add_identity("delta-team", &control, &control);
+    world
+        .aura
+        .offer_control_key("delta-team", &bob, TransferMode::Rotate, None, None);
+
+    let rotate = control_acceptance("delta-team", TransferMode::Rotate);
+
+    assert_eq!(outcome(&world, &sequence, rotate).await, (String::new(), 0));
+    assert_eq!(
+        world.aura.identity("delta-team").unwrap().taken_over_at,
+        None
+    );
+
+    world
+        .aura
+        .offer_control_key("delta-team", &bob, TransferMode::Whole, None, price("0"));
+    let whole = control_acceptance("delta-team", TransferMode::Whole);
+    assert_eq!(outcome(&world, &sequence, whole).await, (String::new(), 0));
+    let taken_over_at = timestamp_of(world.node.block_time());
+    assert_eq!(
+        world.aura.identity("delta-team").unwrap().taken_over_at,
+        Some(taken_over_at)
+    );
+
+    world
+        .aura
+        .offer_control_key("delta-team", &bob, TransferMode::Rotate, None, None);
+    let rotate = control_acceptance("delta-team", TransferMode::Rotate);
+    assert_eq!(outcome(&world, &sequence, rotate).await, (String::new(), 0));
+    assert_ne!(timestamp_of(world.node.block_time()), taken_over_at);
+    assert_eq!(
+        world.aura.identity("delta-team").unwrap().taken_over_at,
+        Some(taken_over_at)
+    );
+}
+
+/// ID-68: an active key's acceptance is no takeover, and an identity in a space has no
+/// `taken_over_at` even when its organization is taken over.
+#[scenario]
+async fn an_identity_in_a_space_keeps_taken_over_at_empty() {
+    let world = ExampleWorld::new();
+    let sequence = Cell::new(0);
+    let bob = substitute_public_key("bob").address();
+    let carol = substitute_public_key("carol").address();
+    let control = substitute_public_key("delta-control").address();
+    world.aura.add_identity("delta-team", &control, &control);
+    world
+        .aura
+        .add_owned_identity("delta-team/ci", "delta-team", &carol);
+    world.aura.offer_active_key("delta-team", &bob);
+    let active = any_of(&MsgAcceptKey {
+        key: bob.to_string(),
+        name: "delta-team".to_owned(),
+        role: KeyRole::Active as i32,
+        transfer_mode: TransferMode::Unspecified as i32,
+        ..Default::default()
+    });
+
+    assert_eq!(outcome(&world, &sequence, active).await, (String::new(), 0));
+    assert_eq!(
+        world.aura.identity("delta-team").unwrap().taken_over_at,
+        None
+    );
+
+    world
+        .aura
+        .offer_control_key("delta-team", &bob, TransferMode::Whole, None, price("0"));
+    let whole = control_acceptance("delta-team", TransferMode::Whole);
+    assert_eq!(outcome(&world, &sequence, whole).await, (String::new(), 0));
+    assert!(
+        world
+            .aura
+            .identity("delta-team")
+            .unwrap()
+            .taken_over_at
+            .is_some()
+    );
+    assert_eq!(
+        world.aura.identity("delta-team/ci").unwrap().taken_over_at,
+        None
+    );
+}
+
+/// ID-68: an identity that `MsgCreateIdentity` made has no `taken_over_at`, as a creation is no
+/// takeover.
+#[scenario]
+async fn a_created_identity_has_no_taken_over_at() {
+    let world = ExampleWorld::new();
+    let sequence = Cell::new(0);
+    let bob = substitute_public_key("bob").address();
+    let create = any_of(&MsgCreateIdentity {
+        control_key: bob.to_string(),
+        name: "beta-team".to_owned(),
+        active_key: bob.to_string(),
+    });
+
+    assert_eq!(outcome(&world, &sequence, create).await, (String::new(), 0));
+    assert_eq!(
+        world.aura.identity("beta-team").unwrap().taken_over_at,
+        None
+    );
+}
+
+/// ID-68: `taken_over_at` is the time of the LAST takeover: a second `WHOLE` acceptance, in a
+/// later block, replaces the time of the first.
+#[scenario]
+async fn a_second_whole_acceptance_replaces_taken_over_at() {
+    let world = ExampleWorld::new();
+    let sequence = Cell::new(0);
+    let bob = substitute_public_key("bob").address();
+    let control = substitute_public_key("delta-control").address();
+    world.aura.add_identity("delta-team", &control, &control);
+    let mut times = Vec::new();
+    for _ in 0..2 {
+        world
+            .aura
+            .offer_control_key("delta-team", &bob, TransferMode::Whole, None, price("0"));
+        let whole = control_acceptance("delta-team", TransferMode::Whole);
+        assert_eq!(outcome(&world, &sequence, whole).await, (String::new(), 0));
+        times.push(timestamp_of(world.node.block_time()));
+    }
+
+    assert_ne!(times[0], times[1]);
+    assert_eq!(
+        world.aura.identity("delta-team").unwrap().taken_over_at,
+        Some(times[1])
+    );
+}
+
+/// ID-68: `taken_over_at` keeps the nanoseconds of the block's time.
+#[scenario]
+async fn taken_over_at_keeps_the_nanoseconds_of_the_block_time() {
+    let world = ExampleWorld::new();
+    let sequence = Cell::new(0);
+    let bob = substitute_public_key("bob").address();
+    let control = substitute_public_key("delta-control").address();
+    world.aura.add_identity("delta-team", &control, &control);
+    world
+        .aura
+        .offer_control_key("delta-team", &bob, TransferMode::Whole, None, price("0"));
+    let last = world.node.block_time();
+    world.node.commit_block_at(UnixTime {
+        seconds: last.seconds + 100,
+        nanoseconds: 123_456_789,
+    });
+    let whole = control_acceptance("delta-team", TransferMode::Whole);
+
+    assert_eq!(outcome(&world, &sequence, whole).await, (String::new(), 0));
+    assert_eq!(world.node.block_time().nanoseconds, 123_456_789);
+    assert_eq!(
+        world.aura.identity("delta-team").unwrap().taken_over_at,
+        Some(timestamp_of(world.node.block_time()))
+    );
+    assert_eq!(
+        world
+            .aura
+            .identity("delta-team")
+            .unwrap()
+            .taken_over_at
+            .unwrap()
+            .nanos,
+        123_456_789
+    );
+}
+
+/// ID-68: the keeper's `DeleteIdentity` keeps `taken_over_at`, so the tombstone of a taken-over
+/// identity carries the time of its takeover.
+#[scenario]
+async fn a_tombstone_keeps_the_time_of_its_takeover() {
+    let world = ExampleWorld::new();
+    let sequence = Cell::new(0);
+    let bob = substitute_public_key("bob").address();
+    let control = substitute_public_key("delta-control").address();
+    world.aura.add_identity("delta-team", &control, &control);
+    world
+        .aura
+        .offer_control_key("delta-team", &bob, TransferMode::Whole, None, price("0"));
+    let whole = control_acceptance("delta-team", TransferMode::Whole);
+    assert_eq!(outcome(&world, &sequence, whole).await, (String::new(), 0));
+    let taken_over = world.aura.identity("delta-team").unwrap();
+    assert!(taken_over.taken_over_at.is_some());
+
+    let delete = any_of(&aura_chain_sdk::aura::identity::v1::MsgDeleteIdentity {
+        signer: bob.to_string(),
+        identity_id: taken_over.id,
+    });
+    assert_eq!(outcome(&world, &sequence, delete).await, (String::new(), 0));
+
+    let tombstone = world.aura.identity("delta-team").unwrap();
+    assert_eq!(
+        tombstone.status,
+        aura_chain_sdk::aura::identity::v1::IdentityStatus::Deleted as i32
+    );
+    assert_eq!(tombstone.taken_over_at, taken_over.taken_over_at);
+}
+
 /// The `IDENTITY` acceptance is not simulated (the counter ID-69, the tombstones and certificates
 /// ID-70 and the guards ID-71 are the chain's), so the node refuses it and changes nothing.
 #[scenario]
