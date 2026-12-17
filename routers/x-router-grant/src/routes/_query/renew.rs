@@ -3,7 +3,8 @@ use serde::Serialize;
 use utoipa::ToSchema;
 use x_core::{Address, CallContext, Coin, Failure, GrantExpiration, SafeInteger};
 use x_ports::chain::grants::{
-    allowance_for_exec, coins_text, delegated_keys_of, exec_type_url, limit_text, term_text,
+    TRANCHE_PERIOD_SECONDS, coins_text, delegated_keys_of, exec_type_url, limit_text, term_text,
+    tranche_period_spend_limit,
 };
 use x_ports::chain::identity::identity_acting_as;
 use x_ports::chain::{ChainRead, Estimate, TxMessage};
@@ -37,7 +38,8 @@ pub struct Response {
     pub granter: String,
     /// The grants as they will be: the same types to the same delegated keys, with the new term.
     pub grants: Vec<Grant>,
-    /// The allowances as they will be: each delegated key's, with the new limit and no term.
+    /// The allowances as they will be: each delegated key's, with the new limit and no term; a
+    /// tranche-key's periodic allowance, with the limit of its period, no total limit and the new term.
     pub allowances: Vec<Allowance>,
     /// The acting key's other grants, which x does not give delegated keys and leaves as they
     /// are.
@@ -64,8 +66,10 @@ pub(crate) struct Planned {
 /// `HostingExecAuthorization` of `MsgHostingExec` (ID-80) granted again with the new term, the
 /// latter with its list and its budget subject as the chain holds them, or with the subject
 /// `--budget-subject` names, and its fee allowance revoked and granted again with the new limit
-/// and no term, or granted when it holds none. Every other grant and allowance stays as it is, and
-/// the plan lists it. An allowance with an expiration, or of a shape x does not read, is refused.
+/// and no term, or granted when it holds none; a tranche-key's (aura-spec MS-92) is the periodic
+/// allowance built again with the new term, whatever shape and limit the chain holds. Every other
+/// grant and allowance stays as it is, and the plan lists it. An allowance with an expiration, or
+/// of a shape x does not read, is refused.
 pub(crate) async fn planned(
     context: &CallContext,
     chain: &ChainRead,
@@ -88,8 +92,6 @@ pub(crate) async fn planned(
         .map(|text| address_of(text, "grantee"))
         .transpose()
         .map_err(|reason| Error::AddressInvalid { reason })?;
-    let spend_limit = spend_limit_of(&request.spend_limit, &network.fee_denom)
-        .map_err(|reason| Error::SpendLimitInvalid { reason })?;
     let expiration = expiration_from(request.expires.as_deref(), clock.now())
         .map_err(|reason| Error::ExpiresInvalid { reason })?;
     let Some(identity) = identity_acting_as(chain, &granter)
@@ -161,6 +163,33 @@ pub(crate) async fn planned(
         }),
     };
 
+    let any_other_than_tranche_keys = pairs.iter().any(|pair| !pair.tranche_key);
+    let spend_limit = match (any_other_than_tranche_keys, request.spend_limit.as_deref()) {
+        (false, Some(_)) => {
+            return Err(Error::SpendLimitNotForTrancheKey {
+                reason: format!(
+                    "--spend-limit is the total limit of a basic allowance, and every delegation \
+                     this renews is a tranche-key's: its allowance is periodic (aura-spec MS-92) \
+                     with the limit of a period of {}, and no total limit; give no --spend-limit",
+                    coins_text(&tranche_period_spend_limit())
+                ),
+            }
+            .into());
+        }
+        (true, None) => {
+            return Err(Error::SpendLimitRequired {
+                reason: format!(
+                    "a delegation this renews is no tranche-key's, so its allowance has a total \
+                     limit: give --spend-limit, a positive amount of {}, e.g. 5000000{}",
+                    network.fee_denom, network.fee_denom
+                ),
+            }
+            .into());
+        }
+        (true, Some(text)) => spend_limit_of(text, &network.fee_denom)
+            .map_err(|reason| Error::SpendLimitInvalid { reason })?,
+        (false, None) => Vec::new(),
+    };
     let limit = coins_text(&spend_limit);
     let mut messages = Vec::new();
     let mut steps = Vec::new();
@@ -240,6 +269,7 @@ pub(crate) async fn planned(
                 )),
             }
         }
+        let granted = pair.allowance_granted_by(&granter, spend_limit.clone(), expiration);
         match &pair.allowance {
             Some(allowance) => {
                 if let Some(queued) = queued_expiration(allowance) {
@@ -251,37 +281,59 @@ pub(crate) async fn planned(
                     .into());
                 }
                 messages.push(TxMessage::of(&allowance.revoked()));
-                messages.push(TxMessage::of(
-                    &allowance.granted_by(&granter, spend_limit.clone()),
-                ));
-                allowances.push(Allowance::with(allowance, &spend_limit, None));
-                steps.push(format!(
-                    "revoke the fee allowance of {grantee}, which may still pay {}, and grant it \
-                     again to pay up to {limit}, without a term",
-                    limit_text(&allowance.spend_limit)
-                        .unwrap_or_else(|| "without a limit".to_owned())
-                ));
+                messages.push(TxMessage::of(&granted));
+                if pair.tranche_key {
+                    allowances.push(Allowance::tranche_key(&granter, grantee, expiration));
+                    steps.push(format!(
+                        "revoke the fee allowance of {grantee} and grant it again as a \
+                         tranche-key's: up to {} in each period of {TRANCHE_PERIOD_SECONDS} \
+                         seconds, {}, and with no total limit",
+                        coins_text(&tranche_period_spend_limit()),
+                        term_text(expiration)
+                    ));
+                } else {
+                    allowances.push(Allowance::with(allowance, &spend_limit, None));
+                    steps.push(format!(
+                        "revoke the fee allowance of {grantee}, which may still pay {}, and grant \
+                         it again to pay up to {limit}, without a term",
+                        limit_text(&allowance.spend_limit)
+                            .unwrap_or_else(|| "without a limit".to_owned())
+                    ));
+                }
             }
             None => {
-                let granted = allowance_for_exec(&granter, grantee, spend_limit.clone());
-                let kind = granted
-                    .allowance
-                    .as_ref()
-                    .map(|allowance| allowance.type_url.clone())
-                    .unwrap_or_default();
                 messages.push(TxMessage::of(&granted));
-                allowances.push(Allowance {
-                    granter: granter.to_string(),
-                    grantee: grantee.to_string(),
-                    allowance: kind,
-                    spend_limit: Some(limit.clone()),
-                    expiration: GrantExpiration::UntilRevoked,
-                    allowed_messages: vec![exec_type_url()],
-                });
-                steps.push(format!(
-                    "grant {grantee} a fee allowance for its MsgExec of up to {limit}, without a \
-                     term"
-                ));
+                if pair.tranche_key {
+                    allowances.push(Allowance::tranche_key(&granter, grantee, expiration));
+                    steps.push(format!(
+                        "grant {grantee} a fee allowance for its MsgExec as a tranche-key's: up to \
+                         {} in each period of {TRANCHE_PERIOD_SECONDS} seconds, {}, and with no \
+                         total limit",
+                        coins_text(&tranche_period_spend_limit()),
+                        term_text(expiration)
+                    ));
+                } else {
+                    allowances.push(Allowance {
+                        granter: granter.to_string(),
+                        grantee: grantee.to_string(),
+                        allowance: granted
+                            .allowance
+                            .as_ref()
+                            .map(|allowance| allowance.type_url.clone())
+                            .unwrap_or_default(),
+                        spend_limit: Some(limit.clone()),
+                        expiration: GrantExpiration::UntilRevoked,
+                        allowed_messages: vec![exec_type_url()],
+                        period_seconds: None,
+                        period_spend_limit: None,
+                        period_can_spend: None,
+                        period_reset: None,
+                    });
+                    steps.push(format!(
+                        "grant {grantee} a fee allowance for its MsgExec of up to {limit}, \
+                         without a term"
+                    ));
+                }
             }
         }
     }

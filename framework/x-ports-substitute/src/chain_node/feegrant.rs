@@ -1,10 +1,11 @@
 //! The SDK's `x/feegrant` on the substitute node (`cosmossdk.io/x/feegrant` v0.2.0): a
-//! `BasicAllowance` with an optional spend limit and expiration, alone or inside an
-//! `AllowedMsgAllowance` that names the types of messages it pays for; `MsgGrantAllowance`, which
-//! refuses a second allowance of the same granter and grantee; `MsgRevokeAllowance`; the fee of a
-//! transaction whose `fee.granter` is set, taken from the granter's account through the
-//! allowance, which shrinks by it and is removed once its spend limit is used up
-//! (`UseGrantedFees`); and the queries `Allowance`, `Allowances` and `AllowancesByGranter`.
+//! `BasicAllowance` with an optional spend limit and expiration, or a `PeriodicAllowance`, each
+//! alone or inside an `AllowedMsgAllowance` that names the types of messages it pays for;
+//! `MsgGrantAllowance`, which refuses a second allowance of the same granter and grantee;
+//! `MsgRevokeAllowance`; the fee of a transaction whose `fee.granter` is set, taken from the
+//! granter's account through the allowance, which shrinks by it and is removed once its spend
+//! limit is used up (`UseGrantedFees`); and the queries `Allowance`, `Allowances` and
+//! `AllowancesByGranter`.
 //!
 //! The store keeps, beside the allowances, the module's queue of their expirations, which the
 //! `EndBlocker` reads at the end of every block (`RemoveExpiredAllowances`): it takes the keys of
@@ -19,7 +20,18 @@
 //! deletes instead the key of the opposite pair's allowance of the same expiration, which then
 //! outlives it until it is used, `fee allowance expired`, or revoked.
 //!
-//! The substitute takes no `PeriodicAllowance`, and refuses one with the SDK's `invalid type`.
+//! A `PeriodicAllowance` is modelled as the SDK's `Accept` and `tryResetPeriod` do, and its
+//! `ValidateBasic`. The grant stores it as it is given: the keeper sets neither `period_can_spend`
+//! nor `period_reset` (only the SDK's command line client does), so both are unset until the first
+//! fee it pays, whose block's time is not before the unset reset, a year 1 time, and starts the
+//! first period: `period_can_spend` becomes the period's limit, the lesser of it and what is left
+//! of the total limit when there is one, and `period_reset` one period after that block. The
+//! fee lowers `period_can_spend` and the total limit; one above what is left of the period is
+//! `period limit` of `fee limit exceeded`, and one above the total `absolute limit`; once a block's
+//! time is not before `period_reset`, the next fee starts a new period from the last reset when it
+//! is within one period of it, else from that block. An expiration passed is `absolute limit`
+//! of `fee allowance expired`. What the substitute does not model: the gas the SDK charges to
+//! read and write an allowance, `Accept`'s events, and the grantee's `BlockedAddr` refusal.
 
 use std::cmp::Ordering;
 use std::collections::BTreeSet;
@@ -27,11 +39,11 @@ use std::collections::BTreeSet;
 use aura_chain_sdk::cosmos::base::v1beta1::Coin as ChainCoin;
 use aura_chain_sdk::cosmos::feegrant::v1beta1::{
     AllowedMsgAllowance, BasicAllowance, Grant, MsgGrantAllowance, MsgGrantAllowanceResponse,
-    MsgRevokeAllowance, MsgRevokeAllowanceResponse, QueryAllowanceRequest, QueryAllowanceResponse,
-    QueryAllowancesByGranterRequest, QueryAllowancesByGranterResponse, QueryAllowancesRequest,
-    QueryAllowancesResponse,
+    MsgRevokeAllowance, MsgRevokeAllowanceResponse, PeriodicAllowance, QueryAllowanceRequest,
+    QueryAllowanceResponse, QueryAllowancesByGranterRequest, QueryAllowancesByGranterResponse,
+    QueryAllowancesRequest, QueryAllowancesResponse,
 };
-use pbjson_types::{Any, Timestamp};
+use pbjson_types::{Any, Duration, Timestamp};
 use prost::Name;
 use x_core::Address;
 use x_ports::chain::grants::{ALLOWANCE, ALLOWANCES, ALLOWANCES_BY_GRANTER};
@@ -58,6 +70,7 @@ const fn feegrant_error(code: u32, description: &'static str) -> NodeError {
 
 pub const FEEGRANT_FEE_LIMIT_EXCEEDED: NodeError = feegrant_error(2, "fee limit exceeded");
 pub const FEEGRANT_FEE_LIMIT_EXPIRED: NodeError = feegrant_error(3, "fee allowance expired");
+pub const FEEGRANT_INVALID_DURATION: NodeError = feegrant_error(4, "invalid duration");
 pub const FEEGRANT_NO_ALLOWANCE: NodeError = feegrant_error(5, "no allowance");
 pub const FEEGRANT_NO_MESSAGES: NodeError = feegrant_error(6, "allowed messages are empty");
 pub const FEEGRANT_MESSAGE_NOT_ALLOWED: NodeError = feegrant_error(7, "message not allowed");
@@ -73,13 +86,21 @@ struct StoredAllowance {
     allowance: Allowance,
 }
 
+/// The allowance at the heart of one the substitute takes: a `BasicAllowance` or a
+/// `PeriodicAllowance`.
+#[derive(Debug, Clone, PartialEq)]
+enum Core {
+    Basic(BasicAllowance),
+    Periodic(PeriodicAllowance),
+}
+
 /// An allowance the substitute takes.
 #[derive(Debug, Clone, PartialEq)]
 enum Allowance {
-    Basic(BasicAllowance),
+    Plain(Core),
     AllowedMessages {
         allowed: Vec<String>,
-        basic: BasicAllowance,
+        core: Core,
     },
     /// An allowance of another shape a test set as it is ([`SubstituteNode::set_foreign_allowance`]),
     /// which pays no fee on the node; `basic` is an empty one, without a limit or a term.
@@ -89,12 +110,223 @@ enum Allowance {
     },
 }
 
+/// The time Go's zero `time.Time` is, 0001-01-01T00:00:00Z, which an unset `period_reset` reads as.
+const GO_ZERO_TIME_SECONDS: i64 = -62_135_596_800;
+
+/// The amounts of `coins` by denomination; `None` when an amount is no whole number.
+fn amounts_of(coins: &[ChainCoin]) -> Option<Vec<(String, u128)>> {
+    coins
+        .iter()
+        .map(|coin| Some((coin.denom.clone(), coin.amount.parse::<u128>().ok()?)))
+        .collect()
+}
+
+/// `Coins.SafeSub`: `have` less `take`, without the coins that reach zero; `None` when `take`
+/// holds more of a denomination than `have`, or one it holds none of.
+fn safe_sub(have: &[ChainCoin], take: &[(String, u128)]) -> Option<Vec<ChainCoin>> {
+    let mut left = have.to_vec();
+    for (denom, amount) in take.iter().filter(|(_, amount)| *amount > 0) {
+        let coin = left.iter_mut().find(|coin| coin.denom == *denom)?;
+        let held = coin.amount.parse::<u128>().ok()?;
+        coin.amount = held.checked_sub(*amount)?.to_string();
+    }
+    left.retain(|coin| coin.amount != "0");
+
+    Some(left)
+}
+
+/// `time` and `period` later.
+fn after(time: UnixTime, period: Option<&Duration>) -> UnixTime {
+    let (seconds, nanos) =
+        period.map_or((0, 0), |period| (period.seconds, i64::from(period.nanos)));
+    let nanoseconds = i64::from(time.nanoseconds) + nanos;
+
+    UnixTime {
+        seconds: time.seconds + seconds + nanoseconds.div_euclid(1_000_000_000),
+        nanoseconds: u32::try_from(nanoseconds.rem_euclid(1_000_000_000)).unwrap_or(0),
+    }
+}
+
+fn timestamp_of(time: UnixTime) -> Timestamp {
+    Timestamp {
+        seconds: time.seconds,
+        nanos: i32::try_from(time.nanoseconds).unwrap_or(0),
+    }
+}
+
+impl Core {
+    /// The allowance of `any`, checked as `ValidateBasic` checks it.
+    fn of_any(any: &Any) -> Result<Self, NodeRefusal> {
+        let core = if any.type_url == BasicAllowance::type_url() {
+            Self::Basic(decode_any(any)?)
+        } else if any.type_url == PeriodicAllowance::type_url() {
+            Self::Periodic(decode_any(any)?)
+        } else {
+            return Err(SDK_INVALID_TYPE.wrap(format!(
+                "the substitute node takes BasicAllowance and PeriodicAllowance, not {}",
+                any.type_url
+            )));
+        };
+        core.validate()?;
+
+        Ok(core)
+    }
+
+    /// `ValidateBasic` of `BasicAllowance`, and of `PeriodicAllowance` after it.
+    fn validate(&self) -> Result<(), NodeRefusal> {
+        let is_positive =
+            |coin: &ChainCoin| coin.amount.parse::<u128>().is_ok_and(|amount| amount > 0);
+        let basic = self.basic();
+        if !basic.spend_limit.iter().all(is_positive) {
+            return Err(SDK_INVALID_COINS.wrap("spend limit must be positive"));
+        }
+        let Self::Periodic(periodic) = self else {
+            return Ok(());
+        };
+
+        if periodic.period_spend_limit.is_empty()
+            || !periodic.period_spend_limit.iter().all(is_positive)
+        {
+            return Err(SDK_INVALID_COINS.wrap("spend limit must be positive"));
+        }
+        if !periodic.period_can_spend.iter().all(is_positive) {
+            return Err(SDK_INVALID_COINS.wrap("can spend amount is invalid"));
+        }
+        if !basic.spend_limit.is_empty()
+            && !periodic.period_spend_limit.iter().all(|coin| {
+                basic
+                    .spend_limit
+                    .iter()
+                    .any(|total| total.denom == coin.denom)
+            })
+        {
+            return Err(SDK_INVALID_COINS
+                .wrap("period spend limit has different currency than basic spend limit"));
+        }
+        if periodic
+            .period
+            .as_ref()
+            .is_some_and(|period| (period.seconds, period.nanos) < (0, 0))
+        {
+            return Err(FEEGRANT_INVALID_DURATION.wrap("negative clock step"));
+        }
+
+        Ok(())
+    }
+
+    fn basic(&self) -> &BasicAllowance {
+        static NONE: BasicAllowance = BasicAllowance {
+            spend_limit: Vec::new(),
+            expiration: None,
+        };
+        match self {
+            Self::Basic(basic) => basic,
+            Self::Periodic(periodic) => periodic.basic.as_ref().unwrap_or(&NONE),
+        }
+    }
+
+    fn any(&self) -> Any {
+        match self {
+            Self::Basic(basic) => any_of(basic),
+            Self::Periodic(periodic) => any_of(periodic),
+        }
+    }
+
+    /// `Accept` of the allowance: whether it pays `fee` at the block time `now`, and whether it
+    /// is used up after, so the keeper removes it.
+    fn accept(&mut self, fee: &[(String, u128)], now: UnixTime) -> Result<bool, NodeRefusal> {
+        let exceeded = |what: &str| FEEGRANT_FEE_LIMIT_EXCEEDED.wrap(what.to_owned());
+
+        match self {
+            Self::Basic(basic) => {
+                if basic
+                    .expiration
+                    .as_ref()
+                    .map(time_of)
+                    .is_some_and(|until| until < now)
+                {
+                    return Err(FEEGRANT_FEE_LIMIT_EXPIRED.wrap("basic allowance"));
+                }
+                if basic.spend_limit.is_empty() {
+                    return Ok(false);
+                }
+                let left =
+                    safe_sub(&basic.spend_limit, fee).ok_or_else(|| exceeded("basic allowance"))?;
+                let used_up = left.is_empty();
+                basic.spend_limit = left;
+
+                Ok(used_up)
+            }
+            Self::Periodic(periodic) => {
+                let basic = periodic.basic.get_or_insert_with(BasicAllowance::default);
+                if basic
+                    .expiration
+                    .as_ref()
+                    .map(time_of)
+                    .is_some_and(|until| until < now)
+                {
+                    return Err(FEEGRANT_FEE_LIMIT_EXPIRED.wrap("absolute limit"));
+                }
+                Self::try_reset_period(periodic, now);
+
+                // Both the current period and the total limit are lowered by the fee.
+                periodic.period_can_spend = safe_sub(&periodic.period_can_spend, fee)
+                    .ok_or_else(|| exceeded("period limit"))?;
+                let basic = periodic.basic.get_or_insert_with(BasicAllowance::default);
+                if basic.spend_limit.is_empty() {
+                    return Ok(false);
+                }
+                let left =
+                    safe_sub(&basic.spend_limit, fee).ok_or_else(|| exceeded("absolute limit"))?;
+                let used_up = left.is_empty();
+                basic.spend_limit = left;
+
+                Ok(used_up)
+            }
+        }
+    }
+
+    /// `tryResetPeriod`: at a block time not before `period_reset`, `period_can_spend` is the
+    /// period's limit, or what is left of the total limit when that is less, and `period_reset`
+    /// moves one period on from the last one, or from `now` when that is a period behind.
+    fn try_reset_period(periodic: &mut PeriodicAllowance, now: UnixTime) {
+        let reset = periodic.period_reset.as_ref().map_or(
+            UnixTime {
+                seconds: GO_ZERO_TIME_SECONDS,
+                nanoseconds: 0,
+            },
+            time_of,
+        );
+        if now < reset {
+            return;
+        }
+
+        let total = periodic
+            .basic
+            .as_ref()
+            .map(|basic| basic.spend_limit.clone())
+            .unwrap_or_default();
+        let total_is_less = !total.is_empty()
+            && amounts_of(&periodic.period_spend_limit)
+                .is_none_or(|limit| safe_sub(&total, &limit).is_none());
+        periodic.period_can_spend = if total_is_less {
+            total
+        } else {
+            periodic.period_spend_limit.clone()
+        };
+
+        let mut next = after(reset, periodic.period.as_ref());
+        if now > next {
+            next = after(now, periodic.period.as_ref());
+        }
+        periodic.period_reset = Some(timestamp_of(next));
+    }
+}
+
 impl Allowance {
     /// The allowance of `any`, checked as `ValidateBasic` checks it.
     fn of_any(any: &Any) -> Result<Self, NodeRefusal> {
-        let allowance = if any.type_url == BasicAllowance::type_url() {
-            Self::Basic(decode_any(any)?)
-        } else if any.type_url == AllowedMsgAllowance::type_url() {
+        if any.type_url == AllowedMsgAllowance::type_url() {
             let allowed: AllowedMsgAllowance = decode_any(any)?;
             let inner = allowed
                 .allowance
@@ -102,47 +334,26 @@ impl Allowance {
             if allowed.allowed_messages.is_empty() {
                 return Err(FEEGRANT_NO_MESSAGES.wrap("allowed messages shouldn't be empty"));
             }
-            match Self::of_any(&inner)? {
-                Self::Basic(basic) => Self::AllowedMessages {
-                    allowed: allowed.allowed_messages,
-                    basic,
-                },
-                Self::AllowedMessages { .. } | Self::Foreign { .. } => {
-                    return Err(SDK_INVALID_TYPE.wrap(
-                        "the substitute node takes a BasicAllowance inside an AllowedMsgAllowance",
-                    ));
-                }
+            if inner.type_url == AllowedMsgAllowance::type_url() {
+                return Err(SDK_INVALID_TYPE.wrap(
+                    "the substitute node takes a BasicAllowance or a PeriodicAllowance inside an \
+                     AllowedMsgAllowance",
+                ));
             }
-        } else {
-            return Err(SDK_INVALID_TYPE.wrap(format!(
-                "the substitute node takes BasicAllowance and AllowedMsgAllowance, not {}",
-                any.type_url
-            )));
-        };
 
-        let basic = allowance.basic();
-        let is_positive =
-            |coin: &ChainCoin| coin.amount.parse::<u128>().is_ok_and(|amount| amount > 0);
-        if !basic.spend_limit.iter().all(is_positive) {
-            return Err(SDK_INVALID_COINS.wrap("spend limit must be positive"));
+            return Ok(Self::AllowedMessages {
+                allowed: allowed.allowed_messages,
+                core: Core::of_any(&inner)?,
+            });
         }
 
-        Ok(allowance)
+        Core::of_any(any).map(Self::Plain)
     }
 
     fn basic(&self) -> &BasicAllowance {
         match self {
-            Self::Basic(basic)
-            | Self::AllowedMessages { basic, .. }
-            | Self::Foreign { basic, .. } => basic,
-        }
-    }
-
-    fn basic_mut(&mut self) -> &mut BasicAllowance {
-        match self {
-            Self::Basic(basic)
-            | Self::AllowedMessages { basic, .. }
-            | Self::Foreign { basic, .. } => basic,
+            Self::Plain(core) | Self::AllowedMessages { core, .. } => core.basic(),
+            Self::Foreign { basic, .. } => basic,
         }
     }
 
@@ -154,9 +365,9 @@ impl Allowance {
     /// The allowance as its grant holds it.
     fn any(&self) -> Any {
         match self {
-            Self::Basic(basic) => any_of(basic),
-            Self::AllowedMessages { allowed, basic } => any_of(&AllowedMsgAllowance {
-                allowance: Some(any_of(basic)),
+            Self::Plain(core) => core.any(),
+            Self::AllowedMessages { allowed, core } => any_of(&AllowedMsgAllowance {
+                allowance: Some(core.any()),
                 allowed_messages: allowed.clone(),
             }),
             Self::Foreign { any, .. } => any.clone(),
@@ -172,43 +383,21 @@ impl Allowance {
         types: &[String],
         now: UnixTime,
     ) -> Result<bool, NodeRefusal> {
-        if let Self::Foreign { any, .. } = self {
-            return Err(FEEGRANT_MESSAGE_NOT_ALLOWED.wrap(format!(
+        match self {
+            Self::Foreign { any, .. } => Err(FEEGRANT_MESSAGE_NOT_ALLOWED.wrap(format!(
                 "the substitute node pays no fee through a {}",
                 any.type_url
-            )));
-        }
-        if let Self::AllowedMessages { allowed, .. } = self
-            && !types.iter().all(|url| allowed.contains(url))
-        {
-            return Err(
-                FEEGRANT_MESSAGE_NOT_ALLOWED.wrap("message does not exist in allowed messages")
-            );
-        }
-        if self.expiration().is_some_and(|expiration| expiration < now) {
-            return Err(FEEGRANT_FEE_LIMIT_EXPIRED.wrap("basic allowance"));
-        }
-        let basic = self.basic_mut();
-        if basic.spend_limit.is_empty() {
-            return Ok(false);
-        }
+            ))),
+            Self::Plain(core) => core.accept(fee, now),
+            Self::AllowedMessages { allowed, core } => {
+                if !types.iter().all(|url| allowed.contains(url)) {
+                    return Err(FEEGRANT_MESSAGE_NOT_ALLOWED
+                        .wrap("message does not exist in allowed messages"));
+                }
 
-        let mut left = basic.spend_limit.clone();
-        for (denom, amount) in fee {
-            let limit = left
-                .iter_mut()
-                .find(|coin| coin.denom == *denom)
-                .and_then(|coin| coin.amount.parse::<u128>().ok().map(|held| (coin, held)));
-            match limit {
-                Some((coin, held)) if held >= *amount => coin.amount = (held - amount).to_string(),
-                _ => return Err(FEEGRANT_FEE_LIMIT_EXCEEDED.wrap("basic allowance")),
+                core.accept(fee, now)
             }
         }
-        left.retain(|coin| coin.amount != "0");
-        let used_up = left.is_empty();
-        basic.spend_limit = left;
-
-        Ok(used_up)
     }
 }
 
@@ -410,10 +599,10 @@ impl SubstituteNode {
             }),
         };
         let allowance = match allowed_messages {
-            [] => Allowance::Basic(basic),
+            [] => Allowance::Plain(Core::Basic(basic)),
             allowed => Allowance::AllowedMessages {
                 allowed: allowed.to_vec(),
-                basic,
+                core: Core::Basic(basic),
             },
         };
         self.create_account(grantee);

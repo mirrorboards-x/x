@@ -105,6 +105,38 @@
               "type": "string"
             },
             "type": "array"
+          },
+          "period_seconds": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/KoreaSafeInteger",
+                "description": "The seconds of the period of a periodic allowance; `null` for a basic one."
+              }
+            ]
+          },
+          "period_spend_limit": {
+            "description": "What a periodic allowance pays in one period, as the chain writes coins; `null` for a\nbasic one.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "period_can_spend": {
+            "description": "What the period may still pay; `null` for a basic allowance, and for a periodic one until\nthe first fee it pays, which sets it (`x/feegrant` v0.2.0).",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "period_reset": {
+            "description": "When the period ends, RFC 3339 in UTC; `null` for a basic allowance, and for a periodic\none until the first fee it pays.",
+            "type": [
+              "string",
+              "null"
+            ]
           }
         },
         "required": [
@@ -113,7 +145,11 @@
           "allowance",
           "spend_limit",
           "expiration",
-          "allowed_messages"
+          "allowed_messages",
+          "period_seconds",
+          "period_spend_limit",
+          "period_can_spend",
+          "period_reset"
         ],
         "type": "object"
       },
@@ -144,7 +180,7 @@
           "code": {
             "anyOf": [
               {
-                "description": "`address_invalid` (bad_request): The grantee is no account address of Aura.\n`budget_subject_without_hosting_exec` (bad_request): `--budget-subject` is given for a delegated key whose scope holds no `MsgHostingExec`: only a `HostingExecAuthorization` has a budget subject (ID-80).\n`budget_subject_invalid` (bad_request): `--budget-subject` is neither an identity name nor a service address `<identity>:<name>`.\n`budget_subject_not_found` (not_found): The chain has no identity or service of the budget subject.\n`budget_subject_outside_organization` (bad_request): The budget subject belongs to another organization than the acting key's identity: the chain reverts every spend under it (BU-30).\n`grantee_not_delegated` (bad_request): No key of the signer's list at the grantee's address is a delegated key of the acting key's identity, or its scope holds no type of message to grant, or holds `MsgHostingExec` and no type of message it may execute.\n`not_active_key` (forbidden): The acting key is not the current active key of an identity, which alone grants for its delegated keys.\n`spend_limit_invalid` (bad_request): The spend limit is no positive amount of the network's fee denomination.\n`expires_invalid` (bad_request): The term is no time in RFC 3339, or it has passed.\n`allowance_expiry_pending` (conflict): The pair holds an allowance with an expiration, past or ahead: `x/feegrant` v0.2.0 keeps it queued after a revocation until an end-of-block cleanup takes it and then deletes the allowance granted now.\n`acting_key_delegated` (forbidden): The acting key is a delegated key, which grants and revokes nothing: an identity's key acts here.\n`allowance_unreadable` (conflict): The pair holds a fee allowance of a shape x does not read, so x knows neither its limit nor whether its expiration is queued.",
+                "description": "`address_invalid` (bad_request): The grantee is no account address of Aura.\n`budget_subject_without_hosting_exec` (bad_request): `--budget-subject` is given for a delegated key whose scope holds no `MsgHostingExec`: only a `HostingExecAuthorization` has a budget subject (ID-80).\n`budget_subject_invalid` (bad_request): `--budget-subject` is neither an identity name nor a service address `<identity>:<name>`.\n`budget_subject_not_found` (not_found): The chain has no identity or service of the budget subject.\n`budget_subject_outside_organization` (bad_request): The budget subject belongs to another organization than the acting key's identity: the chain reverts every spend under it (BU-30).\n`grantee_not_delegated` (bad_request): No key of the signer's list at the grantee's address is a delegated key of the acting key's identity, or its scope holds no type of message to grant, or holds `MsgHostingExec` and no type of message it may execute.\n`not_active_key` (forbidden): The acting key is not the current active key of an identity, which alone grants for its delegated keys.\n`spend_limit_required` (bad_request): The delegated key is no tranche-key and no `--spend-limit` is given: its allowance has a total limit.\n`spend_limit_not_for_tranche_key` (bad_request): `--spend-limit` is given for a tranche-key, whose periodic allowance has no total limit.\n`spend_limit_invalid` (bad_request): The spend limit is no positive amount of the network's fee denomination.\n`expires_invalid` (bad_request): The term is no time in RFC 3339, or it has passed.\n`allowance_expiry_pending` (conflict): The pair holds an allowance with an expiration, past or ahead: `x/feegrant` v0.2.0 keeps it queued after a revocation until an end-of-block cleanup takes it and then deletes the allowance granted now.\n`acting_key_delegated` (forbidden): The acting key is a delegated key, which grants and revokes nothing: an identity's key acts here.\n`allowance_unreadable` (conflict): The pair holds a fee allowance of a shape x does not read, so x knows neither its limit nor whether its expiration is queued.",
                 "enum": [
                   "address_invalid",
                   "budget_subject_without_hosting_exec",
@@ -153,6 +189,8 @@
                   "budget_subject_outside_organization",
                   "grantee_not_delegated",
                   "not_active_key",
+                  "spend_limit_required",
+                  "spend_limit_not_for_tranche_key",
                   "spend_limit_invalid",
                   "expires_invalid",
                   "allowance_expiry_pending",
@@ -234,8 +272,29 @@
             "description": "Until when the grants hold."
           },
           "spend_limit": {
-            "description": "What the allowance pays at most, as the chain writes coins.",
-            "type": "string"
+            "description": "What the allowance pays at most, as the chain writes coins; `null` for a tranche-key's\nperiodic allowance, which has no total limit.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "period_seconds": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/KoreaSafeInteger",
+                "description": "The seconds of a period of a tranche-key's periodic allowance; `null` for any other."
+              }
+            ]
+          },
+          "period_spend_limit": {
+            "description": "What a tranche-key's allowance pays in one period, as the chain writes coins; `null` for\nany other allowance.",
+            "type": [
+              "string",
+              "null"
+            ]
           },
           "revoked_allowance": {
             "oneOf": [
@@ -266,6 +325,8 @@
           "budget_subject",
           "expiration",
           "spend_limit",
+          "period_seconds",
+          "period_spend_limit",
           "revoked_allowance",
           "gas",
           "fee"
@@ -282,7 +343,7 @@
           "code": {
             "anyOf": [
               {
-                "description": "`address_invalid` (bad_request): The grantee is no account address of Aura.\n`budget_subject_without_hosting_exec` (bad_request): `--budget-subject` is given for a delegated key whose scope holds no `MsgHostingExec`: only a `HostingExecAuthorization` has a budget subject (ID-80).\n`budget_subject_invalid` (bad_request): `--budget-subject` is neither an identity name nor a service address `<identity>:<name>`.\n`budget_subject_not_found` (not_found): The chain has no identity or service of the budget subject.\n`budget_subject_outside_organization` (bad_request): The budget subject belongs to another organization than the acting key's identity: the chain reverts every spend under it (BU-30).\n`grantee_not_delegated` (bad_request): No key of the signer's list at the grantee's address is a delegated key of the acting key's identity, or its scope holds no type of message to grant, or holds `MsgHostingExec` and no type of message it may execute.\n`not_active_key` (forbidden): The acting key is not the current active key of an identity, which alone grants for its delegated keys.\n`spend_limit_invalid` (bad_request): The spend limit is no positive amount of the network's fee denomination.\n`expires_invalid` (bad_request): The term is no time in RFC 3339, or it has passed.\n`allowance_expiry_pending` (conflict): The pair holds an allowance with an expiration, past or ahead: `x/feegrant` v0.2.0 keeps it queued after a revocation until an end-of-block cleanup takes it and then deletes the allowance granted now.\n`acting_key_delegated` (forbidden): The acting key is a delegated key, which grants and revokes nothing: an identity's key acts here.\n`allowance_unreadable` (conflict): The pair holds a fee allowance of a shape x does not read, so x knows neither its limit nor whether its expiration is queued.",
+                "description": "`address_invalid` (bad_request): The grantee is no account address of Aura.\n`budget_subject_without_hosting_exec` (bad_request): `--budget-subject` is given for a delegated key whose scope holds no `MsgHostingExec`: only a `HostingExecAuthorization` has a budget subject (ID-80).\n`budget_subject_invalid` (bad_request): `--budget-subject` is neither an identity name nor a service address `<identity>:<name>`.\n`budget_subject_not_found` (not_found): The chain has no identity or service of the budget subject.\n`budget_subject_outside_organization` (bad_request): The budget subject belongs to another organization than the acting key's identity: the chain reverts every spend under it (BU-30).\n`grantee_not_delegated` (bad_request): No key of the signer's list at the grantee's address is a delegated key of the acting key's identity, or its scope holds no type of message to grant, or holds `MsgHostingExec` and no type of message it may execute.\n`not_active_key` (forbidden): The acting key is not the current active key of an identity, which alone grants for its delegated keys.\n`spend_limit_required` (bad_request): The delegated key is no tranche-key and no `--spend-limit` is given: its allowance has a total limit.\n`spend_limit_not_for_tranche_key` (bad_request): `--spend-limit` is given for a tranche-key, whose periodic allowance has no total limit.\n`spend_limit_invalid` (bad_request): The spend limit is no positive amount of the network's fee denomination.\n`expires_invalid` (bad_request): The term is no time in RFC 3339, or it has passed.\n`allowance_expiry_pending` (conflict): The pair holds an allowance with an expiration, past or ahead: `x/feegrant` v0.2.0 keeps it queued after a revocation until an end-of-block cleanup takes it and then deletes the allowance granted now.\n`acting_key_delegated` (forbidden): The acting key is a delegated key, which grants and revokes nothing: an identity's key acts here.\n`allowance_unreadable` (conflict): The pair holds a fee allowance of a shape x does not read, so x knows neither its limit nor whether its expiration is queued.",
                 "enum": [
                   "address_invalid",
                   "budget_subject_without_hosting_exec",
@@ -291,6 +352,8 @@
                   "budget_subject_outside_organization",
                   "grantee_not_delegated",
                   "not_active_key",
+                  "spend_limit_required",
+                  "spend_limit_not_for_tranche_key",
                   "spend_limit_invalid",
                   "expires_invalid",
                   "allowance_expiry_pending",
@@ -332,8 +395,11 @@
             "type": "string"
           },
           "spend_limit": {
-            "description": "What the acting key pays at most of the delegated key's fees: a positive amount of the\nnetwork's fee denomination, e.g. `5000000uakt`.",
-            "type": "string"
+            "description": "What the acting key pays at most of the delegated key's fees: a positive amount of the\nnetwork's fee denomination, e.g. `5000000uakt`. Required, except for a tranche-key, a\ndelegated key whose types are exactly `MsgDrawBudget` and `MsgSettleTranche`: its\nallowance is periodic with the limit of a period that aura-spec MS-92 gives, so a limit\ngiven for it is `spend_limit_not_for_tranche_key`.",
+            "type": [
+              "string",
+              "null"
+            ]
           },
           "expires": {
             "description": "When the grants end, RFC 3339 in UTC, e.g. `2027-01-10T00:00:00Z`; later than now.\nWithout it they hold until they are revoked.",
@@ -362,8 +428,7 @@
           }
         },
         "required": [
-          "grantee",
-          "spend_limit"
+          "grantee"
         ],
         "type": "object",
         "x-korea-words": []
@@ -552,7 +617,7 @@
           "code": {
             "anyOf": [
               {
-                "description": "`address_invalid` (bad_request): The grantee is no account address of Aura.\n`budget_subject_without_hosting_exec` (bad_request): `--budget-subject` is given for a delegated key whose scope holds no `MsgHostingExec`: only a `HostingExecAuthorization` has a budget subject (ID-80).\n`budget_subject_invalid` (bad_request): `--budget-subject` is neither an identity name nor a service address `<identity>:<name>`.\n`budget_subject_not_found` (not_found): The chain has no identity or service of the budget subject.\n`budget_subject_outside_organization` (bad_request): The budget subject belongs to another organization than the acting key's identity: the chain reverts every spend under it (BU-30).\n`not_active_key` (forbidden): The acting key is the active key of no identity.\n`grant_not_found` (not_found): The chain shows no delegation of the acting key to renew.\n`spend_limit_invalid` (bad_request): The spend limit is no positive amount of the network's fee denomination.\n`expires_invalid` (bad_request): The term is no time in RFC 3339, or it has passed.\n`allowance_expiry_pending` (conflict): A delegated key's allowance has an expiration, past or ahead: `x/feegrant` v0.2.0 keeps it queued after a revocation until an end-of-block cleanup takes it and then deletes the allowance granted now.\n`acting_key_delegated` (forbidden): The acting key is a delegated key, which grants and revokes nothing: an identity's key acts here.\n`allowance_unreadable` (conflict): The pair holds a fee allowance of a shape x does not read, so x knows neither its limit nor whether its expiration is queued.",
+                "description": "`address_invalid` (bad_request): The grantee is no account address of Aura.\n`budget_subject_without_hosting_exec` (bad_request): `--budget-subject` is given for a delegated key whose scope holds no `MsgHostingExec`: only a `HostingExecAuthorization` has a budget subject (ID-80).\n`budget_subject_invalid` (bad_request): `--budget-subject` is neither an identity name nor a service address `<identity>:<name>`.\n`budget_subject_not_found` (not_found): The chain has no identity or service of the budget subject.\n`budget_subject_outside_organization` (bad_request): The budget subject belongs to another organization than the acting key's identity: the chain reverts every spend under it (BU-30).\n`not_active_key` (forbidden): The acting key is the active key of no identity.\n`grant_not_found` (not_found): The chain shows no delegation of the acting key to renew.\n`spend_limit_required` (bad_request): A delegation renewed is no tranche-key's and no `--spend-limit` is given: its allowance has a total limit.\n`spend_limit_not_for_tranche_key` (bad_request): `--spend-limit` is given and every delegation renewed is a tranche-key's, whose periodic allowance has no total limit.\n`spend_limit_invalid` (bad_request): The spend limit is no positive amount of the network's fee denomination.\n`expires_invalid` (bad_request): The term is no time in RFC 3339, or it has passed.\n`allowance_expiry_pending` (conflict): A delegated key's allowance has an expiration, past or ahead: `x/feegrant` v0.2.0 keeps it queued after a revocation until an end-of-block cleanup takes it and then deletes the allowance granted now.\n`acting_key_delegated` (forbidden): The acting key is a delegated key, which grants and revokes nothing: an identity's key acts here.\n`allowance_unreadable` (conflict): The pair holds a fee allowance of a shape x does not read, so x knows neither its limit nor whether its expiration is queued.",
                 "enum": [
                   "address_invalid",
                   "budget_subject_without_hosting_exec",
@@ -561,6 +626,8 @@
                   "budget_subject_outside_organization",
                   "not_active_key",
                   "grant_not_found",
+                  "spend_limit_required",
+                  "spend_limit_not_for_tranche_key",
                   "spend_limit_invalid",
                   "expires_invalid",
                   "allowance_expiry_pending",
@@ -612,7 +679,7 @@
             "type": "array"
           },
           "allowances": {
-            "description": "The allowances as they will be: each delegated key's, with the new limit and no term.",
+            "description": "The allowances as they will be: each delegated key's, with the new limit and no term; a\ntranche-key's periodic allowance, with the limit of its period, no total limit and the new term.",
             "items": {
               "$ref": "#/components/schemas/GrantAllowance"
             },
@@ -662,7 +729,7 @@
           "code": {
             "anyOf": [
               {
-                "description": "`address_invalid` (bad_request): The grantee is no account address of Aura.\n`budget_subject_without_hosting_exec` (bad_request): `--budget-subject` is given for a delegated key whose scope holds no `MsgHostingExec`: only a `HostingExecAuthorization` has a budget subject (ID-80).\n`budget_subject_invalid` (bad_request): `--budget-subject` is neither an identity name nor a service address `<identity>:<name>`.\n`budget_subject_not_found` (not_found): The chain has no identity or service of the budget subject.\n`budget_subject_outside_organization` (bad_request): The budget subject belongs to another organization than the acting key's identity: the chain reverts every spend under it (BU-30).\n`not_active_key` (forbidden): The acting key is the active key of no identity.\n`grant_not_found` (not_found): The chain shows no delegation of the acting key to renew.\n`spend_limit_invalid` (bad_request): The spend limit is no positive amount of the network's fee denomination.\n`expires_invalid` (bad_request): The term is no time in RFC 3339, or it has passed.\n`allowance_expiry_pending` (conflict): A delegated key's allowance has an expiration, past or ahead: `x/feegrant` v0.2.0 keeps it queued after a revocation until an end-of-block cleanup takes it and then deletes the allowance granted now.\n`acting_key_delegated` (forbidden): The acting key is a delegated key, which grants and revokes nothing: an identity's key acts here.\n`allowance_unreadable` (conflict): The pair holds a fee allowance of a shape x does not read, so x knows neither its limit nor whether its expiration is queued.",
+                "description": "`address_invalid` (bad_request): The grantee is no account address of Aura.\n`budget_subject_without_hosting_exec` (bad_request): `--budget-subject` is given for a delegated key whose scope holds no `MsgHostingExec`: only a `HostingExecAuthorization` has a budget subject (ID-80).\n`budget_subject_invalid` (bad_request): `--budget-subject` is neither an identity name nor a service address `<identity>:<name>`.\n`budget_subject_not_found` (not_found): The chain has no identity or service of the budget subject.\n`budget_subject_outside_organization` (bad_request): The budget subject belongs to another organization than the acting key's identity: the chain reverts every spend under it (BU-30).\n`not_active_key` (forbidden): The acting key is the active key of no identity.\n`grant_not_found` (not_found): The chain shows no delegation of the acting key to renew.\n`spend_limit_required` (bad_request): A delegation renewed is no tranche-key's and no `--spend-limit` is given: its allowance has a total limit.\n`spend_limit_not_for_tranche_key` (bad_request): `--spend-limit` is given and every delegation renewed is a tranche-key's, whose periodic allowance has no total limit.\n`spend_limit_invalid` (bad_request): The spend limit is no positive amount of the network's fee denomination.\n`expires_invalid` (bad_request): The term is no time in RFC 3339, or it has passed.\n`allowance_expiry_pending` (conflict): A delegated key's allowance has an expiration, past or ahead: `x/feegrant` v0.2.0 keeps it queued after a revocation until an end-of-block cleanup takes it and then deletes the allowance granted now.\n`acting_key_delegated` (forbidden): The acting key is a delegated key, which grants and revokes nothing: an identity's key acts here.\n`allowance_unreadable` (conflict): The pair holds a fee allowance of a shape x does not read, so x knows neither its limit nor whether its expiration is queued.",
                 "enum": [
                   "address_invalid",
                   "budget_subject_without_hosting_exec",
@@ -671,6 +738,8 @@
                   "budget_subject_outside_organization",
                   "not_active_key",
                   "grant_not_found",
+                  "spend_limit_required",
+                  "spend_limit_not_for_tranche_key",
                   "spend_limit_invalid",
                   "expires_invalid",
                   "allowance_expiry_pending",
@@ -708,8 +777,11 @@
         "description": "The command and its plan take this request.",
         "properties": {
           "spend_limit": {
-            "description": "The new limit of each delegated key's fee allowance: a positive amount of the network's\nfee denomination, e.g. `5000000uakt`.",
-            "type": "string"
+            "description": "The new limit of each delegated key's fee allowance: a positive amount of the network's\nfee denomination, e.g. `5000000uakt`. Required when a delegation renewed is no\ntranche-key's, and applied to those. A tranche-key is a delegated key whose types are\nexactly `MsgDrawBudget` and `MsgSettleTranche`: its allowance is periodic and built again\nwith the limit of a period that aura-spec MS-92 gives, so a limit given when every\ndelegation renewed is a tranche-key's is `spend_limit_not_for_tranche_key`.",
+            "type": [
+              "string",
+              "null"
+            ]
           },
           "expires": {
             "description": "When the renewed grants end, RFC 3339 in UTC, e.g. `2027-01-10T00:00:00Z`; later than\nnow. Without it they hold until they are revoked.",
@@ -744,9 +816,6 @@
             ]
           }
         },
-        "required": [
-          "spend_limit"
-        ],
         "type": "object",
         "x-korea-words": []
       },
@@ -1098,7 +1167,7 @@
   "paths": {
     "/command/create": {
       "post": {
-        "description": "Grants a delegated key of the signer each type of its scope, a `GenericAuthorization`, but `MsgHostingExec`, which gets one `HostingExecAuthorization` of exactly the inner types of its scope with the budget subject `--budget-subject`, and an allowance for its `MsgExec`, in one transaction of the acting key, the current active key of the delegated key's identity; an allowance the pair holds already is revoked first. The command computes its plan as the plan query does and signs the fee that plan shows; with the digest of the plan the person saw, a plan that changed since is `plan_changed` and nothing is signed.",
+        "description": "Grants a delegated key of the signer each type of its scope, a `GenericAuthorization`, but `MsgHostingExec`, which gets one `HostingExecAuthorization` of exactly the inner types of its scope with the budget subject `--budget-subject`, and an allowance for its `MsgExec` (the periodic one of aura-spec MS-92 for a tranche-key), in one transaction of the acting key, the current active key of the delegated key's identity; an allowance the pair holds already is revoked first. The command computes its plan as the plan query does and signs the fee that plan shows; with the digest of the plan the person saw, a plan that changed since is `plan_changed` and nothing is signed.",
         "operationId": "grant.command.create",
         "requestBody": {
           "content": {
@@ -1249,7 +1318,11 @@
                           },
                           "allowed_messages": [
                             "/cosmos.authz.v1beta1.MsgExec"
-                          ]
+                          ],
+                          "period_seconds": null,
+                          "period_spend_limit": null,
+                          "period_can_spend": null,
+                          "period_reset": null
                         }
                       ],
                       "transaction": {
@@ -1425,7 +1498,7 @@
                       ],
                       "plan": {
                         "consent": "required",
-                        "digest": "e0be6c60c080eb4d6e1206388b65d181587d90a5ce02850d2c17560820140853",
+                        "digest": "1af29c7173e04c345c44aca510086ead290f5bba97d533e12bd4359ba1924c8c",
                         "steps": [
                           "let `hosting` (aura19esypp74jgrjd3reqhy0unjd5fge4le0kdkytc) send /aura.identity.v1.MsgHostingExec as acme's active key aura1dp3qa77cvdc6rzytlu96aftw7exzp0ekrzz07u, executing only /aura.deployment.v1beta4.MsgCloseDeployment, /aura.market.v1beta5.MsgCreateLease, charging the budget of acme:public (service 1), until revoked",
                           "pay up to 3000000uakt of the fees of `hosting`'s MsgExec, without a term: the grants above carry the delegation's. x cannot read the chain's queue of fee allowance expirations: if an allowance of this pair with an expiration was revoked before, the chain may still delete this allowance when an end-of-block cleanup takes that expiration",
@@ -1433,7 +1506,9 @@
                         ]
                       },
                       "revoked_allowance": null,
-                      "spend_limit": "3000000uakt"
+                      "spend_limit": "3000000uakt",
+                      "period_seconds": null,
+                      "period_spend_limit": null
                     }
                   },
                   "the_release_key_of_acme_for_a_month": {
@@ -1446,7 +1521,7 @@
                           "pay a fee of 6750 uakt for 270000 gas, signed by `alice`"
                         ],
                         "consent": "required",
-                        "digest": "3c78b245b32d49059ad9be8d19a96c947155907321e91f75600c0c550d0883aa"
+                        "digest": "4896ba33d4284e6ac2d18869a3998bef12f99831c7fdde13bdc36c3142beef76"
                       },
                       "granter": "aura1dp3qa77cvdc6rzytlu96aftw7exzp0ekrzz07u",
                       "grantee": "aura1urk6zxq4kfhfhskhcdkggfnedcvecusjmftk26",
@@ -1471,13 +1546,19 @@
                         },
                         "allowed_messages": [
                           "/cosmos.authz.v1beta1.MsgExec"
-                        ]
+                        ],
+                        "period_seconds": null,
+                        "period_spend_limit": null,
+                        "period_can_spend": null,
+                        "period_reset": null
                       },
                       "gas": 270000,
                       "fee": {
                         "denom": "uakt",
                         "amount": "6750"
-                      }
+                      },
+                      "period_seconds": null,
+                      "period_spend_limit": null
                     }
                   }
                 },
@@ -1559,7 +1640,11 @@
                           },
                           "allowed_messages": [
                             "/cosmos.authz.v1beta1.MsgExec"
-                          ]
+                          ],
+                          "period_seconds": null,
+                          "period_spend_limit": null,
+                          "period_can_spend": null,
+                          "period_reset": null
                         }
                       ]
                     }
@@ -1625,7 +1710,7 @@
                           "pay a fee of 6750 uakt for 270000 gas, signed by `alice`"
                         ],
                         "consent": "required",
-                        "digest": "62ca7b3679beb0cbb16125f4851c5fea777da17434586c215de7c80ca445d9b5"
+                        "digest": "e64d542b62075ff0451ccb7c839de0d7e68d6cffe07d4a7e22f28eb60df872cc"
                       },
                       "granter": "aura1dp3qa77cvdc6rzytlu96aftw7exzp0ekrzz07u",
                       "grants": [
@@ -1652,7 +1737,11 @@
                           },
                           "allowed_messages": [
                             "/cosmos.authz.v1beta1.MsgExec"
-                          ]
+                          ],
+                          "period_seconds": null,
+                          "period_spend_limit": null,
+                          "period_can_spend": null,
+                          "period_reset": null
                         }
                       ],
                       "untouched_grants": [],
@@ -1726,7 +1815,7 @@
                           "pay a fee of 5250 uakt for 210000 gas, signed by `alice`"
                         ],
                         "consent": "required",
-                        "digest": "e1089e9b0cb99d4260b05be723c73a3cf601d4213e29c7f1aa3e8684f57ccb0c"
+                        "digest": "208b4e21233a32a699aba19816337490262a2263051502633030696c53c0121f"
                       },
                       "granter": "aura1dp3qa77cvdc6rzytlu96aftw7exzp0ekrzz07u",
                       "grantee": "aura1urk6zxq4kfhfhskhcdkggfnedcvecusjmftk26",
@@ -1754,7 +1843,11 @@
                         },
                         "allowed_messages": [
                           "/cosmos.authz.v1beta1.MsgExec"
-                        ]
+                        ],
+                        "period_seconds": null,
+                        "period_spend_limit": null,
+                        "period_can_spend": null,
+                        "period_reset": null
                       },
                       "gas": 210000,
                       "fee": {

@@ -29,6 +29,11 @@ impl TxMessage {
         })
     }
 
+    /// A message already packed, such as the ones xvault-aura builds.
+    pub fn from_any(any: Any) -> Self {
+        Self(any)
+    }
+
     pub fn as_any(&self) -> &Any {
         &self.0
     }

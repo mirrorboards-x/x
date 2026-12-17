@@ -17,8 +17,11 @@ pub struct Request {
     /// the types of messages.
     pub grantee: String,
     /// What the acting key pays at most of the delegated key's fees: a positive amount of the
-    /// network's fee denomination, e.g. `5000000uakt`.
-    pub spend_limit: String,
+    /// network's fee denomination, e.g. `5000000uakt`. Required, except for a tranche-key, a
+    /// delegated key whose types are exactly `MsgDrawBudget` and `MsgSettleTranche`: its
+    /// allowance is periodic with the limit of a period that aura-spec MS-92 gives, so a limit
+    /// given for it is `spend_limit_not_for_tranche_key`.
+    pub spend_limit: Option<String>,
     /// When the grants end, RFC 3339 in UTC, e.g. `2027-01-10T00:00:00Z`; later than now.
     /// Without it they hold until they are revoked.
     pub expires: Option<String>,
@@ -88,6 +91,19 @@ pub enum Error {
     #[refusal(forbidden, code = "not_active_key", message = "{reason}")]
     NotActiveKey { reason: String },
 
+    /// The delegated key is no tranche-key and no `--spend-limit` is given: its allowance has a
+    /// total limit.
+    #[refusal(bad_request, code = "spend_limit_required", message = "{reason}")]
+    SpendLimitRequired { reason: String },
+
+    /// `--spend-limit` is given for a tranche-key, whose periodic allowance has no total limit.
+    #[refusal(
+        bad_request,
+        code = "spend_limit_not_for_tranche_key",
+        message = "{reason}"
+    )]
+    SpendLimitNotForTrancheKey { reason: String },
+
     /// The spend limit is no positive amount of the network's fee denomination.
     #[refusal(bad_request, code = "spend_limit_invalid", message = "{reason}")]
     SpendLimitInvalid { reason: String },
@@ -136,7 +152,7 @@ pub enum Error {
 /// Grants a delegated key of the signer each type of its scope, a `GenericAuthorization`, but
 /// `MsgHostingExec`, which gets one `HostingExecAuthorization` of exactly the inner types of its
 /// scope with the budget subject `--budget-subject`, and an allowance for its
-/// `MsgExec`, in one transaction of the acting key, the current active key of the delegated
+/// `MsgExec` (the periodic one of aura-spec MS-92 for a tranche-key), in one transaction of the acting key, the current active key of the delegated
 /// key's identity; an allowance the pair holds already is revoked first. The command computes
 /// its plan as the plan query does and signs the fee that plan shows; with the digest of the
 /// plan the person saw, a plan that changed since is `plan_changed` and nothing is signed.

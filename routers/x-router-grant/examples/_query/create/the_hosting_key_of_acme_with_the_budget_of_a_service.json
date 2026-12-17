@@ -29,7 +29,7 @@
     ],
     "plan": {
       "consent": "required",
-      "digest": "e0be6c60c080eb4d6e1206388b65d181587d90a5ce02850d2c17560820140853",
+      "digest": "1af29c7173e04c345c44aca510086ead290f5bba97d533e12bd4359ba1924c8c",
       "steps": [
         "let `hosting` (aura19esypp74jgrjd3reqhy0unjd5fge4le0kdkytc) send /aura.identity.v1.MsgHostingExec as acme's active key aura1dp3qa77cvdc6rzytlu96aftw7exzp0ekrzz07u, executing only /aura.deployment.v1beta4.MsgCloseDeployment, /aura.market.v1beta5.MsgCreateLease, charging the budget of acme:public (service 1), until revoked",
         "pay up to 3000000uakt of the fees of `hosting`'s MsgExec, without a term: the grants above carry the delegation's. x cannot read the chain's queue of fee allowance expirations: if an allowance of this pair with an expiration was revoked before, the chain may still delete this allowance when an end-of-block cleanup takes that expiration",
@@ -37,6 +37,8 @@
       ]
     },
     "revoked_allowance": null,
-    "spend_limit": "3000000uakt"
+    "spend_limit": "3000000uakt",
+    "period_seconds": null,
+    "period_spend_limit": null
   }
 }

@@ -14,8 +14,8 @@ use x_core::{
 use x_ports::chain::bank::spendable_balance;
 use x_ports::chain::failures::NODE_ANSWER_UNREADABLE;
 use x_ports::chain::grants::{
-    DelegatedKey, DelegationGrants, GrantOnChain, budget_subject_contract, delegated_keys_of,
-    expiration_of, limit_text, term_text,
+    DelegatedKey, DelegationGrants, GrantOnChain, TRANCHE_PERIOD_SECONDS, budget_subject_contract,
+    delegated_keys_of, expiration_of, limit_text, term_text, tranche_period_spend_limit,
 };
 use x_ports::chain::identity::{IDENTITY_BY_ACTIVE_KEY, IDENTITY_BY_NAME};
 use x_ports::chain::subject::{SubjectError, organization_of};
@@ -61,7 +61,8 @@ pub struct Response {
     /// `MsgHostingExec` with its inner types and its budget subject. The replaced key revokes them.
     pub moved_grants: Vec<MovedGrant>,
     /// The fee allowances of those keys the new key gives again, with what the plan read they
-    /// may still pay and no term; the replaced key revokes them.
+    /// may still pay and no term; a tranche-key's is built again as its periodic allowance
+    /// (aura-spec MS-92); the replaced key revokes them.
     pub moved_allowances: Vec<MovedAllowance>,
 }
 
@@ -103,7 +104,8 @@ pub struct MovedGrant {
 pub struct MovedAllowance {
     pub grantee: String,
     /// What it may still pay, as the chain writes coins, e.g. `4996250uakt`; `null` for no
-    /// limit.
+    /// limit. Of a tranche-key's periodic allowance (aura-spec MS-92), built again for the new
+    /// key, what it pays in one period.
     pub spend_limit: Option<String>,
 }
 
@@ -346,18 +348,37 @@ pub(crate) async fn planned(
                 let Some(allowance) = &pair.allowance else {
                     continue;
                 };
-                messages.push(TxMessage::of(
-                    &allowance.granted_by(&new_address, allowance.spend_limit.clone()),
-                ));
+                messages.push(TxMessage::of(&pair.allowance_granted_by(
+                    &new_address,
+                    allowance.spend_limit.clone(),
+                    allowance.expiration,
+                )));
                 messages.push(TxMessage::of(&allowance.revoked()));
-                let left = limit_text(&allowance.spend_limit);
-                moving_steps.push(format!(
-                    "pay the fees of {} from the new key up to what the chain shows is left now, \
-                     {}, without a term, and revoke the fee allowance of {}",
-                    allowance.grantee,
-                    left.clone().unwrap_or_else(|| "without a limit".to_owned()),
-                    allowance.granter
-                ));
+                let left = if pair.tranche_key {
+                    limit_text(&tranche_period_spend_limit())
+                } else {
+                    limit_text(&allowance.spend_limit)
+                };
+                if pair.tranche_key {
+                    moving_steps.push(format!(
+                        "pay the fees of {} from the new key as a tranche-key's allowance is \
+                         paid (aura-spec MS-92): up to {} in each period of \
+                         {TRANCHE_PERIOD_SECONDS} seconds, {}, built again, and \
+                         revoke the fee allowance of {}",
+                        allowance.grantee,
+                        left.clone().unwrap_or_default(),
+                        term_text(allowance.expiration),
+                        allowance.granter
+                    ));
+                } else {
+                    moving_steps.push(format!(
+                        "pay the fees of {} from the new key up to what the chain shows is left \
+                         now, {}, without a term, and revoke the fee allowance of {}",
+                        allowance.grantee,
+                        left.clone().unwrap_or_else(|| "without a limit".to_owned()),
+                        allowance.granter
+                    ));
+                }
                 moved_allowances.push(MovedAllowance {
                     grantee: allowance.grantee.to_string(),
                     spend_limit: left,

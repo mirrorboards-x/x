@@ -637,7 +637,7 @@
             "type": "string"
           },
           "spend_limit": {
-            "description": "What it may still pay, as the chain writes coins, e.g. `4996250uakt`; `null` for no\nlimit.",
+            "description": "What it may still pay, as the chain writes coins, e.g. `4996250uakt`; `null` for no\nlimit. Of a tranche-key's periodic allowance (aura-spec MS-92), built again for the new\nkey, what it pays in one period.",
             "type": [
               "string",
               "null"
@@ -797,7 +797,7 @@
             "type": "array"
           },
           "moved_allowances": {
-            "description": "The fee allowances of those keys the new key gives again, with what the plan read they\nmay still pay and no term; the replaced key revokes them.",
+            "description": "The fee allowances of those keys the new key gives again, with what the plan read they\nmay still pay and no term; a tranche-key's is built again as its periodic allowance\n(aura-spec MS-92); the replaced key revokes them.",
             "items": {
               "$ref": "#/components/schemas/IdentityKeyMovedAllowance"
             },

@@ -14,8 +14,12 @@ use crate::routes::_query::renew::planned;
 #[serde(deny_unknown_fields)]
 pub struct Request {
     /// The new limit of each delegated key's fee allowance: a positive amount of the network's
-    /// fee denomination, e.g. `5000000uakt`.
-    pub spend_limit: String,
+    /// fee denomination, e.g. `5000000uakt`. Required when a delegation renewed is no
+    /// tranche-key's, and applied to those. A tranche-key is a delegated key whose types are
+    /// exactly `MsgDrawBudget` and `MsgSettleTranche`: its allowance is periodic and built again
+    /// with the limit of a period that aura-spec MS-92 gives, so a limit given when every
+    /// delegation renewed is a tranche-key's is `spend_limit_not_for_tranche_key`.
+    pub spend_limit: Option<String>,
     /// When the renewed grants end, RFC 3339 in UTC, e.g. `2027-01-10T00:00:00Z`; later than
     /// now. Without it they hold until they are revoked.
     pub expires: Option<String>,
@@ -84,6 +88,20 @@ pub enum Error {
     /// The chain shows no delegation of the acting key to renew.
     #[refusal(not_found, code = "grant_not_found", message = "{reason}")]
     GrantNotFound { reason: String },
+
+    /// A delegation renewed is no tranche-key's and no `--spend-limit` is given: its allowance
+    /// has a total limit.
+    #[refusal(bad_request, code = "spend_limit_required", message = "{reason}")]
+    SpendLimitRequired { reason: String },
+
+    /// `--spend-limit` is given and every delegation renewed is a tranche-key's, whose periodic
+    /// allowance has no total limit.
+    #[refusal(
+        bad_request,
+        code = "spend_limit_not_for_tranche_key",
+        message = "{reason}"
+    )]
+    SpendLimitNotForTrancheKey { reason: String },
 
     /// The spend limit is no positive amount of the network's fee denomination.
     #[refusal(bad_request, code = "spend_limit_invalid", message = "{reason}")]

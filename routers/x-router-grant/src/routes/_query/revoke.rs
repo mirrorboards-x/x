@@ -2,7 +2,9 @@ use korea_core::neutral::{PlanWithConsent, Refused, operation};
 use serde::Serialize;
 use utoipa::ToSchema;
 use x_core::{CallContext, Coin, Failure, SafeInteger};
-use x_ports::chain::grants::limit_text;
+use x_ports::chain::grants::{
+    TRANCHE_KEY_TYPES, is_tranche_key, limit_text, tranche_key_revocation,
+};
 use x_ports::chain::{ChainRead, Estimate, TxMessage};
 
 use crate::grant::{Allowance, Grant, address_of, queued_expiration};
@@ -60,7 +62,7 @@ pub(crate) async fn planned(
     let grantee = address_of(&request.grantee, "grantee")
         .map_err(|reason| Error::AddressInvalid { reason })?;
 
-    let (grants, not_revocable): (Vec<_>, Vec<_>) = chain
+    let (mut grants, not_revocable): (Vec<_>, Vec<_>) = chain
         .grants_of_granter(&granter)
         .await
         .map_err(Failure::from)?
@@ -94,11 +96,40 @@ pub(crate) async fn planned(
 
     let mut messages = Vec::new();
     let mut steps = Vec::new();
+    // A tranche-key, whose grants are exactly its two types and which holds an allowance, is
+    // revoked by the one consent of three messages the vault takes (xvault-spec XV-60): a lone
+    // revocation, or one without the allowance's, it refuses. `grant revoke` takes a grantee, not
+    // a type, so no narrower revocation exists; a pair that holds one of the two types, or no
+    // allowance, is no tranche-key here and is revoked as it is.
+    let held: Vec<String> = grants
+        .iter()
+        .filter_map(|grant| grant.message.clone())
+        .collect();
+    let tranche_key = allowance.is_some() && grants.len() == held.len() && is_tranche_key(&held);
+    if tranche_key {
+        grants.sort_by_key(|grant| {
+            TRANCHE_KEY_TYPES
+                .iter()
+                .position(|message| grant.message.as_deref() == Some(*message))
+        });
+        messages.extend(
+            tranche_key_revocation(&granter, &grantee)
+                .into_iter()
+                .map(TxMessage::from_any),
+        );
+        steps.push(format!(
+            "note: {grantee} is a tranche-key (aura-spec MS-92), so its two grants and its fee \
+             allowance are revoked together, in one approval of three messages: the vault takes \
+             no lone revocation of one of them"
+        ));
+    }
     for grant in &grants {
         let revoked = grant
             .revoked()
             .expect("a revocable grant names its messages' type");
-        messages.push(TxMessage::of(&revoked));
+        if !tranche_key {
+            messages.push(TxMessage::of(&revoked));
+        }
         steps.push(format!(
             "stop letting {grantee} send {} as {granter}",
             grant.described()
@@ -112,7 +143,9 @@ pub(crate) async fn planned(
         ));
     }
     if let Some(allowance) = &allowance {
-        messages.push(TxMessage::of(&allowance.revoked()));
+        if !tranche_key {
+            messages.push(TxMessage::of(&allowance.revoked()));
+        }
         steps.push(format!(
             "revoke the fee allowance {granter} gives {grantee}, which may still pay {}",
             limit_text(&allowance.spend_limit).unwrap_or_else(|| "without a limit".to_owned())

@@ -3,8 +3,9 @@ use serde::Serialize;
 use utoipa::ToSchema;
 use x_core::{BudgetSubject, CallContext, Coin, Failure, GrantExpiration, SafeInteger};
 use x_ports::chain::grants::{
-    allowance_for_exec, budget_subject_contract, coins_text, expiration_of, generic_grant,
-    hosting_exec_grant, hosting_exec_type_url, limit_text, term_text,
+    TRANCHE_PERIOD_SECONDS, allowance_for_exec, budget_subject_contract, coins_text, expiration_of,
+    generic_grant, hosting_exec_grant, hosting_exec_type_url, is_tranche_key, limit_text,
+    term_text, tranche_period_spend_limit,
 };
 use x_ports::chain::identity::identity_acting_as;
 use x_ports::chain::{ChainRead, Estimate, TxMessage};
@@ -41,8 +42,14 @@ pub struct Response {
     pub budget_subject: Option<BudgetSubject>,
     /// Until when the grants hold.
     pub expiration: GrantExpiration,
-    /// What the allowance pays at most, as the chain writes coins.
-    pub spend_limit: String,
+    /// What the allowance pays at most, as the chain writes coins; `null` for a tranche-key's
+    /// periodic allowance, which has no total limit.
+    pub spend_limit: Option<String>,
+    /// The seconds of a period of a tranche-key's periodic allowance; `null` for any other.
+    pub period_seconds: Option<SafeInteger>,
+    /// What a tranche-key's allowance pays in one period, as the chain writes coins; `null` for
+    /// any other allowance.
+    pub period_spend_limit: Option<String>,
     /// The allowance the pair holds already, which the transaction revokes first; `null` when it
     /// holds none.
     pub revoked_allowance: Option<Allowance>,
@@ -75,8 +82,6 @@ pub(crate) async fn planned(
     let granter = acting.address();
     let grantee = address_of(&request.grantee, "grantee")
         .map_err(|reason| Error::AddressInvalid { reason })?;
-    let spend_limit = spend_limit_of(&request.spend_limit, &network.fee_denom)
-        .map_err(|reason| Error::SpendLimitInvalid { reason })?;
     let expiration = expiration_from(request.expires.as_deref(), clock.now())
         .map_err(|reason| Error::ExpiresInvalid { reason })?;
 
@@ -127,6 +132,36 @@ pub(crate) async fn planned(
         }
         .into());
     }
+    let tranche_key = is_tranche_key(&messages_granted);
+    let spend_limit = match (tranche_key, request.spend_limit.as_deref()) {
+        (true, Some(_)) => {
+            return Err(Error::SpendLimitNotForTrancheKey {
+                reason: format!(
+                    "--spend-limit is the total limit of a basic allowance, and the delegated key \
+                     `{}` is a tranche-key: its allowance is periodic (aura-spec MS-92) with the \
+                     limit of a period of {}, and no total limit; give no --spend-limit",
+                    grantee_key.label,
+                    coins_text(&tranche_period_spend_limit())
+                ),
+            }
+            .into());
+        }
+        (true, None) => None,
+        (false, None) => {
+            return Err(Error::SpendLimitRequired {
+                reason: format!(
+                    "the delegated key `{}` is no tranche-key, so its allowance has a total limit: \
+                     give --spend-limit, a positive amount of {}, e.g. 5000000{}",
+                    grantee_key.label, network.fee_denom, network.fee_denom
+                ),
+            }
+            .into());
+        }
+        (false, Some(text)) => Some(
+            spend_limit_of(text, &network.fee_denom)
+                .map_err(|reason| Error::SpendLimitInvalid { reason })?,
+        ),
+    };
     let hosting_exec = messages_granted.contains(&hosting_exec_type_url());
     let hosting_exec_messages = delegation.hosting_exec_messages.clone();
     if hosting_exec && hosting_exec_messages.is_empty() {
@@ -228,17 +263,30 @@ pub(crate) async fn planned(
     messages.push(TxMessage::of(&allowance_for_exec(
         &granter,
         &grantee,
-        spend_limit.clone(),
+        &messages_granted,
+        spend_limit.clone().unwrap_or_default(),
+        expiration,
     )));
-    let spend_limit = coins_text(&spend_limit);
-    steps.push(format!(
-        "pay up to {spend_limit} of the fees of `{label}`'s MsgExec, without a term: the grants \
-         above carry the delegation's. x cannot read the chain's queue of fee allowance \
-         expirations: if an allowance of this pair with an expiration was revoked before, the \
-         chain may still delete this allowance when an end-of-block cleanup takes that \
-         expiration"
-    ));
-
+    // A basic allowance has no term (decision X-30): the grants above carry the delegation's. A
+    // tranche-key's periodic allowance has theirs, since the vault requires one end for it.
+    let queue_note = "x cannot read the chain's queue of fee allowance expirations: if an \
+                      allowance of this pair with an expiration was revoked before, the chain may \
+                      still delete this allowance when an end-of-block cleanup takes that \
+                      expiration";
+    match &spend_limit {
+        None => steps.push(format!(
+            "pay up to {} of the fees of `{label}`'s MsgExec in each period of \
+             {TRANCHE_PERIOD_SECONDS} seconds, {}, as the allowance of a tranche-key (aura-spec \
+             MS-92) is: it ends with the grants above. {queue_note}",
+            coins_text(&tranche_period_spend_limit()),
+            term_text(expiration)
+        )),
+        Some(limit) => steps.push(format!(
+            "pay up to {} of the fees of `{label}`'s MsgExec, without a term: the grants above \
+             carry the delegation's. {queue_note}",
+            coins_text(limit)
+        )),
+    }
     let estimate = chain
         .estimate(std::slice::from_ref(&acting.label), &messages)
         .await
@@ -264,7 +312,11 @@ pub(crate) async fn planned(
         },
         budget_subject: subject.as_ref().map(budget_subject_contract),
         expiration: expiration_of(expiration),
-        spend_limit,
+        spend_limit: spend_limit.as_deref().map(coins_text),
+        period_seconds: tranche_key
+            .then(|| SafeInteger::try_from(TRANCHE_PERIOD_SECONDS.unsigned_abs()))
+            .transpose()?,
+        period_spend_limit: tranche_key.then(|| coins_text(&tranche_period_spend_limit())),
         revoked_allowance: existing.as_ref().map(Allowance::of),
         gas: SafeInteger::try_from(estimate.gas_wanted())?,
         fee: estimate.fee().clone(),

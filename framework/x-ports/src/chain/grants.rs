@@ -5,10 +5,14 @@
 //! readers of the chain's answers and the builders of the messages, so the two routers grant in
 //! one shape.
 //!
-//! A fee allowance `x` grants never carries a term: `x/feegrant` v0.2.0 leaves a revoked
-//! allowance's expiration in its queue, and at that time its `EndBlocker` deletes whatever
-//! allowance the pair holds then, one granted after the revocation too (x-spec, the substitute
-//! node). The term of a delegation is the term of its `authz` grants.
+//! A fee allowance `x` grants a delegated key carries no term, but a tranche-key's: `x/feegrant`
+//! v0.2.0 leaves a revoked allowance's expiration in its queue, and at that time its `EndBlocker`
+//! deletes whatever allowance the pair holds then, one granted after the revocation too (x-spec,
+//! the substitute node). The term of a delegation is the term of its `authz` grants. The one
+//! allowance `x` grants with a term is a tranche-key's, a delegated key whose types are exactly
+//! `MsgDrawBudget` and `MsgSettleTranche` (aura-spec MS-92): the vault requires one end for it,
+//! so its two grants and its periodic allowance carry the same term, or none of them does
+//! (xvault-spec XV-60). A pair that holds an allowance with a term is refused as any other.
 
 use aura_chain_sdk::aura::budget::v1::{Subject, SubjectKind};
 use aura_chain_sdk::aura::escrow::v1::{DepositAuthorization, MsgAccountDeposit};
@@ -26,9 +30,11 @@ use aura_chain_sdk::cosmos::feegrant::v1beta1::{
     QueryAllowancesByGranterRequest, QueryAllowancesByGranterResponse, QueryAllowancesRequest,
     QueryAllowancesResponse,
 };
-use pbjson_types::{Any, Timestamp};
+use pbjson_types::{Any, Duration, Timestamp};
 use prost::{Message, Name};
 use x_core::{Address, BudgetSubject, DecimalString, Failure, GrantExpiration};
+
+use std::collections::BTreeSet;
 
 use super::failures::NODE_ANSWER_UNREADABLE;
 use super::{ChainError, ChainRead, QueryMethod, RegisteredError};
@@ -80,6 +86,87 @@ pub fn exec_type_url() -> String {
 /// The one message a `HostingExecAuthorization` is a grant of (ID-80): `MsgHostingExec`.
 pub fn hosting_exec_type_url() -> String {
     MsgHostingExec::type_url()
+}
+
+// The tranche-key's consent has one source, xvault-aura (xvault-spec XV-60), whose check judges it.
+// Until the joint cut with xvault lands, the type set, the period and the builder of its allowance
+// are written here from the vault's rule, and each is replaced by xvault-aura's export at the
+// joint cut: `TRANCHE_KEY_TYPES`, `TRANCHE_PERIOD` and `tranche_allowance`. The amount of a
+// period is x's, with its spec reference, and stays when they are replaced.
+
+/// The types of messages of a tranche-key, exactly: a delegated key whose types are these two and
+/// no other is one, whatever its mesh kind (xvault-spec XV-60). Replaced by xvault-aura's export at
+/// the joint cut.
+pub const TRANCHE_KEY_TYPES: [&str; 2] = [
+    "/aura.budget.v1.MsgDrawBudget",
+    "/aura.budget.v1.MsgSettleTranche",
+];
+
+/// The period of a tranche-key's allowance in seconds: 24 hours (aura-spec MS-92). Replaced by
+/// xvault-aura's export at the joint cut.
+pub const TRANCHE_PERIOD_SECONDS: i64 = 86_400;
+
+/// What a tranche-key's allowance pays in one period, in uakt: 32 000 000, which aura-spec MS-92
+/// (version 118) computes as N × L × 0,01 uakt with N = 10 000 and L = 320 000, the heaviest gas
+/// limit of a tranche transaction (BU-47); it moves with BU-47. The vault checks only that it is
+/// positive, so the number is x's.
+pub const TRANCHE_PERIOD_SPEND_LIMIT_UAKT: u128 = 32_000_000;
+
+/// The denomination of [`TRANCHE_PERIOD_SPEND_LIMIT_UAKT`], the vault's rule's `uakt`.
+const TRANCHE_PERIOD_DENOM: &str = "uakt";
+
+/// What a tranche-key's allowance pays in one period, as coins.
+pub fn tranche_period_spend_limit() -> Vec<ChainCoin> {
+    vec![ChainCoin {
+        denom: TRANCHE_PERIOD_DENOM.to_owned(),
+        amount: TRANCHE_PERIOD_SPEND_LIMIT_UAKT.to_string(),
+    }]
+}
+
+/// Whether `messages`, the types of a delegated key's scope, are exactly the tranche-key's two.
+pub fn is_tranche_key(messages: &[String]) -> bool {
+    let held: BTreeSet<&str> = messages.iter().map(String::as_str).collect();
+
+    held.len() == TRANCHE_KEY_TYPES.len()
+        && TRANCHE_KEY_TYPES
+            .iter()
+            .all(|message| held.contains(message))
+}
+
+/// The allowance of a tranche-key (aura-spec MS-92, xvault-spec XV-60): an `AllowedMsgAllowance`
+/// for `MsgExec` alone over a `PeriodicAllowance` of [`TRANCHE_PERIOD_SECONDS`] and
+/// [`TRANCHE_PERIOD_SPEND_LIMIT_UAKT`] a period, with no total limit and nothing the chain keeps in
+/// it, `period_can_spend` and `period_reset`, which its first fee sets. Its `basic.expiration` is
+/// the term `expiration` of the key's two grants, or unset when they have none: the vault requires
+/// one end for a tranche-key. Replaced by xvault-aura's export (`tranche_allowance`) at the joint
+/// cut, whose signature this one follows.
+pub fn tranche_key_allowance(
+    granter: &Address,
+    grantee: &Address,
+    expiration: Option<UnixTime>,
+) -> MsgGrantAllowance {
+    let periodic = PeriodicAllowance {
+        basic: Some(BasicAllowance {
+            spend_limit: Vec::new(),
+            expiration: expiration.map(timestamp_of),
+        }),
+        period: Some(Duration {
+            seconds: TRANCHE_PERIOD_SECONDS,
+            nanos: 0,
+        }),
+        period_spend_limit: tranche_period_spend_limit(),
+        period_can_spend: Vec::new(),
+        period_reset: None,
+    };
+
+    MsgGrantAllowance {
+        granter: granter.to_string(),
+        grantee: grantee.to_string(),
+        allowance: Some(any_of(&AllowedMsgAllowance {
+            allowance: Some(any_of(&periodic)),
+            allowed_messages: vec![exec_type_url()],
+        })),
+    }
 }
 
 /// An `authz` grant on the chain.
@@ -263,6 +350,9 @@ pub struct DelegationGrants {
 #[derive(Debug, Clone, PartialEq)]
 pub struct DelegationPair {
     pub grantee: Address,
+    /// Whether the delegated key is a tranche-key: its types are exactly the two of
+    /// [`TRANCHE_KEY_TYPES`], so its allowance is the periodic one.
+    pub tranche_key: bool,
     /// Its fee allowance; `None` when it holds none, or one whose shape x does not read, which
     /// stays untouched.
     pub allowance: Option<AllowanceOnChain>,
@@ -302,7 +392,7 @@ impl DelegationGrants {
     ) -> Self {
         let mut sorted = Self::default();
         let pair_of = |grantee: &Address, sorted: &mut Self| -> Option<usize> {
-            delegated.iter().find(|key| key.address == *grantee)?;
+            let key = delegated.iter().find(|key| key.address == *grantee)?;
             match sorted
                 .pairs
                 .iter()
@@ -312,6 +402,7 @@ impl DelegationGrants {
                 None => {
                     sorted.pairs.push(DelegationPair {
                         grantee: grantee.clone(),
+                        tranche_key: is_tranche_key(&key.messages),
                         allowance: None,
                         grants: Vec::new(),
                     });
@@ -344,6 +435,51 @@ impl DelegationGrants {
     }
 }
 
+/// The revocation of a tranche-key's delegation, one consent of exactly three messages the vault
+/// takes (xvault-spec XV-60, aura-spec MS-92): `MsgRevoke` of `MsgDrawBudget`, `MsgRevoke` of
+/// `MsgSettleTranche` and `MsgRevokeAllowance`, from `granter` to `grantee`, in this order. A lone
+/// revocation, or one without the allowance's, is refused before the window. Replaced by
+/// xvault-aura's export (`tranche_revocation`) at the joint cut.
+pub fn tranche_key_revocation(granter: &Address, grantee: &Address) -> Vec<Any> {
+    let mut messages: Vec<Any> = TRANCHE_KEY_TYPES
+        .iter()
+        .map(|message| {
+            any_of(&MsgRevoke {
+                granter: granter.to_string(),
+                grantee: grantee.to_string(),
+                msg_type_url: (*message).to_owned(),
+            })
+        })
+        .collect();
+    messages.push(any_of(&MsgRevokeAllowance {
+        granter: granter.to_string(),
+        grantee: grantee.to_string(),
+    }));
+
+    messages
+}
+
+impl DelegationPair {
+    /// The grant from `granter` of this pair's fee allowance, as a renewal or a move gives it: a
+    /// tranche-key's is the periodic allowance with the term `expiration`, built again from
+    /// nothing, whatever shape the chain holds (a `--spend-limit` is no limit of it, and the
+    /// `period_can_spend` and `period_reset` the chain set are not copied); any other key's is the
+    /// allowance it holds with the limit `spend_limit` and no term, or the basic allowance when it
+    /// holds none.
+    pub fn allowance_granted_by(
+        &self,
+        granter: &Address,
+        spend_limit: Vec<ChainCoin>,
+        expiration: Option<UnixTime>,
+    ) -> MsgGrantAllowance {
+        match (&self.allowance, self.tranche_key) {
+            (_, true) => tranche_key_allowance(granter, &self.grantee, expiration),
+            (Some(allowance), false) => allowance.granted_by(granter, spend_limit),
+            (None, false) => basic_allowance_for_exec(granter, &self.grantee, spend_limit),
+        }
+    }
+}
+
 /// A fee allowance on the chain.
 #[derive(Debug, Clone, PartialEq)]
 pub struct AllowanceOnChain {
@@ -364,7 +500,48 @@ pub struct AllowanceOnChain {
     pub readable: bool,
 }
 
+/// What a `PeriodicAllowance` holds, as the chain shows it.
+#[derive(Debug, Clone, PartialEq)]
+pub struct PeriodicOnChain {
+    pub period_seconds: i64,
+    pub period_spend_limit: Vec<ChainCoin>,
+    /// What the period may still pay; `None` until the first fee it pays, which the keeper of
+    /// `x/feegrant` v0.2.0 leaves to `Accept`.
+    pub period_can_spend: Option<Vec<ChainCoin>>,
+    /// When the period ends; `None` until the first fee, which the chain shows as year 1.
+    pub period_reset: Option<UnixTime>,
+}
+
+/// The seconds of Go's zero time, 0001-01-01T00:00:00Z, which an unset `period_reset` is.
+const GO_ZERO_TIME_SECONDS: i64 = -62_135_596_800;
+
 impl AllowanceOnChain {
+    /// Its period, when it is a `PeriodicAllowance`, alone or inside an `AllowedMsgAllowance`.
+    pub fn periodic(&self) -> Option<PeriodicOnChain> {
+        let mut any = self.allowance.clone();
+        if any.type_url == AllowedMsgAllowance::type_url() {
+            any = AllowedMsgAllowance::decode(any.value.as_ref())
+                .ok()?
+                .allowance?;
+        }
+        if any.type_url != PeriodicAllowance::type_url() {
+            return None;
+        }
+        let periodic = PeriodicAllowance::decode(any.value.as_ref()).ok()?;
+        let reset = periodic
+            .period_reset
+            .as_ref()
+            .filter(|time| time.seconds > GO_ZERO_TIME_SECONDS)
+            .map(time_of);
+
+        Some(PeriodicOnChain {
+            period_seconds: periodic.period.map_or(0, |period| period.seconds),
+            period_spend_limit: periodic.period_spend_limit,
+            period_can_spend: reset.map(|_| periodic.period_can_spend),
+            period_reset: reset,
+        })
+    }
+
     fn of_chain(grant: FeeGrant) -> Result<Self, Failure> {
         let allowance = grant.allowance.ok_or_else(|| {
             NODE_ANSWER_UNREADABLE.failure("the chain answered a fee grant without an allowance")
@@ -404,9 +581,27 @@ impl AllowanceOnChain {
     }
 }
 
-/// The allowance `x` grants a delegated key (decision X-30): only its `MsgExec`, up to
-/// `spend_limit`, without a term.
+/// The allowance `x` grants a delegated key whose types are `scope` (decision X-30): for a
+/// tranche-key the periodic allowance of aura-spec MS-92 with the term `expiration` of its grants
+/// ([`tranche_key_allowance`]), which takes no `spend_limit`; for any other key only its
+/// `MsgExec`, up to `spend_limit`, without a term.
 pub fn allowance_for_exec(
+    granter: &Address,
+    grantee: &Address,
+    scope: &[String],
+    spend_limit: Vec<ChainCoin>,
+    expiration: Option<UnixTime>,
+) -> MsgGrantAllowance {
+    if is_tranche_key(scope) {
+        return tranche_key_allowance(granter, grantee, expiration);
+    }
+
+    basic_allowance_for_exec(granter, grantee, spend_limit)
+}
+
+/// The allowance of every delegated key but a tranche-key's: only its `MsgExec`, up to
+/// `spend_limit`, without a term.
+fn basic_allowance_for_exec(
     granter: &Address,
     grantee: &Address,
     spend_limit: Vec<ChainCoin>,
@@ -704,23 +899,14 @@ fn basic_of(allowance: &Any) -> Result<(BasicAllowance, Vec<String>), Failure> {
     }
 }
 
-/// `allowance` with the spend limit `spend_limit` and no term: the `BasicAllowance` at its heart
-/// changed, every allowance around it kept.
+/// `allowance` with the spend limit `spend_limit` and no term, for a delegated key that is no
+/// tranche-key: the `BasicAllowance` at its heart changed, every `AllowedMsgAllowance` around it
+/// kept. A `PeriodicAllowance` becomes the basic one: the vault takes no other shape for such a
+/// key (xvault-spec XV-60), and the limit of its period is no total limit.
 fn without_term(allowance: &Any, spend_limit: Vec<ChainCoin>) -> Any {
     let value = allowance.value.as_ref();
-    let basic_without_term = || BasicAllowance {
-        spend_limit: spend_limit.clone(),
-        expiration: None,
-    };
 
     match allowance.type_url.as_str() {
-        url if url == PeriodicAllowance::type_url() => {
-            let periodic = PeriodicAllowance::decode(value).unwrap_or_default();
-            any_of(&PeriodicAllowance {
-                basic: Some(basic_without_term()),
-                ..periodic
-            })
-        }
         url if url == AllowedMsgAllowance::type_url() => {
             let allowed = AllowedMsgAllowance::decode(value).unwrap_or_default();
             let inner = allowed
@@ -732,7 +918,10 @@ fn without_term(allowance: &Any, spend_limit: Vec<ChainCoin>) -> Any {
                 ..allowed
             })
         }
-        _ => any_of(&basic_without_term()),
+        _ => any_of(&BasicAllowance {
+            spend_limit,
+            expiration: None,
+        }),
     }
 }
 

@@ -13,7 +13,7 @@
         "pay a fee of 6750 uakt for 270000 gas, signed by `alice`"
       ],
       "consent": "required",
-      "digest": "3c78b245b32d49059ad9be8d19a96c947155907321e91f75600c0c550d0883aa"
+      "digest": "4896ba33d4284e6ac2d18869a3998bef12f99831c7fdde13bdc36c3142beef76"
     },
     "granter": "aura1dp3qa77cvdc6rzytlu96aftw7exzp0ekrzz07u",
     "grantee": "aura1urk6zxq4kfhfhskhcdkggfnedcvecusjmftk26",
@@ -38,12 +38,18 @@
       },
       "allowed_messages": [
         "/cosmos.authz.v1beta1.MsgExec"
-      ]
+      ],
+      "period_seconds": null,
+      "period_spend_limit": null,
+      "period_can_spend": null,
+      "period_reset": null
     },
     "gas": 270000,
     "fee": {
       "denom": "uakt",
       "amount": "6750"
-    }
+    },
+    "period_seconds": null,
+    "period_spend_limit": null
   }
 }

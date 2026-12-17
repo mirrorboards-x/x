@@ -28,7 +28,11 @@
         },
         "allowed_messages": [
           "/cosmos.authz.v1beta1.MsgExec"
-        ]
+        ],
+        "period_seconds": null,
+        "period_spend_limit": null,
+        "period_can_spend": null,
+        "period_reset": null
       }
     ],
     "transaction": {

@@ -7,11 +7,12 @@ use aura_chain_sdk::aura::budget::v1::Subject;
 use aura_chain_sdk::cosmos::base::v1beta1::Coin as ChainCoin;
 use serde::Serialize;
 use utoipa::ToSchema;
-use x_core::{Address, BudgetSubject, Failure, GrantExpiration};
+use x_core::{Address, BudgetSubject, Failure, GrantExpiration, SafeInteger};
 use x_ports::chain::ChainRead;
 use x_ports::chain::grants::{
-    AllowanceOnChain, GrantOnChain, budget_subject_contract, expiration_of, limit_text,
-    subject_kind_text,
+    AllowanceOnChain, GrantOnChain, TRANCHE_PERIOD_SECONDS, budget_subject_contract, coins_text,
+    exec_type_url, expiration_of, limit_text, subject_kind_text, tranche_key_allowance,
+    tranche_period_spend_limit,
 };
 use x_ports::chain::subject::{SubjectError, organization_of};
 use x_ports::clock::UnixTime;
@@ -87,9 +88,42 @@ pub struct Allowance {
     /// The types of messages it pays for; empty for every type, or for an allowance whose shape
     /// x does not read.
     pub allowed_messages: Vec<String>,
+    /// The seconds of the period of a periodic allowance; `null` for a basic one.
+    pub period_seconds: Option<SafeInteger>,
+    /// What a periodic allowance pays in one period, as the chain writes coins; `null` for a
+    /// basic one.
+    pub period_spend_limit: Option<String>,
+    /// What the period may still pay; `null` for a basic allowance, and for a periodic one until
+    /// the first fee it pays, which sets it (`x/feegrant` v0.2.0).
+    pub period_can_spend: Option<String>,
+    /// When the period ends, RFC 3339 in UTC; `null` for a basic allowance, and for a periodic
+    /// one until the first fee it pays.
+    pub period_reset: Option<String>,
 }
 
 impl Allowance {
+    /// A tranche-key's allowance as `x` grants it (aura-spec MS-92): periodic, with the limit of
+    /// a period, no total limit, the term of its grants, and nothing set by a first fee yet.
+    pub fn tranche_key(granter: &Address, grantee: &Address, expiration: Option<UnixTime>) -> Self {
+        let granted = tranche_key_allowance(granter, grantee, expiration);
+
+        Self {
+            granter: granter.to_string(),
+            grantee: grantee.to_string(),
+            allowance: granted
+                .allowance
+                .map(|allowance| allowance.type_url)
+                .unwrap_or_default(),
+            spend_limit: None,
+            expiration: expiration_of(expiration),
+            allowed_messages: vec![exec_type_url()],
+            period_seconds: SafeInteger::try_from(TRANCHE_PERIOD_SECONDS.unsigned_abs()).ok(),
+            period_spend_limit: limit_text(&tranche_period_spend_limit()),
+            period_can_spend: None,
+            period_reset: None,
+        }
+    }
+
     /// The allowance `allowance` of the chain; of a shape x does not read, its pair and type.
     pub fn of(allowance: &AllowanceOnChain) -> Self {
         if !allowance.readable {
@@ -100,10 +134,48 @@ impl Allowance {
                 spend_limit: None,
                 expiration: GrantExpiration::Unknown,
                 allowed_messages: Vec::new(),
+                period_seconds: None,
+                period_spend_limit: None,
+                period_can_spend: None,
+                period_reset: None,
             };
         }
+        let periodic = allowance.periodic();
+        let can_spend = periodic
+            .as_ref()
+            .and_then(|periodic| {
+                periodic
+                    .period_can_spend
+                    .as_ref()
+                    .map(|left| (periodic, left))
+            })
+            .map(|(periodic, left)| {
+                // A period that spent all of it leaves no coin, which reads as zero of each.
+                if left.is_empty() {
+                    periodic
+                        .period_spend_limit
+                        .iter()
+                        .map(|coin| format!("0{}", coin.denom))
+                        .collect::<Vec<_>>()
+                        .join(",")
+                } else {
+                    coins_text(left)
+                }
+            });
 
-        Self::with(allowance, &allowance.spend_limit, allowance.expiration)
+        Self {
+            period_seconds: periodic.as_ref().and_then(|periodic| {
+                SafeInteger::try_from(periodic.period_seconds.unsigned_abs()).ok()
+            }),
+            period_spend_limit: periodic
+                .as_ref()
+                .and_then(|periodic| limit_text(&periodic.period_spend_limit)),
+            period_can_spend: can_spend,
+            period_reset: periodic
+                .and_then(|periodic| periodic.period_reset)
+                .map(|time| time.to_string()),
+            ..Self::with(allowance, &allowance.spend_limit, allowance.expiration)
+        }
     }
 
     /// The allowance of `allowance`'s pair and types with `spend_limit` until `expiration`.
@@ -119,6 +191,10 @@ impl Allowance {
             spend_limit: limit_text(spend_limit),
             expiration: expiration_of(expiration),
             allowed_messages: allowance.allowed_messages.clone(),
+            period_seconds: None,
+            period_spend_limit: None,
+            period_can_spend: None,
+            period_reset: None,
         }
     }
 }
