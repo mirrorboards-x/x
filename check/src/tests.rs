@@ -1161,9 +1161,14 @@ pub const TESTS: &[ListedTest] = &[
                    pobierania kawałków; \
                    zapis jest wszystko albo nic: do końca cel jest taki, jaki był (stary z \
                    dawnym rozmiarem, nowy nieobecny), a nieudany, przerwany albo porzucony \
-                   zostawia go takim i bez pliku tymczasowego; plik tymczasowy istniejącego celu \
-                   od początku ma prawa celu i nie ujawnia jego treści; ścieżka jest taka, jak \
-                   podana (`..`, ścieżka względna, `*` i `~` jako część nazwy, nazwa 255 bajtów), \
+                   zostawia go takim i bez pliku tymczasowego; plik niepełny (tymczasowy zapisu \
+                   i część tworzona przez `write_from` od dowolnego przesunięcia) ma od chwili \
+                   powstania prawa 0600, niezależnie od celu i od umask; część istniejąca z \
+                   innymi prawami dostaje 0600, gdy `write_from` otwiera ją do cięcia albo \
+                   dopisania, przed pierwszym bajtem; plik pełny ma prawa zwykłego pliku, który \
+                   zastępuje (ustawione przed zmianą nazwy), albo 0600, gdy niczego nie \
+                   zastępuje (także dowiązania); ścieżka jest taka, jak podana (`..`, ścieżka \
+                   względna, `*` i `~` jako część nazwy, nazwa 255 bajtów), \
                    dowiązanie przy odczycie jest śledzone, a przy zapisie zastępowane, FIFO nie \
                    blokuje odczytu, a cel inny niż zwykły plik albo tylko do odczytu jest \
                    odmową; odczyt od przesunięcia jest końcem pełnego odczytu w pełnych \
@@ -1183,8 +1188,9 @@ pub const TESTS: &[ListedTest] = &[
                    odmową `file_access_denied` przed pierwszym bajtem; nieudane utrwalenie \
                    cięcia nadal zgłasza zmieniony plik; część prywatnego celu nie \
                    jest czytelna dla innych od chwili powstania, a cel po `promote` ma prawa \
-                   starego celu; plik z drugim twardym dowiązaniem albo dowiązanie symboliczne \
-                   jako plik częściowy to `file_not_regular`; zapis porzucony w trakcie \
+                   starego celu albo 0600; plik z drugim twardym dowiązaniem albo dowiązanie \
+                   symboliczne jako plik częściowy to `file_not_regular`; zapis porzucony w \
+                   trakcie \
                    otwarcia albo zapisu kawałka zgłasza największy rozmiar, jaki plik może mieć, \
                    a następny `write_from` i `promote` na tym pliku, jakkolwiek zapisaną jego \
                    ścieżką, czekają na zapis w toku (blokada po urządzeniu i i-węźle); \
@@ -1214,6 +1220,10 @@ pub const TESTS: &[ListedTest] = &[
             Place::Test {
                 file: "ports/x-ports-system/tests/conformance.rs",
                 name: "the_system_files_conform",
+            },
+            Place::Test {
+                file: "ports/x-ports-system/tests/conformance.rs",
+                name: "the_system_files_conform_under_an_open_umask",
             },
             Place::Scenario {
                 file: "framework/x-ports-substitute/tests/conformance.rs",

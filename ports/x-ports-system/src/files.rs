@@ -32,12 +32,20 @@
 //! What a replacement means, which a write in place would not: the directory of the target must
 //! be writable (a file the person may write in a directory they may not is refused); the new
 //! file has a new inode, so the target loses its hard links (they keep the old content), its
-//! owner and group are the writer's and its extended attributes are gone. A regular target
-//! keeps its permissions, and its temporary has them from the moment it is created, so what a
-//! private file is replaced with is private while it is written. A link at the target is
-//! replaced, never written through. A target that is neither a regular file nor a link (a FIFO,
+//! owner and group are the writer's and its extended attributes are gone. A link at the target
+//! is replaced, never written through. A target that is neither a regular file nor a link (a FIFO,
 //! a socket, a device, a directory) is `file_not_regular`, and a regular one without the owner's
 //! write permission is `file_access_denied`.
+//!
+//! Modes (Unix; the rule is the trait's, in [`x_ports::files::Files`]): a file that is not whole
+//! is owner-only (0600) from the moment it exists, so the temporary of a write and a part made or
+//! opened by a write from an offset are never readable by others; a part that is there with
+//! another mode is made 0600 when the write opens it. A whole file takes the mode of the regular
+//! file it replaces, set on the open handle before the rename, so no look sees the content with
+//! another mode; one that replaces nothing (no target, or a link) stays 0600. Every mode is set
+//! on the handle, as a mode given at creation passes through the umask. Elsewhere there are no
+//! such bits: the part and the temporary take the permissions of the regular file they will
+//! replace, if there is one.
 
 use std::cell::Cell;
 use std::collections::HashMap;
@@ -68,6 +76,10 @@ use x_ports::files::{
 /// How many bytes a write from an offset may have stored without making them durable: it
 /// `fsync`s the part at least every 8 MiB and at the end of the call (decision X-34).
 pub const SYNC_EVERY_BYTES: u64 = 8 * 1024 * 1024;
+
+/// The mode of a file that is not whole, and of a whole one that replaces nothing.
+#[cfg(unix)]
+const OWNER_ONLY: u32 = 0o600;
 
 #[doc(hidden)]
 /// The seam around what a write of a part file does to the file system: the opening, the
@@ -171,6 +183,39 @@ fn is_read_only(metadata: &std::fs::Metadata) -> bool {
     #[cfg(not(unix))]
     {
         metadata.permissions().readonly()
+    }
+}
+
+/// The permissions a file has while it is not whole: owner-only (0600) on Unix, whatever the
+/// process's umask and whatever the target is. Elsewhere there are no such bits, and the file has
+/// the permissions of the regular file it will replace, if there is one.
+fn incomplete_permissions(target: Option<std::fs::Permissions>) -> Option<std::fs::Permissions> {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt as _;
+
+        let _ = target;
+
+        Some(std::fs::Permissions::from_mode(OWNER_ONLY))
+    }
+    #[cfg(not(unix))]
+    {
+        target
+    }
+}
+
+/// The permissions a file gets when it is put in place: those of the regular file it replaces;
+/// a file that replaces nothing is owner-only (0600) on Unix, and elsewhere is left as it is.
+fn complete_permissions(replaced: Option<std::fs::Permissions>) -> Option<std::fs::Permissions> {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt as _;
+
+        replaced.or_else(|| Some(std::fs::Permissions::from_mode(OWNER_ONLY)))
+    }
+    #[cfg(not(unix))]
+    {
+        replaced
     }
 }
 
@@ -566,8 +611,8 @@ impl Drop for Blocking {
     }
 }
 
-/// What the target of the part `part` is, if that is a regular file: the mode the part, and so
-/// the target it becomes, must not be more open than.
+/// What the target of the part `part` is, if that is a regular file: the write refuses one the
+/// owner may not write.
 fn regular_target_of(part: &str) -> Option<std::fs::Metadata> {
     let target = part.strip_suffix(PART_SUFFIX)?;
 
@@ -614,14 +659,15 @@ struct OpenedPart {
     key: FileKey,
     /// Whether it was not there before.
     made: bool,
-    /// The mode of its target, if that is a regular file.
+    /// The permissions of a part that is not whole: owner-only (0600) on Unix; elsewhere those of
+    /// its target, if that is a regular file.
     permissions: Option<std::fs::Permissions>,
 }
 
 /// Looks at the part, refuses what is refused before anything is touched (a link or a special
 /// file, an offset past its end, a target the owner may not write), and opens it without
-/// following a link and without waiting for a FIFO's reader, with the mode of its target if it
-/// has one. Checks what it is on the open handle. Runs in a job, with no lock.
+/// following a link and without waiting for a FIFO's reader, owner-only if it makes it. Checks
+/// what it is on the open handle. Runs in a job, with no lock.
 fn open_part(store: &dyn PartStore, part: &str, offset: u64) -> Result<OpenedPart, Refusal> {
     let path = Path::new(part);
 
@@ -662,22 +708,19 @@ fn open_part(store: &dyn PartStore, part: &str, offset: u64) -> Result<OpenedPar
             part.strip_suffix(PART_SUFFIX).unwrap_or(part)
         ))));
     }
-    let permissions = target.map(|target| target.permissions());
+    let permissions = incomplete_permissions(target.map(|target| target.permissions()));
 
-    // A part that is not there is made only for offset 0, with the mode of its target if it has
-    // one; the handle gets the exact mode when it is cut, as a mode given at creation passes the
-    // umask.
+    // A part that is not there is made only for offset 0, owner-only; the handle gets the exact
+    // mode when it is cut, as a mode given at creation passes the umask.
     let made = existing.is_none();
     let mut options = std::fs::OpenOptions::new();
     options.write(true).create(offset == 0);
     #[cfg(unix)]
     {
-        use std::os::unix::fs::{OpenOptionsExt as _, PermissionsExt as _};
+        use std::os::unix::fs::OpenOptionsExt as _;
 
         options.custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK);
-        if let Some(permissions) = &permissions {
-            options.mode(permissions.mode() & 0o777);
-        }
+        options.mode(OWNER_ONLY);
     }
     let file = store
         .open(&options, path)
@@ -718,8 +761,9 @@ struct Cut {
     cut: bool,
 }
 
-/// Under the part's lock, once a store in flight is done: gives the part the exact mode of its
-/// target and cuts it to `offset`, durably.
+/// Under the part's lock, once a store in flight is done: gives the part the exact mode of a file
+/// that is not whole (owner-only), also one that was there with another, and cuts it to
+/// `offset`, durably.
 fn cut_part(
     store: &dyn PartStore,
     opened: &OpenedPart,
@@ -771,7 +815,7 @@ impl Files for SystemFiles {
 
         // What the target is, looked at without following a link: a link is replaced, a regular
         // file hands its permissions to its replacement, anything else is refused.
-        let permissions = match fs::symlink_metadata(target).await {
+        let replaced = match fs::symlink_metadata(target).await {
             Ok(metadata) if metadata.file_type().is_symlink() => None,
             Ok(metadata) if metadata.is_file() => {
                 if is_read_only(&metadata) {
@@ -793,24 +837,32 @@ impl Files for SystemFiles {
             Err(error) => return Err(failure_before_open(path, &error, FILE_WRITE_FAILED)),
         };
 
-        // The temporary is made with the permissions of a target that was there, so no moment
-        // of the write shows its content to anyone the target did not show it to; a new
-        // target gets the file system's default. No wait lies between the creation and the guard.
+        // The temporary is owner-only from the moment it is made, and the handle gets the exact
+        // mode before any byte is written (a mode given at creation passes through the umask),
+        // so no moment of the write shows its content to anyone. The target's mode comes when
+        // the file is whole, after the `fsync` and before the rename. No wait lies between the
+        // creation and the guard.
         let temporary_path = temporary_beside(path, target)?;
         let mut options = std::fs::OpenOptions::new();
         options.write(true).create_new(true);
         #[cfg(unix)]
-        if let Some(permissions) = &permissions {
-            use std::os::unix::fs::{OpenOptionsExt as _, PermissionsExt as _};
-            options.mode(permissions.mode() & 0o777);
+        {
+            use std::os::unix::fs::OpenOptionsExt as _;
+            options.mode(OWNER_ONLY);
         }
-        let created = options
-            .open(&temporary_path)
+        let created = self
+            .store
+            .open(&options, &temporary_path)
             .map_err(|error| failure_before_open(path, &error, FILE_WRITE_FAILED))?;
         let mut temporary = Temporary {
             path: temporary_path,
             in_place: false,
         };
+        if let Some(permissions) = incomplete_permissions(replaced.clone()) {
+            created
+                .set_permissions(permissions)
+                .map_err(|error| write_failed(path, &error))?;
+        }
         let mut file = File::from_std(created);
         // The file takes no more than a chunk into its own buffer before it writes it out.
         file.set_max_buf_size(CHUNK_BYTES);
@@ -844,16 +896,20 @@ impl Files for SystemFiles {
                 file.flush()
                     .await
                     .map_err(|error| write_failed(path, &error))?;
-                if let Some(permissions) = permissions {
-                    // The exact permissions, on the open handle: a mode given at creation
-                    // passes through the umask.
+                // Made durable while it is still owner-only: a temporary a power cut leaves
+                // never holds an unsynced tail under the wider mode.
+                file.sync_all()
+                    .await
+                    .map_err(|error| write_failed(path, &error))?;
+                if let Some(permissions) = complete_permissions(replaced) {
+                    // The exact permissions, on the open handle, the last thing before the
+                    // rename: a mode given at creation passes through the umask.
                     file.set_permissions(permissions)
                         .await
                         .map_err(|error| write_failed(path, &error))?;
                 }
-                file.sync_all()
-                    .await
-                    .map_err(|error| write_failed(path, &error))
+
+                Ok(())
             })
             .await?;
         // Closed here, not when the runtime gets to it: a rename of an open file fails on Windows.
@@ -1038,7 +1094,8 @@ impl Files for SystemFiles {
         // The part is opened without following a link and its kind is looked at on the handle, so
         // nothing can change between the look and the rename; then, under the lock of that file,
         // so a store in flight is done first: the target is looked at as a write looks at its
-        // target, the part takes the target's mode, and it is made durable. The rename follows
+        // target, the part takes the target's mode (0600 if it replaces nothing), and it is made
+        // durable. The rename follows
         // under the same lock, with no wait between it and the report of its effect.
         let mut blocking = Blocking::new();
         let (store, owned_part) = (self.store.clone(), part.to_owned());
@@ -1107,7 +1164,7 @@ fn prepare_promotion(
 
     // The target as a write looks at it: a link is replaced, a regular file must be writable,
     // anything else is refused.
-    let permissions = match std::fs::symlink_metadata(target) {
+    let replaced = match std::fs::symlink_metadata(target) {
         Ok(metadata) if metadata.file_type().is_symlink() => None,
         Ok(metadata) if metadata.is_file() && is_read_only(&metadata) => {
             return Err(FILE_ACCESS_DENIED.failure(format!(
@@ -1125,7 +1182,7 @@ fn prepare_promotion(
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => None,
         Err(error) => return Err(failure_before_open(target, &error, FILE_WRITE_FAILED)),
     };
-    if let Some(permissions) = permissions {
+    if let Some(permissions) = complete_permissions(replaced) {
         file.set_permissions(permissions)
             .map_err(|error| write_failed(part, &error))?;
     }

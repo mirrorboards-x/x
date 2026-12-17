@@ -46,6 +46,18 @@
 //!   next, so after a break the part is a whole prefix of what the call was handed. `promote`
 //!   renames the part onto the target in one step. Which part is left, and from where to go on,
 //!   is the router's to know; the port keeps no state between calls.
+//! - Modes, on a host whose files have them (Unix; elsewhere a part and a temporary have the
+//!   permissions of the regular file they will replace, if there is one). **A file that is not
+//!   whole is owner-only (0600)** from the moment it exists, so an interrupted write or download
+//!   that nobody resumes leaves no partial copy readable by others. That is the temporary of a
+//!   write and a part file made or opened by `write_from`, whatever the offset and whatever the
+//!   target is; a part that is there with another mode is made 0600 when `write_from` opens it
+//!   to cut or to append, before anything is cut or written. **A whole file takes the mode of the
+//!   regular file it replaces**, when there is one (the file as the call finds it when it looks
+//!   at the target: at the start of a `write`, just before the rename of a `promote`), and one
+//!   that replaces nothing (no target, or a link) stays 0600. The mode is set on the file before
+//!   the rename (a `write` makes its bytes durable first), so no moment shows its content with
+//!   another mode, and it is exact: the process's umask neither widens nor narrows it.
 //!
 //! A router never gets the host's port. It gets the files port of its call, [`CallFilesRead`]
 //! and [`CallFiles`], which the port set builds for the call
@@ -153,7 +165,11 @@ pub trait Files: FilesRead {
     /// cancellation of `context` before it pulls a chunk and while it waits for one: a call
     /// cancelled by then writes nothing, reports nothing and ends with `cancelled`. A failure of
     /// `chunks` ends the write with that failure. A link at `path` is replaced, never written
-    /// through. Reports [`effects::FILE_WRITTEN`] to `context` once the target is in place.
+    /// through. The temporary is owner-only (0600) from the moment it is created, before a byte
+    /// is written; the file put in place takes the mode the regular file at `path` has
+    /// when the write starts, set after the `fsync` and before the rename, and is 0600 when
+    /// there is none to replace (see the module).
+    /// Reports [`effects::FILE_WRITTEN`] to `context` once the target is in place.
     async fn write(
         &self,
         context: &CallContext,
@@ -162,8 +178,9 @@ pub trait Files: FilesRead {
     ) -> Result<FileWritten, Failure>;
 
     /// Cuts the part file `part` to `offset` bytes and appends the bytes of `chunks`; a part
-    /// that is not there is made when `offset` is 0, and one that is there takes the mode of
-    /// the target (`part` without the suffix) if that is a regular file. `part` is
+    /// that is not there is made when `offset` is 0, owner-only (0600) whatever the target is,
+    /// and one that is there with another mode is made 0600 when it is opened to cut or append,
+    /// before anything is cut or written (see the module). `part` is
     /// `<target>.x-part` ([`part_of`]) and no other path, else `file_path_invalid`; an `offset`
     /// past the end of the part is `file_offset_invalid`, and a part that is no regular file
     /// (a link, a file with another hard link) `file_not_regular`, both before a chunk is asked
@@ -192,7 +209,8 @@ pub trait Files: FilesRead {
 
     /// Puts the part file `part` in the place of `target` in one step: the part is opened
     /// without following a link and looked at on the handle, takes the mode of the target if
-    /// that is a regular file (so what was private stays private), is made durable (`fsync`)
+    /// that is a regular file (so what was private stays private; with no target, or a link, it
+    /// is 0600), set on the handle before the rename, is made durable (`fsync`)
     /// and then renamed, so after a crash the target is its old file or the part whole, and the
     /// part may still be there. `part` is `<target>.x-part` exactly ([`part_of`]), else
     /// `file_path_invalid`; so is a target named like a part, in any case. A missing part is
