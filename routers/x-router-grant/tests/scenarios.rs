@@ -30,7 +30,12 @@
 //!   the subject `--budget-subject` names; `grant list` shows both; `grant revoke` revokes it;
 //! - `grant renew` touches only the delegations x gives and lists the rest as untouched, and
 //!   `grant revoke` revokes a grant by the type of messages it allows, never by its
-//!   authorization's type, and leaves one whose type x cannot derive.
+//!   authorization's type, and leaves one whose type x cannot derive;
+//! - a tranche-key, a delegated key whose types are exactly `MsgDrawBudget` and
+//!   `MsgSettleTranche` (aura-spec MS-92), gets its two grants and one periodic allowance with the
+//!   same term, in `grant create`, in `grant renew`, which builds it again without what the chain
+//!   set in it, and in the replacement of the active key; any other delegated key keeps the basic
+//!   allowance.
 
 use std::rc::Rc;
 use std::time::Duration;
@@ -38,7 +43,10 @@ use std::time::Duration;
 use aura_chain_sdk::aura::escrow::v1::DepositAuthorization;
 use aura_chain_sdk::aura::service::v1::MsgCreateService;
 use aura_chain_sdk::cosmos::bank::v1beta1::SendAuthorization;
-use aura_chain_sdk::cosmos::feegrant::v1beta1::AllowedMsgAllowance;
+use aura_chain_sdk::cosmos::base::v1beta1::Coin as ChainCoin;
+use aura_chain_sdk::cosmos::feegrant::v1beta1::{
+    AllowedMsgAllowance, BasicAllowance, PeriodicAllowance,
+};
 use serde_json::{Value, json};
 use x_core::network::LOCALNET;
 use x_core::{
@@ -46,7 +54,7 @@ use x_core::{
 };
 use x_flow::{CallFlow, CallOptions, Consent, PersonAtHost, example_calls, run_example};
 use x_ports::chain::TxMessage;
-use x_ports::chain::grants::exec_type_url;
+use x_ports::chain::grants::{AllowanceOnChain, exec_type_url};
 use x_ports::clock::{Clock as _, UnixTime};
 use x_ports::port_set::{CallBinding, PortSet, SimplePorts};
 use x_ports_substitute::signer::substitute_public_key;
@@ -81,6 +89,16 @@ const HOSTED: [&str; 2] = [
 /// The term of the scenarios' grants, after the steered clock's start.
 const TERM: &str = "2027-01-10T00:00:00Z";
 
+const DRAW_BUDGET: &str = "/aura.budget.v1.MsgDrawBudget";
+const SETTLE_TRANCHE: &str = "/aura.budget.v1.MsgSettleTranche";
+
+/// The delegated key of `acme` whose types are exactly the tranche-key's, which no grant names yet.
+const GATEWAY: &str = "gateway";
+
+/// A delegated key of `acme` with one of the two tranche types, and one with both and another.
+const DRAW_ONLY: &str = "draw-only";
+const GATEWAY_AND_MORE: &str = "gateway-and-more";
+
 /// The signer of the world with the delegated keys of `acme`: `release`, the world's, which may
 /// create services, `deploy`, which may create services and send coins, and `idle`, whose scope
 /// holds nothing; and `outsider`, a delegated key of `globex`.
@@ -98,6 +116,12 @@ fn signer_with_deploy() -> SubstituteSigner {
         .delegating(ExampleWorld::DELEGATED_KEY, of("acme", &[CREATE_SERVICE]))
         .delegating(DEPLOY, of("acme", &[CREATE_SERVICE, SEND]))
         .delegating("idle", of("acme", &[]))
+        .delegating(GATEWAY, of("acme", &[SETTLE_TRANCHE, DRAW_BUDGET]))
+        .delegating(DRAW_ONLY, of("acme", &[DRAW_BUDGET]))
+        .delegating(
+            GATEWAY_AND_MORE,
+            of("acme", &[DRAW_BUDGET, SETTLE_TRANCHE, CREATE_SERVICE]),
+        )
         .delegating(
             HOSTING,
             Delegation {
@@ -288,6 +312,10 @@ async fn a_grant_lets_the_delegated_key_act_until_its_term_by_the_host_s_clock()
             "spend_limit": "2000000uakt",
             "expiration": {"kind": "until_revoked"},
             "allowed_messages": [exec_type_url()],
+            "period_seconds": null,
+            "period_spend_limit": null,
+            "period_can_spend": null,
+            "period_reset": null,
         })
     );
 
@@ -1416,4 +1444,632 @@ async fn renew_keeps_a_subset_and_leaves_a_wider_list_and_a_generic_hosting_exec
         hosting_grant(&listed)["authorization"],
         json!("/cosmos.authz.v1beta1.GenericAuthorization")
     );
+}
+
+/// A world whose node knows the two messages of a tranche-key: the budget module is no part of the
+/// substitute, and `x/authz` refuses a grant of a message the node does not know as `invalid
+/// type`, which the chain does not for these.
+fn tranche_world() -> ExampleWorld {
+    use aura_chain_sdk::aura::budget::v1::{
+        MsgDrawBudget, MsgDrawBudgetResponse, MsgSettleTranche, MsgSettleTrancheResponse,
+    };
+
+    let world = ExampleWorld::new();
+    world.node.answer_message(
+        |message: &MsgDrawBudget| message.signer.clone(),
+        |_: &MsgDrawBudget| Ok(()),
+        |_, _, _| Ok(MsgDrawBudgetResponse::default()),
+    );
+    world.node.answer_message(
+        |message: &MsgSettleTranche| message.signer.clone(),
+        |_: &MsgSettleTranche| Ok(()),
+        |_, _, _| Ok(MsgSettleTrancheResponse::default()),
+    );
+
+    world
+}
+
+/// The allowance the vault takes for a tranche-key (xvault-spec XV-60, aura-spec MS-92):
+/// `AllowedMsgAllowance` for `MsgExec` alone over a `PeriodicAllowance` of 24 hours and 32000000
+/// uakt a period, with no total limit, the term of the grants or none (the vault requires one end
+/// for a tranche-key) and nothing the chain keeps in it (`period_can_spend`, `period_reset`).
+fn tranche_allowance(expires: Option<&str>) -> TxMessage {
+    let periodic: PeriodicAllowance = serde_json::from_value(json!({
+        "basic": expires.map_or_else(|| json!({}), |time| json!({"expiration": time})),
+        "period": "86400s",
+        "periodSpendLimit": [{"denom": "uakt", "amount": "32000000"}],
+    }))
+    .unwrap();
+    let inner = TxMessage::of(&periodic).as_any().clone();
+
+    TxMessage::of(&AllowedMsgAllowance {
+        allowance: Some(inner),
+        allowed_messages: vec![exec_type_url()],
+    })
+}
+
+/// An allowance of the shape the chain holds after it paid a tranche-key's fee: the period's
+/// `period_can_spend` and `period_reset` set by the chain, and a total limit nobody gave it.
+fn tranche_allowance_as_the_chain_left_it(expires: Option<&str>) -> TxMessage {
+    let spend_limit = json!([{"denom": "uakt", "amount": "7000000"}]);
+    let basic = match expires {
+        Some(time) => json!({"spendLimit": spend_limit, "expiration": time}),
+        None => json!({"spendLimit": spend_limit}),
+    };
+    let periodic: PeriodicAllowance = serde_json::from_value(json!({
+        "basic": basic,
+        "period": "86400s",
+        "periodSpendLimit": [{"denom": "uakt", "amount": "32000000"}],
+        "periodCanSpend": [{"denom": "uakt", "amount": "31000000"}],
+        "periodReset": "2027-01-02T00:00:00Z",
+    }))
+    .unwrap();
+    let inner = TxMessage::of(&periodic).as_any().clone();
+
+    TxMessage::of(&AllowedMsgAllowance {
+        allowance: Some(inner),
+        allowed_messages: vec![exec_type_url()],
+    })
+}
+
+/// The basic allowance of every other delegated key (X-30): `MsgExec` alone over a
+/// `BasicAllowance` of `limit` uakt without a term.
+fn basic_allowance(limit: &str) -> TxMessage {
+    let basic = BasicAllowance {
+        spend_limit: vec![ChainCoin {
+            denom: "uakt".to_owned(),
+            amount: limit.to_owned(),
+        }],
+        expiration: None,
+    };
+    let inner = TxMessage::of(&basic).as_any().clone();
+
+    TxMessage::of(&AllowedMsgAllowance {
+        allowance: Some(inner),
+        allowed_messages: vec![exec_type_url()],
+    })
+}
+
+/// The allowance `alice` gives `grantee` on the chain, as the chain holds it.
+async fn allowance_of(world: &ExampleWorld, grantee: &str) -> AllowanceOnChain {
+    let port_set = PortSet::new(simple_ports(world));
+    let (ports, _life) = port_set.for_call(CallBinding {
+        network: Network::built_in(LOCALNET),
+        context: Rc::new(CallContext::new(CallContextOptions {
+            acting_key: None,
+            named_keys: Vec::new(),
+            cancellation: Cancellation::new(),
+        })),
+    });
+
+    ports
+        .chain
+        .reading()
+        .allowance_of_pair(
+            &substitute_public_key("alice").address(),
+            &substitute_public_key(grantee).address(),
+        )
+        .await
+        .unwrap()
+        .expect("the pair holds an allowance")
+}
+
+/// `grant create` for a tranche-key, whose types are exactly `MsgDrawBudget` and
+/// `MsgSettleTranche` whatever the order, in one transaction: the two grants and one
+/// `MsgGrantAllowance` of the periodic allowance of MS-92, which the vault takes. The allowance
+/// ends with the grants: it has their term, or none when they have none. The plan shows the period
+/// and no total limit.
+#[scenario]
+async fn a_tranche_key_gets_two_grants_and_one_periodic_allowance_with_the_same_term() {
+    for expires in [Some(TERM), None] {
+        let world = tranche_world();
+        let flow = flow_on(&world);
+        let mut request = json!({"grantee": address(GATEWAY)});
+        if let Some(term) = expires {
+            request["expires"] = json!(term);
+        }
+
+        let plan = flow
+            .call(options(
+                "grant.query.create",
+                request.clone(),
+                Some("alice"),
+            ))
+            .await
+            .unwrap();
+        assert_eq!(broadcasts(&world), 0);
+        let created = flow
+            .call(options("grant.command.create", request, Some("alice")))
+            .await
+            .unwrap();
+
+        assert_eq!(broadcasts(&world), 1);
+        assert_eq!(created["messages"], json!([SETTLE_TRANCHE, DRAW_BUDGET]));
+        assert_eq!(plan["spend_limit"], Value::Null);
+        assert_eq!(plan["period_seconds"], json!(86400));
+        assert_eq!(plan["period_spend_limit"], json!("32000000uakt"));
+        let gateway = address(GATEWAY);
+        let list = listed(&flow).await;
+        let grants: Vec<&Value> = list["grants"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|grant| grant["grantee"] == json!(gateway))
+            .collect();
+        assert_eq!(grants.len(), 2, "{list}");
+        let term = expires.map_or_else(
+            || json!({"kind": "until_revoked"}),
+            |_| json!({"kind": "at", "time": "2027-01-10T00:00:00.000000000Z"}),
+        );
+        assert!(grants.iter().all(|grant| grant["expiration"] == term));
+        let mut types: Vec<&str> = grants
+            .iter()
+            .map(|grant| grant["message"].as_str().unwrap())
+            .collect();
+        types.sort_unstable();
+        assert_eq!(types, [DRAW_BUDGET, SETTLE_TRANCHE]);
+        let allowances: Vec<&Value> = list["allowances"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|allowance| allowance["grantee"] == json!(gateway))
+            .collect();
+        assert_eq!(allowances.len(), 1, "{list}");
+        assert_eq!(allowances[0]["expiration"], term);
+
+        assert_eq!(
+            allowance_of(&world, GATEWAY).await.allowance,
+            *tranche_allowance(expires).as_any()
+        );
+    }
+}
+
+/// Only the exact set of two types is a tranche-key: a delegated key with one of them, or with
+/// both and another type, keeps the basic allowance of its limit without a term.
+#[scenario]
+async fn a_key_whose_types_are_not_exactly_the_tranche_types_keeps_the_basic_allowance() {
+    for key in [DRAW_ONLY, GATEWAY_AND_MORE] {
+        let world = tranche_world();
+        let flow = flow_on(&world);
+        let request =
+            json!({"grantee": address(key), "spend_limit": "2000000uakt", "expires": TERM});
+
+        let plan = flow
+            .call(options(
+                "grant.query.create",
+                request.clone(),
+                Some("alice"),
+            ))
+            .await
+            .unwrap();
+        flow.call(options("grant.command.create", request, Some("alice")))
+            .await
+            .unwrap();
+
+        assert_eq!(plan["spend_limit"], json!("2000000uakt"), "{key}");
+        assert_eq!(
+            allowance_of(&world, key).await.allowance,
+            *basic_allowance("2000000").as_any(),
+            "{key}"
+        );
+    }
+}
+
+/// `grant renew` builds a tranche-key's periodic allowance again from nothing: no total limit,
+/// no `period_can_spend` and no `period_reset` the chain set, and the new term of the grants or
+/// none; a tranche-key that holds no allowance gets it. An allowance that holds a term is
+/// `allowance_expiry_pending` as for any key, until a step of its own removes that guard.
+#[scenario]
+async fn a_renewal_builds_a_tranche_key_s_periodic_allowance_again_without_what_the_chain_set() {
+    let alice = substitute_public_key("alice").address();
+    let gateway = substitute_public_key(GATEWAY).address();
+    let request = |expires: Option<&str>| {
+        let mut request = json!({"grantee": gateway.to_string()});
+        if let Some(term) = expires {
+            request["expires"] = json!(term);
+        }
+        request
+    };
+    let give_the_grants = |world: &ExampleWorld| {
+        world.node.set_grant(&alice, &gateway, DRAW_BUDGET, None);
+        world.node.set_grant(&alice, &gateway, SETTLE_TRANCHE, None);
+    };
+
+    for expires in [Some(TERM), None] {
+        for held in [true, false] {
+            let world = tranche_world();
+            let flow = flow_on(&world);
+            give_the_grants(&world);
+            if held {
+                world.node.set_foreign_allowance(
+                    &alice,
+                    &gateway,
+                    tranche_allowance_as_the_chain_left_it(None)
+                        .as_any()
+                        .clone(),
+                );
+            }
+
+            let plan = flow
+                .call(options(
+                    "grant.query.renew",
+                    request(expires),
+                    Some("alice"),
+                ))
+                .await
+                .unwrap();
+            assert_eq!(broadcasts(&world), 0);
+            flow.call(options(
+                "grant.command.renew",
+                request(expires),
+                Some("alice"),
+            ))
+            .await
+            .unwrap();
+
+            assert_eq!(broadcasts(&world), 1);
+            assert_eq!(plan["allowances"].as_array().unwrap().len(), 1, "{plan}");
+            assert_eq!(
+                plan["allowances"][0]["expiration"],
+                expires.map_or_else(
+                    || json!({"kind": "until_revoked"}),
+                    |_| json!({"kind": "at", "time": "2027-01-10T00:00:00.000000000Z"})
+                )
+            );
+            assert_eq!(
+                plan["allowances"][0]["period_spend_limit"],
+                json!("32000000uakt")
+            );
+            assert_eq!(
+                allowance_of(&world, GATEWAY).await.allowance,
+                *tranche_allowance(expires).as_any()
+            );
+            let grants = grants_to(&flow, GATEWAY).await;
+            let term = expires.map_or_else(
+                || json!({"kind": "until_revoked"}),
+                |_| json!({"kind": "at", "time": "2027-01-10T00:00:00.000000000Z"}),
+            );
+            assert_eq!(grants.len(), 2);
+            assert!(grants.iter().all(|grant| grant["expiration"] == term));
+        }
+    }
+}
+
+/// A tranche-key's allowance that holds a term, which the chain still queues, is refused by
+/// `grant renew` as any key's is.
+#[scenario]
+async fn a_renewal_of_a_tranche_key_whose_allowance_holds_a_term_is_expiry_pending() {
+    let world = tranche_world();
+    let flow = flow_on(&world);
+    let alice = substitute_public_key("alice").address();
+    let gateway = substitute_public_key(GATEWAY).address();
+    world.node.set_grant(&alice, &gateway, DRAW_BUDGET, None);
+    world.node.set_grant(&alice, &gateway, SETTLE_TRANCHE, None);
+    world.node.set_foreign_allowance(
+        &alice,
+        &gateway,
+        tranche_allowance_as_the_chain_left_it(Some(TERM))
+            .as_any()
+            .clone(),
+    );
+    let refused = flow
+        .call(options(
+            "grant.command.renew",
+            json!({"grantee": gateway.to_string(), "expires": TERM}),
+            Some("alice"),
+        ))
+        .await
+        .unwrap_err();
+    assert_eq!(refused.code, "allowance_expiry_pending");
+    assert_eq!(broadcasts(&world), 0);
+}
+
+/// `--spend-limit` is the total limit of a basic allowance: a delegated key that is no
+/// tranche-key without it is `spend_limit_required`, and a tranche-key with it is
+/// `spend_limit_not_for_tranche_key`, in the plan and in the command before anything is signed;
+/// `grant renew` takes it for the delegations that are no tranche-keys', requires it when one is,
+/// and refuses it when every delegation renewed is a tranche-key's.
+#[scenario]
+async fn the_spend_limit_is_required_of_a_key_that_is_no_tranche_key_and_refused_for_one() {
+    let world = tranche_world();
+    let flow = flow_on(&world);
+    let alice = substitute_public_key("alice").address();
+    let gateway = substitute_public_key(GATEWAY).address();
+    let deploy = substitute_public_key(DEPLOY).address();
+    world.node.set_grant(&alice, &gateway, DRAW_BUDGET, None);
+    world.node.set_grant(&alice, &gateway, SETTLE_TRANCHE, None);
+    world.node.set_grant(&alice, &deploy, CREATE_SERVICE, None);
+
+    for operation in ["grant.query.create", "grant.command.create"] {
+        let refused = flow
+            .call(options(
+                operation,
+                json!({"grantee": deploy.to_string()}),
+                Some("alice"),
+            ))
+            .await
+            .unwrap_err();
+        assert_eq!(refused.code, "spend_limit_required", "{operation}");
+        let refused = flow
+            .call(options(
+                operation,
+                json!({"grantee": gateway.to_string(), "spend_limit": "2000000uakt"}),
+                Some("alice"),
+            ))
+            .await
+            .unwrap_err();
+        assert_eq!(
+            refused.code, "spend_limit_not_for_tranche_key",
+            "{operation}"
+        );
+    }
+    for (operation, request, code) in [
+        (
+            "grant.query.renew",
+            json!({"grantee": deploy.to_string()}),
+            "spend_limit_required",
+        ),
+        ("grant.command.renew", json!({}), "spend_limit_required"),
+        (
+            "grant.query.renew",
+            json!({"grantee": gateway.to_string(), "spend_limit": "2000000uakt"}),
+            "spend_limit_not_for_tranche_key",
+        ),
+        (
+            "grant.command.renew",
+            json!({"grantee": gateway.to_string(), "spend_limit": "2000000uakt"}),
+            "spend_limit_not_for_tranche_key",
+        ),
+    ] {
+        let refused = flow
+            .call(options(operation, request, Some("alice")))
+            .await
+            .unwrap_err();
+        assert_eq!(refused.code, code, "{operation}");
+    }
+    assert_eq!(broadcasts(&world), 0);
+
+    // Both delegations renewed at once: the limit is for the one that is no tranche-key.
+    flow.call(options(
+        "grant.command.renew",
+        json!({"spend_limit": "2000000uakt"}),
+        Some("alice"),
+    ))
+    .await
+    .unwrap();
+    assert_eq!(broadcasts(&world), 1);
+}
+
+/// `grant list` shows a periodic allowance as it is: its period, its limit of a period, and
+/// `period_can_spend` and `period_reset`, which are `null` until the first fee it pays, since the
+/// keeper of `x/feegrant` v0.2.0 sets neither; the first fee sets both. A basic allowance has all
+/// four `null`.
+#[scenario]
+async fn a_list_shows_a_tranche_key_s_period_before_and_after_its_first_fee() {
+    use aura_chain_sdk::aura::budget::v1::MsgDrawBudget;
+    use x_core::{Delegated, Delegation};
+
+    let world = tranche_world();
+    let flow = flow_on(&world);
+    flow.call(options(
+        "grant.command.create",
+        json!({"grantee": address(GATEWAY)}),
+        Some("alice"),
+    ))
+    .await
+    .unwrap();
+    flow.call(options(
+        "grant.command.create",
+        json!({"grantee": address(DEPLOY), "spend_limit": "2000000uakt"}),
+        Some("alice"),
+    ))
+    .await
+    .unwrap();
+    let shown = |list: &Value, grantee: &str| -> Value {
+        list["allowances"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|allowance| allowance["grantee"] == json!(address(grantee)))
+            .unwrap()
+            .clone()
+    };
+
+    let list = listed(&flow).await;
+    let gateway = shown(&list, GATEWAY);
+    assert_eq!(gateway["spend_limit"], Value::Null);
+    assert_eq!(gateway["period_seconds"], json!(86400));
+    assert_eq!(gateway["period_spend_limit"], json!("32000000uakt"));
+    assert_eq!(gateway["period_can_spend"], Value::Null);
+    assert_eq!(gateway["period_reset"], Value::Null);
+    let deploy = shown(&list, DEPLOY);
+    for field in [
+        "period_seconds",
+        "period_spend_limit",
+        "period_can_spend",
+        "period_reset",
+    ] {
+        assert_eq!(deploy[field], Value::Null, "{field}");
+    }
+
+    // The tranche-key draws a tranche through the chain port: its fee is paid by the allowance.
+    let port_set = PortSet::new(simple_ports(&world));
+    let context = |keys: Vec<NamedKey>| {
+        Rc::new(CallContext::new(CallContextOptions {
+            acting_key: None,
+            named_keys: keys,
+            cancellation: Cancellation::new(),
+        }))
+    };
+    let label = KeyLabel::parse(GATEWAY).unwrap();
+    let delegation = Delegation {
+        identity: "acme".to_owned(),
+        messages: vec![SETTLE_TRANCHE.to_owned(), DRAW_BUDGET.to_owned()],
+        hosting_exec_messages: Vec::new(),
+    };
+    let (reading, _life) = port_set.for_call(CallBinding {
+        network: Network::built_in(LOCALNET),
+        context: context(Vec::new()),
+    });
+    let delegated: Delegated = reading
+        .chain
+        .reading()
+        .delegated(&label, delegation)
+        .await
+        .unwrap();
+    let acts_for = delegated.acts_for.to_string();
+    let key = NamedKey {
+        label: label.clone(),
+        public_key: substitute_public_key(GATEWAY),
+        delegated: Some(delegated),
+    };
+    let (ports, _life) = port_set.for_call(CallBinding {
+        network: Network::built_in(LOCALNET),
+        context: context(vec![key]),
+    });
+    let messages = vec![TxMessage::of(&MsgDrawBudget {
+        signer: acts_for,
+        gateway: 1,
+        subject: None,
+        amount: None,
+    })];
+    let labels = [label];
+    let estimate = ports
+        .chain
+        .reading()
+        .estimate(&labels, &messages)
+        .await
+        .unwrap();
+    ports
+        .chain
+        .submit(&labels, messages, &estimate)
+        .await
+        .unwrap();
+
+    let fee: u128 = world.node.delivered_fees().last().unwrap().amount[0]
+        .amount
+        .parse()
+        .unwrap();
+    let gateway = shown(&listed(&flow).await, GATEWAY);
+    assert_eq!(gateway["period_seconds"], json!(86400));
+    assert_eq!(
+        gateway["period_can_spend"],
+        json!(format!("{}uakt", 32_000_000 - fee))
+    );
+    assert!(gateway["period_reset"].is_string(), "{gateway}");
+}
+
+/// `grant revoke` of a tranche-key, whose grants are exactly `MsgDrawBudget` and
+/// `MsgSettleTranche` and which holds an allowance, is the one consent of three messages the vault
+/// takes: the revocation of each type, `MsgDrawBudget` first, and of the allowance; the plan says
+/// why, whatever order the chain lists the grants in. A key that is no tranche-key is revoked as
+/// before, and so is a pair that holds one of the two types alone: `grant revoke` takes a
+/// grantee, not a type, so a narrowed revocation does not exist, and the pair is revoked as it is.
+#[scenario]
+async fn a_revocation_of_a_tranche_key_is_the_three_messages_the_vault_takes() {
+    let alice = substitute_public_key("alice").address();
+    let gateway = substitute_public_key(GATEWAY).address();
+    let steps_of = |plan: &Value| -> Vec<String> {
+        plan["plan"]["steps"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|step| step.as_str().unwrap().to_owned())
+            .collect()
+    };
+    let messages_of = |plan: &Value| -> Vec<String> {
+        plan["grants"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|grant| grant["message"].as_str().unwrap().to_owned())
+            .collect()
+    };
+
+    let world = tranche_world();
+    let flow = flow_on(&world);
+    world.node.set_grant(&alice, &gateway, SETTLE_TRANCHE, None);
+    world.node.set_grant(&alice, &gateway, DRAW_BUDGET, None);
+    world.node.set_foreign_allowance(
+        &alice,
+        &gateway,
+        tranche_allowance_as_the_chain_left_it(None)
+            .as_any()
+            .clone(),
+    );
+    let request = json!({"grantee": gateway.to_string()});
+    let plan = flow
+        .call(options(
+            "grant.query.revoke",
+            request.clone(),
+            Some("alice"),
+        ))
+        .await
+        .unwrap();
+    assert_eq!(messages_of(&plan), [DRAW_BUDGET, SETTLE_TRANCHE]);
+    assert!(plan["allowance"].is_object());
+    assert!(
+        steps_of(&plan)
+            .iter()
+            .any(|step| step.contains("tranche-key")),
+        "{plan}"
+    );
+    flow.call(options("grant.command.revoke", request, Some("alice")))
+        .await
+        .unwrap();
+    assert_eq!(broadcasts(&world), 1);
+    assert!(grants_to(&flow, GATEWAY).await.is_empty());
+    let gateway_text = gateway.to_string();
+    let left: Vec<Value> = listed(&flow).await["allowances"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|allowance| allowance["grantee"] == json!(gateway_text))
+        .cloned()
+        .collect();
+    assert!(left.is_empty(), "{left:?}");
+
+    // Any other key is revoked as before: no note, the order of the chain.
+    let world = tranche_world();
+    let flow = flow_on(&world);
+    let draw_only = substitute_public_key(DRAW_ONLY).address();
+    world.node.set_grant(&alice, &draw_only, DRAW_BUDGET, None);
+    world.node.set_allowance(
+        &alice,
+        &draw_only,
+        &[("uakt", 1_000_000)],
+        None,
+        &[exec_type_url()],
+    );
+    let plan = flow
+        .call(options(
+            "grant.query.revoke",
+            json!({"grantee": draw_only.to_string()}),
+            Some("alice"),
+        ))
+        .await
+        .unwrap();
+    assert_eq!(messages_of(&plan), [DRAW_BUDGET]);
+    assert!(
+        !steps_of(&plan)
+            .iter()
+            .any(|step| step.contains("tranche-key")),
+        "{plan}"
+    );
+
+    // A tranche-key without an allowance has none to revoke, so it is revoked as it is.
+    let world = tranche_world();
+    let flow = flow_on(&world);
+    world.node.set_grant(&alice, &gateway, DRAW_BUDGET, None);
+    world.node.set_grant(&alice, &gateway, SETTLE_TRANCHE, None);
+    let plan = flow
+        .call(options(
+            "grant.query.revoke",
+            json!({"grantee": gateway.to_string()}),
+            Some("alice"),
+        ))
+        .await
+        .unwrap();
+    assert_eq!(messages_of(&plan), [DRAW_BUDGET, SETTLE_TRANCHE]);
+    assert!(plan["allowance"].is_null());
 }

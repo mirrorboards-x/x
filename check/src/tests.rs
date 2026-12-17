@@ -592,7 +592,11 @@ pub const TESTS: &[ListedTest] = &[
                    Zastępczy węzeł wykonuje `authz` i `feegrant` jak SDK: symuluje w czasie \
                    ostatniego bloku, po którym nie ma wygasłych grantów, odwołanie allowance \
                    zostawia jego wpis w kolejce wygaśnięć, a ante handler odrzuca wiadomość \
-                   z listy ID-67 wewnątrz `MsgExec`.",
+                   z listy ID-67 wewnątrz `MsgExec`. `PeriodicAllowance`, sam i w \
+                   `AllowedMsgAllowance`, węzeł przechowuje tak, jak go nadano, a pierwsza opłata \
+                   ustawia `period_can_spend` i `period_reset`; opłata ponad to, co zostało \
+                   z okresu, to `period limit`, okres zaczyna się od nowa po `period_reset`, \
+                   limit łączny je kończy, a to, co `ValidateBasic` SDK odrzuca, odrzuca on.",
         level: 1,
         decisions: &["X-29"],
         places: &[
@@ -635,6 +639,14 @@ pub const TESTS: &[ListedTest] = &[
             Place::Scenario {
                 file: "framework/x-ports-substitute/tests/node.rs",
                 name: "a_revoked_allowance_s_expiration_removes_the_allowance_granted_after_it",
+            },
+            Place::Scenario {
+                file: "framework/x-ports-substitute/tests/node.rs",
+                name: "a_periodic_allowance_pays_up_to_its_limit_in_each_period_and_starts_again_after_it",
+            },
+            Place::Scenario {
+                file: "framework/x-ports-substitute/tests/node.rs",
+                name: "a_periodic_allowance_that_does_not_validate_is_refused_as_the_sdk_refuses_it",
             },
             Place::Scenario {
                 file: "framework/x-ports-substitute/tests/node.rs",
@@ -723,7 +735,27 @@ pub const TESTS: &[ListedTest] = &[
                    wiadomości, także `DepositAuthorization` typem `MsgAccountDeposit`, nigdy \
                    typem autoryzacji, zostawia ten, którego typu `x` nie wyprowadzi, a jego plan \
                    ostrzega przed terminem allowance w kolejce; bez niczego do odwołania oba to \
-                   `grant_not_found`; `grant list` wypisuje jedną stronę.",
+                   `grant_not_found`; `grant list` wypisuje jedną stronę. Klucz delegowany, \
+                   którego typy to dokładnie `MsgDrawBudget` i `MsgSettleTranche` \
+                   (`tranche-key`, MS-92), dostaje w `grant create` i `grant renew` oba granty \
+                   i jedno allowance okresowe: `AllowedMsgAllowance` dla `MsgExec` nad \
+                   `PeriodicAllowance` na 86400 s z limitem okresu 32000000 uakt, bez limitu \
+                   łącznego, z terminem grantów albo bez terminu (skarbiec chce jednego końca) i z pustymi \
+                   `period_can_spend` i `period_reset`; `grant renew` buduje je od nowa, nie \
+                   kopiując tego, co ustawił łańcuch. `--spend-limit` jest wymagany dla klucza, \
+                   który nie jest `tranche-key` (`spend_limit_required`), a dla `tranche-key` to \
+                   `spend_limit_not_for_tranche_key`, w planie i przed podpisem; `grant renew` \
+                   odmawia go, gdy każda odnawiana delegacja jest `tranche-key`. `grant list` \
+                   pokazuje allowance okresowe z okresem, jego limitem, `period_can_spend` \
+                   i `period_reset`, które są `null` do pierwszej opłaty. Każdy inny klucz \
+                   zachowuje allowance podstawowe. Kontrola skarbca, `Approval::check` klucza aktywnego, \
+                   przyjmuje to, co `x` podpisuje dla klucza o innych typach, i oba granty \
+                   `tranche-key`. `grant revoke` klucza, którego granty to dokładnie te dwa \
+                   typy i który ma allowance, podpisuje trzy wiadomości, które skarbiec przyjmuje \
+                   jako jedną zgodę: odwołanie `MsgDrawBudget`, odwołanie `MsgSettleTranche` \
+                   i odwołanie allowance, a plan mówi dlaczego; każdy inny klucz odwołuje się \
+                   jak dotąd, także para z jednym z tych typów, bo `grant revoke` bierze \
+                   grantee, nie typ.",
         level: 1,
         decisions: &["X-30"],
         places: &[
@@ -767,6 +799,70 @@ pub const TESTS: &[ListedTest] = &[
                 file: "routers/x-router-grant/tests/scenarios.rs",
                 name: "a_revocation_of_an_allowance_with_an_expiration_warns_of_the_queue",
             },
+            Place::Scenario {
+                file: "routers/x-router-grant/tests/scenarios.rs",
+                name: "a_tranche_key_gets_two_grants_and_one_periodic_allowance_with_the_same_term",
+            },
+            Place::Scenario {
+                file: "routers/x-router-grant/tests/scenarios.rs",
+                name: "a_key_whose_types_are_not_exactly_the_tranche_types_keeps_the_basic_allowance",
+            },
+            Place::Scenario {
+                file: "routers/x-router-grant/tests/scenarios.rs",
+                name: "a_renewal_builds_a_tranche_key_s_periodic_allowance_again_without_what_the_chain_set",
+            },
+            Place::Test {
+                file: "framework/x-ports/src/chain/grants.rs",
+                name: "a_tranche_key_has_exactly_the_two_types",
+            },
+            Place::Test {
+                file: "framework/x-ports/src/chain/grants.rs",
+                name: "a_tranche_key_s_allowance_is_the_periodic_shape_of_the_vault",
+            },
+            Place::Test {
+                file: "framework/x-ports/src/chain/grants.rs",
+                name: "the_shape_of_an_allowance_follows_the_grantee_s_types",
+            },
+            Place::Test {
+                file: "ports/x-ports-delegated-key/tests/consent.rs",
+                name: "what_x_signs_for_a_key_of_other_types_passes_the_vault_check",
+            },
+            Place::Test {
+                file: "ports/x-ports-delegated-key/tests/consent.rs",
+                name: "the_grants_x_signs_for_a_tranche_key_pass_the_vault_check",
+            },
+            Place::Test {
+                file: "ports/x-ports-delegated-key/tests/consent.rs",
+                name: "what_x_signs_to_revoke_a_delegated_key_passes_the_vault_check",
+            },
+            Place::Test {
+                file: "framework/x-ports/src/chain/grants.rs",
+                name: "a_tranche_key_is_revoked_by_the_three_messages_of_the_vault",
+            },
+            Place::Scenario {
+                file: "routers/x-router-grant/tests/scenarios.rs",
+                name: "a_revocation_of_a_tranche_key_is_the_three_messages_the_vault_takes",
+            },
+            Place::Scenario {
+                file: "routers/x-router-grant/tests/scenarios.rs",
+                name: "a_renewal_of_a_tranche_key_whose_allowance_holds_a_term_is_expiry_pending",
+            },
+            Place::Scenario {
+                file: "routers/x-router-grant/tests/scenarios.rs",
+                name: "the_spend_limit_is_required_of_a_key_that_is_no_tranche_key_and_refused_for_one",
+            },
+            Place::Scenario {
+                file: "routers/x-router-grant/tests/scenarios.rs",
+                name: "a_list_shows_a_tranche_key_s_period_before_and_after_its_first_fee",
+            },
+            Place::Test {
+                file: "framework/x-ports/src/chain/grants.rs",
+                name: "a_periodic_allowance_shows_its_period_and_what_the_first_fee_set",
+            },
+            Place::Test {
+                file: "ports/x-ports-delegated-key/tests/consent.rs",
+                name: "what_x_signs_for_a_tranche_key_is_the_periodic_allowance_the_vault_of_this_checkout_does_not_know_yet",
+            },
         ],
     },
     ListedTest {
@@ -775,7 +871,9 @@ pub const TESTS: &[ListedTest] = &[
                    kilku stron z kontrolerem na początku, oferuje i przyjmuje rolę; w roli \
                    aktywnej z `--replaced-key` nowy klucz nadaje od nowa delegacje kluczy \
                    delegowanych tożsamości z listy kluczy podpisu, granty typów z ich zakresu \
-                   i allowance z limitem, który zostaje, i bez terminu, a bieżący klucz, który \
+                   i allowance z limitem, który zostaje, i bez terminu, a allowance klucza \
+                   `tranche-key` jako okresowe, zbudowane od nowa z terminem jego grantów, bez \
+                   `period_can_spend` i `period_reset` starego, a bieżący klucz, który \
                    podpisuje jako trzeci, gdy nie jest kontrolerem, je odwołuje, zostawiając \
                    resztę, także grant klucza spoza listy i typu spoza zakresu, którą plan \
                    wymienia, i granty kończące się w ciągu marginesu; klucz delegowany działa \
@@ -801,6 +899,10 @@ pub const TESTS: &[ListedTest] = &[
             Place::Scenario {
                 file: "routers/x-router-identity/tests/scenarios.rs",
                 name: "the_current_active_key_signs_third_and_revokes_its_grants",
+            },
+            Place::Scenario {
+                file: "routers/x-router-identity/tests/scenarios.rs",
+                name: "a_replacement_moves_a_tranche_key_s_periodic_allowance_built_again_for_the_new_key",
             },
             Place::Scenario {
                 file: "routers/x-router-identity/tests/scenarios.rs",

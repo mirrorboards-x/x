@@ -800,15 +800,199 @@ mod tests {
         assert_eq!(moved_basic.spend_limit, [uakt("3")]);
         assert_eq!(moved_basic.expiration, None);
 
+        // A periodic allowance of a key that is no tranche-key is the basic one the vault takes
+        // for it: x grants no other shape to such a key, and the limit of a period is no total.
         let periodic = any_of(&PeriodicAllowance {
             basic: Some(basic.clone()),
             period_spend_limit: vec![uakt("1")],
             ..Default::default()
         });
         let moved = without_term(&periodic, vec![uakt("2")]);
-        let kept = PeriodicAllowance::decode(moved.value.as_ref()).unwrap();
-        assert_eq!(kept.period_spend_limit, [uakt("1")]);
-        assert_eq!(kept.basic.unwrap().expiration, None);
+        assert_eq!(moved.type_url, BasicAllowance::type_url());
+        let kept = BasicAllowance::decode(moved.value.as_ref()).unwrap();
+        assert_eq!(kept.spend_limit, [uakt("2")]);
+        assert_eq!(kept.expiration, None);
+    }
+
+    /// The type set of a tranche-key (xvault-spec XV-60): exactly the two types, in any order.
+    #[test]
+    fn a_tranche_key_has_exactly_the_two_types() {
+        let types = |texts: &[&str]| -> Vec<String> {
+            texts.iter().map(|text| (*text).to_owned()).collect()
+        };
+        let draw = "/aura.budget.v1.MsgDrawBudget";
+        let settle = "/aura.budget.v1.MsgSettleTranche";
+
+        assert!(is_tranche_key(&types(&[draw, settle])));
+        assert!(is_tranche_key(&types(&[settle, draw])));
+        assert!(!is_tranche_key(&types(&[draw])));
+        assert!(!is_tranche_key(&types(&[settle])));
+        assert!(!is_tranche_key(&types(&[])));
+        assert!(!is_tranche_key(&types(&[
+            draw,
+            settle,
+            "/aura.service.v1.MsgCreateService"
+        ])));
+        assert!(!is_tranche_key(&types(&[
+            draw,
+            "/aura.budget.v1.MsgCancelTranche"
+        ])));
+    }
+
+    /// The consent of a tranche-key (aura-spec MS-92, xvault-spec XV-60), field by field as the
+    /// vault's rule writes it: `AllowedMsgAllowance` for `MsgExec` over a `PeriodicAllowance` with
+    /// no total limit, the term of the grants or none, 86400 seconds, 32000000 uakt a period, and
+    /// nothing that the chain keeps.
+    #[test]
+    fn a_tranche_key_s_allowance_is_the_periodic_shape_of_the_vault() {
+        let granter = Address::parse("aura1j2spud8qnkvexw0wnuhyny0pcft3ul54u9feye").unwrap();
+        let grantee = Address::parse("aura1j2spud8qnkvexw0wnuhyny0pcft3ul54u9feye").unwrap();
+        let term = UnixTime {
+            seconds: 1_799_539_200,
+            nanoseconds: 0,
+        };
+        for expiration in [Some(term), None] {
+            let granted = tranche_key_allowance(&granter, &grantee, expiration);
+            assert_eq!(granted.granter, granter.to_string());
+            assert_eq!(granted.grantee, grantee.to_string());
+            let outer = granted.allowance.expect("an allowance");
+            assert_eq!(outer.type_url, AllowedMsgAllowance::type_url());
+            let allowed = AllowedMsgAllowance::decode(outer.value.as_ref()).unwrap();
+            assert_eq!(allowed.allowed_messages, [exec_type_url()]);
+            let inner = allowed.allowance.expect("an allowance inside");
+            assert_eq!(inner.type_url, PeriodicAllowance::type_url());
+            let periodic = PeriodicAllowance::decode(inner.value.as_ref()).unwrap();
+
+            assert_eq!(
+                periodic.basic,
+                Some(BasicAllowance {
+                    spend_limit: Vec::new(),
+                    expiration: expiration.map(timestamp_of),
+                })
+            );
+            assert_eq!(
+                periodic.period,
+                Some(pbjson_types::Duration {
+                    seconds: 86_400,
+                    nanos: 0
+                })
+            );
+            assert_eq!(periodic.period_spend_limit, [uakt("32000000")]);
+            assert!(periodic.period_can_spend.is_empty());
+            assert_eq!(periodic.period_reset, None);
+        }
+    }
+
+    /// The revocation of a tranche-key is the three messages of the vault's rule, in its order.
+    #[test]
+    fn a_tranche_key_is_revoked_by_the_three_messages_of_the_vault() {
+        use aura_chain_sdk::cosmos::authz::v1beta1::MsgRevoke;
+        use aura_chain_sdk::cosmos::feegrant::v1beta1::MsgRevokeAllowance;
+
+        let granter = Address::parse("aura1j2spud8qnkvexw0wnuhyny0pcft3ul54u9feye").unwrap();
+        let grantee = Address::parse("aura1j2spud8qnkvexw0wnuhyny0pcft3ul54u9feye").unwrap();
+        let revoked = tranche_key_revocation(&granter, &grantee);
+
+        assert_eq!(revoked.len(), 3);
+        for (any, message) in revoked.iter().zip(TRANCHE_KEY_TYPES) {
+            assert_eq!(any.type_url, MsgRevoke::type_url());
+            let revoke = MsgRevoke::decode(any.value.as_ref()).unwrap();
+            assert_eq!(revoke.granter, granter.to_string());
+            assert_eq!(revoke.grantee, grantee.to_string());
+            assert_eq!(revoke.msg_type_url, message);
+        }
+        assert_eq!(revoked[2].type_url, MsgRevokeAllowance::type_url());
+        let allowance = MsgRevokeAllowance::decode(revoked[2].value.as_ref()).unwrap();
+        assert_eq!(allowance.granter, granter.to_string());
+        assert_eq!(allowance.grantee, grantee.to_string());
+    }
+
+    /// `allowance_for_exec` chooses the shape by the grantee's types: the periodic allowance for
+    /// a tranche-key, whose `--spend-limit` it ignores, the basic one for every other key.
+    #[test]
+    fn the_shape_of_an_allowance_follows_the_grantee_s_types() {
+        let granter = Address::parse("aura1j2spud8qnkvexw0wnuhyny0pcft3ul54u9feye").unwrap();
+        let grantee = Address::parse("aura1j2spud8qnkvexw0wnuhyny0pcft3ul54u9feye").unwrap();
+        let scope = |texts: &[&str]| -> Vec<String> {
+            texts.iter().map(|text| (*text).to_owned()).collect()
+        };
+        let draw = "/aura.budget.v1.MsgDrawBudget";
+        let settle = "/aura.budget.v1.MsgSettleTranche";
+
+        let tranche = allowance_for_exec(
+            &granter,
+            &grantee,
+            &scope(&[draw, settle]),
+            vec![uakt("5")],
+            None,
+        );
+        assert_eq!(
+            tranche,
+            tranche_key_allowance(&granter, &grantee, None),
+            "a tranche-key's limit is the period's, not the request's"
+        );
+        for other in [
+            scope(&[draw]),
+            scope(&[draw, settle, "/aura.service.v1.MsgCreateService"]),
+        ] {
+            let granted = allowance_for_exec(&granter, &grantee, &other, vec![uakt("5")], None);
+            let outer = granted.allowance.expect("an allowance");
+            let allowed = AllowedMsgAllowance::decode(outer.value.as_ref()).unwrap();
+            let inner = allowed.allowance.expect("an allowance inside");
+            assert_eq!(inner.type_url, BasicAllowance::type_url());
+            let basic = BasicAllowance::decode(inner.value.as_ref()).unwrap();
+            assert_eq!(basic.spend_limit, [uakt("5")]);
+            assert_eq!(basic.expiration, None);
+        }
+    }
+
+    /// The period of an allowance as `grant list` shows it: none for a basic one; for a periodic
+    /// one the period and its limit, and `period_can_spend` and `period_reset` only once the
+    /// first fee set them, the chain showing the reset until then as Go's zero time.
+    #[test]
+    fn a_periodic_allowance_shows_its_period_and_what_the_first_fee_set() {
+        let granter = Address::parse("aura1j2spud8qnkvexw0wnuhyny0pcft3ul54u9feye").unwrap();
+        let grantee = Address::parse("aura1j2spud8qnkvexw0wnuhyny0pcft3ul54u9feye").unwrap();
+        let on_chain = |allowance: Any| AllowanceOnChain {
+            granter: granter.clone(),
+            grantee: grantee.clone(),
+            allowance,
+            spend_limit: Vec::new(),
+            expiration: None,
+            allowed_messages: vec![exec_type_url()],
+            readable: true,
+        };
+        let held = |reset: Option<i64>, can_spend: Vec<ChainCoin>| {
+            let periodic = PeriodicAllowance {
+                basic: Some(BasicAllowance::default()),
+                period: Some(pbjson_types::Duration {
+                    seconds: 86_400,
+                    nanos: 0,
+                }),
+                period_spend_limit: vec![uakt("32000000")],
+                period_can_spend: can_spend,
+                period_reset: reset.map(|seconds| Timestamp { seconds, nanos: 0 }),
+            };
+
+            on_chain(any_of(&AllowedMsgAllowance {
+                allowance: Some(any_of(&periodic)),
+                allowed_messages: vec![exec_type_url()],
+            }))
+        };
+
+        let basic = on_chain(any_of(&BasicAllowance::default()));
+        assert_eq!(basic.periodic(), None);
+        for unset in [None, Some(-62_135_596_800)] {
+            let shown = held(unset, Vec::new()).periodic().unwrap();
+            assert_eq!(shown.period_seconds, 86_400);
+            assert_eq!(shown.period_spend_limit, [uakt("32000000")]);
+            assert_eq!((shown.period_can_spend, shown.period_reset), (None, None));
+        }
+        let shown = held(Some(1_800_000_000), vec![uakt("31000000")])
+            .periodic()
+            .unwrap();
+        assert_eq!(shown.period_can_spend, Some(vec![uakt("31000000")]));
+        assert_eq!(shown.period_reset.unwrap().seconds, 1_800_000_000);
     }
 
     #[test]

@@ -36,10 +36,10 @@ use aura_chain_sdk::cosmos::authz::v1beta1::{
     QueryGranteeGrantsRequest,
 };
 use aura_chain_sdk::cosmos::feegrant::v1beta1::{
-    AllowedMsgAllowance, BasicAllowance, MsgGrantAllowance, MsgRevokeAllowance,
+    AllowedMsgAllowance, BasicAllowance, MsgGrantAllowance, MsgRevokeAllowance, PeriodicAllowance,
     QueryAllowanceRequest,
 };
-use pbjson_types::Timestamp;
+use pbjson_types::{Duration, Timestamp};
 use x_core::network::LOCALNET;
 use x_core::{
     CallContext, CallContextOptions, Cancellation, Delegated, Delegation, KeyLabel, NamedKey,
@@ -1832,6 +1832,311 @@ async fn feegrant_pays_through_an_allowance_until_it_is_used_up_or_expires() {
     world.node.commit_block_at(time_after(&world, 200));
     let (_, _, log) = refusal(deploy().await);
     assert!(log.contains("fee-grant not found: not found"), "{log}");
+}
+
+/// `alice`'s periodic allowance to `deploy`: `period_limit` uakt a period of `period_seconds`,
+/// with the total limit `total` (none when empty) until `until`, for `MsgExec` alone when
+/// `wrapped`, else for every type. As a client writes it: the chain's `period_can_spend` and
+/// `period_reset` unset.
+fn periodic_allowance(
+    total: &[u128],
+    period_limit: &[Coin],
+    period_seconds: i64,
+    until: Option<UnixTime>,
+    wrapped: bool,
+) -> TxMessage {
+    let periodic = PeriodicAllowance {
+        basic: Some(BasicAllowance {
+            spend_limit: total.iter().map(|amount| uakt(*amount)).collect(),
+            expiration: until.map(|until| Timestamp {
+                seconds: until.seconds,
+                nanos: i32::try_from(until.nanoseconds).unwrap(),
+            }),
+        }),
+        period: Some(Duration {
+            seconds: period_seconds,
+            nanos: 0,
+        }),
+        period_spend_limit: period_limit.to_vec(),
+        period_can_spend: Vec::new(),
+        period_reset: None,
+    };
+    let allowance = if wrapped {
+        any_of(&AllowedMsgAllowance {
+            allowance: Some(any_of(&periodic)),
+            allowed_messages: vec![MsgExec::type_url()],
+        })
+    } else {
+        any_of(&periodic)
+    };
+
+    TxMessage::of(&MsgGrantAllowance {
+        granter: address("alice"),
+        grantee: address("deploy"),
+        allowance: Some(allowance),
+    })
+}
+
+/// The periodic allowance `alice` gives `deploy` as the chain holds it now, with the types it
+/// pays for when it is wrapped.
+async fn periodic_held(
+    world: &ExampleWorld,
+    signer: &Rc<SubstituteSigner>,
+) -> (PeriodicAllowance, Vec<String>) {
+    let (ports, _life) = ports_naming(world, signer, &[]);
+    let held = ports
+        .chain
+        .reading()
+        .query(
+            ALLOWANCE,
+            &QueryAllowanceRequest {
+                granter: address("alice"),
+                grantee: address("deploy"),
+            },
+        )
+        .await
+        .unwrap()
+        .allowance
+        .and_then(|grant| grant.allowance)
+        .expect("the pair holds an allowance");
+    if held.type_url == AllowedMsgAllowance::type_url() {
+        let wrapped = AllowedMsgAllowance::decode(held.value.as_ref()).unwrap();
+        let inner = wrapped.allowance.expect("an allowance inside");
+
+        return (
+            PeriodicAllowance::decode(inner.value.as_ref()).unwrap(),
+            wrapped.allowed_messages,
+        );
+    }
+
+    (
+        PeriodicAllowance::decode(held.value.as_ref()).unwrap(),
+        Vec::new(),
+    )
+}
+
+/// `x/feegrant`'s `PeriodicAllowance` as the SDK's v0.2.0, alone or inside an
+/// `AllowedMsgAllowance`: the grant stores it as given, with `period_can_spend` and `period_reset`
+/// unset, since the keeper sets neither; the first fee it pays sets both (`tryResetPeriod`: the
+/// reset one period after that block) and lowers `period_can_spend` by it; a fee above what is
+/// left of the period is `period limit: fee limit exceeded` and takes nothing; once a block's time
+/// is not before `period_reset` the period starts again with the limit of a period, the lesser of
+/// it and the total limit that is left when it has one; a total limit used up removes the
+/// allowance; an expiration passed is `absolute limit: fee allowance expired`.
+#[scenario]
+async fn a_periodic_allowance_pays_up_to_its_limit_in_each_period_and_starts_again_after_it() {
+    let (world, signer) = grant_world();
+    let exec = [MsgExec::type_url()];
+    by(
+        &world,
+        &signer,
+        "alice",
+        vec![grant_of_send("deploy", None)],
+    )
+    .await
+    .unwrap();
+    let alice_sends = || {
+        TxMessage::of(&MsgSend {
+            from_address: address("alice"),
+            to_address: address("bob"),
+            amount: vec![uakt(1)],
+        })
+    };
+    let deploy = || by(&world, &signer, "deploy", vec![alice_sends()]);
+    let started = world.node.block_time();
+
+    // The fee of a delegated transaction at the localnet's price is 5250 uakt: two a period.
+    by(
+        &world,
+        &signer,
+        "alice",
+        vec![periodic_allowance(&[], &[uakt(10_500)], 86_400, None, true)],
+    )
+    .await
+    .unwrap();
+    let (held, allowed) = periodic_held(&world, &signer).await;
+    assert_eq!(allowed, exec);
+    assert_eq!(held.period_spend_limit, [uakt(10_500)]);
+    assert_eq!(held.period.unwrap().seconds, 86_400);
+    assert!(held.period_can_spend.is_empty() && held.period_reset.is_none());
+    assert!(held.basic.unwrap().spend_limit.is_empty());
+
+    assert_eq!(deploy().await.unwrap().fee.amount.as_str(), "5250");
+    let (held, _) = periodic_held(&world, &signer).await;
+    assert_eq!(held.period_can_spend, [uakt(5_250)]);
+    let reset = held
+        .period_reset
+        .expect("the first fee sets the reset")
+        .seconds;
+    assert!(
+        (started.seconds + 86_400..started.seconds + 86_400 + 600).contains(&reset),
+        "{reset}"
+    );
+    deploy().await.unwrap();
+    let (_, _, log) = refusal(deploy().await);
+    assert!(log.contains("period limit: fee limit exceeded"), "{log}");
+    let (held, _) = periodic_held(&world, &signer).await;
+    assert!(held.period_can_spend.is_empty(), "the refusal took nothing");
+
+    world.node.commit_block_at(UnixTime {
+        seconds: reset + 1,
+        nanoseconds: 0,
+    });
+    deploy().await.unwrap();
+    let (held, _) = periodic_held(&world, &signer).await;
+    assert_eq!(held.period_can_spend, [uakt(5_250)]);
+    assert!(held.period_reset.unwrap().seconds > reset + 86_000);
+
+    // A total limit lowers with every fee, and the period starts again with the lesser.
+    let (world, signer) = grant_world();
+    by(
+        &world,
+        &signer,
+        "alice",
+        vec![grant_of_send("deploy", None)],
+    )
+    .await
+    .unwrap();
+    let deploy = || by(&world, &signer, "deploy", vec![alice_sends()]);
+    by(
+        &world,
+        &signer,
+        "alice",
+        vec![periodic_allowance(
+            &[15_750],
+            &[uakt(10_500)],
+            86_400,
+            None,
+            true,
+        )],
+    )
+    .await
+    .unwrap();
+    deploy().await.unwrap();
+    deploy().await.unwrap();
+    let (held, _) = periodic_held(&world, &signer).await;
+    let reset = held.period_reset.unwrap().seconds;
+    assert_eq!(held.basic.unwrap().spend_limit, [uakt(5_250)]);
+    world.node.commit_block_at(UnixTime {
+        seconds: reset + 1,
+        nanoseconds: 0,
+    });
+    deploy().await.unwrap();
+    let (codespace, code, log) = refusal(deploy().await);
+    assert_eq!((codespace.as_str(), code), ("sdk", 6), "{log}");
+    assert!(log.contains("fee-grant not found"), "{log}");
+
+    // Alone, it pays for every type of message; its period is a limit of its own.
+    let (world, signer) = grant_world();
+    by(
+        &world,
+        &signer,
+        "alice",
+        vec![grant_of_send("deploy", None)],
+    )
+    .await
+    .unwrap();
+    let deploy = || by(&world, &signer, "deploy", vec![alice_sends()]);
+    by(
+        &world,
+        &signer,
+        "alice",
+        vec![periodic_allowance(&[], &[uakt(5_250)], 86_400, None, false)],
+    )
+    .await
+    .unwrap();
+    let (held, allowed) = periodic_held(&world, &signer).await;
+    assert!(allowed.is_empty());
+    assert_eq!(held.period_spend_limit, [uakt(5_250)]);
+    deploy().await.unwrap();
+    let (_, _, log) = refusal(deploy().await);
+    assert!(log.contains("period limit: fee limit exceeded"), "{log}");
+
+    // Its expiration is the absolute limit.
+    let (world, signer) = grant_world();
+    by(
+        &world,
+        &signer,
+        "alice",
+        vec![grant_of_send("deploy", None)],
+    )
+    .await
+    .unwrap();
+    by(
+        &world,
+        &signer,
+        "alice",
+        vec![periodic_allowance(
+            &[],
+            &[uakt(1_000_000)],
+            86_400,
+            Some(between_the_next_two_blocks(&world)),
+            true,
+        )],
+    )
+    .await
+    .unwrap();
+    let (codespace, code, log) = refusal(by(&world, &signer, "deploy", vec![alice_sends()]).await);
+    assert_eq!((codespace.as_str(), code), ("feegrant", 3), "{log}");
+    assert!(
+        log.contains("absolute limit: fee allowance expired"),
+        "{log}"
+    );
+}
+
+/// `ValidateBasic` of the SDK's `PeriodicAllowance`: its limit of a period is positive and in the
+/// currency of the total limit, and its period is not negative; each refusal is the SDK's, and
+/// grants nothing.
+#[scenario]
+async fn a_periodic_allowance_that_does_not_validate_is_refused_as_the_sdk_refuses_it() {
+    let (world, signer) = grant_world();
+    let refused = |message: TxMessage| {
+        let (world, signer) = (&world, &signer);
+
+        async move {
+            let outcome = by(world, signer, "alice", vec![message]).await;
+
+            refusal(outcome)
+        }
+    };
+
+    let (codespace, _, log) = refused(periodic_allowance(&[], &[], 86_400, None, true)).await;
+    assert_eq!(codespace, "sdk");
+    assert!(log.contains("spend limit must be positive"), "{log}");
+    let (codespace, _, log) = refused(periodic_allowance(
+        &[1_000],
+        &[Coin {
+            denom: "uact".to_owned(),
+            amount: "5".to_owned(),
+        }],
+        86_400,
+        None,
+        true,
+    ))
+    .await;
+    assert_eq!(codespace, "sdk");
+    assert!(
+        log.contains("period spend limit has different currency than basic spend limit"),
+        "{log}"
+    );
+    let (_, _, log) = refused(periodic_allowance(&[], &[uakt(5)], -1, None, true)).await;
+    assert!(
+        log.contains("negative clock step: invalid duration"),
+        "{log}"
+    );
+    let (ports, _life) = ports_naming(&world, &signer, &[]);
+    let asked = ports
+        .chain
+        .reading()
+        .query(
+            ALLOWANCE,
+            &QueryAllowanceRequest {
+                granter: address("alice"),
+                grantee: address("deploy"),
+            },
+        )
+        .await;
+    assert!(asked.is_err(), "no refusal granted anything: {asked:?}");
 }
 
 /// `seconds` after the node's last block.

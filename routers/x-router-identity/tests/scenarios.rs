@@ -1884,6 +1884,11 @@ fn replace(name: &str, role: &str, key: &str, new_key: &str, fields: Value) -> C
     )
 }
 
+/// The delegated key of `acme` whose types are exactly the tranche-key's (aura-spec MS-92).
+const GATEWAY: &str = "gateway";
+const DRAW_BUDGET: &str = "/aura.budget.v1.MsgDrawBudget";
+const SETTLE_TRANCHE: &str = "/aura.budget.v1.MsgSettleTranche";
+
 /// The delegated key of `acme` whose scope holds `MsgHostingExec`, with the inner types `HOSTED`.
 const HOSTING: &str = "hosting";
 const HOSTING_EXEC: &str = "/aura.identity.v1.MsgHostingExec";
@@ -1902,6 +1907,14 @@ fn four_keys() -> SubstituteSigner {
             Delegation {
                 identity: "acme".to_owned(),
                 messages: vec![CREATE_SERVICE.to_owned()],
+                hosting_exec_messages: Vec::new(),
+            },
+        )
+        .delegating(
+            GATEWAY,
+            Delegation {
+                identity: "acme".to_owned(),
+                messages: vec![DRAW_BUDGET.to_owned(), SETTLE_TRANCHE.to_owned()],
                 hosting_exec_messages: Vec::new(),
             },
         )
@@ -2140,6 +2153,124 @@ async fn an_active_key_s_replacement_moves_its_grants_and_the_delegated_key_acts
     assert_eq!(after, bob);
     let fee = world.node.delivered_fees().pop().unwrap();
     assert_eq!(fee.granter, bob);
+}
+
+/// The node of a world knows the two messages of a tranche-key: the budget module is no part of the
+/// substitute, and `x/authz` refuses a grant of a message the node does not know as `invalid
+/// type`, which the chain does not for these.
+fn teach_the_tranche_messages(world: &ExampleWorld) {
+    use aura_chain_sdk::aura::budget::v1::{
+        MsgDrawBudget, MsgDrawBudgetResponse, MsgSettleTranche, MsgSettleTrancheResponse,
+    };
+
+    world.node.answer_message(
+        |message: &MsgDrawBudget| message.signer.clone(),
+        |_: &MsgDrawBudget| Ok(()),
+        |_, _, _| Ok(MsgDrawBudgetResponse::default()),
+    );
+    world.node.answer_message(
+        |message: &MsgSettleTranche| message.signer.clone(),
+        |_: &MsgSettleTranche| Ok(()),
+        |_, _, _| Ok(MsgSettleTrancheResponse::default()),
+    );
+}
+
+/// X-31, XV-64 and aura-spec MS-92: the delegation of a tranche-key moves with its periodic
+/// allowance, built again from nothing for the new key: the term it had (the grants', which they
+/// keep), no
+/// total limit, no `period_can_spend` and no `period_reset` the chain set in the replaced
+/// key's, and the same period and limit per period. The replaced key's allowance is revoked.
+#[scenario]
+async fn a_replacement_moves_a_tranche_key_s_periodic_allowance_built_again_for_the_new_key() {
+    use aura_chain_sdk::cosmos::feegrant::v1beta1::{AllowedMsgAllowance, PeriodicAllowance};
+    use x_ports::chain::TxMessage;
+    use x_ports::chain::grants::exec_type_url;
+    use x_ports::clock::UnixTime;
+
+    let (world, flow) = world_of_four();
+    teach_the_tranche_messages(&world);
+    let alice = substitute_public_key("alice").address();
+    let gateway = substitute_public_key(GATEWAY).address();
+    let ends = UnixTime::parse("2027-01-10T00:00:00Z").unwrap();
+    world
+        .node
+        .set_grant(&alice, &gateway, DRAW_BUDGET, Some(ends));
+    world
+        .node
+        .set_grant(&alice, &gateway, SETTLE_TRANCHE, Some(ends));
+    let allowance = |basic: serde_json::Value, extra: serde_json::Value| {
+        let mut periodic = json!({
+            "basic": basic,
+            "period": "86400s",
+            "periodSpendLimit": [{"denom": "uakt", "amount": "32000000"}],
+        });
+        periodic
+            .as_object_mut()
+            .unwrap()
+            .extend(extra.as_object().unwrap().clone());
+        let periodic: PeriodicAllowance = serde_json::from_value(periodic).unwrap();
+        let inner = TxMessage::of(&periodic).as_any().clone();
+
+        TxMessage::of(&AllowedMsgAllowance {
+            allowance: Some(inner),
+            allowed_messages: vec![exec_type_url()],
+        })
+    };
+    world.node.set_foreign_allowance(
+        &alice,
+        &gateway,
+        allowance(
+            json!({
+                "spendLimit": [{"denom": "uakt", "amount": "7000000"}],
+                "expiration": "2027-01-10T00:00:00Z",
+            }),
+            json!({
+                "periodCanSpend": [{"denom": "uakt", "amount": "31000000"}],
+                "periodReset": "2027-01-02T00:00:00Z",
+            }),
+        )
+        .as_any()
+        .clone(),
+    );
+
+    flow.call(replace(
+        "acme",
+        "active",
+        "alice",
+        "bob",
+        json!({"replaced_key": "alice"}),
+    ))
+    .await
+    .unwrap();
+
+    let (ports, _life) = port_set_of(&world).for_call(binding(Vec::new()));
+    let reading = ports.chain.reading();
+    let bob = substitute_public_key("bob").address();
+    let held = reading
+        .allowance_of_pair(&bob, &gateway)
+        .await
+        .unwrap()
+        .expect("the new key gives the tranche-key an allowance");
+    assert_eq!(
+        held.allowance,
+        *allowance(json!({"expiration": "2027-01-10T00:00:00Z"}), json!({})).as_any()
+    );
+    assert!(
+        reading
+            .allowance_of_pair(&alice, &gateway)
+            .await
+            .unwrap()
+            .is_none(),
+        "the replaced key's allowance is revoked"
+    );
+    let moved = grants_of(&world, "bob").await;
+    let mut types: Vec<&str> = moved
+        .iter()
+        .filter(|(grantee, _)| *grantee == gateway.to_string())
+        .map(|(_, message)| message.as_str())
+        .collect();
+    types.sort_unstable();
+    assert_eq!(types, [DRAW_BUDGET, SETTLE_TRANCHE]);
 }
 
 /// X-31 and ID-80: the delegation of a key whose scope holds `MsgHostingExec` moves with its
