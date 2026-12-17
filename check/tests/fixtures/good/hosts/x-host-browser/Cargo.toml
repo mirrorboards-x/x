@@ -1,0 +1,10 @@
+[package]
+name = "x-host-browser"
+version.workspace = true
+edition.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+x-core = { path = "../../framework/x-core" }

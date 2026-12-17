@@ -17621,12 +17621,12 @@ mod objects {
     use x_ports_substitute::signer::substitute_public_key;
     use x_router_s3::XS3Router;
     use x_router_s3::failures::{
-        CHANNEL_NOT_READ, TUNNEL_ANSWER_MALFORMED, TUNNEL_CLOSED, TUNNEL_CUT, TUNNEL_FAILED,
-        TUNNEL_NOT_AVAILABLE, XS3_ACCESS_DENIED, XS3_ANSWER_INVALID, XS3_CLIENT_REFUSED,
-        XS3_CONFLICT, XS3_KEY_EPOCH_STALE, XS3_NOT_FOUND, XS3_NOT_LEADER, XS3_UNAVAILABLE,
-        failure_of_client, failure_of_server, failure_of_transport,
+        CHANNEL_NOT_READ, LISTING_TOO_LONG, TUNNEL_ANSWER_MALFORMED, TUNNEL_CLOSED, TUNNEL_CUT,
+        TUNNEL_FAILED, TUNNEL_NOT_AVAILABLE, XS3_ACCESS_DENIED, XS3_ANSWER_INVALID,
+        XS3_CLIENT_REFUSED, XS3_CONFLICT, XS3_KEY_EPOCH_STALE, XS3_NOT_FOUND, XS3_NOT_LEADER,
+        XS3_UNAVAILABLE, failure_of_client, failure_of_server, failure_of_transport,
     };
-    use x_router_s3::objects::{ObjectEntry, ObjectKind, Session};
+    use x_router_s3::objects::{MAX_LISTING_PAGES, ObjectEntry, ObjectKind, Session};
     use x_router_s3::ports::S3PortsRead;
     use x_router_s3::transport::{Access, CallTransport, NoTunnel, READ_ATTEMPTS};
     use x_scenario::scenario;
@@ -17733,6 +17733,13 @@ mod objects {
         /// A listing is answered with a page that names a next token, the tokens of the list in
         /// turn and the first again after the last; the other requests go to the server.
         Tokens(Vec<&'static str>),
+        /// A listing is answered with pages that name a next token the channel has not given
+        /// before: the page of this number, counted from 1, names none and ends the listing, and
+        /// with `None` no page does. The other requests go to the server.
+        Fresh(Option<usize>),
+        /// The same, except that the page of this number, counted from 1, names the token of the
+        /// first page again.
+        Repeat(usize),
     }
 
     /// A channel over the front of a server with a script, counting what it was asked to send.
@@ -17780,36 +17787,86 @@ mod objects {
                     Ok(response)
                 }
                 Mode::Tokens(tokens) => {
-                    if request
-                        .uri
-                        .query()
-                        .is_some_and(|query| query.contains("list-type=2"))
-                    {
+                    if is_a_listing(&request) {
                         // A listing that goes on after this many pages never ends: fail, do not wait.
                         assert!(self.pages.get() < 50, "the listing never ends");
                         let token = tokens[self.pages.get() % tokens.len()];
                         self.pages.set(self.pages.get() + 1);
-                        let page = format!(
-                            "<ListBucketResult><EncodingType>url</EncodingType>\
-                             <NextContinuationToken>{token}</NextContinuationToken>\
-                             <IsTruncated>true</IsTruncated></ListBucketResult>"
-                        );
-                        let mut headers = HeaderMap::new();
-                        headers.insert("content-type", "application/xml".parse().unwrap());
-                        headers.insert("content-length", page.len().to_string().parse().unwrap());
 
-                        return Ok(HttpResponse {
-                            status: StatusCode::OK,
-                            headers,
-                            body: Box::pin(stream::iter(vec![Ok::<Vec<u8>, TransportFailure>(
-                                page.into_bytes(),
-                            )])),
-                        });
+                        return Ok(page_naming(Some(token)));
+                    }
+
+                    self.inner.send(request).await
+                }
+                Mode::Repeat(at) => {
+                    if is_a_listing(&request) {
+                        assert!(
+                            self.pages.get() <= MAX_LISTING_PAGES as usize,
+                            "the listing went past its ceiling"
+                        );
+                        self.pages.set(self.pages.get() + 1);
+                        let number = self.pages.get();
+                        let named = if number == *at { 1 } else { number };
+
+                        return Ok(page_naming(Some(&format!("fresh-{named}"))));
+                    }
+
+                    self.inner.send(request).await
+                }
+                Mode::Fresh(last) => {
+                    if is_a_listing(&request) {
+                        // The ceiling is the listing's end: a channel asked for one page more than
+                        // it allows fails the test instead of waiting for ever.
+                        assert!(
+                            self.pages.get() <= MAX_LISTING_PAGES as usize,
+                            "the listing went past its ceiling"
+                        );
+                        self.pages.set(self.pages.get() + 1);
+                        let number = self.pages.get();
+                        if *last == Some(number) {
+                            return Ok(page_naming(None));
+                        }
+
+                        return Ok(page_naming(Some(&format!("fresh-{number}"))));
                     }
 
                     self.inner.send(request).await
                 }
             }
+        }
+    }
+
+    /// Whether `request` asks for a page of the listing of objects.
+    fn is_a_listing(request: &HttpRequest) -> bool {
+        request
+            .uri
+            .query()
+            .is_some_and(|query| query.contains("list-type=2"))
+    }
+
+    /// The answer of a listing whose page holds no key and names `token` as the next, or is the
+    /// last one when it names none.
+    fn page_naming(token: Option<&str>) -> HttpResponse {
+        let page = match token {
+            Some(token) => format!(
+                "<ListBucketResult><EncodingType>url</EncodingType>\
+                 <NextContinuationToken>{token}</NextContinuationToken>\
+                 <IsTruncated>true</IsTruncated></ListBucketResult>"
+            ),
+            None => "<ListBucketResult><EncodingType>url</EncodingType>\
+                     <IsTruncated>false</IsTruncated></ListBucketResult>"
+                .to_owned(),
+        };
+        let mut headers = HeaderMap::new();
+        headers.insert("content-type", "application/xml".parse().unwrap());
+        headers.insert("content-length", page.len().to_string().parse().unwrap());
+
+        HttpResponse {
+            status: StatusCode::OK,
+            headers,
+            body: Box::pin(stream::iter(vec![Ok::<Vec<u8>, TransportFailure>(
+                page.into_bytes(),
+            )])),
         }
     }
 
@@ -17822,10 +17879,15 @@ mod objects {
     }
 
     fn call_with(world: &ExampleWorld, channel: Rc<dyn HttpTransport>) -> Call {
+        call_as(world, ExampleWorld::KEY, channel)
+    }
+
+    /// The ports of a call of the key `label` with the channel `channel` under the client of XS3.
+    fn call_as(world: &ExampleWorld, label: &str, channel: Rc<dyn HttpTransport>) -> Call {
         let set = PortSet::new(world.simple_ports());
         let key = NamedKey {
-            label: KeyLabel::parse(ExampleWorld::KEY).unwrap(),
-            public_key: substitute_public_key(ExampleWorld::KEY),
+            label: KeyLabel::parse(label).unwrap(),
+            public_key: substitute_public_key(label),
             delegated: None,
         };
         let context = Rc::new(CallContext::new(CallContextOptions {
@@ -18159,6 +18221,135 @@ mod objects {
                 "{tokens:?}: the first token that comes again ends it, after one page more"
             );
         }
+    }
+
+    #[scenario]
+    async fn a_listing_that_never_ends_stops_at_the_page_ceiling_with_listing_too_long() {
+        let world = ExampleWorld::new();
+        let (channel, _) = Channel::new(&memory_server(), Mode::Fresh(None));
+        let call = call_with(&world, channel.clone());
+
+        let error = call.ls(VAULT).await.unwrap_err();
+
+        // Each page names a token the server never gave before, so no repeat ends it: only the
+        // ceiling does, and it is no breach of the contract by the server.
+        assert_eq!(error.code, LISTING_TOO_LONG.code, "{}", error.message);
+        assert_eq!(error.error_type, ErrorKind::PayloadTooLarge);
+        assert_ne!(error.code, XS3_ANSWER_INVALID.code);
+        assert!(error.message.contains("prefix"), "{}", error.message);
+        assert_eq!(
+            channel.pages.get(),
+            MAX_LISTING_PAGES as usize,
+            "the ceiling is the number of pages read, and no page is asked for beyond it"
+        );
+    }
+
+    #[scenario]
+    async fn a_token_given_before_on_the_ceilings_last_page_is_xs3_answer_invalid() {
+        let world = ExampleWorld::new();
+        let (channel, _) = Channel::new(&memory_server(), Mode::Repeat(MAX_LISTING_PAGES as usize));
+        let call = call_with(&world, channel.clone());
+
+        let error = call.ls(VAULT).await.unwrap_err();
+
+        // Pages 1 to 999 name fresh tokens and the 1000th names the first again: the repeat is
+        // judged before the ceiling, so the server breaking the contract is not a long listing.
+        assert_eq!(error.code, XS3_ANSWER_INVALID.code, "{}", error.message);
+        assert!(error.message.contains("twice"), "{}", error.message);
+        assert_eq!(channel.pages.get(), MAX_LISTING_PAGES as usize);
+    }
+
+    #[scenario]
+    async fn a_listing_whose_last_page_is_the_ceilings_is_whole() {
+        let world = ExampleWorld::new();
+        let (channel, _) = Channel::new(
+            &memory_server(),
+            Mode::Fresh(Some(MAX_LISTING_PAGES as usize)),
+        );
+        let call = call_with(&world, channel.clone());
+
+        let listed = call.ls(VAULT).await.unwrap();
+
+        assert_eq!(keys(&listed), Vec::<&str>::new());
+        assert_eq!(channel.pages.get(), MAX_LISTING_PAGES as usize);
+    }
+
+    #[scenario]
+    async fn the_organization_of_a_listing_is_that_of_the_buckets_identity_not_of_the_key() {
+        let world = ExampleWorld::new();
+        let bob = substitute_public_key("bob").address();
+        world.aura.add_identity("bobco", &bob, &bob);
+        let server = memory_server();
+        let random = Sequence(Cell::new(0));
+        put(&server, &random, "a", 10).await;
+        let (channel, _) = Channel::new(&server, Mode::Pass);
+
+        // `bob` acts as the identity `bobco`: the listing of `vault.acme`, a bucket of `acme`, is
+        // not refused for it by x (the server's tunnel decides who reads, XS-21), and the answer
+        // names the organization of the identity the bucket belongs to, which is `acme`.
+        let bobs = call_as(&world, "bob", channel);
+        let listed = bobs.ls(VAULT).await.unwrap();
+
+        assert_eq!(listed["organization"], json!("acme"), "{listed}");
+        assert_eq!(keys(&listed), ["a"]);
+        // The buckets of the same key, listed with no URI, are those of its own organization.
+        let own = query::<XS3Router>("s3.query.ls", &bobs.context, &bobs.ports, json!({}))
+            .await
+            .unwrap();
+        assert_eq!(own["organization"], json!("bobco"), "{own}");
+        assert_eq!(own["buckets"], json!([]));
+    }
+
+    /// The node, except that the read of an identity by its number is never answered.
+    struct IdentityReadSilent {
+        node: Rc<x_ports_substitute::SubstituteNode>,
+    }
+
+    impl x_ports_substitute::SubstituteServer for IdentityReadSilent {
+        fn answer(
+            &self,
+            call: &x_ports_substitute::network::ReceivedCall,
+        ) -> x_ports_substitute::network::ServerAnswer {
+            let parsed: Value = serde_json::from_slice(&call.body).unwrap_or(Value::Null);
+            if parsed["method"] == json!("abci_query")
+                && parsed["params"]["path"]
+                    == json!(x_ports::chain::identity::IDENTITY_BY_ID.path())
+            {
+                return x_ports_substitute::network::ServerAnswer::Silent;
+            }
+
+            self.node.answer(call)
+        }
+    }
+
+    #[scenario]
+    async fn the_identity_of_the_bucket_is_read_before_the_listing_so_its_failure_costs_no_page() {
+        let world = ExampleWorld::new();
+        let rpc = world.networks()[0].rpc.clone();
+        world.network.place(
+            &rpc,
+            Rc::new(IdentityReadSilent {
+                node: world.node.clone(),
+            }),
+        );
+        let server = memory_server();
+        let random = Sequence(Cell::new(0));
+        put(&server, &random, "a", 10).await;
+        let (channel, sent) = Channel::new(&server, Mode::Pass);
+
+        let error = call_with(&world, channel).ls(VAULT).await.unwrap_err();
+
+        assert_eq!(
+            error.code,
+            x_ports::network::failures::REQUEST_TIMED_OUT.code
+        );
+        assert_eq!(
+            sent.get(),
+            0,
+            "a chain failure that comes after a finished listing throws it away: the chain is \
+             read first, and nothing is sent to the channel"
+        );
+        assert_eq!(server.state().requests(Action::ListObjects), 0);
     }
 
     #[scenario]

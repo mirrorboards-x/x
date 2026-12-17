@@ -2418,8 +2418,12 @@ pub const TESTS: &[ListedTest] = &[
                    stanami i bez nagrobków, bez flagi tożsamości, \
                    a z URI `xs3://<bucket>[/<prefix>]` obiekty bucketu `owner` ze wszystkich \
                    stron listy serwera, z rozpoznaną ścieżką obiektów odzyskanych (token, który \
-                   serwer już dał, to `xs3_answer_invalid`, bucket `platform` to \
-                   `bucket_custody_platform`, a kanał wydania `tunnel_not_available`), \
+                   serwer już dał, to `xs3_answer_invalid`, lista dłuższa niż 1000 stron to \
+                   `listing_too_long` z podpowiedzią o prefiksie, bucket `platform` to \
+                   `bucket_custody_platform`, a kanał wydania `tunnel_not_available`; \
+                   organizacją odpowiedzi jest organizacja tożsamości bucketu, także gdy klucz \
+                   jest innej organizacji, a tożsamość czyta się przed listą, więc błąd łańcucha \
+                   nie odrzuca gotowej listy), \
                    `bucket show` stan (`new`, `active`, `read_only`, `deleted`, `destroyed`), \
                    lidera, repliki i początek stanu tylko do odczytu, a koniec karencji, czyli \
                    najpóźniejsze `retained_until`, tylko gdy żadna replika nie uczy się ani nie \
@@ -4367,8 +4371,40 @@ pub const TESTS: &[ListedTest] = &[
                 name: "r14_refuses_the_in_process_server_of_xs3_behind_a_feature_another_host_turns_on",
             },
             Place::Test {
+                file: "check/tests/rules.rs",
+                name: "r14_refuses_the_in_process_server_of_xs3_behind_a_feature_the_browser_host_turns_on",
+            },
+            Place::Test {
+                file: "check/tests/rules.rs",
+                name: "r14_finds_a_host_that_ships_in_an_app_missing",
+            },
+            Place::Test {
+                file: "check/tests/rules.rs",
+                name: "r14_goes_on_after_a_missing_host_and_finds_the_next_one_wrong",
+            },
+            Place::Test {
                 file: "routers/x-router-s3/tests/contract.rs",
                 name: "the_objects_of_ls_have_their_schemas_in_the_contract",
+            },
+            Place::Scenario {
+                file: "routers/x-router-s3/tests/scenarios.rs",
+                name: "a_listing_that_never_ends_stops_at_the_page_ceiling_with_listing_too_long",
+            },
+            Place::Scenario {
+                file: "routers/x-router-s3/tests/scenarios.rs",
+                name: "a_token_given_before_on_the_ceilings_last_page_is_xs3_answer_invalid",
+            },
+            Place::Scenario {
+                file: "routers/x-router-s3/tests/scenarios.rs",
+                name: "a_listing_whose_last_page_is_the_ceilings_is_whole",
+            },
+            Place::Scenario {
+                file: "routers/x-router-s3/tests/scenarios.rs",
+                name: "the_organization_of_a_listing_is_that_of_the_buckets_identity_not_of_the_key",
+            },
+            Place::Scenario {
+                file: "routers/x-router-s3/tests/scenarios.rs",
+                name: "the_identity_of_the_bucket_is_read_before_the_listing_so_its_failure_costs_no_page",
             },
             Place::Scenario {
                 file: "routers/x-router-s3/tests/scenarios.rs",

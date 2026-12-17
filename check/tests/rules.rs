@@ -640,6 +640,68 @@ fn r14_refuses_the_in_process_server_of_xs3_behind_a_feature_another_host_turns_
     );
 }
 
+/// The browser's host ships in an app as the Flutter host does: its build with every feature holds
+/// no test crate, whatever feature of the router `s3` turns one on.
+#[test]
+fn r14_refuses_the_in_process_server_of_xs3_behind_a_feature_the_browser_host_turns_on() {
+    refuses_by(
+        "r14-xs3-test-crate-behind-a-feature-of-the-browser-host",
+        14,
+        &[
+            "the build of `x-host-browser` with every feature contains the test crate \
+             `xs3-server-memory` (x-host-browser → x-router-s3 → xs3-server-memory)",
+        ],
+    );
+}
+
+/// A tree without the browser's host or the Flutter host has no build to check, and says so, as
+/// it does of the terminal: a release must not pass because a host is not there.
+#[test]
+fn r14_finds_a_host_that_ships_in_an_app_missing() {
+    for host in ["x-host-browser", "x-host-flutter"] {
+        let assembled = assemble(None);
+        fs::remove_dir_all(assembled.tree.join("hosts").join(host))
+            .expect("the good tree has the host");
+
+        let run = run_on(&assembled.tree, &[14]);
+        let _ = fs::remove_dir_all(&assembled.mirror);
+
+        assert_eq!(run.exit_code, Some(1), "{host}:\n{}", run.output);
+        assert!(
+            run.findings
+                .iter()
+                .any(|finding| finding.starts_with("R-14 ")
+                    && finding.contains(&format!("there is no `{host}`"))),
+            "{host}:\n{}",
+            run.output
+        );
+    }
+}
+
+/// A host that is missing does not end the rule: what is checked after it is still checked.
+#[test]
+fn r14_goes_on_after_a_missing_host_and_finds_the_next_one_wrong() {
+    let assembled = assemble(Some("r14-xs3-test-crate-behind-a-feature-of-another-host"));
+    fs::remove_dir_all(assembled.tree.join("hosts/x-host-browser"))
+        .expect("the good tree has the browser host");
+
+    let run = run_on(&assembled.tree, &[14]);
+    let _ = fs::remove_dir_all(&assembled.mirror);
+
+    assert_eq!(run.exit_code, Some(1), "{}", run.output);
+    for text in [
+        "there is no `x-host-browser`",
+        "the build of `x-host-flutter` with every feature contains the test crate \
+         `xs3-server-memory`",
+    ] {
+        assert!(
+            run.findings.iter().any(|finding| finding.contains(text)),
+            "no finding with `{text}`:\n{}",
+            run.output
+        );
+    }
+}
+
 #[test]
 fn r14_refuses_a_test_crate_a_feature_of_another_member_turns_on() {
     refuses(
