@@ -60,6 +60,14 @@ pub const CHANNEL_NOT_READ: ErrorCode = ErrorCode {
                   sent. This is a defect of x.",
 };
 
+/// The listing has more pages than x reads in one call.
+pub const LISTING_TOO_LONG: ErrorCode = ErrorCode {
+    code: "listing_too_long",
+    kind: ErrorKind::PayloadTooLarge,
+    description: "A listing of the bucket has more pages than x reads in one call; narrow it with \
+                  a longer prefix.",
+};
+
 /// The server has no such bucket, key, version, upload or stream.
 pub const XS3_NOT_FOUND: ErrorCode = ErrorCode {
     code: "xs3_not_found",
@@ -169,6 +177,7 @@ pub const ALL: &[ErrorCode] = &[
     TUNNEL_ANSWER_MALFORMED,
     TUNNEL_FAILED,
     CHANNEL_NOT_READ,
+    LISTING_TOO_LONG,
     XS3_NOT_FOUND,
     XS3_ACCESS_DENIED,
     XS3_ENVELOPE_EXPIRED,

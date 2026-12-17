@@ -96,9 +96,11 @@ pub async fn handler(
         if Custody::of_chain(record.bucket.custody)? != Custody::Owner {
             return Err(Error::BucketCustodyPlatform { bucket }.into());
         }
+        // The identity is read first: a failure of the chain here must not throw away a finished
+        // listing, which costs pages.
+        let owner = identity_of(&ports.chain, record.bucket.identity_id).await?;
         let session = Session::open(ports, Access::Read, &record.bucket).await?;
         let objects = session.list(&listing.prefix, PAGE_KEYS).await?;
-        let owner = identity_of(&ports.chain, record.bucket.identity_id).await?;
 
         return Ok(Response {
             organization: organization_of(&owner.name).to_owned(),

@@ -2,7 +2,8 @@
 //! terminal's normal build with the release's features, its defaults, contains none of
 //! `TEST_CRATES` as Cargo resolves the features of the whole build (a rename and a feature
 //! another member turns on included), and neither does the normal build of the browser's host and
-//! of the Flutter host with every feature on, which a feature of a router turns on as well; its default features do not turn `localnet-keys` on; and
+//! of the Flutter host with every feature on, which a feature of a router turns on as well; its
+//! default features do not turn `localnet-keys` on; and
 //! no cargo command of the release workflow turns a feature on, in any form (`--features`,
 //! `--features=…`, `-F`, `-F…`, `-rF…`, `--all-features`).
 
@@ -62,6 +63,12 @@ pub fn check(context: &Context) -> Result<Vec<Finding>, ToolError> {
     // hold no test crate either, whatever feature of a router turns one on.
     for name in [BROWSER_HOST, FLUTTER_HOST] {
         let Some(host) = context.workspace.package_named(name) else {
+            findings.push(Finding::new(
+                RULE,
+                "hosts",
+                None,
+                format!("there is no `{name}`, a host an app ships, whose build is checked here"),
+            ));
             continue;
         };
         let manifest = context.display(&host.manifest_path);

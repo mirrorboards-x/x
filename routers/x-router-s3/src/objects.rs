@@ -24,7 +24,9 @@ use xs3_format::{
     parse_recovered_path,
 };
 
-use crate::failures::{XS3_ANSWER_INVALID, XS3_CLIENT_REFUSED, failure_of_client};
+use crate::failures::{
+    LISTING_TOO_LONG, XS3_ANSWER_INVALID, XS3_CLIENT_REFUSED, failure_of_client,
+};
 use crate::ports::S3PortsRead;
 use crate::transport::{Access, CallTransport};
 
@@ -35,6 +37,15 @@ pub const CHANNEL_BASE: &str = "http://xs3.invalid";
 
 /// The most keys a page of a listing is asked for: what S3 gives.
 pub const PAGE_KEYS: u32 = 1_000;
+
+/// The most pages of a listing x reads in one call: 1000 pages of [`PAGE_KEYS`] keys, a million
+/// keys. A server that keeps naming a new continuation token never ends a listing, so the call
+/// needs a bound of its own: a listing is held whole in memory (in the browser's engine too) and a
+/// person reads far fewer keys than this. The limits of XS3 argue for no other number: a page
+/// holds 1000 keys at most (as in S3), and a bucket has no limit of keys but its quota. Past the
+/// ceiling the call ends with `listing_too_long`, which asks for a longer prefix; it is no breach
+/// of the contract by the server, so it is not `xs3_answer_invalid`.
+pub const MAX_LISTING_PAGES: u32 = 1_000;
 
 /// How an object is stored, which the sizes and the key tell.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, ToSchema)]
@@ -271,13 +282,15 @@ impl Session {
     /// Every object under `prefix` (all of them for an empty one), a page of at most `page_keys`
     /// keys at a time, as the client gives the pages: each page's continuation token goes into the
     /// next request, with no delimiter, so the keys are the flat list in the order of the server.
-    /// A token the server gave before would never end, and is the server breaking the contract.
+    /// A token the server gave before would never end, and is the server breaking the contract; a
+    /// listing of more than [`MAX_LISTING_PAGES`] pages is `listing_too_long`.
     pub async fn list(&self, prefix: &str, page_keys: u32) -> Result<Vec<ObjectEntry>, Failure> {
         let client = self.client();
         let mut objects = Vec::new();
         let mut continuation: Option<String> = None;
         // Every token the server gave: a cycle of any length would never end.
         let mut seen: BTreeSet<String> = BTreeSet::new();
+        let mut pages = 0;
         loop {
             let page = client
                 .list(ListObjects {
@@ -289,6 +302,7 @@ impl Session {
                 })
                 .await
                 .map_err(failure_of_client)?;
+            pages += 1;
             for listed in page.objects {
                 objects.push(ObjectEntry::of_listed(listed)?);
             }
@@ -298,6 +312,13 @@ impl Session {
                     return Err(XS3_ANSWER_INVALID.failure(format!(
                         "the server gave the continuation token {token:?} twice, so the listing \
                          would never end"
+                    )));
+                }
+                Some(_) if pages == MAX_LISTING_PAGES => {
+                    return Err(LISTING_TOO_LONG.failure(format!(
+                        "the listing under {prefix:?} has more than {MAX_LISTING_PAGES} pages of \
+                         {page_keys} keys, the most x reads in one call: narrow it with a longer \
+                         prefix, `xs3://<bucket>/<prefix>`"
                     )));
                 }
                 Some(token) => continuation = Some(token),
