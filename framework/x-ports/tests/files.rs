@@ -46,7 +46,11 @@ async fn the_refusal_refuses_every_call_before_asking_for_anything() {
         .await
         .unwrap_err();
 
-    for failure in [read, read_from, stat, list, write, write_from, promote] {
+    let remove = refusal.remove(&context, "notes.txt").await.unwrap_err();
+
+    for failure in [
+        read, read_from, stat, list, write, write_from, promote, remove,
+    ] {
         assert_eq!(failure.code, "port_unavailable");
         assert_eq!(
             failure.message,
@@ -315,4 +319,31 @@ async fn the_ranges_and_the_part_calls_of_an_ended_or_cancelled_call_change_noth
     let promote = ports.files.promote("kept.bin.x-part", "kept.bin").await;
     assert_eq!(promote.unwrap_err().code, "call_ended");
     assert_eq!(world.files.get("kept.bin"), None);
+}
+
+/// The call's port removes a file and reports its effect to the call; a removal of a cancelled
+/// call and one of an ended call change nothing and report nothing.
+#[scenario]
+async fn a_call_removes_a_file_and_reports_its_effect_and_a_cancelled_or_ended_call_does_not() {
+    let world = ExampleWorld::new();
+    world.files.put("old.txt", b"old".to_vec());
+    world.files.put("kept.txt", b"kept".to_vec());
+    let (ports, context, cancellation, life) = call_on(&world);
+
+    ports.files.remove("old.txt").await.unwrap();
+
+    assert_eq!(world.files.get("old.txt"), None);
+    assert_eq!(
+        context.effects_as_json(),
+        vec![serde_json::json!({"kind": "file_removed", "path": "old.txt"})]
+    );
+
+    cancellation.cancel();
+    let cancelled = ports.files.remove("kept.txt").await;
+    assert_eq!(cancelled.unwrap_err().code, "cancelled");
+    drop(life);
+    let ended = ports.files.remove("kept.txt").await;
+    assert_eq!(ended.unwrap_err().code, "call_ended");
+    assert_eq!(world.files.get("kept.txt"), Some(b"kept".to_vec()));
+    assert_eq!(context.effects_as_json().len(), 1);
 }

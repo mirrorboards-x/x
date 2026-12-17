@@ -39,6 +39,9 @@
 //!   `swap_not_settled`, a missing, narrow or lapsed grant, a disabled identity and a key that
 //!   cannot pay its fees; refuses a plan that changed; and leaves no swap behind when a check
 //!   refuses it;
+//! - `cp xs3://<bucket>/<key>[?v=<n>] <path>` downloads an object or a version of a bucket of
+//!   custody `owner` to a file as a stream with progress items, through a part file and its state
+//!   (module `objects::cp`, over the server inside the process);
 //! - no read signs, sends or needs a port but the chain's.
 
 use std::cell::{Cell, RefCell};
@@ -107,8 +110,8 @@ async fn every_example_gives_its_response() {
     let operations = flow_on(&ExampleWorld::new()).operations();
     assert_eq!(
         operations.len(),
-        16,
-        "ls, show, replicas, keys, mb, rb, bucket update, bucket fund, bucket primary and bucket suspend, each with its plan"
+        18,
+        "ls, show, replicas, keys, mb, rb, bucket update, bucket fund, bucket primary, bucket suspend and cp, each with its plan"
     );
 
     let mut mismatches = Vec::new();
@@ -17740,6 +17743,9 @@ mod objects {
         /// The same, except that the page of this number, counted from 1, names the token of the
         /// first page again.
         Repeat(usize),
+        /// The server keeps the copy of an object at `.xs3-recovered/7/objects/<key>`: each
+        /// request for it goes to the key itself.
+        Recovered,
     }
 
     /// A channel over the front of a server with a script, counting what it was asked to send.
@@ -17771,6 +17777,16 @@ mod objects {
             self.sent.set(self.sent.get() + 1);
             match &self.mode {
                 Mode::Pass => self.inner.send(request).await,
+                Mode::Recovered => {
+                    let mut request = request;
+                    let moved = request
+                        .uri
+                        .to_string()
+                        .replace("/.xs3-recovered/7/objects/", "/");
+                    request.uri = moved.parse().unwrap();
+
+                    self.inner.send(request).await
+                }
                 Mode::Fail(failures) => {
                     let next = failures.borrow_mut().pop_front();
                     match next {
@@ -18720,6 +18736,1171 @@ mod objects {
                 1
             };
             assert_eq!(sent.get(), attempts, "{method}");
+        }
+    }
+
+    // `cp xs3://<bucket>/<key>[?v=<n>] <path>` (step OB-3b): a download of one object, or of one
+    // version, of a bucket of custody `owner` to a file, as a stream with progress items (X-33,
+    // X-34). The scenarios give the router the files port of a test, which counts what the router
+    // asks of it, and the channel of the server inside the process.
+    mod cp {
+        use futures::StreamExt as _;
+        use korea_core::neutral::{StreamPart, subscribe_command};
+        use x_ports::files::unavailable_files::UnavailableFiles;
+        use x_ports::files::{FileChunks, FileEntry, FileStat, FileWritten, Files, FilesRead};
+        use x_ports::port_set::{FromCallPorts, SimplePorts};
+        use x_ports::signer::{
+            Approval, Approved, BucketOpening, KeyInfo, OpenedAnswer, Signer, SignerRead,
+        };
+        use x_ports_substitute::SubstituteFiles;
+        use x_ports_substitute::signer::SubstituteSigner;
+        use x_router_s3::key_check::S3KeyCheck;
+        use x_router_s3::ports::S3Ports;
+
+        use super::*;
+
+        const MIB: usize = 1 << 20;
+        const OUT: &str = "out.bin";
+        const PART: &str = "out.bin.x-part";
+        const STATE: &str = "out.bin.x-part.json";
+
+        /// A call of the files port the router made, in the order it made it.
+        #[derive(Debug, Clone, PartialEq, Eq)]
+        enum FilesCall {
+            Write(String),
+            WriteFrom(String, u64),
+            Promote(String, String),
+        }
+
+        /// The files of the world, counting what the router asks of them to change.
+        struct SpyFiles {
+            inner: SubstituteFiles,
+            calls: Rc<RefCell<Vec<FilesCall>>>,
+        }
+
+        #[async_trait(?Send)]
+        impl FilesRead for SpyFiles {
+            async fn read(&self, path: &str) -> Result<FileChunks, Failure> {
+                self.inner.read(path).await
+            }
+
+            async fn read_from(&self, path: &str, offset: u64) -> Result<FileChunks, Failure> {
+                self.inner.read_from(path, offset).await
+            }
+
+            async fn stat(&self, path: &str) -> Result<FileStat, Failure> {
+                self.inner.stat(path).await
+            }
+
+            async fn list(&self, directory: &str) -> Result<Vec<FileEntry>, Failure> {
+                self.inner.list(directory).await
+            }
+        }
+
+        #[async_trait(?Send)]
+        impl Files for SpyFiles {
+            async fn write(
+                &self,
+                context: &CallContext,
+                path: &str,
+                chunks: FileChunks,
+            ) -> Result<FileWritten, Failure> {
+                self.calls
+                    .borrow_mut()
+                    .push(FilesCall::Write(path.to_owned()));
+
+                self.inner.write(context, path, chunks).await
+            }
+
+            async fn write_from(
+                &self,
+                context: &CallContext,
+                part: &str,
+                offset: u64,
+                chunks: FileChunks,
+            ) -> Result<FileWritten, Failure> {
+                self.calls
+                    .borrow_mut()
+                    .push(FilesCall::WriteFrom(part.to_owned(), offset));
+
+                self.inner.write_from(context, part, offset, chunks).await
+            }
+
+            async fn promote(
+                &self,
+                context: &CallContext,
+                part: &str,
+                target: &str,
+            ) -> Result<FileWritten, Failure> {
+                self.calls
+                    .borrow_mut()
+                    .push(FilesCall::Promote(part.to_owned(), target.to_owned()));
+
+                self.inner.promote(context, part, target).await
+            }
+        }
+
+        /// A signer that holds the world's keys and counts the openings of a bucket's keys.
+        struct CountingSigner {
+            inner: Rc<SubstituteSigner>,
+            openings: Rc<Cell<u32>>,
+        }
+
+        #[async_trait(?Send)]
+        impl SignerRead for CountingSigner {
+            async fn keys(&self) -> Result<Vec<KeyInfo>, Failure> {
+                self.inner.keys().await
+            }
+
+            async fn key(&self, label: &KeyLabel) -> Result<KeyInfo, Failure> {
+                self.inner.key(label).await
+            }
+        }
+
+        #[async_trait(?Send)]
+        impl Signer for CountingSigner {
+            async fn approve(&self, approval: Approval) -> Result<Approved, Failure> {
+                self.inner.approve(approval).await
+            }
+
+            async fn open_bucket_keys(
+                &self,
+                opening: &BucketOpening,
+            ) -> Result<OpenedAnswer, Failure> {
+                self.openings.set(self.openings.get() + 1);
+
+                self.inner.open_bucket_keys(opening).await
+            }
+        }
+
+        /// The ports of one call of `cp`: the queries' and the commands', with the channel under
+        /// the client of XS3, and the means to cancel the call.
+        struct Cp {
+            context: Rc<CallContext>,
+            cancellation: Cancellation,
+            read: S3PortsRead,
+            command: S3Ports,
+            _life: CallLife,
+            _set: PortSet,
+        }
+
+        /// What a stream gave: its items in order, and how it ended.
+        struct Given {
+            items: Vec<Value>,
+            end: Result<Value, CallError>,
+        }
+
+        fn cp_on(simple: SimplePorts, channel: Rc<dyn HttpTransport>) -> Cp {
+            let set = PortSet::new(simple).with_key_check(Rc::new(S3KeyCheck));
+            let label = ExampleWorld::KEY;
+            let key = NamedKey {
+                label: KeyLabel::parse(label).unwrap(),
+                public_key: substitute_public_key(label),
+                delegated: None,
+            };
+            let cancellation = Cancellation::new();
+            let context = Rc::new(CallContext::new(CallContextOptions {
+                acting_key: Some(key),
+                named_keys: Vec::new(),
+                cancellation: cancellation.clone(),
+            }));
+            let (ports, life) = set.for_call(CallBinding {
+                network: Network::built_in(LOCALNET),
+                context: context.clone(),
+            });
+            let mut read = S3PortsRead::from_call_ports_read(&ports.read());
+            read.channel = channel.clone();
+            let mut command = S3Ports::from_call_ports(&ports);
+            command.channel = channel;
+
+            Cp {
+                context,
+                cancellation,
+                read,
+                command,
+                _life: life,
+                _set: set,
+            }
+        }
+
+        impl Cp {
+            /// The plan of the stream, the query of the same name.
+            async fn plan(&self, request: Value) -> Result<Value, CallError> {
+                query::<XS3Router>("s3.query.cp", &self.context, &self.read, request).await
+            }
+
+            /// The stream with its items; the call is cancelled once it gave `cancel_after`
+            /// items.
+            async fn run(&self, request: Value, cancel_after: Option<usize>) -> Given {
+                let mut items = Vec::new();
+                let opened = subscribe_command::<XS3Router>(
+                    "s3.stream.cp",
+                    &self.context,
+                    &self.read,
+                    &self.command,
+                    request,
+                )
+                .await;
+                let mut stream = match opened {
+                    Ok(stream) => stream,
+                    Err(error) => {
+                        return Given {
+                            items,
+                            end: Err(error),
+                        };
+                    }
+                };
+                let end = loop {
+                    match stream.next().await {
+                        Some(Ok(StreamPart::Item(item))) => {
+                            items.push(item);
+                            if Some(items.len()) == cancel_after {
+                                self.cancellation.cancel();
+                            }
+                        }
+                        Some(Ok(StreamPart::Response(response))) => break Ok(response),
+                        Some(Err(error)) => break Err(error),
+                        None => panic!("the stream ended with neither its response nor an error"),
+                    }
+                };
+
+                Given { items, end }
+            }
+
+            async fn cp(&self, request: Value) -> Given {
+                self.run(request, None).await
+            }
+        }
+
+        /// The world of the examples with a server inside the process, which holds the bucket
+        /// `vault.acme` at the epoch the world's vault is at, 2, and the files port the router
+        /// gets, which counts the calls that change.
+        struct Setup {
+            world: ExampleWorld,
+            server: MemoryServer,
+            random: Sequence,
+            calls: Rc<RefCell<Vec<FilesCall>>>,
+        }
+
+        impl Setup {
+            fn new() -> Self {
+                Self::at_epoch(2)
+            }
+
+            /// The server at the epoch `epoch`, from which a scenario moves it on with
+            /// `server.rotate`.
+            fn at_epoch(epoch: u64) -> Self {
+                Self {
+                    world: ExampleWorld::new(),
+                    server: MemoryServer::new(MemoryConfig::new(VAULT_ID, epoch)),
+                    random: Sequence(Cell::new(0)),
+                    calls: Rc::default(),
+                }
+            }
+
+            /// Writes `plain` as `key` at `epoch`, with the key the world's vault opens for it:
+            /// the number of the epoch, repeated 32 times.
+            async fn put(&self, key: &str, epoch: u64, plain: &[u8]) {
+                let write_key = WriteKey {
+                    bucket_id: VAULT_ID,
+                    epoch,
+                    key: EpochKey::from_bytes([epoch as u8; 32]),
+                };
+                let chain = ChainId::parse("aura-local-1").unwrap();
+                let api: &dyn Api = &self.server;
+                Client::new(api, &self.random, chain, VAULT_ID)
+                    .put(
+                        PutRequest {
+                            key,
+                            modified_ms: 1_700_000_000_000,
+                            metadata: Vec::new(),
+                            size: plain.len() as u64,
+                            condition: None,
+                            write_key: &write_key,
+                        },
+                        &Bytes(plain.to_vec()),
+                    )
+                    .await
+                    .unwrap();
+            }
+
+            /// The simple ports of the world with the files port that counts.
+            fn simple(&self) -> SimplePorts {
+                SimplePorts {
+                    files: Rc::new(SpyFiles {
+                        inner: self.world.files.clone(),
+                        calls: self.calls.clone(),
+                    }),
+                    ..self.world.simple_ports()
+                }
+            }
+
+            /// A call over a channel that does `mode` with the server's answers, and the count of
+            /// the requests the channel was asked to send.
+            fn call_through(&self, mode: Mode) -> (Cp, Rc<Cell<u32>>) {
+                let (channel, sent) = Channel::new(&self.server, mode);
+
+                (cp_on(self.simple(), channel), sent)
+            }
+
+            fn call(&self) -> (Cp, Rc<Cell<u32>>) {
+                self.call_through(Mode::Pass)
+            }
+
+            fn files(&self) -> &SubstituteFiles {
+                &self.world.files
+            }
+
+            /// How many reads of the chain's node the world has answered.
+            fn chain_calls(&self) -> usize {
+                self.world.network.calls().len()
+            }
+
+            fn calls_since(&self, before: usize) -> Vec<FilesCall> {
+                self.calls.borrow()[before..].to_vec()
+            }
+        }
+
+        /// A file of `length` bytes that is none of the others for another `seed`.
+        fn plain(length: usize, seed: u8) -> Vec<u8> {
+            (0..length)
+                .map(|index| (index as u8).wrapping_mul(31).wrapping_add(seed))
+                .collect()
+        }
+
+        /// The URI of the object `key` of the vault.
+        fn object(key: &str) -> String {
+            format!("{VAULT}/{key}")
+        }
+
+        fn request(source: &str, target: &str) -> Value {
+            json!({ "source": source, "target": target })
+        }
+
+        fn response(key: &str, version: &str, bytes: usize, resumed: bool) -> Value {
+            json!({
+                "bucket": "vault.acme",
+                "key": key,
+                "version": version,
+                "bytes": bytes.to_string(),
+                "target": OUT,
+                "resumed": resumed,
+                "organization": "acme",
+            })
+        }
+
+        fn progress(done: usize, total: usize) -> Value {
+            json!({ "bytes_done": done.to_string(), "bytes_total": total.to_string() })
+        }
+
+        fn state_text(bucket: &str, key: &str, version: &str, fingerprint: &str) -> String {
+            json!({
+                "format": "x/s3-download/v1",
+                "bucket": bucket,
+                "key": key,
+                "version": version,
+                "fingerprint": fingerprint,
+            })
+            .to_string()
+        }
+
+        // The whole download.
+
+        #[scenario]
+        async fn a_download_writes_the_object_to_the_target_and_answers_with_what_it_wrote() {
+            let setup = Setup::new();
+            let bytes = plain(10_000, 1);
+            setup.put("reports/q3.txt", 2, &bytes).await;
+            let (call, _) = setup.call();
+
+            let given = call.cp(request(&object("reports/q3.txt"), OUT)).await;
+
+            assert_eq!(
+                given.end.unwrap(),
+                response("reports/q3.txt", "1", 10_000, false)
+            );
+            assert_eq!(given.items, vec![progress(10_000, 10_000)]);
+            assert_eq!(setup.files().get(OUT), Some(bytes));
+            assert_eq!(
+                setup.files().stored(),
+                vec![(OUT.to_owned(), 10_000)],
+                "neither the part nor its state is left"
+            );
+        }
+
+        #[scenario]
+        async fn an_empty_object_is_downloaded_as_an_empty_file_with_one_item() {
+            let setup = Setup::new();
+            setup.put("empty", 2, &[]).await;
+            let (call, _) = setup.call();
+
+            let given = call.cp(request(&object("empty"), OUT)).await;
+
+            assert_eq!(given.end.unwrap(), response("empty", "1", 0, false));
+            assert_eq!(given.items, vec![progress(0, 0)]);
+            assert_eq!(setup.files().get(OUT), Some(Vec::new()));
+            assert_eq!(setup.files().stored(), vec![(OUT.to_owned(), 0)]);
+        }
+
+        #[scenario]
+        async fn the_part_and_the_state_are_written_only_through_write_from_and_write() {
+            let setup = Setup::new();
+            setup.put("a", 2, &plain(10_000, 2)).await;
+            let (call, _) = setup.call();
+
+            call.cp(request(&object("a"), OUT)).await.end.unwrap();
+
+            // The modes of the part and of the state, 0600, are the port's to give (OB-3a): the
+            // router reaches them through `write_from` and `write` and through nothing else, and
+            // puts the part in place with `promote`.
+            assert_eq!(
+                *setup.calls.borrow(),
+                vec![
+                    FilesCall::Write(STATE.to_owned()),
+                    FilesCall::WriteFrom(PART.to_owned(), 0),
+                    FilesCall::Promote(PART.to_owned(), OUT.to_owned()),
+                ]
+            );
+        }
+
+        #[scenario]
+        async fn a_version_is_downloaded_with_its_number_and_without_it_the_current_one_is() {
+            let setup = Setup::at_epoch(1);
+            let first = plain(3_000, 3);
+            let second = plain(4_000, 4);
+            setup.put("doc.txt", 1, &first).await;
+            assert!(setup.server.rotate(2).is_ok());
+            setup.put("doc.txt", 2, &second).await;
+            let (call, _) = setup.call();
+
+            let old = call.cp(request(&format!("{VAULT}/doc.txt?v=1"), OUT)).await;
+            assert_eq!(old.end.unwrap(), response("doc.txt", "1", 3_000, false));
+            assert_eq!(setup.files().get(OUT), Some(first));
+
+            let (call, _) = setup.call();
+            let current = call.cp(request(&object("doc.txt"), OUT)).await;
+            assert_eq!(current.end.unwrap(), response("doc.txt", "2", 4_000, false));
+            assert_eq!(setup.files().get(OUT), Some(second));
+        }
+
+        #[scenario]
+        async fn the_items_carry_the_bytes_done_and_the_total_one_for_each_mib_and_one_at_the_end()
+        {
+            let setup = Setup::new();
+            let total = 2 * MIB + MIB / 2;
+            setup.put("big.bin", 2, &plain(total, 5)).await;
+            let (call, _) = setup.call();
+
+            let given = call.cp(request(&object("big.bin"), OUT)).await;
+
+            given.end.unwrap();
+            assert_eq!(
+                given.items,
+                vec![
+                    progress(MIB, total),
+                    progress(2 * MIB, total),
+                    progress(total, total)
+                ]
+            );
+        }
+
+        #[scenario]
+        async fn a_whole_number_of_mib_gives_no_item_twice() {
+            let setup = Setup::new();
+            setup.put("two.bin", 2, &plain(2 * MIB, 6)).await;
+            let (call, _) = setup.call();
+
+            let given = call.cp(request(&object("two.bin"), OUT)).await;
+
+            given.end.unwrap();
+            assert_eq!(
+                given.items,
+                vec![progress(MIB, 2 * MIB), progress(2 * MIB, 2 * MIB)]
+            );
+        }
+
+        // The part, its state and the resume.
+
+        /// The state of a download of `big.bin` that a call cancelled after its first item left,
+        /// and the bytes of the object.
+        async fn cancelled_after_the_first_mib(setup: &Setup) -> Vec<u8> {
+            let bytes = plain(2 * MIB + MIB / 2, 7);
+            setup.put("big.bin", 2, &bytes).await;
+            let (first, _) = setup.call();
+
+            let given = first.run(request(&object("big.bin"), OUT), Some(1)).await;
+
+            assert_eq!(given.items, vec![progress(MIB, bytes.len())]);
+            assert_eq!(given.end.unwrap_err().code, "cancelled");
+
+            bytes
+        }
+
+        #[scenario]
+        async fn a_cancelled_download_leaves_the_part_and_the_state_behind() {
+            let setup = Setup::new();
+            let bytes = cancelled_after_the_first_mib(&setup).await;
+
+            assert_eq!(setup.files().get(PART), Some(bytes[..MIB].to_vec()));
+            assert_eq!(setup.files().get(OUT), None);
+            let state: Value = serde_json::from_slice(&setup.files().get(STATE).unwrap()).unwrap();
+            assert_eq!(state["format"], json!("x/s3-download/v1"));
+            assert_eq!(state["bucket"], json!("vault.acme"));
+            assert_eq!(state["key"], json!("big.bin"));
+            assert_eq!(state["version"], json!("1"));
+            let fingerprint = state["fingerprint"].as_str().unwrap();
+            assert_eq!(fingerprint.len(), 128, "{fingerprint}");
+            assert!(fingerprint.bytes().all(|byte| byte.is_ascii_hexdigit()));
+            assert_eq!(
+                state.as_object().unwrap().len(),
+                5,
+                "the state has these five fields and no other"
+            );
+        }
+
+        #[scenario]
+        async fn the_next_call_resumes_from_the_part_and_the_whole_file_is_verified() {
+            let setup = Setup::new();
+            let bytes = cancelled_after_the_first_mib(&setup).await;
+            let before = setup.calls.borrow().len();
+            let (second, _) = setup.call();
+
+            let given = second.cp(request(&object("big.bin"), OUT)).await;
+
+            assert_eq!(
+                given.end.unwrap(),
+                response("big.bin", "1", bytes.len(), true)
+            );
+            // The first item is at 2 MiB: the call went on from the 1 MiB of the part.
+            assert_eq!(
+                given.items,
+                vec![
+                    progress(2 * MIB, bytes.len()),
+                    progress(bytes.len(), bytes.len())
+                ]
+            );
+            assert_eq!(setup.files().get(OUT), Some(bytes));
+            assert_eq!(
+                setup.files().stored(),
+                vec![(OUT.to_owned(), 2 * MIB as u64 + (MIB / 2) as u64)]
+            );
+            assert_eq!(
+                setup.calls_since(before)[0],
+                FilesCall::WriteFrom(PART.to_owned(), MIB as u64),
+                "the state was no new one: the first change is the part's tail"
+            );
+        }
+
+        #[scenario]
+        async fn a_resumed_download_whose_part_is_damaged_fails_its_verification_and_cuts_the_part()
+        {
+            let setup = Setup::new();
+            let bytes = cancelled_after_the_first_mib(&setup).await;
+            let mut damaged = setup.files().get(PART).unwrap();
+            damaged[5] ^= 0xff;
+            setup.files().put(PART, damaged);
+            let (second, _) = setup.call();
+
+            let given = second.cp(request(&object("big.bin"), OUT)).await;
+
+            let error = given.end.unwrap_err();
+            assert_eq!(error.code, "xs3_download_mismatch", "{}", error.message);
+            assert_eq!(setup.files().get(OUT), None, "nothing is promoted");
+            assert_eq!(
+                setup.files().get(PART),
+                Some(Vec::new()),
+                "the part is cut to zero"
+            );
+
+            // The next call starts from zero and finishes.
+            let (third, _) = setup.call();
+            let given = third.cp(request(&object("big.bin"), OUT)).await;
+            assert_eq!(
+                given.end.unwrap(),
+                response("big.bin", "1", bytes.len(), false)
+            );
+            assert_eq!(setup.files().get(OUT), Some(bytes));
+        }
+
+        #[scenario]
+        async fn a_new_version_of_the_object_cuts_the_part_and_the_download_starts_over() {
+            let setup = Setup::new();
+            let old = cancelled_after_the_first_mib(&setup).await;
+            let new = plain(old.len(), 8);
+            setup.put("big.bin", 2, &new).await;
+            let before = setup.calls.borrow().len();
+            let (second, _) = setup.call();
+
+            let given = second.cp(request(&object("big.bin"), OUT)).await;
+
+            assert_eq!(
+                given.end.unwrap(),
+                response("big.bin", "2", new.len(), false)
+            );
+            assert_eq!(
+                given.items,
+                vec![
+                    progress(MIB, new.len()),
+                    progress(2 * MIB, new.len()),
+                    progress(new.len(), new.len())
+                ]
+            );
+            assert_eq!(setup.files().get(OUT), Some(new));
+            let calls = setup.calls_since(before);
+            assert_eq!(
+                calls[..2],
+                [
+                    FilesCall::WriteFrom(PART.to_owned(), 0),
+                    FilesCall::Write(STATE.to_owned())
+                ],
+                "the part is cut, and the state of the new version is written: {calls:?}"
+            );
+        }
+
+        #[scenario]
+        async fn a_state_that_does_not_parse_or_names_another_bucket_key_or_version_is_not_trusted()
+        {
+            let zeros = "0".repeat(128);
+            let ones = "1".repeat(128);
+            let cases = [
+                ("a state that is no JSON", "not json".to_owned(), "big.bin"),
+                (
+                    "a state of another format",
+                    state_text("vault.acme", "big.bin", "1", &zeros)
+                        .replace("x/s3-download/v1", "x/s3-download/v0"),
+                    "big.bin",
+                ),
+                (
+                    "a state with a field more",
+                    state_text("vault.acme", "big.bin", "1", &zeros).replace('}', ",\"extra\":1}"),
+                    "big.bin",
+                ),
+                (
+                    "a state of another bucket",
+                    state_text("docs.acme", "big.bin", "1", &zeros),
+                    "big.bin",
+                ),
+                (
+                    "a state of another key",
+                    state_text("vault.acme", "other.bin", "1", &zeros),
+                    "big.bin",
+                ),
+                (
+                    "a state of another version than `?v=` names",
+                    state_text("vault.acme", "big.bin", "2", &zeros),
+                    "big.bin?v=1",
+                ),
+                (
+                    "a state with a fingerprint that is no hex",
+                    state_text("vault.acme", "big.bin", "1", &"x".repeat(128)),
+                    "big.bin",
+                ),
+                (
+                    "a state with the fingerprint of no version",
+                    state_text("vault.acme", "big.bin", "1", &ones),
+                    "big.bin",
+                ),
+            ];
+
+            for (what, state, name) in cases {
+                let setup = Setup::new();
+                let bytes = plain(MIB + 5_000, 9);
+                setup.put("big.bin", 2, &bytes).await;
+                setup.files().put(PART, vec![9; 5_000]);
+                setup.files().put(STATE, state.into_bytes());
+                let (call, _) = setup.call();
+
+                let given = call.cp(request(&object(name), OUT)).await;
+
+                assert_eq!(
+                    given.end.unwrap(),
+                    response("big.bin", "1", bytes.len(), false),
+                    "{what}"
+                );
+                assert_eq!(setup.files().get(OUT), Some(bytes), "{what}");
+                assert_eq!(setup.files().stored().len(), 1, "{what}");
+            }
+        }
+
+        #[scenario]
+        async fn a_part_without_a_state_is_cut_and_the_download_starts_over() {
+            let setup = Setup::new();
+            let bytes = plain(30_000, 10);
+            setup.put("a", 2, &bytes).await;
+            setup.files().put(PART, vec![9; 5_000]);
+            let (call, _) = setup.call();
+
+            let given = call.cp(request(&object("a"), OUT)).await;
+
+            assert_eq!(given.end.unwrap(), response("a", "1", bytes.len(), false));
+            assert_eq!(setup.files().get(OUT), Some(bytes));
+            assert_eq!(
+                setup.calls.borrow()[0],
+                FilesCall::WriteFrom(PART.to_owned(), 0),
+                "the part is cut before the state is written"
+            );
+        }
+
+        #[scenario]
+        async fn the_state_is_removed_after_the_part_is_promoted() {
+            let setup = Setup::new();
+            let bytes = cancelled_after_the_first_mib(&setup).await;
+            assert!(setup.files().get(STATE).is_some());
+            let (second, _) = setup.call();
+
+            second
+                .cp(request(&object("big.bin"), OUT))
+                .await
+                .end
+                .unwrap();
+
+            assert_eq!(setup.files().get(STATE), None);
+            assert_eq!(setup.files().get(PART), None);
+            assert_eq!(setup.files().get(OUT), Some(bytes));
+        }
+
+        // The target.
+
+        #[scenario]
+        async fn no_overwrite_refuses_a_target_that_exists_before_anything_is_asked() {
+            let setup = Setup::new();
+            let bytes = plain(1_000, 11);
+            setup.put("a", 2, &bytes).await;
+            setup.files().put(OUT, b"mine".to_vec());
+            let (call, sent) = setup.call();
+            let chain = setup.chain_calls();
+            let mut refused = request(&object("a"), OUT);
+            refused["no_overwrite"] = json!(true);
+
+            let given = call.cp(refused).await;
+
+            let error = given.end.unwrap_err();
+            assert_eq!(error.code, "target_exists", "{}", error.message);
+            assert!(error.message.contains(OUT), "{}", error.message);
+            assert!(given.items.is_empty());
+            assert_eq!(setup.files().get(OUT), Some(b"mine".to_vec()));
+            assert_eq!(sent.get(), 0, "the channel was not asked");
+            assert_eq!(setup.chain_calls(), chain, "the chain was not asked");
+            assert!(setup.calls.borrow().is_empty());
+
+            // Without the flag the target is replaced.
+            let (call, _) = setup.call();
+            let given = call.cp(request(&object("a"), OUT)).await;
+            given.end.unwrap();
+            assert_eq!(setup.files().get(OUT), Some(bytes));
+        }
+
+        #[scenario]
+        async fn a_target_that_is_a_directory_is_file_not_regular_before_anything_is_asked() {
+            let setup = Setup::new();
+            setup.put("a", 2, &plain(1_000, 12)).await;
+            setup.files().make_directory(OUT);
+            let (call, sent) = setup.call();
+            let chain = setup.chain_calls();
+
+            let given = call.cp(request(&object("a"), OUT)).await;
+
+            assert_eq!(given.end.unwrap_err().code, "file_not_regular");
+            assert_eq!(sent.get(), 0);
+            assert_eq!(setup.chain_calls(), chain);
+            assert!(setup.calls.borrow().is_empty());
+        }
+
+        // What is refused before the chain or the channel is asked.
+
+        #[scenario]
+        async fn exactly_one_side_is_xs3_and_a_dash_and_an_upload_are_named_refusals() {
+            let setup = Setup::new();
+            let (call, sent) = setup.call();
+            let chain = setup.chain_calls();
+            let vault = object("a");
+
+            for (source, target, code) in [
+                ("a.txt", "b.txt", "cp_sides_invalid"),
+                (vault.as_str(), vault.as_str(), "cp_sides_invalid"),
+                ("-", "b.txt", "cp_stdio_not_available"),
+                (vault.as_str(), "-", "cp_stdio_not_available"),
+                ("a.txt", vault.as_str(), "cp_upload_not_available"),
+                ("-", vault.as_str(), "cp_stdio_not_available"),
+            ] {
+                let given = call.cp(request(source, target)).await;
+                let error = given.end.unwrap_err();
+                assert_eq!(error.code, code, "{source} {target}: {}", error.message);
+                assert!(given.items.is_empty());
+
+                let planned = call.plan(request(source, target)).await.unwrap_err();
+                assert_eq!(planned.code, code, "the plan of {source} {target}");
+            }
+
+            assert_eq!(sent.get(), 0);
+            assert_eq!(setup.chain_calls(), chain);
+            assert!(setup.calls.borrow().is_empty());
+        }
+
+        #[scenario]
+        async fn a_uri_that_is_no_object_is_refused_before_anything_is_asked() {
+            let setup = Setup::new();
+            let (call, sent) = setup.call();
+            let chain = setup.chain_calls();
+
+            for source in [
+                VAULT,
+                "xs3://vault.acme/a?v=0",
+                "xs3://vault.acme/a b",
+                "xs3://vault.acme/../a",
+            ] {
+                let error = call.cp(request(source, OUT)).await.end.unwrap_err();
+                assert_eq!(
+                    error.code, "object_uri_invalid",
+                    "{source}: {}",
+                    error.message
+                );
+            }
+
+            assert_eq!(sent.get(), 0);
+            assert_eq!(setup.chain_calls(), chain);
+        }
+
+        #[scenario]
+        async fn a_recovered_stream_entry_is_refused_before_anything_is_asked() {
+            let setup = Setup::new();
+            let (call, sent) = setup.call();
+            let chain = setup.chain_calls();
+
+            let given = call
+                .cp(request(&object(".xs3-recovered/7/streams/events/12"), OUT))
+                .await;
+
+            let error = given.end.unwrap_err();
+            assert_eq!(error.code, "recovered_stream_entry", "{}", error.message);
+            assert!(given.items.is_empty());
+            assert_eq!(sent.get(), 0);
+            assert_eq!(setup.chain_calls(), chain);
+            assert!(setup.calls.borrow().is_empty());
+        }
+
+        #[scenario]
+        async fn a_recovered_copy_of_an_object_is_downloaded_as_any_object_is() {
+            let setup = Setup::new();
+            let bytes = plain(20_000, 13);
+            setup.put("docs/a.txt", 2, &bytes).await;
+            // The server of the scenario keeps the copy at `.xs3-recovered/7/objects/docs/a.txt`,
+            // which the channel says by moving each request there to `docs/a.txt`.
+            let (call, _) = setup.call_through(Mode::Recovered);
+            let copy = ".xs3-recovered/7/objects/docs/a.txt";
+
+            let given = call.cp(request(&object(copy), OUT)).await;
+
+            assert_eq!(given.end.unwrap(), response(copy, "1", bytes.len(), false));
+            assert_eq!(setup.files().get(OUT), Some(bytes));
+        }
+
+        #[scenario]
+        async fn a_bucket_of_custody_platform_and_an_unknown_one_are_refused_before_the_channel() {
+            let setup = Setup::new();
+            let (call, sent) = setup.call();
+
+            let platform = call
+                .cp(request("xs3://docs.acme/a", OUT))
+                .await
+                .end
+                .unwrap_err();
+            assert_eq!(platform.code, "bucket_custody_platform");
+            let unknown = call
+                .cp(request("xs3://nothing.acme/a", OUT))
+                .await
+                .end
+                .unwrap_err();
+            assert_eq!(unknown.code, "bucket_not_found");
+
+            assert_eq!(sent.get(), 0);
+            assert!(setup.calls.borrow().is_empty());
+        }
+
+        #[scenario]
+        async fn a_host_without_files_refuses_with_port_unavailable_before_anything_is_asked() {
+            let setup = Setup::new();
+            setup.put("a", 2, &plain(1_000, 14)).await;
+            let mut simple = setup.simple();
+            simple.files = Rc::new(UnavailableFiles::new("browser"));
+            let (channel, sent) = Channel::new(&setup.server, Mode::Pass);
+            let call = cp_on(simple, channel);
+            let chain = setup.chain_calls();
+
+            let error = call.cp(request(&object("a"), OUT)).await.end.unwrap_err();
+            assert_eq!(error.code, "port_unavailable");
+            let planned = call.plan(request(&object("a"), OUT)).await.unwrap_err();
+            assert_eq!(planned.code, "port_unavailable");
+
+            assert_eq!(sent.get(), 0);
+            assert_eq!(setup.chain_calls(), chain);
+        }
+
+        // The shipped binary.
+
+        #[scenario]
+        async fn the_shipped_channel_gives_tunnel_not_available_and_nothing_is_written() {
+            let world = ExampleWorld::new();
+            let flow = super::super::flow_on(&world);
+            let mut items = Vec::new();
+
+            let error = flow
+                .call_stream(
+                    super::super::call(
+                        "s3.stream.cp",
+                        request(&object("a"), OUT),
+                        Some(ExampleWorld::KEY),
+                    ),
+                    &mut |item| items.push(item),
+                )
+                .await
+                .unwrap_err();
+
+            assert_eq!(error.code, TUNNEL_NOT_AVAILABLE.code);
+            assert_eq!(error.error_type, ErrorKind::Unavailable);
+            assert!(items.is_empty());
+            assert_eq!(world.files.stored(), Vec::new(), "no part, no state");
+            assert!(world.network.calls().iter().all(|call| !call.changing));
+        }
+
+        // The keys.
+
+        #[scenario]
+        async fn a_key_the_call_does_not_hold_reopens_the_keys_once_and_then_is_xs3_key_missing() {
+            let setup = Setup::new();
+            // The object is of an epoch the chain does not have yet: its key is nobody's here.
+            assert!(setup.server.rotate(3).is_ok());
+            setup.put("a", 3, &plain(1_000, 15)).await;
+            let openings = Rc::new(Cell::new(0));
+            let mut simple = setup.simple();
+            simple.signer = Rc::new(CountingSigner {
+                inner: setup.world.signer.clone(),
+                openings: openings.clone(),
+            });
+            let (channel, _) = Channel::new(&setup.server, Mode::Pass);
+            let call = cp_on(simple, channel);
+
+            let given = call.cp(request(&object("a"), OUT)).await;
+
+            let error = given.end.unwrap_err();
+            assert_eq!(error.code, "xs3_key_missing", "{}", error.message);
+            assert!(error.message.contains('3'), "{}", error.message);
+            assert_eq!(openings.get(), 2, "opened, then once more");
+            assert_eq!(setup.server.state().requests(Action::HeadObject), 2);
+            assert_eq!(setup.files().stored(), Vec::new());
+        }
+
+        // The failures of the server.
+
+        #[scenario]
+        async fn not_leader_chain_stale_and_replica_not_serving_are_named_and_not_tried_again() {
+            let plain_code = |code: ServerCode| Refusal::Plain(PlainCode::new(code).unwrap());
+            for (refusal, code) in [
+                (Refusal::NotLeader { term: 9 }, XS3_NOT_LEADER.code),
+                (
+                    Refusal::ChainStale {
+                        retry_after_secs: 4,
+                    },
+                    XS3_UNAVAILABLE.code,
+                ),
+                (
+                    plain_code(ServerCode::ReplicaNotServing),
+                    XS3_UNAVAILABLE.code,
+                ),
+            ] {
+                let setup = Setup::new();
+                setup.put("a", 2, &plain(1_000, 16)).await;
+                setup.server.faults().refuse(
+                    Action::HeadObject,
+                    1,
+                    ServerError {
+                        refusal,
+                        message: "said".to_owned(),
+                    },
+                );
+                let (call, _) = setup.call();
+
+                let given = call.cp(request(&object("a"), OUT)).await;
+
+                assert_eq!(given.end.unwrap_err().code, code);
+                assert_eq!(setup.server.state().requests(Action::HeadObject), 1);
+                assert_eq!(setup.files().stored(), Vec::new());
+            }
+        }
+
+        #[scenario]
+        async fn a_key_or_a_version_that_is_not_there_is_xs3_not_found() {
+            let setup = Setup::new();
+            setup.put("a", 2, &plain(1_000, 17)).await;
+            let (call, _) = setup.call();
+
+            let missing = call.cp(request(&object("missing"), OUT)).await;
+            assert_eq!(missing.end.unwrap_err().code, XS3_NOT_FOUND.code);
+
+            let versions = call.cp(request(&format!("{VAULT}/a?v=9"), OUT)).await;
+            assert_eq!(versions.end.unwrap_err().code, XS3_NOT_FOUND.code);
+            assert_eq!(setup.files().stored(), Vec::new());
+        }
+
+        // A link planted at the target, or where its part or its state go, never redirects what
+        // the download writes (the files port replaces a link and refuses one as a part).
+
+        const GOAL: &str = "goal.txt";
+
+        #[scenario]
+        async fn a_target_that_is_a_link_is_replaced_by_a_file_and_its_goal_keeps_its_bytes() {
+            let setup = Setup::new();
+            let bytes = plain(5_000, 20);
+            setup.put("a", 2, &bytes).await;
+            setup.files().put(GOAL, b"the goal".to_vec());
+            setup.files().make_link(OUT, GOAL);
+            let (call, _) = setup.call();
+
+            let given = call.cp(request(&object("a"), OUT)).await;
+
+            given.end.unwrap();
+            assert_eq!(
+                setup.files().get(OUT),
+                Some(bytes),
+                "a file, no link, holds it"
+            );
+            assert_eq!(setup.files().get(GOAL), Some(b"the goal".to_vec()));
+            assert_eq!(
+                setup.files().stat(OUT).await.unwrap().kind,
+                x_ports::files::FileKind::File
+            );
+        }
+
+        #[scenario]
+        async fn a_part_that_is_a_link_is_file_not_regular_and_its_goal_is_not_written() {
+            let setup = Setup::new();
+            setup.put("a", 2, &plain(5_000, 21)).await;
+            setup.files().put(GOAL, b"the goal".to_vec());
+            setup.files().make_link(PART, GOAL);
+            let (call, sent) = setup.call();
+            let chain = setup.chain_calls();
+
+            let given = call.cp(request(&object("a"), OUT)).await;
+
+            assert_eq!(given.end.unwrap_err().code, "file_not_regular");
+            assert_eq!(setup.files().get(GOAL), Some(b"the goal".to_vec()));
+            assert_eq!(setup.files().get(OUT), None);
+            assert_eq!(sent.get(), 0);
+            assert_eq!(setup.chain_calls(), chain);
+            assert!(setup.calls.borrow().is_empty());
+        }
+
+        #[scenario]
+        async fn a_state_that_is_a_link_is_replaced_by_the_state_and_its_goal_is_not_written() {
+            let setup = Setup::new();
+            let bytes = plain(2 * MIB + MIB / 2, 22);
+            setup.put("big.bin", 2, &bytes).await;
+            setup.files().put(GOAL, b"the goal".to_vec());
+            setup.files().make_link(STATE, GOAL);
+            let (call, _) = setup.call();
+
+            // Cancelled after the first MiB, so that the state is still there.
+            let given = call.run(request(&object("big.bin"), OUT), Some(1)).await;
+
+            assert_eq!(given.end.unwrap_err().code, "cancelled");
+            assert_eq!(setup.files().get(GOAL), Some(b"the goal".to_vec()));
+            let state: Value = serde_json::from_slice(&setup.files().get(STATE).unwrap()).unwrap();
+            assert_eq!(state["format"], json!("x/s3-download/v1"));
+            assert_eq!(
+                setup.files().stat(STATE).await.unwrap().kind,
+                x_ports::files::FileKind::File
+            );
+        }
+
+        #[scenario]
+        async fn no_overwrite_refuses_a_target_that_is_a_link_and_writes_nothing() {
+            let setup = Setup::new();
+            setup.put("a", 2, &plain(5_000, 23)).await;
+            setup.files().put(GOAL, b"the goal".to_vec());
+            setup.files().make_link(OUT, GOAL);
+            let (call, sent) = setup.call();
+            let mut refused = request(&object("a"), OUT);
+            refused["no_overwrite"] = json!(true);
+
+            let given = call.cp(refused).await;
+
+            assert_eq!(given.end.unwrap_err().code, "target_exists");
+            assert_eq!(sent.get(), 0);
+            assert!(setup.calls.borrow().is_empty());
+            assert_eq!(setup.files().get(GOAL), Some(b"the goal".to_vec()));
+            assert_eq!(
+                setup.files().stat(OUT).await.unwrap().kind,
+                x_ports::files::FileKind::Other,
+                "the link is still there"
+            );
+        }
+
+        // The plan.
+
+        #[scenario]
+        async fn the_plan_says_what_the_download_will_do_and_asks_neither_the_chain_nor_the_channel()
+         {
+            let setup = Setup::new();
+            setup.put("a/b.txt", 2, &plain(1_000, 18)).await;
+            let (call, sent) = setup.call();
+            let chain = setup.chain_calls();
+
+            let fresh = call.plan(request(&object("a/b.txt"), OUT)).await.unwrap();
+            assert_eq!(fresh["plan"]["consent"], json!("not_required"));
+            assert!(
+                fresh["plan"]["steps"].as_array().unwrap().len() >= 2,
+                "{fresh}"
+            );
+            assert_eq!(fresh["bucket"], json!("vault.acme"));
+            assert_eq!(fresh["key"], json!("a/b.txt"));
+            assert_eq!(fresh["version"], json!(null));
+            assert_eq!(fresh["target"], json!(OUT));
+            assert_eq!(fresh["replaces"], json!(false));
+            assert_eq!(fresh["resume_from"], json!(null));
+            assert_eq!(fresh["cuts"], json!(null));
+
+            let versioned = call
+                .plan(request(&format!("{VAULT}/a/b.txt?v=3"), OUT))
+                .await
+                .unwrap();
+            assert_eq!(versioned["version"], json!("3"));
+
+            setup.files().put(OUT, b"mine".to_vec());
+            let replacing = call.plan(request(&object("a/b.txt"), OUT)).await.unwrap();
+            assert_eq!(replacing["replaces"], json!(true));
+            let mut refused = request(&object("a/b.txt"), OUT);
+            refused["no_overwrite"] = json!(true);
+            assert_eq!(call.plan(refused).await.unwrap_err().code, "target_exists");
+
+            setup.files().put(PART, vec![9; 5_000]);
+            let cutting = call.plan(request(&object("a/b.txt"), OUT)).await.unwrap();
+            assert_eq!(cutting["resume_from"], json!(null));
+            assert_eq!(cutting["cuts"], json!("5000"));
+
+            assert_eq!(sent.get(), 0, "the channel was not asked");
+            assert_eq!(setup.chain_calls(), chain, "the chain was not asked");
+            assert!(setup.calls.borrow().is_empty(), "nothing was changed");
+        }
+
+        #[scenario]
+        async fn the_plan_of_a_download_with_a_part_and_its_state_says_where_it_resumes() {
+            let setup = Setup::new();
+            cancelled_after_the_first_mib(&setup).await;
+            let (call, sent) = setup.call();
+            let before = sent.get();
+
+            let planned = call.plan(request(&object("big.bin"), OUT)).await.unwrap();
+
+            assert_eq!(planned["resume_from"], json!(MIB.to_string()));
+            assert_eq!(planned["cuts"], json!(null));
+            assert_eq!(sent.get(), before);
+
+            // The state of another key: the plan says the part is cut, as the stream does.
+            let state = state_text("vault.acme", "other", "1", &"0".repeat(128));
+            setup.files().put(STATE, state.into_bytes());
+            let planned = call.plan(request(&object("big.bin"), OUT)).await.unwrap();
+            assert_eq!(planned["resume_from"], json!(null));
+            assert_eq!(planned["cuts"], json!(MIB.to_string()));
         }
     }
 }

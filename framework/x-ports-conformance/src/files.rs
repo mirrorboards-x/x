@@ -23,6 +23,10 @@
 //! file it replaces, and one that replaces nothing is 0600; a temporary of a write is looked at
 //! from inside a write that pauses for a chunk.
 //!
+//! A removal takes away a file, or a link and not what it points at, and reports `file_removed`;
+//! a directory, a path with nothing and a path that is none are refused with the files and the
+//! effects as they were, and a call cancelled before it removes nothing.
+//!
 //! The refusal in the place of a port (decision X-6) is no implementation of this port to run it
 //! on: its checks are in `x-ports`, in `tests/files.rs`.
 
@@ -36,7 +40,7 @@ use futures::future::join;
 use futures::stream::{self, StreamExt as _};
 use x_core::{CallContext, CallContextOptions, Cancellation, Failure};
 use x_ports::clock::UnixTime;
-use x_ports::files::effects::FILE_WRITTEN;
+use x_ports::files::effects::{FILE_REMOVED, FILE_WRITTEN};
 use x_ports::files::failures::{
     FILE_NOT_FOUND, FILE_NOT_REGULAR, FILE_OFFSET_INVALID, FILE_PATH_INVALID,
 };
@@ -213,6 +217,28 @@ pub async fn check_files(under_test: &mut dyn FilesUnderTest) -> Result<(), Port
     suite.record(
         "the_temporary_of_a_write_is_owner_only_while_it_is_written",
         the_temporary_of_a_write_is_owner_only_while_it_is_written(under_test).await,
+    );
+
+    suite.record(
+        "a_remove_takes_a_file_away_and_reports_its_effect",
+        a_remove_takes_a_file_away_and_reports_its_effect(under_test).await,
+    );
+    suite.record(
+        "a_remove_takes_a_link_away_and_not_what_it_points_at",
+        a_remove_takes_a_link_away_and_not_what_it_points_at(under_test).await,
+    );
+    suite.record(
+        "a_remove_refuses_a_directory_a_missing_path_and_a_path_that_is_none",
+        a_remove_refuses_a_directory_a_missing_path_and_a_path_that_is_none(under_test).await,
+    );
+    suite.record(
+        "a_remove_of_a_cancelled_call_removes_nothing",
+        a_remove_of_a_cancelled_call_removes_nothing(under_test).await,
+    );
+
+    suite.record(
+        "a_write_and_a_promote_over_a_link_replace_it_and_never_write_through_it",
+        a_write_and_a_promote_over_a_link_replace_it_and_never_write_through_it(under_test).await,
     );
 
     suite.end()
@@ -1962,6 +1988,296 @@ pub async fn the_temporary_of_a_write_is_owner_only_while_it_is_written(
     }
 
     Ok(())
+}
+
+/// The effect `file_removed` of `path`.
+fn file_removed(path: &str) -> serde_json::Value {
+    serde_json::json!({"kind": FILE_REMOVED.kind, "path": path})
+}
+
+/// A removal of `path` by a call of its own, with the effects it reported.
+async fn removed(files: &dyn Files, path: &str) -> Result<Vec<serde_json::Value>, Failure> {
+    let (context, _) = new_context();
+    files.remove(&context, path).await?;
+
+    Ok(context.effects_as_json())
+}
+
+/// A removal takes a regular file away, whatever its size, and leaves the other files; it reports
+/// `file_removed` with the path as it was given, once; and the path can be written again.
+pub async fn a_remove_takes_a_file_away_and_reports_its_effect(
+    under_test: &mut dyn FilesUnderTest,
+) -> Result<(), Broken> {
+    let files = under_test.files();
+    let storage = under_test.storage();
+    let kept = under_test.path("kept");
+    write_bytes(&*files, &kept, b"kept".to_vec()).await?;
+
+    for (name, bytes) in [
+        ("empty", Vec::new()),
+        ("small", b"small".to_vec()),
+        ("large", pattern_chunk(3, 3 * CHUNK_BYTES + 1)),
+    ] {
+        let path = under_test.path(name);
+        write_bytes(&*files, &path, bytes).await?;
+
+        expect_equal(
+            &format!("the effects of the removal of the {name} file"),
+            removed(&*files, &path).await?,
+            vec![file_removed(&path)],
+        )?;
+        expect_code(
+            &format!("a read of the {name} file after its removal"),
+            files.read(&path).await.map(|_| ()),
+            FILE_NOT_FOUND.code,
+        )?;
+        expect_code(
+            &format!("a stat of the {name} file after its removal"),
+            files.stat(&path).await.map(|_| ()),
+            FILE_NOT_FOUND.code,
+        )?;
+        expect_equal(
+            "the files in storage after the removal",
+            storage(),
+            vec![("kept".to_owned(), 4)],
+        )?;
+    }
+
+    // A path that was removed is a path like any other: a write makes a file there again.
+    let again = under_test.path("again");
+    write_bytes(&*files, &again, b"one".to_vec()).await?;
+    removed(&*files, &again).await?;
+    write_bytes(&*files, &again, b"two".to_vec()).await?;
+    expect_bytes(
+        "the file written again",
+        &read_all(&*files, &again).await?,
+        b"two",
+    )?;
+
+    // Removing the same path twice: the second finds nothing, and reports nothing.
+    removed(&*files, &again).await?;
+    let (context, _) = new_context();
+    expect_code(
+        "a second removal of the same path",
+        files.remove(&context, &again).await,
+        FILE_NOT_FOUND.code,
+    )?;
+    expect_equal(
+        "the effects of the second removal",
+        context.effects_as_json(),
+        Vec::new(),
+    )
+}
+
+/// A removal of a link takes the link away and not what it points at: the file is still there
+/// with its bytes; a link to nothing is removed too.
+pub async fn a_remove_takes_a_link_away_and_not_what_it_points_at(
+    under_test: &mut dyn FilesUnderTest,
+) -> Result<(), Broken> {
+    let files = under_test.files();
+    let storage = under_test.storage();
+    let pointed_at = under_test.path("pointed-at");
+    write_bytes(&*files, &pointed_at, b"still here".to_vec()).await?;
+    let link = link_called(under_test, "link", &pointed_at);
+
+    expect_equal(
+        "the effects of the removal of a link",
+        removed(&*files, &link).await?,
+        vec![file_removed(&link)],
+    )?;
+    expect_code(
+        "a stat of the link after its removal",
+        files.stat(&link).await.map(|_| ()),
+        FILE_NOT_FOUND.code,
+    )?;
+    expect_bytes(
+        "the file the link pointed at",
+        &read_all(&*files, &pointed_at).await?,
+        b"still here",
+    )?;
+    expect_equal(
+        "the files in storage after the removal of the link",
+        storage(),
+        vec![("pointed-at".to_owned(), 10)],
+    )?;
+
+    let nothing = under_test.path("nothing-there");
+    let dangling = link_called(under_test, "dangling", &nothing);
+    expect_equal(
+        "the effects of the removal of a link to nothing",
+        removed(&*files, &dangling).await?,
+        vec![file_removed(&dangling)],
+    )?;
+    expect_code(
+        "a stat of the link to nothing after its removal",
+        files.stat(&dangling).await.map(|_| ()),
+        FILE_NOT_FOUND.code,
+    )
+}
+
+/// A directory is `file_not_regular` and stays; a path with nothing is `file_not_found`; an empty
+/// path and one with a NUL are `file_path_invalid`; none of them reports an effect or changes
+/// what the storage holds.
+pub async fn a_remove_refuses_a_directory_a_missing_path_and_a_path_that_is_none(
+    under_test: &mut dyn FilesUnderTest,
+) -> Result<(), Broken> {
+    let files = under_test.files();
+    let storage = under_test.storage();
+    let directory = directory_called(under_test, "a-directory");
+    let inside = under_test.path_in(&directory, "inside");
+    write_bytes(&*files, &inside, b"inside".to_vec()).await?;
+    let stored_before = storage();
+
+    for (what, path, code) in [
+        ("a directory", directory.clone(), FILE_NOT_REGULAR.code),
+        (
+            "a path with nothing",
+            under_test.path("nothing-there"),
+            FILE_NOT_FOUND.code,
+        ),
+        ("an empty path", String::new(), FILE_PATH_INVALID.code),
+        (
+            "a path with a NUL",
+            format!("{}\0", under_test.path("nul")),
+            FILE_PATH_INVALID.code,
+        ),
+    ] {
+        let (context, _) = new_context();
+        expect_code(
+            &format!("the removal of {what}"),
+            files.remove(&context, &path).await,
+            code,
+        )?;
+        expect_equal(
+            &format!("the effects of the removal of {what}"),
+            context.effects_as_json(),
+            Vec::new(),
+        )?;
+        expect_equal(
+            &format!("the files in storage after the removal of {what}"),
+            storage(),
+            stored_before.clone(),
+        )?;
+    }
+
+    expect_equal(
+        "the kind of the directory after its refused removal",
+        files.stat(&directory).await?.kind,
+        FileKind::Directory,
+    )?;
+    expect_bytes(
+        "the file inside the directory",
+        &read_all(&*files, &inside).await?,
+        b"inside",
+    )
+}
+
+/// A call cancelled before the removal ends with `cancelled`, removes nothing and reports
+/// nothing.
+pub async fn a_remove_of_a_cancelled_call_removes_nothing(
+    under_test: &mut dyn FilesUnderTest,
+) -> Result<(), Broken> {
+    let files = under_test.files();
+    let storage = under_test.storage();
+    let path = under_test.path("kept-by-the-cancel");
+    write_bytes(&*files, &path, b"kept".to_vec()).await?;
+    let stored_before = storage();
+
+    let (context, cancellation) = new_context();
+    cancellation.cancel();
+    expect_code(
+        "a removal of a call cancelled before it",
+        files.remove(&context, &path).await,
+        "cancelled",
+    )?;
+
+    expect_equal("the effects", context.effects_as_json(), Vec::new())?;
+    expect_equal("the files in storage", storage(), stored_before)?;
+    expect_bytes("the file", &read_all(&*files, &path).await?, b"kept")
+}
+
+/// A write over a link and a promotion onto a link replace the link itself and never write
+/// through it: the target is a regular file with the new bytes, and the file the link pointed at
+/// keeps its bytes. A link in the place of a part file is `file_not_regular` for `write_from` and
+/// for `promote`, and what it points at is untouched. A link planted at a path must never
+/// redirect what a call writes onto another file.
+pub async fn a_write_and_a_promote_over_a_link_replace_it_and_never_write_through_it(
+    under_test: &mut dyn FilesUnderTest,
+) -> Result<(), Broken> {
+    let files = under_test.files();
+    let goal = under_test.path("link-goal");
+    let goal_bytes = pattern_chunk(1, 777);
+    write_bytes(&*files, &goal, goal_bytes.clone()).await?;
+    let new = pattern_chunk(50, 3000);
+
+    let written_over = link_called(under_test, "written-over-a-link", &goal);
+    write_bytes(&*files, &written_over, new.clone()).await?;
+    expect_equal(
+        "the kind of a link that was written over",
+        files.stat(&written_over).await?.kind,
+        FileKind::File,
+    )?;
+    expect_bytes(
+        "the bytes of a link that was written over",
+        &read_all(&*files, &written_over).await?,
+        &new,
+    )?;
+    expect_bytes(
+        "the file a link pointed at, after a write over the link",
+        &read_all(&*files, &goal).await?,
+        &goal_bytes,
+    )?;
+
+    let promoted_onto = link_called(under_test, "promoted-onto-a-link", &goal);
+    let part = part_of(&promoted_onto);
+    write_part(&*files, &part, 0, new.clone(), CHUNK_BYTES).await?;
+    let (context, _) = new_context();
+    files.promote(&context, &part, &promoted_onto).await?;
+    expect_equal(
+        "the kind of a link that was promoted onto",
+        files.stat(&promoted_onto).await?.kind,
+        FileKind::File,
+    )?;
+    expect_bytes(
+        "the bytes of a link that was promoted onto",
+        &read_all(&*files, &promoted_onto).await?,
+        &new,
+    )?;
+    expect_bytes(
+        "the file a link pointed at, after a promotion onto the link",
+        &read_all(&*files, &goal).await?,
+        &goal_bytes,
+    )?;
+
+    // A link where the part file should be is refused by both calls, and nothing is written
+    // through it.
+    let target = under_test.path("target-of-a-linked-part");
+    let linked_part = part_of(&target);
+    under_test.make_link(&linked_part, &goal);
+    let (context, _) = new_context();
+    let (chunks, pulled) = source_of(new.clone(), CHUNK_BYTES);
+    expect_code(
+        "a write from an offset into a part that is a link",
+        files.write_from(&context, &linked_part, 0, chunks).await,
+        FILE_NOT_REGULAR.code,
+    )?;
+    expect_equal("the chunks asked for", pulled.get(), 0)?;
+    expect_code(
+        "a promotion of a part that is a link",
+        files.promote(&context, &linked_part, &target).await,
+        FILE_NOT_REGULAR.code,
+    )?;
+    expect_equal("the effects", context.effects_as_json(), Vec::new())?;
+    expect_bytes(
+        "the file a link in the place of a part pointed at",
+        &read_all(&*files, &goal).await?,
+        &goal_bytes,
+    )?;
+    expect_code(
+        "a read of the target of the refused promotion",
+        files.read(&target).await.map(|_| ()),
+        FILE_NOT_FOUND.code,
+    )
 }
 
 /// Gives the other future of a join its turn once.
