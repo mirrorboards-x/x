@@ -17,7 +17,7 @@ use x_ports_conformance::connection::{
     TestEndpoint as ConnectionEndpoint, check_connection,
 };
 use x_ports_conformance::connection_server::ConnectionServer;
-use x_ports_conformance::files::{FilesUnderTest, Storage, check_files};
+use x_ports_conformance::files::{FilesUnderTest, Modes, Storage, check_files};
 use x_ports_conformance::network::{
     ANSWER_LIMIT_BYTES, NetworkUnderTest, ReceivedCall, TestEndpoint, check_network,
 };
@@ -191,6 +191,38 @@ impl FilesUnderTest for SystemFilesUnderTest {
         }
     }
 
+    #[cfg(unix)]
+    fn set_mode(&mut self, path: &str, mode: u32) -> bool {
+        use std::os::unix::fs::PermissionsExt as _;
+
+        std::fs::set_permissions(path, std::fs::Permissions::from_mode(mode)).unwrap();
+
+        true
+    }
+
+    #[cfg(not(unix))]
+    fn set_mode(&mut self, _path: &str, _mode: u32) -> bool {
+        false
+    }
+
+    #[cfg(unix)]
+    fn modes(&mut self) -> Modes {
+        use std::os::unix::fs::MetadataExt as _;
+
+        let directory = self.directory().path().to_path_buf();
+
+        Rc::new(move |name| {
+            std::fs::symlink_metadata(directory.join(name))
+                .ok()
+                .map(|metadata| metadata.mode() & 0o7777)
+        })
+    }
+
+    #[cfg(not(unix))]
+    fn modes(&mut self) -> Modes {
+        Rc::new(|_| None)
+    }
+
     /// A file system may tell the time of a change only to the second.
     fn pass_time(&mut self) {
         std::thread::sleep(Duration::from_millis(1_100));
@@ -202,6 +234,67 @@ async fn the_system_files_conform() {
     check_files(&mut SystemFilesUnderTest { directory: None })
         .await
         .unwrap();
+}
+
+/// The process's umask is the process's, and `unsafe` is forbidden here, so the rows of the modes
+/// run again in a child process that a shell starts under the umask: the test re-runs itself
+/// (`--exact`, marked by an environment variable) with `umask` set first. The child first checks
+/// that the umask is in force, by the mode a plain creation gets, and then runs the whole files
+/// suite, not only its rows of modes. The parent fails unless the child reports that it ran one
+/// test, so a renamed test does not pass by running none.
+#[cfg(unix)]
+fn files_conform_under_the_umask(test: &str, umask: &str, plain_creation_gets: u32) {
+    // A narrow umask (one that takes the owner's write) cannot be run: the test's own directories
+    // would be made unwritable. Only the open one is.
+    use std::os::unix::fs::{OpenOptionsExt as _, PermissionsExt as _};
+
+    const MARK: &str = "X_FILES_CONFORMANCE_UMASK_CHILD";
+
+    if std::env::var_os(MARK).is_some() {
+        let probe = TestDirectory::new();
+        let path = probe.path().join("probe");
+        std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .mode(0o666)
+            .open(&path)
+            .unwrap();
+        let mode = std::fs::metadata(&path).unwrap().permissions().mode() & 0o777;
+        assert_eq!(mode, plain_creation_gets, "the umask {umask} is in force");
+
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        runtime
+            .block_on(check_files(&mut SystemFilesUnderTest { directory: None }))
+            .unwrap();
+
+        return;
+    }
+
+    let output = std::process::Command::new("sh")
+        .arg("-c")
+        .arg(format!(
+            "umask {umask} && exec \"$0\" --exact {test} --test-threads=1"
+        ))
+        .arg(std::env::current_exe().unwrap())
+        .env(MARK, "1")
+        .output()
+        .unwrap();
+    let report = String::from_utf8_lossy(&output.stdout);
+    assert!(
+        output.status.success() && report.contains("1 passed"),
+        "the files conform under the umask {umask} (the child ran one test):\n{report}\n{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+}
+
+/// With a umask that leaves everything open, no mode of the port is wider than the rule says.
+#[cfg(unix)]
+#[test]
+fn the_system_files_conform_under_an_open_umask() {
+    files_conform_under_the_umask("the_system_files_conform_under_an_open_umask", "000", 0o666);
 }
 
 /// The system's connection against the test server of `x-ports-conformance`: HTTP/2 over TLS 1.3

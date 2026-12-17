@@ -33,7 +33,7 @@ use x_ports_conformance::connection::{
     ANSWER_HEADER, ANSWER_LIMIT, ANSWER_VALUE, CONNECT_LIMIT, ConnectionUnderTest, IDLE_LIMIT,
     OPENING_HEADER, Observed, Pauses, TestEndpoint as ConnectionEndpoint, check_connection,
 };
-use x_ports_conformance::files::{FilesUnderTest, Storage, check_files};
+use x_ports_conformance::files::{FilesUnderTest, Modes, Storage, check_files};
 use x_ports_conformance::key_service::{KeyServiceUnderTest, check_key_service};
 use x_ports_conformance::network::{NetworkUnderTest, ReceivedCall, TestEndpoint, check_network};
 use x_ports_conformance::randomness::{RandomnessUnderTest, check_randomness};
@@ -320,6 +320,15 @@ impl FilesUnderTest for SubstituteFilesUnderTest {
 
     fn make_link(&mut self, path: &str, target: &str) {
         self.files.make_link(path, target);
+    }
+
+    /// The substitute keeps no modes: it holds bytes, kinds and times.
+    fn set_mode(&mut self, _path: &str, _mode: u32) -> bool {
+        false
+    }
+
+    fn modes(&mut self) -> Modes {
+        Rc::new(|_| None)
     }
 
     fn now(&mut self) -> UnixTime {
@@ -891,6 +900,14 @@ impl FilesUnderTest for FaultyFilesUnderTest {
 
     fn make_link(&mut self, path: &str, target: &str) {
         self.files.make_link(path, target);
+    }
+
+    fn set_mode(&mut self, _path: &str, _mode: u32) -> bool {
+        false
+    }
+
+    fn modes(&mut self) -> Modes {
+        Rc::new(|_| None)
     }
 
     fn now(&mut self) -> UnixTime {

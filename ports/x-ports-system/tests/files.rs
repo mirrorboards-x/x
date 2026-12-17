@@ -923,6 +923,107 @@ async fn the_part_of_a_private_target_is_never_readable_by_others() {
     assert_eq!(std::fs::read(&later).unwrap(), b"part");
 }
 
+/// A promotion gives the part the mode of the file it replaces, or 0600 when it replaces nothing
+/// (no target, a link), before the rename: seen at the `fsync` that comes before it, the part,
+/// still under its own name, has the mode the target will have, so no moment shows the content
+/// with another mode. A target of 0644 makes 0644; a part left open makes 0600 when nothing is
+/// replaced; a link is replaced by a file that is 0600, not by the link's own bits.
+#[cfg(unix)]
+#[tokio::test(flavor = "current_thread")]
+async fn a_promotion_gives_the_part_its_final_mode_before_the_rename() {
+    use std::os::unix::fs::{MetadataExt as _, PermissionsExt as _, symlink};
+
+    let directory = TestDirectory::new();
+    let (files, store) = counted();
+
+    // (name, the mode of the target made before the promotion, the mode the part has before it,
+    // the mode the part must have at the sync)
+    for (name, replaced, part_mode, expected) in [
+        ("over_a_file", Some(0o644), 0o600, 0o644),
+        ("over_a_private_file", Some(0o640), 0o600, 0o640),
+        ("over_nothing", None, 0o644, 0o600),
+        ("over_a_link", None, 0o644, 0o600),
+    ] {
+        *store.on_sync.lock().unwrap() = None;
+        let target = directory.path().join(name);
+        let part = directory.path().join(format!("{name}.x-part"));
+        if name == "over_a_link" {
+            symlink("goal", &target).unwrap();
+        } else if let Some(mode) = replaced {
+            std::fs::write(&target, b"old").unwrap();
+            std::fs::set_permissions(&target, std::fs::Permissions::from_mode(mode)).unwrap();
+        }
+        write_part(&files, &part, 0, chunks_of_sizes(&[100]))
+            .await
+            .unwrap();
+        std::fs::set_permissions(&part, std::fs::Permissions::from_mode(part_mode)).unwrap();
+        let at_sync: Arc<Mutex<Vec<(u32, bool)>>> = Arc::default();
+        let (watching, looking_at) = (at_sync.clone(), part.clone());
+        *store.on_sync.lock().unwrap() = Some(Box::new(move || {
+            let mode = std::fs::metadata(&looking_at).unwrap().mode() & 0o777;
+            watching.lock().unwrap().push((mode, looking_at.exists()));
+        }));
+
+        files
+            .promote(&context(), part.to_str().unwrap(), target.to_str().unwrap())
+            .await
+            .unwrap();
+
+        assert_eq!(
+            *at_sync.lock().unwrap(),
+            vec![(expected, true)],
+            "the part of `{name}` at the sync before the rename"
+        );
+        assert_eq!(
+            std::fs::metadata(&target).unwrap().mode() & 0o777,
+            expected,
+            "`{name}` after the promotion"
+        );
+        assert!(!part.exists());
+    }
+}
+
+/// The temporary of a write is made owner-only: seen at the opening, before the file is given its
+/// exact mode, it has no bit of group or others, over a file that is open to others and over
+/// nothing, whatever the umask lets through.
+#[cfg(unix)]
+#[tokio::test(flavor = "current_thread")]
+async fn the_temporary_of_a_write_is_made_owner_only() {
+    use std::os::unix::fs::{MetadataExt as _, PermissionsExt as _};
+
+    let directory = TestDirectory::new();
+    let (files, store) = counted();
+    let at_open: Arc<Mutex<Vec<u32>>> = Arc::default();
+    let watching = at_open.clone();
+    *store.after_open.lock().unwrap() = Some(Box::new(move |file| {
+        watching
+            .lock()
+            .unwrap()
+            .push(file.metadata().unwrap().mode());
+    }));
+    let open = directory.path().join("open.bin");
+    std::fs::write(&open, b"old").unwrap();
+    std::fs::set_permissions(&open, std::fs::Permissions::from_mode(0o644)).unwrap();
+
+    for target in [open.clone(), directory.path().join("new.bin")] {
+        files
+            .write(&context(), target.to_str().unwrap(), chunks_of(b"bytes"))
+            .await
+            .unwrap();
+    }
+
+    let at_open = at_open.lock().unwrap().clone();
+    assert_eq!(
+        at_open.len(),
+        2,
+        "the temporary of each write is opened by the store"
+    );
+    for mode in at_open {
+        assert_eq!(mode & 0o077, 0, "the temporary was made with {mode:o}");
+    }
+    assert_eq!(std::fs::metadata(&open).unwrap().mode() & 0o777, 0o644);
+}
+
 /// A hard link named as a part would let a write from an offset change another file: it is
 /// refused on the open handle, and the other file is as it was.
 #[cfg(unix)]

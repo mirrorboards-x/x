@@ -1297,6 +1297,14 @@ pub const TESTS: &[ListedTest] = &[
             },
             Place::Test {
                 file: "ports/x-ports-system/tests/files.rs",
+                name: "a_promotion_gives_the_part_its_final_mode_before_the_rename",
+            },
+            Place::Test {
+                file: "ports/x-ports-system/tests/files.rs",
+                name: "the_temporary_of_a_write_is_made_owner_only",
+            },
+            Place::Test {
+                file: "ports/x-ports-system/tests/files.rs",
                 name: "a_fifo_is_no_file_to_read_and_the_read_does_not_wait_for_a_writer",
             },
             Place::Test {

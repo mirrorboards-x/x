@@ -17,6 +17,12 @@
 //! what it has stored at each ask for a chunk: each chunk is durable before the next is asked
 //! for. `promote` is looked at from outside while it runs, so a copy in place shows.
 //!
+//! The modes are checked where the implementation has them: [`FilesUnderTest::set_mode`] says
+//! whether it does, and the rows about modes end quietly where it does not. A file that is not
+//! whole is owner-only (0600) from the moment it exists, a whole one takes the mode of the regular
+//! file it replaces, and one that replaces nothing is 0600; a temporary of a write is looked at
+//! from inside a write that pauses for a chunk.
+//!
 //! The refusal in the place of a port (decision X-6) is no implementation of this port to run it
 //! on: its checks are in `x-ports`, in `tests/files.rs`.
 
@@ -57,6 +63,9 @@ const SOURCE_FAILED: &str = "source_failed";
 /// size in bytes. The suite calls it while a write runs.
 pub type Storage = Rc<dyn Fn() -> Vec<(String, u64)>>;
 
+/// The permission bits of the entry of the storage called so, as it holds them now.
+pub type Modes = Rc<dyn Fn(&str) -> Option<u32>>;
+
 /// What the suite needs of a files implementation.
 pub trait FilesUnderTest {
     /// A fresh port over fresh, empty storage; the other methods are about the latest one.
@@ -81,6 +90,18 @@ pub trait FilesUnderTest {
 
     /// The time of the storage's own clock now, as a file's `modified` is told by it.
     fn now(&mut self) -> UnixTime;
+
+    /// Gives the file at `path`, a path of this storage, the permission bits `mode` (such as
+    /// 0o644), whatever the process's umask. Tells whether the storage has modes at all: a
+    /// storage without them returns `false` and changes nothing, and the rows about modes pass
+    /// without looking.
+    fn set_mode(&mut self, path: &str, mode: u32) -> bool;
+
+    /// What the storage of the latest port holds of the modes now, as a function of the name of
+    /// an entry as [`FilesUnderTest::storage`] lists it: the permission bits of that file;
+    /// `None` for a storage without modes or a name with no file. The suite calls it while a
+    /// write runs, as it calls [`Storage`].
+    fn modes(&mut self) -> Modes;
 
     /// Lets the storage's clock go on by so much that a file written after and a file written
     /// before differ in their `modified`.
@@ -179,6 +200,19 @@ pub async fn check_files(under_test: &mut dyn FilesUnderTest) -> Result<(), Port
     suite.record(
         "a_promote_puts_the_part_in_the_place_of_the_target_whole_or_not_at_all",
         a_promote_puts_the_part_in_the_place_of_the_target_whole_or_not_at_all(under_test).await,
+    );
+
+    suite.record(
+        "an_incomplete_file_is_owner_only",
+        an_incomplete_file_is_owner_only(under_test).await,
+    );
+    suite.record(
+        "a_complete_file_takes_the_mode_it_replaces_and_otherwise_is_owner_only",
+        a_complete_file_takes_the_mode_it_replaces_and_otherwise_is_owner_only(under_test).await,
+    );
+    suite.record(
+        "the_temporary_of_a_write_is_owner_only_while_it_is_written",
+        the_temporary_of_a_write_is_owner_only_while_it_is_written(under_test).await,
     );
 
     suite.end()
@@ -1646,6 +1680,288 @@ pub async fn a_promote_puts_the_part_in_the_place_of_the_target_whole_or_not_at_
         &read_all(&*files, &part).await?,
         b"part",
     )
+}
+
+/// A mode seen at an ask for a chunk: the ask's index, the entry's name and its mode.
+type ModeSeen = (usize, String, Option<u32>);
+
+/// The mode of a file that is not whole, and of a whole one that replaces nothing.
+const OWNER_ONLY: u32 = 0o600;
+
+/// The mode of a file the rows make to be replaced: open to the group and to others, which
+/// nothing that is not whole may be.
+const OPEN_MODE: u32 = 0o644;
+
+/// The entry called `name` is held with the permission bits `expected`.
+fn expect_mode(modes: &Modes, what: &str, name: &str, expected: u32) -> Result<(), Broken> {
+    let seen = modes(name).map(|mode| format!("{:04o}", mode & 0o7777));
+
+    expect_equal(what, seen, Some(format!("{expected:04o}")))
+}
+
+/// Writes a file at `path` and gives it `mode`; `false` when the storage has no modes.
+async fn written_with_mode(
+    under_test: &mut dyn FilesUnderTest,
+    files: &dyn Files,
+    path: &str,
+    mode: u32,
+) -> Result<bool, Broken> {
+    write_bytes(files, path, pattern_chunk(5, 1000)).await?;
+
+    Ok(under_test.set_mode(path, mode))
+}
+
+/// A file that is not whole is owner-only (0600): a part made by `write_from` at offset 0, with a
+/// target open to others or with none; and a part that is there with an open mode, which
+/// `write_from` closes when it opens it to cut or to append, whatever the offset and even when it
+/// has nothing to append.
+pub async fn an_incomplete_file_is_owner_only(
+    under_test: &mut dyn FilesUnderTest,
+) -> Result<(), Broken> {
+    let files = under_test.files();
+    let modes = under_test.modes();
+
+    // A new part with no target.
+    let target = under_test.path("alone");
+    let part = part_of(&target);
+    let probe = under_test.path("probe");
+    if !written_with_mode(under_test, &*files, &probe, OPEN_MODE).await? {
+        return Ok(());
+    }
+    write_part(&*files, &part, 0, pattern_chunk(0, 150_000), 40_000).await?;
+    expect_mode(
+        &modes,
+        "a new part with no target",
+        "alone.x-part",
+        OWNER_ONLY,
+    )?;
+
+    // A new part of a target that is open to others: the part is not.
+    let target = under_test.path("wide");
+    let part = part_of(&target);
+    written_with_mode(under_test, &*files, &target, OPEN_MODE).await?;
+    write_part(&*files, &part, 0, pattern_chunk(0, 150_000), 40_000).await?;
+    expect_mode(
+        &modes,
+        "a new part of an open target",
+        "wide.x-part",
+        OWNER_ONLY,
+    )?;
+    expect_mode(&modes, "the open target", "wide", OPEN_MODE)?;
+
+    // A part that is there with an open mode: closed by an append, by a cut and by a call that
+    // appends nothing.
+    for (name, offset, bytes) in [
+        ("appended", 100_000, 50),
+        ("cut", 30_000, 50),
+        ("cut_to_nothing", 0, 0),
+        ("touched", 100_000, 0),
+    ] {
+        let target = under_test.path(name);
+        let part = part_of(&target);
+        let part_name = format!("{name}{PART_SUFFIX}");
+        write_part(&*files, &part, 0, pattern_chunk(0, 100_000), 40_000).await?;
+        under_test.set_mode(&part, OPEN_MODE);
+        expect_mode(&modes, "the part made open", &part_name, OPEN_MODE)?;
+        write_part(&*files, &part, offset, pattern_chunk(7, bytes), 40_000).await?;
+        expect_mode(
+            &modes,
+            &format!("the part `{name}` after a write from {offset}"),
+            &part_name,
+            OWNER_ONLY,
+        )?;
+    }
+
+    Ok(())
+}
+
+/// A complete file takes the mode of the regular file it replaces, and one that replaces nothing
+/// is owner-only: no target, a part that was open and a link included (a link is replaced, and
+/// its own bits, which a link has all of, are no mode to take). That the mode is set before the
+/// rename is looked at in the system's own tests, which can see the part before it moves; here
+/// the target is sampled while a promotion runs, which shows only that its mode never changes
+/// from the old file's to another.
+pub async fn a_complete_file_takes_the_mode_it_replaces_and_otherwise_is_owner_only(
+    under_test: &mut dyn FilesUnderTest,
+) -> Result<(), Broken> {
+    let files = under_test.files();
+    let modes = under_test.modes();
+
+    // A promotion onto nothing: owner-only, also of a part that was left open.
+    let target = under_test.path("promoted_new");
+    let part = part_of(&target);
+    let probe = under_test.path("probe");
+    if !written_with_mode(under_test, &*files, &probe, OPEN_MODE).await? {
+        return Ok(());
+    }
+    write_part(&*files, &part, 0, pattern_chunk(0, 5000), CHUNK_BYTES).await?;
+    under_test.set_mode(&part, OPEN_MODE);
+    let (context, _) = new_context();
+    files.promote(&context, &part, &target).await?;
+    expect_mode(
+        &modes,
+        "a promotion onto nothing",
+        "promoted_new",
+        OWNER_ONLY,
+    )?;
+
+    // A promotion onto an open target: its mode, there at every look while it runs.
+    let target = under_test.path("promoted_over");
+    let part = part_of(&target);
+    written_with_mode(under_test, &*files, &target, OPEN_MODE).await?;
+    write_part(
+        &*files,
+        &part,
+        0,
+        pattern_chunk(0, 3 * CHUNK_BYTES),
+        CHUNK_BYTES,
+    )
+    .await?;
+    expect_mode(
+        &modes,
+        "the part of an open target",
+        "promoted_over.x-part",
+        OWNER_ONLY,
+    )?;
+    let (context, _) = new_context();
+    let done = Cell::new(false);
+    let seen: RefCell<Vec<Option<u32>>> = RefCell::default();
+    let promoting = async {
+        let outcome = files.promote(&context, &part, &target).await;
+        done.set(true);
+
+        outcome
+    };
+    let watching = async {
+        while !done.get() {
+            seen.borrow_mut().push(modes("promoted_over"));
+            yield_once().await;
+        }
+    };
+    let (outcome, ()) = join(promoting, watching).await;
+    outcome?;
+    for mode in seen.borrow().iter() {
+        expect_equal(
+            "the mode of the target while it is promoted onto",
+            *mode,
+            Some(OPEN_MODE),
+        )?;
+    }
+    expect_mode(
+        &modes,
+        "a promotion onto an open target",
+        "promoted_over",
+        OPEN_MODE,
+    )?;
+
+    // A write of a new file.
+    let path = under_test.path("written_new");
+    write_bytes(&*files, &path, pattern_chunk(0, 5000)).await?;
+    expect_mode(&modes, "a write of a new file", "written_new", OWNER_ONLY)?;
+
+    // A write over an open file, and over one that is closed.
+    for mode in [OPEN_MODE, 0o640, OWNER_ONLY] {
+        let name = format!("written_over_{mode:o}");
+        let path = under_test.path(&name);
+        written_with_mode(under_test, &*files, &path, mode).await?;
+        write_bytes(&*files, &path, pattern_chunk(0, 5000)).await?;
+        expect_mode(
+            &modes,
+            &format!("a write over a file of {mode:04o}"),
+            &name,
+            mode,
+        )?;
+    }
+
+    // A link is replaced by a file that is owner-only, by a write and by a promotion, whatever
+    // the file it points at is.
+    let goal = under_test.path("link_goal");
+    written_with_mode(under_test, &*files, &goal, OPEN_MODE).await?;
+    let path = under_test.path("written_over_a_link");
+    under_test.make_link(&path, &goal);
+    write_bytes(&*files, &path, pattern_chunk(0, 5000)).await?;
+    expect_mode(
+        &modes,
+        "a write over a link",
+        "written_over_a_link",
+        OWNER_ONLY,
+    )?;
+    expect_mode(
+        &modes,
+        "the file the link pointed at",
+        "link_goal",
+        OPEN_MODE,
+    )?;
+
+    let path = under_test.path("promoted_over_a_link");
+    let part = part_of(&path);
+    under_test.make_link(&path, &goal);
+    write_part(&*files, &part, 0, pattern_chunk(0, 5000), CHUNK_BYTES).await?;
+    under_test.set_mode(&part, OPEN_MODE);
+    let (context, _) = new_context();
+    files.promote(&context, &part, &path).await?;
+    expect_mode(
+        &modes,
+        "a promotion onto a link",
+        "promoted_over_a_link",
+        OWNER_ONLY,
+    )?;
+    expect_mode(
+        &modes,
+        "the file the link pointed at",
+        "link_goal",
+        OPEN_MODE,
+    )?;
+
+    Ok(())
+}
+
+/// The temporary of a write is owner-only from the moment it is created: at every ask for a
+/// chunk, the write over an open file has a temporary beside it, and it is 0600.
+pub async fn the_temporary_of_a_write_is_owner_only_while_it_is_written(
+    under_test: &mut dyn FilesUnderTest,
+) -> Result<(), Broken> {
+    const CHUNKS: usize = 6;
+
+    let files = under_test.files();
+    let target = under_test.path("replaced");
+    if !written_with_mode(under_test, &*files, &target, OPEN_MODE).await? {
+        return Ok(());
+    }
+    let storage = under_test.storage();
+    let modes = under_test.modes();
+    let seen: Rc<RefCell<Vec<ModeSeen>>> = Rc::default();
+    let looking = seen.clone();
+    let (context, _) = new_context();
+    let chunks = source(Rc::new(Cell::new(0)), move |index| {
+        // At the ask, the write has stored every chunk before and waits for this one.
+        for (name, _) in storage().into_iter().filter(|(name, _)| name != "replaced") {
+            let mode = modes(&name);
+            looking.borrow_mut().push((index, name, mode));
+        }
+
+        match index < CHUNKS {
+            true => Step::Chunk(pattern_chunk(index * CHUNK_BYTES, CHUNK_BYTES)),
+            false => Step::End,
+        }
+    });
+
+    files.write(&context, &target, chunks).await?;
+
+    let seen = seen.borrow();
+    expect(
+        seen.iter().any(|(index, ..)| *index > 0),
+        "a write over a file has a temporary beside the target while the chunks come",
+    )?;
+    for (index, name, mode) in seen.iter() {
+        expect_equal(
+            &format!("the mode of `{name}` at the ask for chunk {index}"),
+            mode.map(|mode| format!("{mode:04o}")),
+            Some(format!("{OWNER_ONLY:04o}")),
+        )?;
+    }
+
+    Ok(())
 }
 
 /// Gives the other future of a join its turn once.
