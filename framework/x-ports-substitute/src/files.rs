@@ -20,7 +20,7 @@ use futures::StreamExt as _;
 use futures::stream;
 use x_core::{CallContext, Failure};
 use x_ports::clock::{Clock as _, UnixTime};
-use x_ports::files::effects::report_file_written;
+use x_ports::files::effects::{report_file_removed, report_file_written};
 use x_ports::files::failures::{
     FILE_NOT_FOUND, FILE_NOT_REGULAR, FILE_OFFSET_INVALID, FILE_PATH_INVALID,
 };
@@ -156,7 +156,7 @@ impl SubstituteFiles {
     }
 
     /// Takes the file or the link at `path` away, as the test's setup does.
-    pub fn remove(&self, path: &str) {
+    pub fn take_away(&self, path: &str) {
         let mut state = self.state.borrow_mut();
         state.files.remove(path);
         state.links.remove(path);
@@ -600,5 +600,26 @@ impl Files for SubstituteFiles {
         report_file_written(context, target, bytes);
 
         Ok(FileWritten { bytes })
+    }
+
+    async fn remove(&self, context: &CallContext, path: &str) -> Result<(), Failure> {
+        Self::check(path)?;
+        if context.cancellation().is_cancelled() {
+            return Err(Failure::cancelled());
+        }
+
+        {
+            let mut state = self.state.borrow_mut();
+            // A link goes by itself, whatever it points at.
+            if state.links.remove(path).is_none() && state.files.remove(path).is_none() {
+                return Err(match state.is_directory(path) {
+                    true => FILE_NOT_REGULAR.failure(format!("{path} is a directory")),
+                    false => FILE_NOT_FOUND.failure(format!("no file lies at {path:?}")),
+                });
+            }
+        }
+        report_file_removed(context, path);
+
+        Ok(())
     }
 }

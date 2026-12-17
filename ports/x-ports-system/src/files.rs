@@ -29,6 +29,10 @@
 //!   a guard that reports when the call ends however it ends. A promotion looks at the part and
 //!   the target as a write looks at its target, then renames the part onto the target.
 //!
+//! - A removal looks at the path with `lstat` and takes a regular file or a link away with
+//!   `unlink`, which never follows the link; a directory or a special file is `file_not_regular`.
+//!   It waits for no write in flight and reports `file_removed`.
+//!
 //! What a replacement means, which a write in place would not: the directory of the target must
 //! be writable (a file the person may write in a directory they may not is refused); the new
 //! file has a new inode, so the target loses its hard links (they keep the old content), its
@@ -63,7 +67,7 @@ use tokio::io::{AsyncReadExt as _, AsyncSeekExt as _, AsyncWriteExt as _};
 use tokio::sync::OwnedMutexGuard;
 use x_core::{CallContext, ErrorCode, Failure};
 use x_ports::clock::UnixTime;
-use x_ports::files::effects::report_file_written;
+use x_ports::files::effects::{report_file_removed, report_file_written};
 use x_ports::files::failures::{
     FILE_ACCESS_DENIED, FILE_NOT_FOUND, FILE_NOT_REGULAR, FILE_OFFSET_INVALID, FILE_PATH_INVALID,
     FILE_READ_FAILED, FILE_WRITE_FAILED,
@@ -1118,6 +1122,38 @@ impl Files for SystemFiles {
 
         Ok(FileWritten { bytes })
     }
+
+    async fn remove(&self, context: &CallContext, path: &str) -> Result<(), Failure> {
+        let target = checked(path)?;
+        if context.cancellation().is_cancelled() {
+            return Err(Failure::cancelled());
+        }
+
+        // No wait from the look at the path to the report: a drop cannot split them.
+        remove_what_is_there(path, target)?;
+        report_file_removed(context, path);
+
+        Ok(())
+    }
+}
+
+/// Removes `path` with no wait between the look at what it is and the removal, so what is looked at
+/// is what goes: a link by `unlink`, never what it points at.
+fn remove_what_is_there(path: &str, target: &Path) -> Result<(), Failure> {
+    let metadata = std::fs::symlink_metadata(target)
+        .map_err(|error| failure_before_open(path, &error, FILE_WRITE_FAILED))?;
+    if metadata.is_dir() {
+        return Err(not_regular(path, "a directory"));
+    }
+    if !metadata.is_file() && !metadata.file_type().is_symlink() {
+        return Err(not_regular(
+            path,
+            "neither a regular file nor a link (a FIFO, a socket or a device)",
+        ));
+    }
+
+    std::fs::remove_file(target)
+        .map_err(|error| failure_before_open(path, &error, FILE_WRITE_FAILED))
 }
 
 /// Opens the part of a promotion without following a link and looks at its kind on the handle.

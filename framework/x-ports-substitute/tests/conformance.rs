@@ -17,7 +17,7 @@ use x_ports::connection::{
     OpenConnection, OpeningAnswer,
 };
 use x_ports::data_keys::{BucketId, DataKeyId, Epoch};
-use x_ports::files::failures::{FILE_NOT_FOUND, FILE_OFFSET_INVALID};
+use x_ports::files::failures::{FILE_NOT_FOUND, FILE_NOT_REGULAR, FILE_OFFSET_INVALID};
 use x_ports::files::{
     FileChunks, FileEntry, FileKind, FileStat, FileWritten, Files, FilesRead, PART_SUFFIX, part_of,
 };
@@ -413,6 +413,16 @@ enum FilesFault {
     PromoteLeavesThePart,
     /// A promote that does not report its effect.
     PromoteForgetsTheEffect,
+    /// A remove that leaves an empty file where the file was.
+    RemoveLeavesAnEmptyFile,
+    /// A remove that does not report its effect.
+    RemoveForgetsTheEffect,
+    /// A remove of a path with nothing that succeeds.
+    RemoveOfAMissingPathSucceeds,
+    /// A remove of a directory that succeeds and removes nothing.
+    RemoveOfADirectorySucceeds,
+    /// A remove that does not look at the call's cancellation.
+    RemoveIgnoresTheCancellation,
 }
 
 struct FaultyFiles {
@@ -654,7 +664,7 @@ impl Files for FaultyFiles {
                 let mut written = Vec::new();
                 loop {
                     if context.cancellation().is_cancelled() {
-                        self.inner.remove(path);
+                        self.inner.take_away(path);
 
                         return Err(Failure::cancelled());
                     }
@@ -668,7 +678,7 @@ impl Files for FaultyFiles {
                         }
                         Ok(None) => break,
                         Err(failure) => {
-                            self.inner.remove(path);
+                            self.inner.take_away(path);
 
                             return Err(failure);
                         }
@@ -684,11 +694,11 @@ impl Files for FaultyFiles {
                 let old = self.inner.get(path);
                 if let Some(old) = &old {
                     self.inner.put(&format!("{path}.old"), old.clone());
-                    self.inner.remove(path);
+                    self.inner.take_away(path);
                 }
                 let outcome = self.inner.write(context, path, chunks).await;
                 if let Some(old) = old {
-                    self.inner.remove(&format!("{path}.old"));
+                    self.inner.take_away(&format!("{path}.old"));
                     if outcome.is_err() {
                         self.inner.put(path, old);
                     }
@@ -802,7 +812,7 @@ impl Files for FaultyFiles {
                 };
                 let bytes = held.len() as u64;
                 self.inner.put(target, held);
-                self.inner.remove(part);
+                self.inner.take_away(part);
                 x_ports::files::effects::report_file_written(context, target, bytes);
 
                 Ok(FileWritten { bytes })
@@ -817,7 +827,7 @@ impl Files for FaultyFiles {
                 self.inner.put(target, held[..held.len() / 2].to_vec());
                 yield_now().await;
                 self.inner.put(target, held.clone());
-                self.inner.remove(part);
+                self.inner.take_away(part);
                 let bytes = held.len() as u64;
                 x_ports::files::effects::report_file_written(context, target, bytes);
 
@@ -838,6 +848,43 @@ impl Files for FaultyFiles {
                 self.inner.promote(&own, part, target).await
             }
             _ => self.inner.promote(context, part, target).await,
+        }
+    }
+
+    async fn remove(&self, context: &CallContext, path: &str) -> Result<(), Failure> {
+        match self.fault {
+            FilesFault::RemoveLeavesAnEmptyFile => {
+                self.inner.remove(context, path).await?;
+                self.inner.put(path, Vec::new());
+
+                Ok(())
+            }
+            FilesFault::RemoveForgetsTheEffect => {
+                let own = context_of(context.cancellation().clone());
+
+                self.inner.remove(&own, path).await
+            }
+            FilesFault::RemoveOfAMissingPathSucceeds => {
+                match self.inner.remove(context, path).await {
+                    Err(failure) if failure.code == FILE_NOT_FOUND.code => Ok(()),
+                    outcome => outcome,
+                }
+            }
+            FilesFault::RemoveOfADirectorySucceeds => {
+                match self.inner.remove(context, path).await {
+                    Err(failure) if failure.code == FILE_NOT_REGULAR.code => Ok(()),
+                    outcome => outcome,
+                }
+            }
+            FilesFault::RemoveIgnoresTheCancellation => {
+                // The inner port gets a context that is never cancelled; the effect is kept.
+                let own = context_of(Cancellation::new());
+                self.inner.remove(&own, path).await?;
+                x_ports::files::effects::report_file_removed(context, path);
+
+                Ok(())
+            }
+            _ => self.inner.remove(context, path).await,
         }
     }
 }
@@ -940,6 +987,11 @@ async fn a_files_port_that_breaks_a_promise_fails_the_suite() {
                 "a_write_from_that_ends_early_keeps_the_chunks_it_stored",
                 "write_from_and_promote_refuse_any_path_that_is_not_a_part_of_its_target",
                 "a_promote_puts_the_part_in_the_place_of_the_target_whole_or_not_at_all",
+                "a_remove_takes_a_file_away_and_reports_its_effect",
+                "a_remove_takes_a_link_away_and_not_what_it_points_at",
+                "a_remove_refuses_a_directory_a_missing_path_and_a_path_that_is_none",
+                "a_remove_of_a_cancelled_call_removes_nothing",
+                "a_write_and_a_promote_over_a_link_replace_it_and_never_write_through_it",
             ][..],
         ),
         (
@@ -960,6 +1012,8 @@ async fn a_files_port_that_breaks_a_promise_fails_the_suite() {
             &[
                 "a_missing_file_is_file_not_found",
                 "write_from_and_promote_refuse_any_path_that_is_not_a_part_of_its_target",
+                "a_remove_takes_a_file_away_and_reports_its_effect",
+                "a_write_and_a_promote_over_a_link_replace_it_and_never_write_through_it",
             ][..],
         ),
         (
@@ -1059,6 +1113,7 @@ async fn a_files_port_that_breaks_a_promise_fails_the_suite() {
                 "a_write_from_past_the_end_of_the_part_is_refused",
                 "a_write_from_that_ends_early_keeps_the_chunks_it_stored",
                 "write_from_and_promote_refuse_any_path_that_is_not_a_part_of_its_target",
+                "a_write_and_a_promote_over_a_link_replace_it_and_never_write_through_it",
             ][..],
         ),
         (
@@ -1096,7 +1151,10 @@ async fn a_files_port_that_breaks_a_promise_fails_the_suite() {
         ),
         (
             FilesFault::PromoteCopiesInPlace,
-            &["a_promote_puts_the_part_in_the_place_of_the_target_whole_or_not_at_all"][..],
+            &[
+                "a_promote_puts_the_part_in_the_place_of_the_target_whole_or_not_at_all",
+                "a_write_and_a_promote_over_a_link_replace_it_and_never_write_through_it",
+            ][..],
         ),
         (
             FilesFault::PromoteLeavesThePart,
@@ -1105,6 +1163,35 @@ async fn a_files_port_that_breaks_a_promise_fails_the_suite() {
         (
             FilesFault::PromoteForgetsTheEffect,
             &["a_promote_puts_the_part_in_the_place_of_the_target_whole_or_not_at_all"][..],
+        ),
+        (
+            FilesFault::RemoveLeavesAnEmptyFile,
+            &[
+                "a_remove_takes_a_file_away_and_reports_its_effect",
+                "a_remove_takes_a_link_away_and_not_what_it_points_at",
+            ][..],
+        ),
+        (
+            FilesFault::RemoveForgetsTheEffect,
+            &[
+                "a_remove_takes_a_file_away_and_reports_its_effect",
+                "a_remove_takes_a_link_away_and_not_what_it_points_at",
+            ][..],
+        ),
+        (
+            FilesFault::RemoveOfAMissingPathSucceeds,
+            &[
+                "a_remove_takes_a_file_away_and_reports_its_effect",
+                "a_remove_refuses_a_directory_a_missing_path_and_a_path_that_is_none",
+            ][..],
+        ),
+        (
+            FilesFault::RemoveOfADirectorySucceeds,
+            &["a_remove_refuses_a_directory_a_missing_path_and_a_path_that_is_none"][..],
+        ),
+        (
+            FilesFault::RemoveIgnoresTheCancellation,
+            &["a_remove_of_a_cancelled_call_removes_nothing"][..],
         ),
     ] {
         let broken = check_files(&mut FaultyFilesUnderTest {

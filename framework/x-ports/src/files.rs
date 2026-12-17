@@ -59,6 +59,12 @@
 //!   the rename (a `write` makes its bytes durable first), so no moment shows its content with
 //!   another mode, and it is exact: the process's umask neither widens nor narrows it.
 //!
+//! - A removal takes away one file, or one link and not what it points at ([`Files::remove`]): a
+//!   directory or a special file is `file_not_regular`, a path with nothing `file_not_found`. It
+//!   reports its own effect, [`effects::FILE_REMOVED`], and not a write of a file of no bytes. It
+//!   does not wait for a write in flight on the file, so it is for a file no call is writing, such
+//!   as the state beside a part file, which a promotion has put in place.
+//!
 //! A router never gets the host's port. It gets the files port of its call, [`CallFilesRead`]
 //! and [`CallFiles`], which the port set builds for the call
 //! ([`PortSet::for_call`](crate::port_set::PortSet::for_call)): a call to it takes no context
@@ -225,6 +231,15 @@ pub trait Files: FilesRead {
         part: &str,
         target: &str,
     ) -> Result<FileWritten, Failure>;
+
+    /// Removes the regular file at `path`, or the link at it and not what it points at (the
+    /// decision of X-7: a change, so only a command gets it). A directory, a FIFO, a socket or a
+    /// device is `file_not_regular`, a path with nothing `file_not_found`, an empty path or one
+    /// with a NUL `file_path_invalid`, and a file the system will not let go
+    /// `file_access_denied`; nothing is changed and nothing is reported then. A call cancelled
+    /// before it removes nothing, `cancelled`. Reports [`effects::FILE_REMOVED`] once the file is
+    /// gone.
+    async fn remove(&self, context: &CallContext, path: &str) -> Result<(), Failure>;
 }
 
 /// The files port of a call, reading: the host's port with the call's context.
@@ -372,5 +387,14 @@ impl CallFiles {
         call.refuse_an_ended_call()?;
 
         self.files.promote(call.context(), part, target).await
+    }
+
+    /// Removes a file or a link ([`Files::remove`]) with the call's context, which gets its
+    /// effect: `call_ended` once the call ended, before anything changes.
+    pub async fn remove(&self, path: &str) -> Result<(), Failure> {
+        let call = &self.read.call;
+        call.refuse_an_ended_call()?;
+
+        self.files.remove(call.context(), path).await
     }
 }

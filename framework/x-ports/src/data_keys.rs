@@ -582,6 +582,10 @@ mod test_support {
         ) -> Result<crate::files::FileWritten, Failure> {
             unreachable!("no test of this crate writes a file")
         }
+
+        async fn remove(&self, _context: &CallContext, _path: &str) -> Result<(), Failure> {
+            unreachable!("no test of this crate removes a file")
+        }
     }
 
     #[async_trait(?Send)]

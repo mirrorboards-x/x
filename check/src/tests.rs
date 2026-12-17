@@ -1213,7 +1213,18 @@ pub const TESTS: &[ListedTest] = &[
                    i zgłasza skutek do wywołania; host bez portu (przeglądarka do XS3 1b, O-9) \
                    daje w jego miejscu odmowę `port_unavailable` z nazwą portu i hosta, zanim \
                    cokolwiek zostanie pobrane lub zapisane (ta odmowa nie przechodzi zestawu: \
-                   nic nie przechowuje, więc ma wyjątek od R-13 i własny test).",
+                   nic nie przechowuje, więc ma wyjątek od R-13 i własny test). \
+                   Usunięcie (`remove`) zabiera zwykły plik albo samo dowiązanie, bez tego, na \
+                   co wskazuje, zgłasza `file_removed` (a nie zapis pliku bez bajtów), odmawia \
+                   katalogu `file_not_regular`, brakującej ścieżki `file_not_found`, a ścieżki \
+                   pustej albo z NUL `file_path_invalid`, nic przy tym nie zmieniając ani nie \
+                   zgłaszając, a wywołanie przerwane przed nim nie usuwa niczego; zestaw \
+                   odrzuca port, który zostawia pusty plik, nie zgłasza skutku, przyjmuje \
+                   brakującą ścieżkę albo katalog, albo nie patrzy na przerwanie. \
+                   Zapis i `promote` na dowiązanie zastępują samo dowiązanie plikiem zwykłym z \
+                   nowymi bajtami, a plik, na który wskazywało, zachowuje swoje bajty (nigdy \
+                   zapis przez dowiązanie); dowiązanie w miejscu pliku częściowego to \
+                   `file_not_regular` dla `write_from` i `promote`, bez kawałka i bez skutku.",
         level: 2,
         decisions: &["X-34", "X-18"],
         places: &[
@@ -1248,6 +1259,10 @@ pub const TESTS: &[ListedTest] = &[
             Place::Scenario {
                 file: "framework/x-ports/tests/files.rs",
                 name: "a_read_of_a_cancelled_call_ends_with_cancelled",
+            },
+            Place::Scenario {
+                file: "framework/x-ports/tests/files.rs",
+                name: "a_call_removes_a_file_and_reports_its_effect_and_a_cancelled_or_ended_call_does_not",
             },
             Place::Scenario {
                 file: "framework/x-ports/tests/files.rs",
@@ -2459,7 +2474,34 @@ pub const TESTS: &[ListedTest] = &[
                    także `repairs`, natywnie i jako WASM. Co żaden łańcuch nie \
                    daje (nazwa bucketu, która nie jest etykietą, ujemny czas albo wysokość, \
                    znacznik inny niż 16 bajtów, `key_check` inny niż 32) to \
-                   `node_answer_unreadable`. Każdy przykład daje swoją odpowiedź. `mb` ma plan \
+                   `node_answer_unreadable`. Każdy przykład daje swoją odpowiedź. \
+                   `cp xs3://<bucket>/<key>[?v=<n>] <ścieżka>` pobiera obiekt albo wersję \
+                   bucketu `owner` do pliku jako strumień z elementami postępu (bajty zrobione \
+                   i razem, co najwyżej jeden na MiB i jeden na końcu); odczyty idą po kolei: \
+                   tożsamość, bucket, opieka `owner`, tożsamość bucketu, klucze i sesja, a \
+                   kanał dopiero potem, więc wydanie daje `tunnel_not_available` i nic nie \
+                   zapisuje. Dokładnie jedna strona jest URI `xs3://` (`cp_sides_invalid`), `-` \
+                   to `cp_stdio_not_available`, wysłanie `cp_upload_not_available`, wpis \
+                   strumienia odzyskanego `recovered_stream_entry`, a kopia odzyskanego obiektu \
+                   pobiera się jak obiekt; `--no-overwrite` i istniejący cel to \
+                   `target_exists`, katalog to `file_not_regular`, a host bez plików \
+                   `port_unavailable`, wszystko przed łańcuchem i kanałem. Ciało idzie do \
+                   `<cel>.x-part` przez `write_from`, a stan (wersja i odcisk, \
+                   `x/s3-download/v1`) do `<cel>.x-part.json` przez `write`; stan, który się \
+                   nie czyta albo wskazuje inny bucket, klucz lub `?v=`, nie jest zaufany, \
+                   część bez stanu jest ucinana, a `VersionChanged` ucina część i zaczyna od \
+                   zera; plik wznowiony czyta się całościowo (`Client::verify`) przed \
+                   `promote`, inaczej `xs3_download_mismatch` i cięcie do zera; po `promote` \
+                   stan jest usuwany (`remove`), a przerwane wywołanie zostawia część i stan. \
+                   Brak klucza epoki otwiera klucze jeszcze raz, potem `xs3_key_missing`; \
+                   `NotLeader`, `ChainStale` i `ReplicaNotServing` nie są ponawiane. Plan `cp` \
+                   (bez zgody, XS-39) nie pyta łańcucha ani kanału. \
+                   Cel `cp`, który jest dowiązaniem, zastępuje plik zwykły i nie zmienia pliku, \
+                   na który wskazywał (`--no-overwrite` widzi w nim cel istniejący, \
+                   `target_exists`); dowiązanie jako `<cel>.x-part` to `file_not_regular` przed \
+                   łańcuchem, a jako `<cel>.x-part.json` zastępuje je stan, a plik, na który \
+                   wskazywało, zostaje bez zmian. \
+                   `mb` ma plan \
                    z rozwiązanymi flagami (`--custody` `platform` i `--require-tee` `true` bez \
                    flag, wysyłane łańcuchowi jawnie), granicą adresu, uwagą XS-29, ostrzeżeniami \
                    XS-30 i XS-75, głównym z lease'u jedynej usługi albo `near_unknown`, \
@@ -4427,6 +4469,130 @@ pub const TESTS: &[ListedTest] = &[
             Place::Scenario {
                 file: "routers/x-router-s3/tests/scenarios.rs",
                 name: "the_status_of_the_leader_gives_the_limits_before_anything_is_listed",
+            },
+            Place::Scenario {
+                file: "routers/x-router-s3/tests/scenarios.rs",
+                name: "a_download_writes_the_object_to_the_target_and_answers_with_what_it_wrote",
+            },
+            Place::Scenario {
+                file: "routers/x-router-s3/tests/scenarios.rs",
+                name: "an_empty_object_is_downloaded_as_an_empty_file_with_one_item",
+            },
+            Place::Scenario {
+                file: "routers/x-router-s3/tests/scenarios.rs",
+                name: "the_part_and_the_state_are_written_only_through_write_from_and_write",
+            },
+            Place::Scenario {
+                file: "routers/x-router-s3/tests/scenarios.rs",
+                name: "a_version_is_downloaded_with_its_number_and_without_it_the_current_one_is",
+            },
+            Place::Scenario {
+                file: "routers/x-router-s3/tests/scenarios.rs",
+                name: "the_items_carry_the_bytes_done_and_the_total_one_for_each_mib_and_one_at_the_end",
+            },
+            Place::Scenario {
+                file: "routers/x-router-s3/tests/scenarios.rs",
+                name: "a_whole_number_of_mib_gives_no_item_twice",
+            },
+            Place::Scenario {
+                file: "routers/x-router-s3/tests/scenarios.rs",
+                name: "a_cancelled_download_leaves_the_part_and_the_state_behind",
+            },
+            Place::Scenario {
+                file: "routers/x-router-s3/tests/scenarios.rs",
+                name: "the_next_call_resumes_from_the_part_and_the_whole_file_is_verified",
+            },
+            Place::Scenario {
+                file: "routers/x-router-s3/tests/scenarios.rs",
+                name: "a_resumed_download_whose_part_is_damaged_fails_its_verification_and_cuts_the_part",
+            },
+            Place::Scenario {
+                file: "routers/x-router-s3/tests/scenarios.rs",
+                name: "a_new_version_of_the_object_cuts_the_part_and_the_download_starts_over",
+            },
+            Place::Scenario {
+                file: "routers/x-router-s3/tests/scenarios.rs",
+                name: "a_state_that_does_not_parse_or_names_another_bucket_key_or_version_is_not_trusted",
+            },
+            Place::Scenario {
+                file: "routers/x-router-s3/tests/scenarios.rs",
+                name: "a_part_without_a_state_is_cut_and_the_download_starts_over",
+            },
+            Place::Scenario {
+                file: "routers/x-router-s3/tests/scenarios.rs",
+                name: "the_state_is_removed_after_the_part_is_promoted",
+            },
+            Place::Scenario {
+                file: "routers/x-router-s3/tests/scenarios.rs",
+                name: "no_overwrite_refuses_a_target_that_exists_before_anything_is_asked",
+            },
+            Place::Scenario {
+                file: "routers/x-router-s3/tests/scenarios.rs",
+                name: "a_target_that_is_a_directory_is_file_not_regular_before_anything_is_asked",
+            },
+            Place::Scenario {
+                file: "routers/x-router-s3/tests/scenarios.rs",
+                name: "exactly_one_side_is_xs3_and_a_dash_and_an_upload_are_named_refusals",
+            },
+            Place::Scenario {
+                file: "routers/x-router-s3/tests/scenarios.rs",
+                name: "a_uri_that_is_no_object_is_refused_before_anything_is_asked",
+            },
+            Place::Scenario {
+                file: "routers/x-router-s3/tests/scenarios.rs",
+                name: "a_recovered_stream_entry_is_refused_before_anything_is_asked",
+            },
+            Place::Scenario {
+                file: "routers/x-router-s3/tests/scenarios.rs",
+                name: "a_recovered_copy_of_an_object_is_downloaded_as_any_object_is",
+            },
+            Place::Scenario {
+                file: "routers/x-router-s3/tests/scenarios.rs",
+                name: "a_bucket_of_custody_platform_and_an_unknown_one_are_refused_before_the_channel",
+            },
+            Place::Scenario {
+                file: "routers/x-router-s3/tests/scenarios.rs",
+                name: "a_host_without_files_refuses_with_port_unavailable_before_anything_is_asked",
+            },
+            Place::Scenario {
+                file: "routers/x-router-s3/tests/scenarios.rs",
+                name: "the_shipped_channel_gives_tunnel_not_available_and_nothing_is_written",
+            },
+            Place::Scenario {
+                file: "routers/x-router-s3/tests/scenarios.rs",
+                name: "a_key_the_call_does_not_hold_reopens_the_keys_once_and_then_is_xs3_key_missing",
+            },
+            Place::Scenario {
+                file: "routers/x-router-s3/tests/scenarios.rs",
+                name: "not_leader_chain_stale_and_replica_not_serving_are_named_and_not_tried_again",
+            },
+            Place::Scenario {
+                file: "routers/x-router-s3/tests/scenarios.rs",
+                name: "a_key_or_a_version_that_is_not_there_is_xs3_not_found",
+            },
+            Place::Scenario {
+                file: "routers/x-router-s3/tests/scenarios.rs",
+                name: "a_target_that_is_a_link_is_replaced_by_a_file_and_its_goal_keeps_its_bytes",
+            },
+            Place::Scenario {
+                file: "routers/x-router-s3/tests/scenarios.rs",
+                name: "a_part_that_is_a_link_is_file_not_regular_and_its_goal_is_not_written",
+            },
+            Place::Scenario {
+                file: "routers/x-router-s3/tests/scenarios.rs",
+                name: "a_state_that_is_a_link_is_replaced_by_the_state_and_its_goal_is_not_written",
+            },
+            Place::Scenario {
+                file: "routers/x-router-s3/tests/scenarios.rs",
+                name: "no_overwrite_refuses_a_target_that_is_a_link_and_writes_nothing",
+            },
+            Place::Scenario {
+                file: "routers/x-router-s3/tests/scenarios.rs",
+                name: "the_plan_says_what_the_download_will_do_and_asks_neither_the_chain_nor_the_channel",
+            },
+            Place::Scenario {
+                file: "routers/x-router-s3/tests/scenarios.rs",
+                name: "the_plan_of_a_download_with_a_part_and_its_state_says_where_it_resumes",
             },
             Place::Scenario {
                 file: "routers/x-router-s3/tests/scenarios.rs",

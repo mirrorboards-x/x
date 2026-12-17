@@ -1,0 +1,3 @@
+error: GET http://xs3.invalid/bvaultvaultvaultvaultvaul/_xs3/v1/status needs the mesh tunnel to the bucket, which a later step (x-mesh, plan step 18) brings; this build has no channel to a bucket yet and tries no other
+code: tunnel_not_available
+kind: unavailable

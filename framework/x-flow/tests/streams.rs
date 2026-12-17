@@ -463,6 +463,10 @@ impl Files for GatedFiles {
     ) -> Result<FileWritten, Failure> {
         self.store.promote(context, part, target).await
     }
+
+    async fn remove(&self, context: &CallContext, path: &str) -> Result<(), Failure> {
+        self.store.remove(context, path).await
+    }
 }
 
 /// Gives the executor its turn once.

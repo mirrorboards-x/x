@@ -17782,7 +17782,9 @@ mod objects {
                     let moved = request
                         .uri
                         .to_string()
-                        .replace("/.xs3-recovered/7/objects/", "/");
+                        .replace("/.xs3-recovered/7/objects/", "/")
+                        // The key of the list of segments is a value of the query.
+                        .replace(".xs3-recovered%2F7%2Fobjects%2F", "");
                     request.uri = moved.parse().unwrap();
 
                     self.inner.send(request).await
@@ -18770,6 +18772,7 @@ mod objects {
             Write(String),
             WriteFrom(String, u64),
             Promote(String, String),
+            Remove(String),
         }
 
         /// The files of the world, counting what the router asks of them to change.
@@ -18837,6 +18840,14 @@ mod objects {
                     .push(FilesCall::Promote(part.to_owned(), target.to_owned()));
 
                 self.inner.promote(context, part, target).await
+            }
+
+            async fn remove(&self, context: &CallContext, path: &str) -> Result<(), Failure> {
+                self.calls
+                    .borrow_mut()
+                    .push(FilesCall::Remove(path.to_owned()));
+
+                self.inner.remove(context, path).await
             }
         }
 
@@ -19159,6 +19170,7 @@ mod objects {
                     FilesCall::Write(STATE.to_owned()),
                     FilesCall::WriteFrom(PART.to_owned(), 0),
                     FilesCall::Promote(PART.to_owned(), OUT.to_owned()),
+                    FilesCall::Remove(STATE.to_owned()),
                 ]
             );
         }

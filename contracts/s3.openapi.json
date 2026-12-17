@@ -78,6 +78,34 @@
         ],
         "type": "object"
       },
+      "KoreaPlanWithoutConsent": {
+        "description": "The fixed part of a plan: its steps, whether running it needs a person's consent, and its digest, which the command takes back as `plan_digest`.",
+        "properties": {
+          "steps": {
+            "description": "What the command changes, in order: one English sentence per step.",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "consent": {
+            "description": "`not_required`: the host runs the command at once, without asking.",
+            "enum": [
+              "not_required"
+            ],
+            "type": "string"
+          },
+          "digest": {
+            "$ref": "#/components/schemas/KoreaPlanDigest"
+          }
+        },
+        "required": [
+          "steps",
+          "consent",
+          "digest"
+        ],
+        "type": "object"
+      },
       "KoreaSafeInteger": {
         "description": "A whole number within ±(2^53 − 1), which every host reads exactly.",
         "maximum": 9007199254740991,
@@ -1922,6 +1950,266 @@
           "cheapest_bid"
         ],
         "type": "string"
+      },
+      "S3CpError": {
+        "description": "An error of `s3.stream.cp`.",
+        "properties": {
+          "error_type": {
+            "$ref": "#/components/schemas/KoreaErrorKind"
+          },
+          "code": {
+            "anyOf": [
+              {
+                "description": "`key_without_identity` (not_found): The acting key is the active key of no identity.\n`bucket_custody_platform` (conflict): The bucket is of custody `platform`, whose key comes from the key service.\n`cp_sides_invalid` (bad_request): Both sides are local paths, or both are `xs3://` URIs.\n`cp_stdio_not_available` (bad_request): One side is `-`, standard input or output.\n`cp_upload_not_available` (bad_request): The source is a local path and the target an `xs3://` URI.\n`target_exists` (conflict): `--no-overwrite` and the target exists.\n`recovered_stream_entry` (bad_request): The source is the entry of a stream a leader took over kept, which is no object.",
+                "enum": [
+                  "key_without_identity",
+                  "bucket_custody_platform",
+                  "cp_sides_invalid",
+                  "cp_stdio_not_available",
+                  "cp_upload_not_available",
+                  "target_exists",
+                  "recovered_stream_entry"
+                ],
+                "type": "string"
+              },
+              {
+                "description": "A code of the framework or of a port, e.g. `invalid_request` or `unavailable`.",
+                "type": "string"
+              }
+            ],
+            "description": "The operation's own code, or a code from outside the operation."
+          },
+          "message": {
+            "type": "string"
+          },
+          "effects": {
+            "description": "What happened before the operation failed.",
+            "items": {},
+            "type": "array"
+          }
+        },
+        "required": [
+          "error_type",
+          "code",
+          "message",
+          "effects"
+        ],
+        "type": "object"
+      },
+      "S3CpItem": {
+        "description": "The bytes written so far.",
+        "properties": {
+          "bytes_done": {
+            "$ref": "#/components/schemas/KoreaDecimalString",
+            "description": "The bytes of the file the part holds now, those of an earlier try included; at most one\nitem for each MiB, and one at the end."
+          },
+          "bytes_total": {
+            "$ref": "#/components/schemas/KoreaDecimalString",
+            "description": "The plaintext bytes of the version, which the head of the version tells."
+          }
+        },
+        "required": [
+          "bytes_done",
+          "bytes_total"
+        ],
+        "type": "object"
+      },
+      "S3CpPlan": {
+        "description": "What the download does, as the files port and the text of the two sides say.",
+        "properties": {
+          "plan": {
+            "$ref": "#/components/schemas/KoreaPlanWithoutConsent",
+            "description": "What `cp` does, in order. It sends no transaction (XS-39), so it asks the person for\nnothing."
+          },
+          "bucket": {
+            "description": "The bucket as the URI names it: its address or its ref.",
+            "type": "string"
+          },
+          "key": {
+            "description": "The key of the object.",
+            "type": "string"
+          },
+          "version": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/KoreaDecimalString",
+                "description": "The version `?v=` names; `null` for the current one."
+              }
+            ]
+          },
+          "target": {
+            "description": "The path of the file.",
+            "type": "string"
+          },
+          "replaces": {
+            "description": "Whether a file at the target exists and is replaced.",
+            "type": "boolean"
+          },
+          "resume_from": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/KoreaDecimalString",
+                "description": "The bytes of the part file the download goes on from, when the state beside it names the\nsame bucket, key and version; otherwise `null`."
+              }
+            ]
+          },
+          "cuts": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/KoreaDecimalString",
+                "description": "The bytes of a part file that cannot be resumed (no state, or one that names another\nbucket, key or version, or that does not read), which the download cuts; otherwise `null`."
+              }
+            ]
+          }
+        },
+        "required": [
+          "plan",
+          "bucket",
+          "key",
+          "version",
+          "target",
+          "replaces",
+          "resume_from",
+          "cuts"
+        ],
+        "type": "object",
+        "x-korea-presentation": {}
+      },
+      "S3CpPlanError": {
+        "description": "An error of `s3.query.cp`.",
+        "properties": {
+          "error_type": {
+            "$ref": "#/components/schemas/KoreaErrorKind"
+          },
+          "code": {
+            "anyOf": [
+              {
+                "description": "`key_without_identity` (not_found): The acting key is the active key of no identity.\n`bucket_custody_platform` (conflict): The bucket is of custody `platform`, whose key comes from the key service.\n`cp_sides_invalid` (bad_request): Both sides are local paths, or both are `xs3://` URIs.\n`cp_stdio_not_available` (bad_request): One side is `-`, standard input or output.\n`cp_upload_not_available` (bad_request): The source is a local path and the target an `xs3://` URI.\n`target_exists` (conflict): `--no-overwrite` and the target exists.\n`recovered_stream_entry` (bad_request): The source is the entry of a stream a leader took over kept, which is no object.",
+                "enum": [
+                  "key_without_identity",
+                  "bucket_custody_platform",
+                  "cp_sides_invalid",
+                  "cp_stdio_not_available",
+                  "cp_upload_not_available",
+                  "target_exists",
+                  "recovered_stream_entry"
+                ],
+                "type": "string"
+              },
+              {
+                "description": "A code of the framework or of a port, e.g. `invalid_request` or `unavailable`.",
+                "type": "string"
+              }
+            ],
+            "description": "The operation's own code, or a code from outside the operation."
+          },
+          "message": {
+            "type": "string"
+          },
+          "effects": {
+            "description": "What happened before the operation failed.",
+            "items": {},
+            "type": "array"
+          }
+        },
+        "required": [
+          "error_type",
+          "code",
+          "message",
+          "effects"
+        ],
+        "type": "object"
+      },
+      "S3CpRequest": {
+        "additionalProperties": false,
+        "description": "The request of the stream and of its plan, `_query/cp.rs`.",
+        "properties": {
+          "source": {
+            "description": "What to copy: an object as `xs3://<target>/<key>[?v=<n>]`, `<target>` being the bucket's\naddress `<name>.<organization>` (XS-5) or its ref (XS-68), the key written as FORMAT.md\n§29.1 writes it, and `?v=<n>` a version from 1. Exactly one of the source and the target is\nan `xs3://` URI. The source is the object: a download.",
+            "type": "string"
+          },
+          "target": {
+            "description": "Where to put it: the path of a file. A target that exists is replaced, and keeps its mode;\na directory is refused.",
+            "type": "string"
+          },
+          "no_overwrite": {
+            "description": "Refuses a target that exists, before anything is read.",
+            "type": "boolean"
+          },
+          "plan_digest": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/KoreaPlanDigest",
+                "description": "The digest of the plan the person saw; the host fills it."
+              }
+            ]
+          }
+        },
+        "required": [
+          "source",
+          "target"
+        ],
+        "type": "object",
+        "x-korea-words": [
+          "source",
+          "target"
+        ]
+      },
+      "S3CpResponse": {
+        "description": "What the stream answers when the file is in place.",
+        "properties": {
+          "bucket": {
+            "description": "The address `<name>.<organization>` of the bucket.",
+            "type": "string"
+          },
+          "key": {
+            "description": "The key of the object as the URI names it.",
+            "type": "string"
+          },
+          "version": {
+            "$ref": "#/components/schemas/KoreaDecimalString",
+            "description": "The number of the version that was downloaded."
+          },
+          "bytes": {
+            "$ref": "#/components/schemas/KoreaDecimalString",
+            "description": "The bytes of the file."
+          },
+          "target": {
+            "description": "The path of the file, as given.",
+            "type": "string"
+          },
+          "resumed": {
+            "description": "Whether the download went on from a part an earlier try left; such a file is read again\nwhole and checked before it is put in place (X-34).",
+            "type": "boolean"
+          },
+          "organization": {
+            "description": "The organization of the identity the bucket belongs to, e.g. `acme`.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "bucket",
+          "key",
+          "version",
+          "bytes",
+          "target",
+          "resumed",
+          "organization"
+        ],
+        "type": "object",
+        "x-korea-presentation": {}
       },
       "S3Custody": {
         "description": "Who holds the key of a bucket's data (XS-54).",
@@ -5814,6 +6102,81 @@
         "x-korea-identity": "required"
       }
     },
+    "/query/cp": {
+      "post": {
+        "description": "Shows what `cp` of an object to a file does, and reads only the target, its part and the state beside it: neither the chain nor the channel is asked. It refuses what the stream refuses before it asks them.",
+        "operationId": "s3.query.cp",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "examples": {
+                "a_report_of_the_vault": {
+                  "value": {
+                    "source": "xs3://vault.acme/reports/q3.txt",
+                    "target": "q3.txt"
+                  }
+                }
+              },
+              "schema": {
+                "$ref": "#/components/schemas/S3CpRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "examples": {
+                  "a_report_of_the_vault": {
+                    "value": {
+                      "plan": {
+                        "steps": [
+                          "read the current version of `reports/q3.txt` from the bucket vault.acme",
+                          "write the bytes to `q3.txt.x-part`, with the version and its fingerprint in `q3.txt.x-part.json`",
+                          "make `q3.txt`",
+                          "remove `q3.txt.x-part.json`"
+                        ],
+                        "consent": "not_required",
+                        "digest": "defc828fd8ba45e2af560c0e75e3161c126c2e2844269b2b58213ffada9523f2"
+                      },
+                      "bucket": "vault.acme",
+                      "key": "reports/q3.txt",
+                      "version": null,
+                      "target": "q3.txt",
+                      "replaces": false,
+                      "resume_from": null,
+                      "cuts": null
+                    }
+                  }
+                },
+                "schema": {
+                  "$ref": "#/components/schemas/S3CpPlan"
+                }
+              }
+            },
+            "description": "Successful response"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/S3CpPlanError"
+                }
+              }
+            },
+            "description": "Error response"
+          }
+        },
+        "summary": "Plan the download of an object of a bucket to a file",
+        "tags": [
+          "s3"
+        ],
+        "x-korea-audience": "person",
+        "x-korea-identity": "required"
+      }
+    },
     "/query/ls": {
       "post": {
         "description": "The buckets of the organization of the identity the acting key is the active key of, every page of them, of any identity of the organization (`BucketsByOrganization`); or, with a bucket's URI, the objects of that bucket of custody `owner`, every page of the listing the server gives through the call's channel, which in the shipped binary is `tunnel_not_available` until the mesh tunnel is built.",
@@ -6405,6 +6768,79 @@
           }
         },
         "summary": "Plan the deletion of a bucket of XS3",
+        "tags": [
+          "s3"
+        ],
+        "x-korea-audience": "person",
+        "x-korea-identity": "required"
+      }
+    },
+    "/stream/cp": {
+      "post": {
+        "description": "Downloads an object, or one version of it, of a bucket of custody `owner` to a file. It changes nothing before its stream is open and the digest of its plan, if the host gave one, was checked; every read of the chain and every key comes before the channel is asked for a byte, and the part file and its state are written only through the files port. Its plan is the query of the same name.",
+        "operationId": "s3.stream.cp",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "examples": {
+                "a_report_of_the_vault": {
+                  "value": {
+                    "source": "xs3://vault.acme/reports/q3.txt",
+                    "target": "q3.txt"
+                  }
+                }
+              },
+              "schema": {
+                "$ref": "#/components/schemas/S3CpRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "text/event-stream": {
+                "examples": {
+                  "a_report_of_the_vault": {
+                    "summary": "The items in order, then the answer",
+                    "value": {
+                      "items": [],
+                      "error": {
+                        "error_type": "unavailable",
+                        "code": "tunnel_not_available",
+                        "message": "GET http://xs3.invalid/bvaultvaultvaultvaultvaul/_xs3/v1/status needs the mesh tunnel to the bucket, which a later step (x-mesh, plan step 18) brings; this build has no channel to a bucket yet and tries no other",
+                        "effects": []
+                      }
+                    }
+                  }
+                },
+                "schema": {
+                  "anyOf": [
+                    {
+                      "$ref": "#/components/schemas/S3CpItem"
+                    },
+                    {
+                      "$ref": "#/components/schemas/S3CpResponse"
+                    }
+                  ]
+                }
+              }
+            },
+            "description": "Successful response"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/S3CpError"
+                }
+              }
+            },
+            "description": "Error response"
+          }
+        },
+        "summary": "Download an object of a bucket to a file",
         "tags": [
           "s3"
         ],

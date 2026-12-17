@@ -3,8 +3,9 @@
 //! the example's response, or for a stream its items, one line each, and then its end; in `text`
 //! the snapshot in `tests/snapshots/`, and standard error holds only the line of who acts. A
 //! plan's example runs as its command with `--preview`, a command's and a stream's that changes
-//! with `--yes`, and an example of a stream without an end is cut with Ctrl-C after its last
-//! item. The routers are the terminal's and the test router of the streams.
+//! and whose plan needs consent with `--yes` (`cp`'s plan needs none), and an example of a stream
+//! without an end is cut with Ctrl-C after its last item. The routers are the terminal's and the
+//! test router of the streams.
 //! `UPDATE_X_TERMINAL_SNAPSHOTS=1 cargo test` writes the text snapshots.
 
 mod common;
@@ -60,7 +61,7 @@ fn example_runs() -> Vec<ExampleOfRun> {
             }
             if command_of_plan.is_some() {
                 arguments.push("--preview".to_owned());
-            } else if command.plan.is_some() {
+            } else if command.plan.as_ref().is_some_and(|plan| plan.needs_consent) {
                 arguments.push("--yes".to_owned());
             }
 

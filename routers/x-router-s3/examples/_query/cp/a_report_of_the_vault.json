@@ -1,0 +1,25 @@
+{
+  "request": {
+    "source": "xs3://vault.acme/reports/q3.txt",
+    "target": "q3.txt"
+  },
+  "response": {
+    "plan": {
+      "steps": [
+        "read the current version of `reports/q3.txt` from the bucket vault.acme",
+        "write the bytes to `q3.txt.x-part`, with the version and its fingerprint in `q3.txt.x-part.json`",
+        "make `q3.txt`",
+        "remove `q3.txt.x-part.json`"
+      ],
+      "consent": "not_required",
+      "digest": "defc828fd8ba45e2af560c0e75e3161c126c2e2844269b2b58213ffada9523f2"
+    },
+    "bucket": "vault.acme",
+    "key": "reports/q3.txt",
+    "version": null,
+    "target": "q3.txt",
+    "replaces": false,
+    "resume_from": null,
+    "cuts": null
+  }
+}

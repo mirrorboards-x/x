@@ -1,0 +1,13 @@
+{
+  "request": {
+    "source": "xs3://vault.acme/reports/q3.txt",
+    "target": "q3.txt"
+  },
+  "items": [],
+  "error": {
+    "error_type": "unavailable",
+    "code": "tunnel_not_available",
+    "message": "GET http://xs3.invalid/bvaultvaultvaultvaultvaul/_xs3/v1/status needs the mesh tunnel to the bucket, which a later step (x-mesh, plan step 18) brings; this build has no channel to a bucket yet and tries no other",
+    "effects": []
+  }
+}

@@ -9,6 +9,13 @@
 //!   step, and until then it answers `tunnel_not_available` and tries no other; the in-process
 //!   server of XS3 is a development dependency, which only the tests of this router take. A bucket
 //!   of custody `platform` is refused until the key service's step;
+//! - `s3 cp xs3://<bucket>/<key>[?v=<n>] <path>` downloads an object, or one version of it, of a
+//!   bucket of custody `owner` to a file, as a stream with progress items ([`download`]). Exactly
+//!   one side is an `xs3://` URI; `-`, an upload and a copy between buckets come in later steps.
+//!   The body goes to `<path>.x-part` through the files port, with a small state file beside it, so
+//!   a call that stopped is resumed, and a file that went on from a part is checked whole before it
+//!   is put in place. Its plan is the query of the same name and asks neither the chain nor the
+//!   channel;
 //! - `s3 bucket show xs3://<target>` gives a bucket's state, leader, term, epoch, replicas, expiry
 //!   rules and the end of its grace (XS-10, XS-64's chain part);
 //! - `s3 bucket replicas xs3://<target>` gives its replicas and their states (`Replicas`);
@@ -100,6 +107,7 @@
 pub mod bucket;
 pub mod closing;
 pub mod continuation;
+pub mod download;
 pub mod escrow;
 pub mod failures;
 pub mod funding;

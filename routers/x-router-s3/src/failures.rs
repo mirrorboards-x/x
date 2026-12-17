@@ -106,6 +106,32 @@ pub const XS3_KEY_EPOCH_STALE: ErrorCode = ErrorCode {
     description: "The bucket's key moved to a later epoch than the one the call used (XS-31).",
 };
 
+/// The call holds no key of the epoch of a version.
+pub const XS3_KEY_MISSING: ErrorCode = ErrorCode {
+    code: "xs3_key_missing",
+    kind: ErrorKind::Conflict,
+    description: "The call holds no key of the epoch the version was written in, also after the \
+                  bucket's keys were opened again once (X-6): the chain has no record of it yet, or \
+                  the vault did not give it.",
+};
+
+/// The version asked for is a delete marker.
+pub const XS3_DELETE_MARKER: ErrorCode = ErrorCode {
+    code: "xs3_delete_marker",
+    kind: ErrorKind::NotFound,
+    description: "The version asked for is a delete marker (XS-35), which has no content to \
+                  download.",
+};
+
+/// The file made of the pieces of two tries is not the version.
+pub const XS3_DOWNLOAD_MISMATCH: ErrorCode = ErrorCode {
+    code: "xs3_download_mismatch",
+    kind: ErrorKind::BadGateway,
+    description: "A download that went on from a part file did not pass the check of the whole \
+                  file (X-34): the XS3 hash or a CRC sum is not the version's. The part was cut to \
+                  zero, so the next try starts over.",
+};
+
 /// The state of the bucket does not allow the call.
 pub const XS3_CONFLICT: ErrorCode = ErrorCode {
     code: "xs3_conflict",
@@ -183,6 +209,9 @@ pub const ALL: &[ErrorCode] = &[
     XS3_ENVELOPE_EXPIRED,
     XS3_BUCKET_NOT_WRITABLE,
     XS3_KEY_EPOCH_STALE,
+    XS3_KEY_MISSING,
+    XS3_DELETE_MARKER,
+    XS3_DOWNLOAD_MISMATCH,
     XS3_CONFLICT,
     XS3_NOT_LEADER,
     XS3_UNAVAILABLE,
@@ -211,12 +240,16 @@ pub fn failure_of_client(error: ClientError) -> Failure {
         ClientError::Stream(reason) => XS3_ANSWER_INVALID.failure(format!(
             "an entry of a stream breaks the format of XS3: {reason:?}"
         )),
+        ClientError::KeyMissing { epoch } => XS3_KEY_MISSING.failure(format!(
+            "the call holds no key of the epoch {epoch} of the bucket, in which the version was written"
+        )),
+        ClientError::DeleteMarker { version } => XS3_DELETE_MARKER.failure(format!(
+            "the version {version} is a delete marker (XS-35): it has no content"
+        )),
         refused @ (ClientError::Source(_)
         | ClientError::SourceSize { .. }
         | ClientError::SourceChanged
-        | ClientError::KeyMissing { .. }
         | ClientError::VersionChanged
-        | ClientError::DeleteMarker { .. }
         | ClientError::Ticket(_)
         | ClientError::EntryTooLarge { .. }
         | ClientError::Usage(_)) => {

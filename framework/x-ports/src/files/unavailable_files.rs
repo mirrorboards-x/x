@@ -76,4 +76,8 @@ impl Files for UnavailableFiles {
     ) -> Result<FileWritten, Failure> {
         Err(self.refusal())
     }
+
+    async fn remove(&self, _context: &CallContext, _path: &str) -> Result<(), Failure> {
+        Err(self.refusal())
+    }
 }

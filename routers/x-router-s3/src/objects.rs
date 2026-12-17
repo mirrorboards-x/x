@@ -264,7 +264,8 @@ impl Session {
         Ok(session)
     }
 
-    fn client(&self) -> Client<'_> {
+    /// The client of the bucket, with the limits of its leader.
+    pub fn client(&self) -> Client<'_> {
         Client::new(
             &self.api,
             &self.random,

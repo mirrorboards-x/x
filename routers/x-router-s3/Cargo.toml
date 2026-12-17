@@ -14,7 +14,10 @@ workspace = true
 [dependencies]
 # The transport trait of `xs3-client` has `async fn` without `Send`.
 async-trait = "0.1"
-# A key check and a tag are bytes written as hex.
+# The body of a download is a stream of chunks, which the router reads and hands to the files
+# port.
+futures = { version = "0.3", default-features = false, features = ["std"] }
+# A key check, a tag and the fingerprint in the state of a download are bytes written as hex.
 hex = "0.4"
 # The chain's protobuf types, only from aura-chain-sdk (decision X-22).
 aura-chain-sdk = { path = "../../../../mirrorboards-aura/aura-chain-sdk/rs" }
@@ -24,6 +27,8 @@ korea-core = { path = "../../../../../mirrorboards-lib/mirrorboards-korea/korea/
 # The type URL of a message `mb` runs inside `MsgHostingExec`.
 prost = "0.13"
 serde = { version = "1", features = ["derive"] }
+# The state file of a download is JSON.
+serde_json = "1"
 # The hash of the deployment of a replica (XS-8).
 sha2 = "0.10"
 utoipa = "5"
@@ -43,7 +48,6 @@ korea-build = { path = "../../../../../mirrorboards-lib/mirrorboards-korea/korea
 # `bin/test-scenarios.sh routers/x-router-s3` (decision X-19).
 [dev-dependencies]
 futures = { version = "0.3", default-features = false, features = ["std", "executor"] }
-serde_json = "1"
 x-flow = { path = "../../framework/x-flow" }
 x-ports-substitute = { path = "../../framework/x-ports-substitute" }
 x-scenario = { path = "../../framework/x-scenario" }

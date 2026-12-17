@@ -1,0 +1,10 @@
+plan:
+  1. read the current version of `reports/q3.txt` from the bucket vault.acme
+  2. write the bytes to `q3.txt.x-part`, with the version and its fingerprint in `q3.txt.x-part.json`
+  3. make `q3.txt`
+  4. remove `q3.txt.x-part.json`
+
+bucket: vault.acme
+key: reports/q3.txt
+target: q3.txt
+replaces: false
